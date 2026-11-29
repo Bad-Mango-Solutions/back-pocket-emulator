@@ -453,7 +453,7 @@ public sealed class DiskCommandsTests
                 {
                     var logicalSector = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, physicalSector);
                     var actual = destBytes.AsSpan(((track * 16) + logicalSector) * 256, 256).ToArray();
-                    Assert.That(actual, Is.All.EqualTo((byte)(0x40 + track + physicalSector)), $"track {track} physical sector {physicalSector}");
+                    Assert.That(actual, Is.All.EqualTo((byte)(0x40 + (track * 16) + physicalSector)), $"track {track} physical sector {physicalSector}");
                 }
             }
 
