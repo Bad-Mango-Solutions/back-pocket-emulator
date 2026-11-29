@@ -359,6 +359,112 @@ public sealed class DiskCommandsTests
         });
     }
 
+    /// <summary><c>--bootable</c> copies only ProDOS blocks 0–1 for formatted ProDOS output.</summary>
+    [Test]
+    public void DiskCreate_BootableProDos_CopiesOnlyBlocksZeroAndOne()
+    {
+        var sourcePath = this.TempPath(".po");
+        var src = new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "raw"]);
+        Assert.That(src.Success, Is.True, src.Message);
+
+        var source = File.ReadAllBytes(sourcePath);
+        for (var block = 0; block < 8; block++)
+        {
+            source.AsSpan(block * 512, 512).Fill((byte)(0x20 + block));
+        }
+
+        File.WriteAllBytes(sourcePath, source);
+
+        var destPath = this.TempPath(".po");
+        var dest = new DiskCreateCommand().Execute(this.debugContext, [destPath, "--format", "prodos", "--bootable", sourcePath]);
+        Assert.That(dest.Success, Is.True, dest.Message);
+
+        var destBytes = File.ReadAllBytes(destPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(destBytes.AsSpan(0, 512).ToArray(), Is.All.EqualTo(0x20));
+            Assert.That(destBytes.AsSpan(512, 512).ToArray(), Is.All.EqualTo(0x21));
+            Assert.That(destBytes.AsSpan(7 * 512, 512).ToArray(), Is.All.Zero);
+
+            var bitmapBlock = destBytes.AsSpan(6 * 512, 512);
+            Assert.That((bitmapBlock[0] & 0x01) != 0, Is.True, "Block 7 must be free in the volume bitmap.");
+        });
+    }
+
+    /// <summary><c>--bootable</c> leaves only blocks 0–1 non-zero for raw ProDOS output.</summary>
+    [Test]
+    public void DiskCreate_BootableProDosRaw_CopiesOnlyBlocksZeroAndOne()
+    {
+        var sourcePath = this.TempPath(".po");
+        var src = new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "raw"]);
+        Assert.That(src.Success, Is.True, src.Message);
+
+        var source = File.ReadAllBytes(sourcePath);
+        for (var block = 0; block < 8; block++)
+        {
+            source.AsSpan(block * 512, 512).Fill((byte)(0x30 + block));
+        }
+
+        File.WriteAllBytes(sourcePath, source);
+
+        var destPath = this.TempPath(".po");
+        var dest = new DiskCreateCommand().Execute(this.debugContext, [destPath, "--format", "raw", "--bootable", sourcePath]);
+        Assert.That(dest.Success, Is.True, dest.Message);
+
+        var destBytes = File.ReadAllBytes(destPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(destBytes.AsSpan(0, 512).ToArray(), Is.All.EqualTo(0x30));
+            Assert.That(destBytes.AsSpan(512, 512).ToArray(), Is.All.EqualTo(0x31));
+            Assert.That(destBytes.AsSpan(1024).ToArray(), Is.All.Zero);
+        });
+    }
+
+    /// <summary><c>--bootable</c> copies DOS tracks 0–2 sector by physical sector.</summary>
+    [Test]
+    public void DiskCreate_BootableDos33_CopiesTracksZeroThroughTwo()
+    {
+        var sourcePath = this.TempPath(".dsk");
+        var src = new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "dos33"]);
+        Assert.That(src.Success, Is.True, src.Message);
+
+        var source = File.ReadAllBytes(sourcePath);
+        for (var track = 0; track < 3; track++)
+        {
+            for (var physicalSector = 0; physicalSector < 16; physicalSector++)
+            {
+                var logicalSector = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, physicalSector);
+                source.AsSpan(((track * 16) + logicalSector) * 256, 256).Fill((byte)(0x40 + (track * 16) + physicalSector));
+            }
+        }
+
+        File.WriteAllBytes(sourcePath, source);
+
+        var destPath = this.TempPath(".dsk");
+        var dest = new DiskCreateCommand().Execute(this.debugContext, [destPath, "--format", "dos33", "--bootable", sourcePath]);
+        Assert.That(dest.Success, Is.True, dest.Message);
+
+        var destBytes = File.ReadAllBytes(destPath);
+        Assert.Multiple(() =>
+        {
+            for (var track = 0; track < 3; track++)
+            {
+                for (var physicalSector = 0; physicalSector < 16; physicalSector++)
+                {
+                    var logicalSector = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, physicalSector);
+                    var actual = destBytes.AsSpan(((track * 16) + logicalSector) * 256, 256).ToArray();
+                    Assert.That(actual, Is.All.EqualTo((byte)(0x40 + (track * 16) + physicalSector)), $"track {track} physical sector {physicalSector}");
+                }
+            }
+
+            var vtocOffset = 17 * 16 * 256;
+            Assert.That(destBytes[vtocOffset + 0x01], Is.EqualTo(0x11));
+            Assert.That(destBytes[vtocOffset + 0x38], Is.EqualTo(0x00));
+            Assert.That(destBytes[vtocOffset + 0x3C], Is.EqualTo(0x00));
+            Assert.That(destBytes[vtocOffset + 0x40], Is.EqualTo(0x00));
+        });
+    }
+
     /// <summary><c>disk-info</c> requires a path argument.</summary>
     [Test]
     public void DiskInfo_NoArgs_ReturnsError()
