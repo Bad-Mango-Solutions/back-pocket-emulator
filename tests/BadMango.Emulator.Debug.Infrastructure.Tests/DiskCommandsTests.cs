@@ -434,7 +434,7 @@ public sealed class DiskCommandsTests
             for (var physicalSector = 0; physicalSector < 16; physicalSector++)
             {
                 var logicalSector = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, physicalSector);
-                source.AsSpan(((track * 16) + logicalSector) * 256, 256).Fill((byte)(0x40 + track + physicalSector));
+                source.AsSpan(((track * 16) + logicalSector) * 256, 256).Fill((byte)(0x40 + (track * 16) + physicalSector));
             }
         }
 
