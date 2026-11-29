@@ -144,6 +144,49 @@ public class DiskIISectorWriteTests
         AssertSector(harness, track, physical: 0, updated);
     }
 
+    /// <summary>
+    /// A full-format stream with real self-sync, field, and aux timing must cover stale
+    /// volume-254 address headers in a sector-image track.
+    /// </summary>
+    [Test]
+    public void FullTrackFormat_Volume254OldHeaders_LeavesOnlyVolume1Headers()
+    {
+        using var harness = WriteHarness.Open(35, Blank(35));
+        harness.SelectDrive2();
+        harness.MotorOn();
+        harness.SeekToTrack(0);
+
+        var leadIn = new byte[258];
+        var leadIntervals = new int[leadIn.Length];
+        leadIn.AsSpan().Fill(GcrEncoder.GapByte);
+        Array.Fill(leadIntervals, SyncCycles);
+        harness.WriteNibbles(leadIn, leadIntervals);
+
+        for (var physical = 0; physical < SectorSkew.SectorsPerTrack; physical++)
+        {
+            var updated = Fill((byte)(0x20 + physical));
+            var (nibbles, intervals) = SectorSlotWrite(updated, track: 0, physical, volume: 1);
+            harness.WriteNibbles(nibbles, intervals);
+        }
+
+        harness.FlushDrive2();
+
+        var captured = harness.Captured(0);
+        Assert.That(captured, Is.Not.Null);
+        Assert.That(captured!.Length, Is.GreaterThanOrEqualTo(GcrEncoder.StandardTrackLength));
+
+        var addresses = DecodeAddressHeaders(captured);
+        Assert.That(addresses, Is.Not.Empty);
+        foreach (var address in addresses)
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(address.Volume, Is.EqualTo(1));
+                Assert.That(address.Track, Is.EqualTo(0));
+            });
+        }
+    }
+
     private static void WriteWholeSector(WriteHarness harness, int track, int physical, byte[] updated)
     {
         var address = harness.FindAddress(physical, Volume, track, stopOnEpilogue: false);
@@ -194,6 +237,32 @@ public class DiskIISectorWriteTests
         return data;
     }
 
+    private static (byte Volume, byte Track, byte Sector)[] DecodeAddressHeaders(byte[] track)
+    {
+        var addresses = new List<(byte Volume, byte Track, byte Sector)>();
+        for (var i = 0; i + 10 < track.Length; i++)
+        {
+            if (track[i] != GcrEncoder.AddressPrologue1 ||
+                track[i + 1] != GcrEncoder.AddressPrologue2 ||
+                track[i + 2] != GcrEncoder.AddressPrologue3)
+            {
+                continue;
+            }
+
+            var volume = Decode44(track[i + 3], track[i + 4]);
+            var addressTrack = Decode44(track[i + 5], track[i + 6]);
+            var sector = Decode44(track[i + 7], track[i + 8]);
+            var checksum = Decode44(track[i + 9], track[i + 10]);
+            if ((volume ^ addressTrack ^ sector) == checksum)
+            {
+                addresses.Add((volume, addressTrack, sector));
+                i += 10;
+            }
+        }
+
+        return addresses.ToArray();
+    }
+
     private static (byte[] Nibbles, int[] Intervals) DataFieldWrite(byte[] sector, int track, int physical)
     {
         var encoded = Encode(sector, track, physical, out var stride);
@@ -205,7 +274,12 @@ public class DiskIISectorWriteTests
 
     private static (byte[] Nibbles, int[] Intervals) SectorSlotWrite(byte[] sector, int track, int physical)
     {
-        var encoded = Encode(sector, track, physical, out var stride);
+        return SectorSlotWrite(sector, track, physical, Volume);
+    }
+
+    private static (byte[] Nibbles, int[] Intervals) SectorSlotWrite(byte[] sector, int track, int physical, byte volume)
+    {
+        var encoded = Encode(sector, track, physical, volume, out var stride);
         var nibbles = encoded.AsSpan(stride, GcrEncoder.EncodedSectorStride).ToArray();
         Assert.That(nibbles[Gap1Bytes], Is.EqualTo(GcrEncoder.AddressPrologue1));
         Assert.That(nibbles[Gap1Bytes + AddressFieldBytes + Gap2Bytes + 2], Is.EqualTo(GcrEncoder.DataPrologue3));
@@ -214,10 +288,15 @@ public class DiskIISectorWriteTests
 
     private static byte[] Encode(byte[] sector, int track, int physical, out int stride)
     {
+        return Encode(sector, track, physical, Volume, out stride);
+    }
+
+    private static byte[] Encode(byte[] sector, int track, int physical, byte volume, out int stride)
+    {
         var sectors = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
         sector.CopyTo(sectors.AsSpan(physical * GcrEncoder.BytesPerSector));
         var encoded = new byte[GcrEncoder.StandardTrackLength];
-        GcrEncoder.EncodeTrack(Volume, track, sectors, encoded);
+        GcrEncoder.EncodeTrack(volume, track, sectors, encoded);
         stride = physical * GcrEncoder.EncodedSectorStride;
         return encoded;
     }

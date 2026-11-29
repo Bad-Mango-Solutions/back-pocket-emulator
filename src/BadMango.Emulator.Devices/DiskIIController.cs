@@ -1519,7 +1519,10 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         // more slot skips every other nibble, so the flushed track no longer decodes
         // and the sector image keeps its old bytes. A gap of a full extra byte-time
         // (the shift register ran dry) is the only case that skips slots. The clock
-        // is anchored to this strobe so a 40-cycle sync does not accumulate a skip.
+        // is anchored to this strobe. A 40-cycle self-sync has eight extra cycles
+        // beyond one 32-cycle slot; those cycles accumulate until they provide
+        // another $FF slot every 32 cycles.
+        ulong extraSlots = 0;
         if (evtContext is not null)
         {
             var elapsed = (ulong)(evtContext.Now - drive.LastUpdateCycle);
@@ -1528,6 +1531,13 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             {
                 var skip = wholeBytes - 1;
                 drive.SpinPosition = (int)(((ulong)drive.SpinPosition + skip) % (ulong)drive.CachedTrack!.Length);
+                drive.SyncCarryCycles = 0;
+            }
+            else if (writeShift == GcrEncoder.GapByte && elapsed > CyclesPerByte)
+            {
+                drive.SyncCarryCycles += elapsed - CyclesPerByte;
+                extraSlots = drive.SyncCarryCycles / CyclesPerByte;
+                drive.SyncCarryCycles %= CyclesPerByte;
             }
 
             drive.LastUpdateCycle = evtContext.Now;
@@ -1536,6 +1546,13 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         drive.CachedTrack![drive.SpinPosition] = writeShift;
         drive.IsTrackDirty = true;
         drive.SpinPosition = (drive.SpinPosition + 1) % drive.CachedTrack!.Length;
+        for (ulong i = 0; i < extraSlots; i++)
+        {
+            drive.CachedTrack![drive.SpinPosition] = GcrEncoder.GapByte;
+            drive.IsTrackDirty = true;
+            drive.SpinPosition = (drive.SpinPosition + 1) % drive.CachedTrack!.Length;
+        }
+
         dataWriteCount++;
     }
 
@@ -1757,6 +1774,9 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         public Cycle SettleUntil { get; set; }
 
+        /// <summary>Gets or sets cycles accumulated beyond 32-cycle self-sync byte slots.</summary>
+        public ulong SyncCarryCycles { get; set; }
+
         // ─── Instrumentation: stream-observed address-field parser state ─────
         public byte SlidingW0 { get; set; }
 
@@ -1831,6 +1851,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             IsTrackDirty = false;
             LastUpdateCycle = Cycle.Zero;
             SettleUntil = Cycle.Zero;
+            SyncCarryCycles = 0;
             SlidingW0 = SlidingW1 = SlidingW2 = 0;
             AddressParseStage = 0;
             HasObservedAddressField = false;
