@@ -86,9 +86,9 @@ Versioned module host support is **not** claimed as implemented yet.
 
 ## Architecture pages and issue tracking
 
-The child architecture pages are tracked by issue; landed pages link to their canonical file paths, while planned pages remain status-pending.
+The child architecture pages are listed below with their issues and canonical file paths; every tracked page has landed.
 
-| Issue | Planned page path | Status |
+| Issue | Architecture page | Status |
 | --- | --- | --- |
 | [#539](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/539) | [`specs/architecture/cpu.md`](specs/architecture/cpu.md) | landed |
 | [#540](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/540) | [`specs/architecture/cpu-65816.md`](specs/architecture/cpu-65816.md) | landed |

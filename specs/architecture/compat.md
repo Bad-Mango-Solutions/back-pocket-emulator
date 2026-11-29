@@ -34,9 +34,8 @@ or a guest personality.
 
 - The IIe I/O page, slot install path, and INTCXROM switch table. Those are
   [devices and soft switches](devices.md#774-internal-rom-soft-switches--implemented).
-- Expansion-ROM banking and trap registration
-  ([#546](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/546);
-  `specs/architecture/rom-traps.md` is not written yet).
+- Expansion-ROM banking and trap registration are specified in
+  [`specs/architecture/rom-traps.md`](rom-traps.md).
 - 65832 privilege, paging, and boot
   ([#541](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/541)).
   The draft stays

@@ -319,7 +319,7 @@ public struct BootHandoff
 ### Phase 6: 65832 Fantasy CPU
 **Goal:** PocketME vision
 
-- [ ] Prefix opcode decoding ($42, $43, $44)
+- [ ] 65832 prefix opcode decoding ($42 only while CP is clear; $43 and $44 are not prefixes)
 - [ ] 32-bit registers and addressing
 - [ ] Page-table MMU
 - [ ] Privilege levels (U/K)
