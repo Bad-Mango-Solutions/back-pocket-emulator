@@ -1243,7 +1243,7 @@ public sealed partial class MachineBuilder
             {
                 open = profileDiskImageFactory.Open(resolvedPath, forceReadOnly: drive.WriteProtect);
             }
-            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or FileNotFoundException)
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or FileNotFoundException or IOException or UnauthorizedAccessException)
             {
                 throw new InvalidOperationException(
                     $"Slot {pendingMount.Slot} drive {drive.Unit} image '{imagePath}' failed to open: {ex.Message}",

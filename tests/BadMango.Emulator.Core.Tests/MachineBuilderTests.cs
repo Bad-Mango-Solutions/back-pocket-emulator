@@ -1009,7 +1009,7 @@ public class MachineBuilderTests
             File.WriteAllText(profilePath, "{}");
             var resolver = new ProfilePathResolver(null, profilePath);
 
-            _ = new MachineBuilder()
+            using IMachine machine = new MachineBuilder()
                 .WithCpuFactory(_ => mockCpu.Object)
                 .AddComponent(new SlotManager(new IOPageDispatcher()))
                 .RegisterSlotCardFactory("disk-ii-compatible", (_, _) => card)

@@ -982,15 +982,15 @@ public sealed partial class MachineBuilder
             return;
         }
 
-        IReadOnlyList<DriveDeclaration> driveDeclarations = SlotCardDriveParser.Parse(cardEntry);
-
         // Validate slot number
-        if (cardEntry.Slot < 1 || cardEntry.Slot > 7)
+        if (cardEntry.Slot < PeripheralSlots.Minimum || cardEntry.Slot > PeripheralSlots.Maximum)
         {
             throw new InvalidOperationException(
                 $"Invalid slot number {cardEntry.Slot} for card type '{cardEntry.Type}'. " +
-                $"Slot must be between 1 and 7.");
+                $"Slot must be between {PeripheralSlots.Minimum} and {PeripheralSlots.Maximum}.");
         }
+
+        IReadOnlyList<DriveDeclaration> driveDeclarations = SlotCardDriveParser.Parse(cardEntry);
 
         // Look up the card factory
         if (!SlotCardFactory.TryCreate(this, slotCardFactories, cardEntry.Type, cardEntry.Config, out var card))

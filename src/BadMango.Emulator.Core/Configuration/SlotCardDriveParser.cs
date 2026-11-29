@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Core.Configuration;
 
+using System.Collections.Frozen;
 using System.Text.Json;
 
 /// <summary>
@@ -11,12 +12,12 @@ using System.Text.Json;
 /// </summary>
 public static class SlotCardDriveParser
 {
-    private static readonly HashSet<string> BlockStorageCardTypes = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> BlockStorageCardTypes = new[]
     {
         "smartport",
         "scsi",
         "workstation",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Parses <c>config.drives[]</c> for known storage card types.
