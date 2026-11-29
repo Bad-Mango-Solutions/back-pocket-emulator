@@ -42,6 +42,7 @@ public sealed class DiskActivitySnapshot
     /// <param name="cacheFlushCount">Number of times a dirty cached track was flushed back to the medium.</param>
     /// <param name="motorOffPending">Whether the NE556 motor-off hold is still counting.</param>
     /// <param name="drives">Per-drive activity records, in drive-index order.</param>
+    /// <param name="writeTrackUndecodedSectorCount">Physical sectors skipped on dirty-track writes because their fields did not decode.</param>
     public DiskActivitySnapshot(
         long dataReadCount,
         long freshByteCount,
@@ -57,7 +58,8 @@ public sealed class DiskActivitySnapshot
         long cacheLoadCount,
         long cacheFlushCount,
         bool motorOffPending,
-        IReadOnlyList<DiskDriveActivity> drives)
+        IReadOnlyList<DiskDriveActivity> drives,
+        long writeTrackUndecodedSectorCount = 0)
     {
         ArgumentNullException.ThrowIfNull(drives);
         this.DataReadCount = dataReadCount;
@@ -75,6 +77,7 @@ public sealed class DiskActivitySnapshot
         this.CacheFlushCount = cacheFlushCount;
         this.MotorOffPending = motorOffPending;
         this.Drives = drives;
+        this.WriteTrackUndecodedSectorCount = writeTrackUndecodedSectorCount;
     }
 
     /// <summary>Gets the total number of data-path reads in read mode (Q6=0, Q7=0).</summary>
@@ -125,4 +128,7 @@ public sealed class DiskActivitySnapshot
 
     /// <summary>Gets the per-drive activity records, in drive-index order.</summary>
     public IReadOnlyList<DiskDriveActivity> Drives { get; }
+
+    /// <summary>Gets the number of physical sectors skipped by dirty-track writes whose fields failed to decode.</summary>
+    public long WriteTrackUndecodedSectorCount { get; }
 }

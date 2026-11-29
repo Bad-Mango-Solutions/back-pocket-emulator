@@ -544,7 +544,7 @@ public class DiskIISectorWriteTests
         }
     }
 
-    private sealed class CapturingMedia : I525Media
+    private sealed class CapturingMedia : I525Media, ITrackWriteDiagnostic
     {
         private readonly I525Media inner;
 
@@ -560,6 +560,11 @@ public class DiskIISectorWriteTests
         public int OptimalTrackLength => this.inner.OptimalTrackLength;
 
         public bool IsReadOnly => this.inner.IsReadOnly;
+
+        public IReadOnlyList<int> LastWriteUndecodedSectors =>
+            this.inner is ITrackWriteDiagnostic diagnostic
+                ? diagnostic.LastWriteUndecodedSectors
+                : Array.Empty<int>();
 
         public void ReadTrack(int quarterTrack, Span<byte> destination) => this.inner.ReadTrack(quarterTrack, destination);
 

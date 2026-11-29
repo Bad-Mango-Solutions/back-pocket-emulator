@@ -159,6 +159,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     private long settleSuppressedReadCount;
     private long staleByteCount;
     private long dataWriteCount;
+    private long writeTrackUndecodedSectorCount;
     private long phasePulseCount;
     private long phaseNoOpCount;
     private long trackChangeCount;
@@ -216,7 +217,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         for (var i = 0; i < drives.Length; i++)
         {
-            drives[i] = new Drive525(i, notifyWritten);
+            drives[i] = new Drive525(i, notifyWritten, ReportUndecodedTrackSectors);
         }
 
         handlers.Set(0x00, PhaseAccess, PhaseAccessWrite);
@@ -616,7 +617,8 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             cacheLoadCount: cacheLoadCount,
             cacheFlushCount: cacheFlushCount,
             motorOffPending: motorOffPending,
-            drives: perDrive);
+            drives: perDrive,
+            writeTrackUndecodedSectorCount: writeTrackUndecodedSectorCount);
     }
 
     private static void ValidateDriveIndex(int driveIndex)
@@ -1571,6 +1573,12 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             return;
         }
 
+        if (q7High)
+        {
+            ScheduleDriftEvent(drive);
+            return;
+        }
+
         var elapsed = (ulong)(ctx.Now - drive.LastUpdateCycle);
         var byteAdvance = elapsed / CyclesPerByte;
         if (byteAdvance > 0)
@@ -1668,6 +1676,18 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         }
     }
 
+    private void ReportUndecodedTrackSectors(int driveIndex, int track, IReadOnlyList<int> sectors)
+    {
+        var sectorList = string.Join(", ", sectors);
+        writeTrackUndecodedSectorCount += sectors.Count;
+        logger.Warning(
+            "DiskII (slot {Slot}): dirty-track flush on drive {Drive}, track {Track} decoded fewer sectors; undecoded physical sector(s): {Sectors}.",
+            SlotNumber,
+            driveIndex + 1,
+            track,
+            sectorList);
+    }
+
     private void ApplyEject(int driveIndex)
     {
         var drive = drives[driveIndex];
@@ -1708,10 +1728,13 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         private readonly Action<int> onWritten;
 
-        public Drive525(int driveIndex, Action<int> written)
+        private readonly Action<int, int, IReadOnlyList<int>> onUndecoded;
+
+        public Drive525(int driveIndex, Action<int> written, Action<int, int, IReadOnlyList<int>> undecoded)
         {
             this.index = driveIndex;
             this.onWritten = written;
+            this.onUndecoded = undecoded;
         }
 
         public I525Media? Media { get; set; }
@@ -1902,6 +1925,13 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             }
 
             Media.WriteTrack(CachedQuarterTrack, CachedTrack);
+            if (Media is ITrackWriteDiagnostic diagnostic &&
+                diagnostic.LastWriteUndecodedSectors.Count > 0)
+            {
+                var track = CachedQuarterTrack >> 2;
+                this.onUndecoded(this.index, track, diagnostic.LastWriteUndecodedSectors);
+            }
+
             Media.Flush();
             IsTrackDirty = false;
             this.onWritten(this.index);

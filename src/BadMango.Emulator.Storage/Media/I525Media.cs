@@ -56,3 +56,12 @@ public interface I525Media
     /// </summary>
     void Flush();
 }
+
+/// <summary>
+/// Optional diagnostic surface for track writes that fail to decode every sector slot.
+/// </summary>
+public interface ITrackWriteDiagnostic
+{
+    /// <summary>Gets physical sector indices that failed to decode on the most recent track write.</summary>
+    IReadOnlyList<int> LastWriteUndecodedSectors { get; }
+}
