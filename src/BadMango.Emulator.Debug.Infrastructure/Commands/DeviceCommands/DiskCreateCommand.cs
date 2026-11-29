@@ -94,9 +94,11 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         "2MG, or HDV) is chosen by file extension. The default format is 'raw' (zero-filled). " +
         "'dos33' additionally writes a DOS 3.3 VTOC and an empty catalog track on a 35-track " +
         "5.25\" image; 'prodos' writes a ProDOS volume directory plus a sized volume bitmap. " +
-        "When '--bootable' is supplied, the boot blocks of the supplied source image are " +
-        "copied into the new image; until a Disk II controller is implemented, --bootable " +
-        "is the only way to produce a bootable output. ProDOS volume names accept lowercase " +
+        "When '--bootable' is supplied, ProDOS destinations copy only blocks 0–1; DOS 3.3 " +
+        "destinations copy tracks 0–2 sector by sector by physical sector. Raw destinations " +
+        "use the same region implied by their destination sector order. HDV images copy " +
+        "blocks 0–1. Until a Disk II controller is implemented, --bootable is the only way " +
+        "to produce a bootable output. ProDOS volume names accept lowercase " +
         "input and are stored uppercase with a ProDOS 8 Tech Note #8 case-bit map; pass " +
         "--only-uppercase to reject lowercase characters and emit no case-bit map.";
 
@@ -119,7 +121,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
             "--bootable",
             null,
             "path",
-            "Path to a source disk image whose boot region (track 0 / blocks 0..1) is copied into the new image. Required for bootable output until a Disk II controller exists.",
+            "Path to a source disk image. Copies ProDOS blocks 0–1, DOS 3.3 tracks 0–2 by physical sector, or the corresponding raw-image region; HDV copies blocks 0–1.",
             null),
         new CommandOption(
             "--volume-name",
@@ -296,7 +298,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
 
             try
             {
-                bootData = ReadBootData(factory, boot.Path!, container);
+                bootData = ReadBootData(factory, boot.Path!, container, format, sizeResult.Geometry);
             }
             catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or NotSupportedException or InvalidOperationException)
             {
@@ -550,8 +552,24 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         // overrides the ProDOS or DOS structures it owns.
         if (bootData is not null)
         {
-            var copyLen = Math.Min(bootData.Length, payload.Length);
-            Buffer.BlockCopy(bootData, 0, payload, 0, copyLen);
+            if (sectorOrder == SectorOrder.Dos33 && geom is not null && bootData.Length == 48 * 256)
+            {
+                for (var track = 0; track < 3; track++)
+                {
+                    for (var physicalSector = 0; physicalSector < 16; physicalSector++)
+                    {
+                        var logicalSector = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, physicalSector);
+                        var sourceOffset = ((track * 16) + physicalSector) * 256;
+                        var destinationOffset = ((track * 16) + logicalSector) * 256;
+                        bootData.AsSpan(sourceOffset, 256).CopyTo(payload.AsSpan(destinationOffset, 256));
+                    }
+                }
+            }
+            else
+            {
+                var copyLen = Math.Min(bootData.Length, payload.Length);
+                Buffer.BlockCopy(bootData, 0, payload, 0, copyLen);
+            }
         }
 
         switch (format)
@@ -860,18 +878,61 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         return image;
     }
 
-    private static byte[] ReadBootData(DiskImageFactory factory, string sourcePath, ContainerKind destContainer)
+    private static byte[] ReadBootData(
+        DiskImageFactory factory,
+        string sourcePath,
+        ContainerKind destContainer,
+        FormatKind destFormat,
+        DiskGeometry? destGeometry)
     {
         // Dispose the open result before returning so the boot source file's handle is
         // released; otherwise the caller (and end users) cannot subsequently rename or
         // delete that file until the process exits.
         using var open = factory.Open(sourcePath, forceReadOnly: true);
 
-        // Decide how many bytes of boot to copy based on the destination container.
-        // 5.25" containers cover an entire track (4096 bytes = 16 sectors); pure block
-        // containers (.hdv) just need blocks 0 and 1 (1024 bytes).
-        var copyBlocks = (destContainer == ContainerKind.Hdv) ? 2 : 8;
-        var data = new byte[copyBlocks * BlockSize];
+        SectorOrder? destSectorOrder = destContainer switch
+        {
+            ContainerKind.Do => SectorOrder.Dos33,
+            ContainerKind.Po => SectorOrder.ProDos,
+            ContainerKind.Hdv => null,
+            ContainerKind.DskAmbiguous => destFormat == FormatKind.ProDos ? SectorOrder.ProDos : SectorOrder.Dos33,
+            ContainerKind.TwoImg => destGeometry is null
+                ? SectorOrder.ProDos
+                : destFormat == FormatKind.ProDos ? SectorOrder.ProDos : SectorOrder.Dos33,
+            _ => null,
+        };
+
+        if (destSectorOrder == SectorOrder.Dos33)
+        {
+            switch (open)
+            {
+                case Image525AndBlockResult both when both.SectorImage is not null:
+                    var data = new byte[48 * 256];
+                    for (var track = 0; track < 3; track++)
+                    {
+                        for (var physicalSector = 0; physicalSector < 16; physicalSector++)
+                        {
+                            both.SectorImage.ReadSectorPhysical(
+                                track,
+                                physicalSector,
+                                data.AsSpan(((track * 16) + physicalSector) * 256, 256));
+                        }
+                    }
+
+                    return data;
+
+                case ImageBlockResult:
+                    throw new InvalidOperationException(
+                        "DOS 3.3 --bootable copies require a 5.25\" sector image source.");
+
+                default:
+                    throw new InvalidOperationException(
+                        "Boot images presented as nibble-only (.nib / 2MG-nibble) are not supported as --bootable sources.");
+            }
+        }
+
+        var copyBlocks = 2;
+        var blockData = new byte[copyBlocks * BlockSize];
 
         switch (open)
         {
@@ -881,10 +942,10 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
                     var n = Math.Min(copyBlocks, blockMedia.BlockCount);
                     for (var b = 0; b < n; b++)
                     {
-                        blockMedia.ReadBlock(b, data.AsSpan(b * BlockSize, BlockSize));
+                        blockMedia.ReadBlock(b, blockData.AsSpan(b * BlockSize, BlockSize));
                     }
 
-                    return data;
+                    return blockData;
                 }
 
             case ImageBlockResult blockOnly:
@@ -892,10 +953,10 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
                     var n = Math.Min(copyBlocks, blockOnly.Media.BlockCount);
                     for (var b = 0; b < n; b++)
                     {
-                        blockOnly.Media.ReadBlock(b, data.AsSpan(b * BlockSize, BlockSize));
+                        blockOnly.Media.ReadBlock(b, blockData.AsSpan(b * BlockSize, BlockSize));
                     }
 
-                    return data;
+                    return blockData;
                 }
 
             case Image525Result:
