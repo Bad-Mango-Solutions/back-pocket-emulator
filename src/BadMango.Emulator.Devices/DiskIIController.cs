@@ -1925,7 +1925,8 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             }
 
             Media.WriteTrack(CachedQuarterTrack, CachedTrack);
-            if (Media is ITrackWriteDiagnostic diagnostic &&
+            if ((CachedQuarterTrack & 0x03) == 0 &&
+                Media is ITrackWriteDiagnostic diagnostic &&
                 diagnostic.LastWriteUndecodedSectors.Count > 0)
             {
                 var track = CachedQuarterTrack >> 2;
