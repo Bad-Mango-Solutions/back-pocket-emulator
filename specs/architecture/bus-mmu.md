@@ -23,7 +23,7 @@ The target assembly for this layer is `BadMango.Emulator.Core`, retaining the ex
 
 ### 3.1 Address Space Models — **Status: Partly implemented**
 
-The built Pocket2e machine uses a flat 16-bit virtual address space backed by a 4 KB host page table: `address >> 12` selects a `PageEntry`, and `address & 0xFFF` selects an offset within that page. The bank-switching hardware changes entries rather than replacing the address width or adding a guest CPU-level TLB.
+The built Pocket2e machine uses a flat 16-bit virtual address space backed by a host page table of 4 KB pages. The table has 16 `PageEntry` entries for the 16-bit space: `address >> 12` selects a `PageEntry`, and `address & 0xFFF` selects an offset within that 4 KB page. The bank-switching hardware changes entries rather than replacing the address width or adding a guest CPU-level TLB.
 
 PocketGS's 24-bit and PocketME's 32-bit, 4 KB two-level page-table models are not built. The PocketME `PageTableEntry` design belongs to the 65832 companion rather than this host routing contract.
 
@@ -73,7 +73,7 @@ The v1.0 byte-wide fault model and always-present success fault are superseded. 
 
 ### 4.8 Main Bus Implementation — **Status: Partly implemented**
 
-`MainBus` owns the 4 KB `PageEntry[]`, checked routing, wide-access handling, fast-page metadata, remapping, and fault registers. RAM and ROM targets expose memory-backed pages, while composite and device targets retain target dispatch. The exact hot-path eligibility and rebuild rules are normative in [Bus Fast Path and Fault Registers Specification §7–§8](../Bus%20Fast%20Path%20and%20Fault%20Registers%20Specification.md).
+`MainBus` owns a `PageEntry[]` for 4 KB pages, checked routing, wide-access handling, fast-page metadata, remapping, and fault registers. The 16-bit implementation has 16 entries. RAM and ROM targets expose memory-backed pages, while composite and device targets retain target dispatch. The exact hot-path eligibility and rebuild rules are normative in [Bus Fast Path and Fault Registers Specification §7–§8](../Bus%20Fast%20Path%20and%20Fault%20Registers%20Specification.md).
 
 ### 4.9 Access Policy Rules — **Status: Partly implemented**
 
