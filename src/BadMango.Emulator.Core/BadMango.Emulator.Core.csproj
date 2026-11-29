@@ -14,6 +14,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\BadMango.Emulator.Storage\BadMango.Emulator.Storage.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="..\..\profiles\*.json" LinkBase="profiles">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

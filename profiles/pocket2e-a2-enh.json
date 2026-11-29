@@ -174,8 +174,14 @@
                     "type": "disk-ii-compatible",
                     "config": {
                         "rom": "a2-enh-diskii-s6-rom",
-                        "drive1": null,
-                        "drive2": null
+                        "drives": [
+                            {
+                                "unit": 1
+                            },
+                            {
+                                "unit": 2
+                            }
+                        ]
                     }
                 }
             ]
