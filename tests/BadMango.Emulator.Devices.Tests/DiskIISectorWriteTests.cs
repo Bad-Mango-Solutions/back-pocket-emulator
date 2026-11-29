@@ -240,7 +240,7 @@ public class DiskIISectorWriteTests
     private static (byte Volume, byte Track, byte Sector)[] DecodeAddressHeaders(byte[] track)
     {
         var addresses = new List<(byte Volume, byte Track, byte Sector)>();
-        for (var i = 0; i + 11 < track.Length; i++)
+        for (var i = 0; i + 10 < track.Length; i++)
         {
             if (track[i] != GcrEncoder.AddressPrologue1 ||
                 track[i + 1] != GcrEncoder.AddressPrologue2 ||
