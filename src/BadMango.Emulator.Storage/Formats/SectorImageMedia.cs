@@ -172,9 +172,10 @@ public sealed class SectorImageMedia
     /// <summary>
     /// I525Media view over the parent image.
     /// </summary>
-    private sealed class TrackView : I525Media, IVolumeReaders
+    private sealed class TrackView : I525Media, ITrackWriteDiagnostic, IVolumeReaders
     {
         private readonly SectorImageMedia parent;
+        private IReadOnlyList<int> lastWriteUndecodedSectors = Array.Empty<int>();
 
         private IBlockReader? blocks;
 
@@ -199,6 +200,9 @@ public sealed class SectorImageMedia
 
         /// <inheritdoc />
         public bool IsReadOnly => this.parent.IsReadOnly;
+
+        /// <inheritdoc />
+        public IReadOnlyList<int> LastWriteUndecodedSectors => this.lastWriteUndecodedSectors;
 
         /// <inheritdoc />
         public void ReadTrack(int quarterTrack, Span<byte> destination)
@@ -258,6 +262,30 @@ public sealed class SectorImageMedia
             }
 
             var decoded = GcrEncoder.DecodeTrack(source, trackSectors);
+            var undecoded = new List<int>(SectorSkew.SectorsPerTrack);
+            var addressPrologueCount = 0;
+            for (var i = 0; i + 2 < source.Length; i++)
+            {
+                if (source[i] == GcrEncoder.AddressPrologue1 &&
+                    source[i + 1] == GcrEncoder.AddressPrologue2 &&
+                    source[i + 2] == GcrEncoder.AddressPrologue3)
+                {
+                    addressPrologueCount++;
+                }
+            }
+
+            if (addressPrologueCount >= SectorSkew.SectorsPerTrack)
+            {
+                for (var phys = 0; phys < SectorSkew.SectorsPerTrack; phys++)
+                {
+                    if ((decoded & (1 << phys)) == 0)
+                    {
+                        undecoded.Add(phys);
+                    }
+                }
+            }
+
+            this.lastWriteUndecodedSectors = undecoded;
             for (var phys = 0; phys < SectorSkew.SectorsPerTrack; phys++)
             {
                 if ((decoded & (1 << phys)) != 0)

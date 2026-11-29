@@ -84,6 +84,41 @@ public class SectorImageMediaTests
     }
 
     /// <summary>
+    /// A corrupted data field reports which physical sector was not decoded.
+    /// </summary>
+    [Test]
+    public void TrackWrite_CorruptedDataField_ReportsUndecodedSector()
+    {
+        const int track = 12;
+        var payload = ImageFixtures.Random525Payload(992);
+        using var backend = new RamStorageBackend(payload);
+        var image = new SectorImageMedia(backend, DiskGeometry.Standard525Dos);
+        var media = image.As525Media();
+        var corruptTrack = new byte[GcrEncoder.StandardTrackLength];
+        media.ReadTrack(track * 4, corruptTrack);
+
+        var prologue = -1;
+        for (var i = 0; i + 2 < corruptTrack.Length; i++)
+        {
+            if (corruptTrack[i] == 0xD5 &&
+                corruptTrack[i + 1] == 0xAA &&
+                corruptTrack[i + 2] == 0xAD)
+            {
+                prologue = i;
+                break;
+            }
+        }
+
+        Assert.That(prologue, Is.GreaterThanOrEqualTo(0));
+        corruptTrack[prologue + 20] ^= 0x40;
+
+        media.WriteTrack(track * 4, corruptTrack);
+        Assert.That(media, Is.InstanceOf<ITrackWriteDiagnostic>());
+        var diagnostic = (ITrackWriteDiagnostic)media;
+        Assert.That(diagnostic.LastWriteUndecodedSectors, Is.Not.Empty);
+    }
+
+    /// <summary>
     /// Writing a sparse nibble track only updates sectors that decode successfully.
     /// </summary>
     [Test]
