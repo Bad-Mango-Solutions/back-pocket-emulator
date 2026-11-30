@@ -11,8 +11,9 @@ namespace BadMango.Emulator.Storage.Media;
 /// <para>
 /// Implementations expose runtime mount / eject / flush operations and per-drive state
 /// snapshots without coupling tests to the concrete controller implementation. This is
-/// the seam called out by PRD §7 FR-T1 / FR-T2 — the unit-test surface for disk
-/// controllers across both Disk II and SmartPort variants.
+/// the seam called out by PRD §7 FR-T1 / FR-T2 — the unit-test surface for Disk II
+/// controllers. Block cards use IBlockDeviceController and are not mounted through
+/// this interface.
 /// </para>
 /// </remarks>
 public interface IDiskController
