@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Linq;
 using System.Text.Json;
 
 using BadMango.Emulator.Bus.Interfaces;
@@ -85,10 +86,12 @@ public sealed class SmartPortCardTests
                 Assert.That(cpu.Read8(0xC52C), Is.EqualTo(0x50));
                 Assert.That(cpu.Read8(0xC580), Is.EqualTo(StpOpcode));
                 Assert.That(cpu.Read8(0xC583), Is.EqualTo(StpOpcode));
+                Assert.That(cpu.Read8(0xC5FB), Is.EqualTo(0x80));
                 Assert.That(cpu.Read8(0xC70A), Is.EqualTo(0xC7));
                 Assert.That(cpu.Read8(0xC72C), Is.EqualTo(0x70));
                 Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
                 Assert.That(cpu.Read8(0xC783), Is.EqualTo(StpOpcode));
+                Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
                 Assert.That(registry.HasTrap(0xC580), Is.True);
                 Assert.That(registry.HasTrap(0xC583), Is.True);
                 Assert.That(registry.HasTrap(0xC780), Is.True);
@@ -206,6 +209,536 @@ public sealed class SmartPortCardTests
                 Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
                 Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x5A));
                 Assert.That(cpu.Read8(BlockBuffer + 511), Is.EqualTo(0x5A));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a real <c>JSR $C783</c> extended READ reads a block and resumes after the inline long pointer.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_ReadsBlockAndResumesAfterLongPointer()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string imagePath = WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 3);
+            byte[] updatedBlock = Enumerable.Range(0, 512).Select(index => (byte)(0x80 + index)).ToArray();
+            using (var stream = new FileStream(imagePath, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                stream.Position = 2L * 512L;
+                stream.Write(updatedBlock, 0, updatedBlock.Length);
+            }
+
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            PlantSmartPortExtendedRead(cpu, buffer: BlockBuffer, block: 2);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.GetPC(), Is.EqualTo(0x0308u));
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(updatedBlock[0]));
+                Assert.That(cpu.Read8(BlockBuffer + 511), Is.EqualTo(updatedBlock[511]));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies extended WRITE lands in the image and extended READ returns those bytes.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_WriteRoundTrip_UpdatesImage()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string imagePath = WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 3);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 512, 0xAB);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedWrite);
+            WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            AssertExtendedResult(cpu, SmartPortError.Ok);
+
+            FillGuest(cpu, BlockBuffer, 512, 0x00);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+            WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            CardIn(machine, 7).Flush(0);
+
+            AssertExtendedResult(cpu, SmartPortError.Ok);
+            Assert.Multiple(() =>
+            {
+                Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0xAB));
+                Assert.That(ReadFileBlock(imagePath, 1), Is.All.EqualTo(0xAB));
+                Assert.That(ReadFileBlock(imagePath, 0), Is.All.EqualTo(0x11));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies blocks at and above 65,535 return bad block and are not truncated into the volume.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_BlockCap_RejectsAtAndAbove65535WithoutTruncation()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteSparseHdv(root, "cap.hdv", blocks: 65535, (65534, 0x42), (2, 0x99));
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "cap.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+            WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 65534);
+            RunPlantedCall(machine);
+
+            AssertExtendedResult(cpu, SmartPortError.Ok);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0x42));
+
+            foreach (uint badBlock in new uint[] { 65535u, 0x00010000u, 0xFFFFFFFFu, 0x00010002u })
+            {
+                FillGuest(cpu, BlockBuffer, 512, 0xD1);
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+                WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: badBlock);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.BadBlock);
+                Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0xD1), $"block ${badBlock:X8}");
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies each extended command rejects a wrong count, leaves the buffer alone, and keeps a pending disk-switched latch.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_BadParameterCount_ReturnsBadParamCountForEachCommand()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 2);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "removable": true, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            CardIn(machine, 7).Mount(0, new RamBlockMedia(blockCount: 2, fill: 0x64), Path.Join(root, "next.hdv"), removable: true);
+            WriteExtendedDataList(cpu, count: 2, unit: 1, buffer: BlockBuffer, block: 0);
+
+            byte[] commands =
+            [
+                SmartPortCommand.ExtendedStatus,
+                SmartPortCommand.ExtendedRead,
+                SmartPortCommand.ExtendedWrite,
+                SmartPortCommand.ExtendedFormat,
+                SmartPortCommand.ExtendedControl,
+                SmartPortCommand.ExtendedInit,
+            ];
+            foreach (byte command in commands)
+            {
+                FillGuest(cpu, BlockBuffer, 16, 0xA5);
+                PlantExtendedInline(cpu, command);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.BadParamCount);
+                Assert.That(ReadGuest(cpu, BlockBuffer, 16), Is.All.EqualTo(0xA5), $"command ${command:X2}");
+            }
+
+            FillGuest(cpu, BlockBuffer, 512, 0xA5);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+            WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 0);
+            RunPlantedCall(machine);
+            AssertExtendedResult(cpu, SmartPortError.DiskSwitched);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0xA5));
+
+            RunPlantedCall(machine);
+            AssertExtendedResult(cpu, SmartPortError.Ok);
+            Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x64));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies extended STATUS $00 writes the status byte and a 4-byte block count, and leaves the next byte alone.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_Status00_WritesFiveBytes()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 2);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 8, 0xEE);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedStatus);
+            WriteExtendedStatusList(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x00);
+            RunPlantedCall(machine);
+
+            AssertExtendedResult(cpu, SmartPortError.Ok);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0xF8));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 1)), Is.EqualTo(0x02));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 2)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 3)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 4)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 5)), Is.EqualTo(0xEE));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies the extended DIB layout and that a removable unit clears subtype bit 5 in both DIB forms.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_Status03_WritesExtendedDibAndRemovableSubtype()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 2);
+            using IMachine machine = Build(
+                root,
+                Card(7, """
+                { "drives": [
+                    { "unit": 1, "kind": "harddisk", "image": "disk.hdv" },
+                    { "unit": 2, "kind": "harddisk", "removable": true }
+                ] }
+                """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 32, 0xEE);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedStatus);
+            WriteExtendedStatusList(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x03);
+            RunPlantedCall(machine);
+
+            AssertExtendedResult(cpu, SmartPortError.Ok);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0xF8));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 1)), Is.EqualTo(0x02));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 2)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 3)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 4)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 5)), Is.EqualTo(9));
+                Assert.That(ReadAscii(cpu, (ushort)(BlockBuffer + 6), 16), Is.EqualTo("SMARTPORT".PadRight(16)));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 22)), Is.EqualTo(0x02));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 23)), Is.EqualTo(0xE0));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 24)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 25)), Is.EqualTo(0x01));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 26)), Is.EqualTo(0xEE));
+            });
+
+            FillGuest(cpu, BlockBuffer, 32, 0xEE);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedStatus);
+            WriteExtendedStatusList(cpu, unit: 2, buffer: BlockBuffer, statusCode: 0x03);
+            RunPlantedCall(machine);
+            AssertExtendedResult(cpu, SmartPortError.Ok);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0xE8));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 1)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 2)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 3)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 4)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 23)), Is.EqualTo(0xC0));
+            });
+
+            PlantStandardStatus(cpu, unit: 2, buffer: BlockBuffer, statusCode: 0x03);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.GetPC(), Is.EqualTo(0x0306u));
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 4)), Is.EqualTo(9));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 21)), Is.EqualTo(0x02));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 22)), Is.EqualTo(0xC0));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a non-zero bank or top byte returns unsupported address and does not write bank 0.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_NonZeroBankOrTop_ReturnsUnsupportedAddress()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x3C, blocks: 2);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            AssertPointerRejected(machine, cpu, SmartPortCommand.ExtendedRead, () => WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 0, bank: 0x01));
+            AssertPointerRejected(machine, cpu, SmartPortCommand.ExtendedRead, () => WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 0, top: 0x01));
+            AssertPointerRejected(machine, cpu, SmartPortCommand.ExtendedStatus, () => WriteExtendedStatusList(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x00, bank: 0x01));
+            AssertPointerRejected(machine, cpu, SmartPortCommand.ExtendedStatus, () => WriteExtendedStatusList(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x00, top: 0x01));
+            AssertPointerRejected(machine, cpu, SmartPortCommand.ExtendedControl, () => WriteExtendedControlList(cpu, unit: 1, controlCode: 0x00, bank: 0x01));
+
+            FillGuest(cpu, BlockBuffer, 16, 0xA5);
+            WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 0);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead, bank: 0x01);
+            RunPlantedCall(machine);
+            AssertExtendedResult(cpu, SmartPortError.UnsupportedAddress);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 16), Is.All.EqualTo(0xA5));
+
+            FillGuest(cpu, BlockBuffer, 16, 0xA5);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead, top: 0x01);
+            RunPlantedCall(machine);
+            AssertExtendedResult(cpu, SmartPortError.UnsupportedAddress);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 16), Is.All.EqualTo(0xA5));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies character-device commands $46–$49 return bad command and resume after five inline bytes.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_CharacterCommands_ReturnBadCommandAfterFiveBytes()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x11);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            byte[] commands =
+            [
+                SmartPortCommand.ExtendedOpen,
+                SmartPortCommand.ExtendedClose,
+                SmartPortCommand.ExtendedReadCharacter,
+                SmartPortCommand.ExtendedWriteCharacter,
+            ];
+            foreach (byte command in commands)
+            {
+                PlantExtendedInline(cpu, command);
+                WriteExtendedCountedUnit(cpu, count: 1, unit: 1);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.BadCommand);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies extended CONTROL, INIT, and FORMAT follow the standard command behavior.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_ControlInitAndFormat_FollowStandardBehavior()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string fixedImage = WriteHdv(root, "fixed.hdv", fill: 0x11, blocks: 2);
+            WriteHdv(root, "removable.hdv", fill: 0x22, blocks: 2);
+            using (IMachine machine = Build(
+                root,
+                Card(7, """
+                { "drives": [
+                    { "unit": 1, "image": "fixed.hdv" },
+                    { "unit": 2, "removable": true, "image": "removable.hdv" }
+                ] }
+                """)))
+            {
+                Power(machine);
+                ICpu cpu = machine.Cpu;
+                SmartPortCard card = CardIn(machine, 7);
+
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedControl);
+                WriteExtendedControlList(cpu, unit: 1, controlCode: 0x04);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.BadCommand);
+
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+                WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 0);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.Ok);
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x11));
+
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedControl);
+                WriteExtendedControlList(cpu, unit: 2, controlCode: 0x04);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.Ok);
+                Assert.That(card.GetUnit(1).HasMedia, Is.False);
+
+                FillGuest(cpu, BlockBuffer, 8, 0x5A);
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedStatus);
+                WriteExtendedStatusList(cpu, unit: 2, buffer: BlockBuffer, statusCode: 0x00);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.Offline);
+                Assert.That(ReadGuest(cpu, BlockBuffer, 8), Is.All.EqualTo(0x5A));
+
+                card.Mount(1, new RamBlockMedia(blockCount: 2, fill: 0x31), Path.Join(root, "mounted.hdv"), removable: true);
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+                WriteExtendedDataList(cpu, count: 3, unit: 2, buffer: BlockBuffer, block: 0);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.Ok);
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x31));
+
+                card.Mount(1, new RamBlockMedia(blockCount: 2, fill: 0x32), Path.Join(root, "switched.hdv"), removable: true);
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedControl);
+                WriteExtendedControlList(cpu, unit: 2, controlCode: 0x00);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.DiskSwitched);
+                Assert.That(card.GetUnit(1).DiskSwitched, Is.False);
+
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+                WriteExtendedDataList(cpu, count: 3, unit: 2, buffer: BlockBuffer, block: 0);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.Ok);
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x32));
+
+                card.Mount(1, new RamBlockMedia(blockCount: 2, fill: 0x33), Path.Join(root, "init.hdv"), removable: true);
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedInit);
+                WriteExtendedCountedUnit(cpu, count: 1, unit: 2);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.DiskSwitched);
+                Assert.That(card.GetUnit(1).DiskSwitched, Is.False);
+
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+                WriteExtendedDataList(cpu, count: 3, unit: 2, buffer: BlockBuffer, block: 0);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.Ok);
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x33));
+
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedFormat);
+                WriteExtendedCountedUnit(cpu, count: 1, unit: 1);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.Ok);
+                card.Flush(0);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(ReadFileBlock(fixedImage, 0), Is.All.EqualTo(0x00));
+                    Assert.That(ReadFileBlock(fixedImage, 1), Is.All.EqualTo(0x00));
+                });
+
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+                WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 1);
+                RunPlantedCall(machine);
+                AssertExtendedResult(cpu, SmartPortError.Ok);
+                Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0x00));
+            }
+
+            string lockedImage = WriteHdv(root, "locked.hdv", fill: 0x44, blocks: 2);
+            using IMachine protectedMachine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "locked.hdv", "writeProtect": true } ] }"""));
+            Power(protectedMachine);
+            ICpu protectedCpu = protectedMachine.Cpu;
+            PlantExtendedInline(protectedCpu, SmartPortCommand.ExtendedFormat);
+            WriteExtendedCountedUnit(protectedCpu, count: 1, unit: 1);
+            RunPlantedCall(protectedMachine);
+            AssertExtendedResult(protectedCpu, SmartPortError.WriteProtected);
+            Assert.That(ReadFileBlock(lockedImage, 0), Is.All.EqualTo(0x44));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies the first extended call after media replacement returns disk-switched and delivers no data.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_DiskSwitched_FirstCallFailsSecondSucceeds()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 2);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "removable": true, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            CardIn(machine, 7).Mount(0, new RamBlockMedia(blockCount: 2, fill: 0x77), Path.Join(root, "replacement.hdv"), removable: true);
+            FillGuest(cpu, BlockBuffer, 512, 0xC3);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+            WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 0);
+            RunPlantedCall(machine);
+
+            AssertExtendedResult(cpu, SmartPortError.DiskSwitched);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0xC3));
+
+            RunPlantedCall(machine);
+            AssertExtendedResult(cpu, SmartPortError.Ok);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0x77));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies extended READ timing matches standard READ and skips the per-block charge on bad block.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_Timing_MatchesStandardAndSkipsPerBlockOnError()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "instant.hdv", fill: 0x10, blocks: 2);
+            WriteHdv(root, "approx.hdv", fill: 0x10, blocks: 2);
+            using IMachine instant = Build(root, Card(7, """{ "timing": "instant", "drives": [ { "unit": 1, "image": "instant.hdv" } ] }"""));
+            using IMachine approximate = Build(
+                root,
+                Card(7, """{ "timing": "approximate", "cyclesPerBlock": 7, "drives": [ { "unit": 1, "image": "approx.hdv" } ] }"""));
+
+            ulong instantStandard = MeasureCall(instant, cpu => PlantSmartPortRead(cpu, BlockBuffer), SmartPortError.Ok);
+            ulong instantExtended = MeasureExtendedRead(instant, block: 0, SmartPortError.Ok);
+            ulong approximateExtended = MeasureExtendedRead(approximate, block: 0, SmartPortError.Ok);
+            ulong instantBadBlock = MeasureExtendedRead(instant, block: 2, SmartPortError.BadBlock);
+            ulong approximateBadBlock = MeasureExtendedRead(approximate, block: 2, SmartPortError.BadBlock);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(instantExtended, Is.EqualTo(instantStandard));
+                Assert.That(approximateExtended - instantExtended, Is.EqualTo(7));
+                Assert.That(approximateBadBlock, Is.EqualTo(instantBadBlock));
+                Assert.That(instantBadBlock, Is.EqualTo(instantExtended));
             });
         }
         finally
@@ -629,6 +1162,7 @@ public sealed class SmartPortCardTests
             Assert.That(cpu.Read8(0xC703), Is.EqualTo(0x00));
             Assert.That(cpu.Read8(0xC705), Is.EqualTo(0x03));
             Assert.That(cpu.Read8(0xC707), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
             Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
             Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(status));
             Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
@@ -702,6 +1236,181 @@ public sealed class SmartPortCardTests
         cpu.Poke8(ParameterList + 4, 0);
         cpu.Poke8(ParameterList + 5, 0);
         cpu.Poke8(ParameterList + 6, 0);
+    }
+
+    private static void PlantSmartPortExtendedRead(ICpu cpu, ushort buffer, uint block)
+    {
+        PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+        WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: buffer, block: block);
+    }
+
+    private static void PlantExtendedInline(ICpu cpu, byte command, byte bank = 0, byte top = 0)
+    {
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x83);
+        cpu.Poke8(Program + 2, 0xC7);
+        cpu.Poke8(Program + 3, command);
+        cpu.Poke8(Program + 4, (byte)(ParameterList & 0xFF));
+        cpu.Poke8(Program + 5, (byte)(ParameterList >> 8));
+        cpu.Poke8(Program + 6, bank);
+        cpu.Poke8(Program + 7, top);
+    }
+
+    private static void PlantStandardStatus(ICpu cpu, byte unit, ushort buffer, byte statusCode)
+    {
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x83);
+        cpu.Poke8(Program + 2, 0xC7);
+        cpu.Poke8(Program + 3, SmartPortCommand.Status);
+        cpu.Poke8(Program + 4, (byte)(ParameterList & 0xFF));
+        cpu.Poke8(Program + 5, (byte)(ParameterList >> 8));
+        cpu.Poke8(ParameterList, 3);
+        cpu.Poke8(ParameterList + 1, unit);
+        cpu.Poke8(ParameterList + 2, (byte)buffer);
+        cpu.Poke8(ParameterList + 3, (byte)(buffer >> 8));
+        cpu.Poke8(ParameterList + 4, statusCode);
+    }
+
+    private static void WriteExtendedDataList(ICpu cpu, byte count, byte unit, ushort buffer, uint block, byte bank = 0, byte top = 0)
+    {
+        cpu.Poke8(ParameterList, count);
+        cpu.Poke8(ParameterList + 1, unit);
+        cpu.Poke8(ParameterList + 2, (byte)buffer);
+        cpu.Poke8(ParameterList + 3, (byte)(buffer >> 8));
+        cpu.Poke8(ParameterList + 4, bank);
+        cpu.Poke8(ParameterList + 5, top);
+        cpu.Poke8(ParameterList + 6, (byte)block);
+        cpu.Poke8(ParameterList + 7, (byte)(block >> 8));
+        cpu.Poke8(ParameterList + 8, (byte)(block >> 16));
+        cpu.Poke8(ParameterList + 9, (byte)(block >> 24));
+    }
+
+    private static void WriteExtendedStatusList(ICpu cpu, byte unit, ushort buffer, byte statusCode, byte bank = 0, byte top = 0)
+    {
+        cpu.Poke8(ParameterList, 3);
+        cpu.Poke8(ParameterList + 1, unit);
+        cpu.Poke8(ParameterList + 2, (byte)buffer);
+        cpu.Poke8(ParameterList + 3, (byte)(buffer >> 8));
+        cpu.Poke8(ParameterList + 4, bank);
+        cpu.Poke8(ParameterList + 5, top);
+        cpu.Poke8(ParameterList + 6, statusCode);
+    }
+
+    private static void WriteExtendedControlList(ICpu cpu, byte unit, byte controlCode, byte bank = 0, byte top = 0)
+    {
+        cpu.Poke8(ParameterList, 3);
+        cpu.Poke8(ParameterList + 1, unit);
+        cpu.Poke8(ParameterList + 2, 0x00);
+        cpu.Poke8(ParameterList + 3, 0x00);
+        cpu.Poke8(ParameterList + 4, bank);
+        cpu.Poke8(ParameterList + 5, top);
+        cpu.Poke8(ParameterList + 6, controlCode);
+    }
+
+    private static void WriteExtendedCountedUnit(ICpu cpu, byte count, byte unit)
+    {
+        cpu.Poke8(ParameterList, count);
+        cpu.Poke8(ParameterList + 1, unit);
+    }
+
+    private static void AssertExtendedResult(ICpu cpu, byte error)
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.GetPC(), Is.EqualTo(0x0308u));
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(error));
+            Assert.That(cpu.Registers.P.IsCarrySet(), Is.EqualTo(error != SmartPortError.Ok));
+        });
+    }
+
+    private static void AssertPointerRejected(IMachine machine, ICpu cpu, byte command, Action plantList)
+    {
+        FillGuest(cpu, BlockBuffer, 16, 0xA5);
+        PlantExtendedInline(cpu, command);
+        plantList();
+        RunPlantedCall(machine);
+        AssertExtendedResult(cpu, SmartPortError.UnsupportedAddress);
+        Assert.That(ReadGuest(cpu, BlockBuffer, 16), Is.All.EqualTo(0xA5));
+    }
+
+    private static ulong MeasureCall(IMachine machine, Action<ICpu> plant, byte expected)
+    {
+        Power(machine);
+        ICpu cpu = machine.Cpu;
+        plant(cpu);
+        CpuStepResult trapped = RunPlantedCall(machine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(expected));
+            Assert.That(cpu.Registers.P.IsCarrySet(), Is.EqualTo(expected != SmartPortError.Ok));
+        });
+        return trapped.CyclesConsumed.Value;
+    }
+
+    private static ulong MeasureExtendedRead(IMachine machine, uint block, byte expected)
+        => MeasureCall(
+            machine,
+            cpu =>
+            {
+                PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+                WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: block);
+            },
+            expected);
+
+    private static void FillGuest(ICpu cpu, ushort address, int length, byte value)
+    {
+        for (int index = 0; index < length; index++)
+        {
+            cpu.Poke8((ushort)(address + index), value);
+        }
+    }
+
+    private static byte[] ReadGuest(ICpu cpu, ushort address, int length)
+    {
+        var bytes = new byte[length];
+        for (int index = 0; index < length; index++)
+        {
+            bytes[index] = cpu.Read8((ushort)(address + index));
+        }
+
+        return bytes;
+    }
+
+    private static string ReadAscii(ICpu cpu, ushort address, int length)
+    {
+        var chars = new char[length];
+        for (int index = 0; index < length; index++)
+        {
+            chars[index] = (char)cpu.Read8((ushort)(address + index));
+        }
+
+        return new string(chars);
+    }
+
+    private static byte[] ReadFileBlock(string path, int block)
+    {
+        var data = new byte[512];
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        stream.Position = block * 512L;
+        int read = stream.Read(data, 0, data.Length);
+        Assert.That(read, Is.EqualTo(data.Length));
+        return data;
+    }
+
+    private static string WriteSparseHdv(string root, string name, int blocks, params (int Block, byte Fill)[] patches)
+    {
+        string path = Path.Join(root, name);
+        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        stream.SetLength(blocks * 512L);
+        var data = new byte[512];
+        foreach ((int block, byte fill) in patches)
+        {
+            Array.Fill(data, fill);
+            stream.Position = block * 512L;
+            stream.Write(data, 0, data.Length);
+        }
+
+        return path;
     }
 
     private static void Power(IMachine machine)

@@ -284,7 +284,7 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
             "SP_SMARTPORT",
             TrapCategory.SlotFirmware,
             HandleSmartPortTrap,
-            "SmartPort standard command entry.");
+            "SmartPort command entry (standard and extended).");
         trapsRegistered = true;
     }
 

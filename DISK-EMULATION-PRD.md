@@ -76,7 +76,7 @@ A handled trap adds `TrapResult.CyclesConsumed` to the CPU's cycle count. `TrapR
 - Register-level SmartPort, UniDisk packet, or NCR 5380 SCSI emulation. Section 11 states what those programs see instead.
 - SCSI command passthrough, ASPI, and vendor CDBs.
 - LocalTalk, AppleTalk, or AFP packet emulation. The Workstation Card is a block device. Section 16 says what the host side is.
-- Volumes larger than 65 535 blocks of 512 bytes (32 MiB). That is the ProDOS 8 block-number width. Extended SmartPort still uses 24-bit fields, and a block number that does not fit the mounted volume is an error.
+- Volumes larger than 65 535 blocks of 512 bytes (32 MiB). That is the ProDOS 8 block-number width. Extended SmartPort uses 32-bit block fields, and a block number that does not fit the mounted volume is an error.
 - ProDOS `/RAM` as a device we implement. ProDOS builds that volume in the IIe's auxiliary 64K, which the memory system already models. RamWorks, slinky, and other RAM-card hardware are not part of #219.
 - GS/OS, DOS 3.2 (`.d13` stays recognized and rejected), WOZ writes, copy-protection authoring, Apple Pascal as a boot path, and a GUI for creating images.
 - Avalonia mount menus and drive LEDs. Debug commands and `IMachineIoSession` are the v1 surfaces. The Disk II status window may keep reading `IDiskController`.
@@ -456,18 +456,18 @@ The handler MUST:
 
 The handler MUST NOT pop the return address itself. A fault from the stack read propagates; the handler does not catch it and does not return not-handled after a partial write. A normal `JSR` from RAM does not fault.
 
-Standard commands and parameter lists are `specs/os/SmartPort Specification.md` §4.1 and §5, with the corrections in §22. v1 implements `$00` STATUS, `$01` READ, `$02` WRITE, `$03` FORMAT, `$04` CONTROL, `$05` INIT. `$06`–`$09` (character devices) return bad command. Extended commands `$40`–`$49` return bad command until the extended-command issue lands; after that they follow §13.4.
+Standard commands and parameter lists are `specs/os/SmartPort Specification.md` §4.1 and §5, with the corrections in §22. v1 implements `$00` STATUS, `$01` READ, `$02` WRITE, `$03` FORMAT, `$04` CONTROL, `$05` INIT. `$06`–`$09` (character devices) return bad command. Extended commands `$40`–`$45` are implemented and follow §13.4 (Apple IIgs Firmware Reference Chapter 7, Table 7-3 and status/read/write/control sections); `$46`–`$49` still return bad command.
 
 Parameter bytes are read with `cpu.Read8` so a list in auxiliary or language-card memory is the memory the guest stored.
 
 ### 13.4 Extended commands
 
-Extended commands are the standard command with bit 6 set (`$40` STATUS through `$49` WRITE). The Apple IIgs Firmware Reference is the field layout: 24-bit block numbers and a buffer pointer that includes a bank byte. The implementation issue MUST name the table it coded against and lock the offsets with a test vector. This spec does not restate a layout it cannot verify from the tree.
+Extended commands are the standard command with bit 6 set (`$40` STATUS through `$45` INIT). `$46`–`$49` are the extended character-device calls and return bad command. The Apple IIgs Firmware Reference Chapter 7 defines the field layout: Table 7-3 for command parameter lists, status/read/write/control sections for payloads, and Table 7-6 for error codes. Extended READ/WRITE use 32-bit block numbers and longword pointers (low, high, bank, top). The implementation issue MUST name the table it coded against and lock the offsets with a test vector.
 
 Even after that issue:
 
 - A block number greater than or equal to the unit's block count returns `$2D` (bad block) and does not touch the buffer.
-- A bank byte other than 0 returns bad parameter. v1 does not write other banks. Lifting either limit is a later GS/OS decision, not a silent change.
+- A non-zero bank byte or top byte in the inline parameter-list pointer, status/control list pointer, or read/write buffer pointer returns `$30` (device-specific unsupported address). v1 does not write other banks. Lifting either limit is a later GS/OS decision, not a silent change.
 - The ProDOS entry is unchanged and remains 16-bit.
 
 ### 13.5 Commands
@@ -477,7 +477,7 @@ Block size is 512. Block count MUST be in 1..65535 at mount. Mount outside that 
 | Command | Behavior |
 |---|---|
 | Status, unit 0 | Writes the configured unit count (including empty removable bays) to the first byte of the status buffer. A = 0, carry clear. Does not report how many have media. |
-| Status, unit 1–8, code `$00` | Four-byte device status from the SmartPort spec's status byte, then the 24-bit block count, little-endian. Offline (no media) returns `$2F` and does not write the buffer. |
+| Status, unit 1–8, code `$00` | Four-byte device status from the SmartPort spec's status byte, then the block count. Standard status uses 24-bit count; extended status uses 32-bit count. Offline (no media) returns `$2F` and does not write the buffer. |
 | Status code `$03` | Device information block. Type and subtype come from §14.0. ID string is an ASCII name we choose (`SMARTPORT`, `SCSI`, `RAM`, `UNIDISK`, `WORKSTATION`), space-padded to 16, length set honestly. Firmware version is `$0100`. On an empty removable bay this status still returns DIB data (not `$2F`). |
 | Status code `$01` or `$02` | Bad command. We have no vendor DCB and no character device. |
 | Read | Copies block `n` into the guest buffer via `BusBlockCopy.Write`. |
@@ -488,7 +488,7 @@ Block size is 512. Block count MUST be in 1..65535 at mount. Mount outside that 
 | Control `$01`, `$02`, `$03`, `$05` | Bad command. |
 | Init | Same as control `$00`. |
 
-Error codes are the SmartPort spec §6 values: `$00` ok, `$01` bad command, `$04` bad parameter count, `$11` bad unit, `$27` I/O error, `$28` no device, `$2B` write protected, `$2D` bad block, `$2E` disk switched, `$2F` offline. `$21` is reserved for bad control code and remains unused in v1.
+Error codes are the SmartPort spec §6 values: `$00` ok, `$01` bad command, `$04` bad parameter count, `$11` bad unit, `$27` I/O error, `$28` no device, `$2B` write protected, `$2D` bad block, `$2E` disk switched, `$2F` offline. `$30` is used as the first device-specific code for unsupported non-bank-0 pointers. `$21` is reserved for bad control code and remains unused in v1.
 
 **Disk switched.** Replacing media that was already mounted sets the latch. Mounting into an empty unit does not. The next command to that unit, including status, returns `$2E` and clears the latch, and does not read or write a block. The following command runs normally. Eject alone does not invent a latch on the empty unit; the next mount is a fresh volume.
 
@@ -725,8 +725,7 @@ Synthetic means the bytes are produced in the test process. No test adds a file 
 
 That file remains the command and error-code reference. Where it disagrees with this spec, this spec wins.
 
-- §3.1 requires `$CnFF = $00` and also uses `$CnFF` as the ProDOS entry offset. Both cannot be true. `$CnFF` is the offset and MUST be non-zero. v1 uses `$80`.
-- §3.1 requires `$CnFE = $FF`. Bits 0 and 1 of `$FF` are clear, so ProDOS Technical Note #3 will not install that driver. This spec writes the status byte from §13.1 (`$0F` for one non-removable unit, `$8F` for one removable unit).
+- §3.1 and §11.2 now match `BlockFirmwareImage.Create`. `$CnFF` is the ProDOS entry offset `$80`, not a `$00` signature. `$CnFE` is the §13.1 status byte (`$0F` for one non-removable unit, `$8F` for one removable unit), not `$FF`. The SmartPort entry is `$Cn83`, three bytes after `$Cn00 + ($CnFF)`.
 - §7.1's device-type table does not match SmartPort Technical Note #4. SCSI hard disk is `$07`, not `$04` (`$04` is a ROM disk). `$0A` is a 5.25" disk, not AppleTalk. 3.5" subtype is the characteristic byte from Technical Note #7, not `$01`. See §14.0.
 - §8.1's formula `(D-1) * $10` disagrees with its own example (`$D0`, bit 7). Bit 7 selects drive 2. See §13.2.
 - §8.2's zero-page map (`$42` command, `$43` unit, `$44`–`$45` buffer, `$46`–`$47` block) is the ProDOS entry contract. The accumulator is not.
@@ -734,7 +733,8 @@ That file remains the command and error-code reference. Where it disagrees with 
 - §10.3 returns via RTS after rewriting the stacked address. That part of the idea is right for the SmartPort entry only. The CPU RTS adds 1, so the adjustment is +3 on the stacked value, not a hand-rolled pop that also skips the RTS.
 - §6 listed `$21` for bad unit and `$30` for block out of range. Runtime and tests use `$11` for bad unit and `$2D` for bad block; `$21` is bad control code and `$30`–`$3F` are device-specific.
 - §11.1's `IPeripheral` is not our slot interface. Cards implement `ISlotCard`.
-- §11.2 repeats `$CnFF = $00` and places the SmartPort entry at `$CnFC`. The SmartPort entry is three bytes after the ProDOS entry, and the ProDOS entry is `$Cn00 + ($CnFF)`.
+- §4.2 now states that extended READ and WRITE use 4-byte block numbers and that extended pointers are longwords (low, high, bank, top). The earlier "3-byte block addresses" wording was wrong.
+- §11.2 now lists the published slot bytes: `$CnFB = $80` (Figure 7-1 SmartPort ID type: extended set, SCSI and RAM-card bits clear), `$CnFC = $EA` (NOP fill, not an entry offset), `$CnFE` as the unit/removable status byte, and `$CnFF = $80`. The earlier `$CnFB = $00` and `$CnFC` entry-offset wording was wrong.
 
 ### 22.2 The May 2026 draft of this PRD
 
@@ -818,7 +818,7 @@ Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 
 ## Appendix B. Clean-room slot ROM
 
-`BlockFirmwareImage.Create(slot, unitCount, anyRemovable)` emits this image. `page` is `$C0 | slot` (`$C7` for slot 7). `unit` is `slot << 4` (drive 1, bit 7 clear, `$70` for slot 7). The listing is the one-unit non-removable card, so `$CnFE` is `$0F`. Bytes the table does not name are `$EA`: `$31`–`$7F`, `$81`–`$82`, and `$84`–`$FD`. The generator is the source of truth; a test locks slot 7 and slot 5.
+`BlockFirmwareImage.Create(slot, unitCount, anyRemovable)` emits this image. `page` is `$C0 | slot` (`$C7` for slot 7). `unit` is `slot << 4` (drive 1, bit 7 clear, `$70` for slot 7). The listing is the one-unit non-removable card, so `$CnFE` is `$0F`. Bytes the table does not name are `$EA`: `$31`–`$7F`, `$81`–`$82`, `$84`–`$FA`, and `$FC`–`$FD`. The generator is the source of truth; a test locks slot 7 and slot 5.
 
 | Offset | Bytes | Instruction | Why |
 |---|---|---|---|
@@ -846,6 +846,7 @@ Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 | `$30` | `DB` | `STP` | Carry set: halt |
 | `$80` | `DB` | `STP` | ProDOS entry. Not fetched when the trap handles. |
 | `$83` | `DB` | `STP` | SmartPort entry. |
+| `$FB` | `80` | | SmartPort ID type byte (Figure 7-1): extended bit set, SCSI and RAM-card bits clear. |
 | `$FE` | `0F` | | One unit, not removable. §13.1. A one-unit 3.5" card is `$8F`. |
 | `$FF` | `80` | | Entry offset |
 
@@ -855,6 +856,6 @@ The early `LDX #$03` only plants the ID byte at `$05`. The `LDX` at `$2B` runs a
 
 Standard SmartPort, implemented by D3: `$00` status, `$01` read, `$02` write, `$03` format, `$04` control, `$05` init. `$06`–`$09` return bad command.
 
-Extended, implemented by D4: `$40`–`$45` for the same six operations, `$46`–`$49` return bad command. Layout per §13.4.
+Extended, implemented by D4: `$40`–`$45` for the same six operations, `$46`–`$49` return bad command. Layout per §13.4 and Apple IIgs Firmware Reference Chapter 7 Table 7-3.
 
 ProDOS entry commands are `$00`–`$03` only. Any other value in `$42` is bad command.
