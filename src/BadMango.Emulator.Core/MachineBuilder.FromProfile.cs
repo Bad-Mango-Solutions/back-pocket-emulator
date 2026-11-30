@@ -992,16 +992,25 @@ public sealed partial class MachineBuilder
 
         IReadOnlyList<DriveDeclaration> driveDeclarations = SlotCardDriveParser.Parse(cardEntry);
 
-        // Look up the card factory
-        if (!SlotCardFactory.TryCreate(this, slotCardFactories, cardEntry.Type, cardEntry.Config, out var card))
+        ISlotCard card;
+        try
         {
-            // No factory registered - silently skip
-            // This allows profiles to declare cards that may not be supported by all hosts
-            logger?.Warning(
-                "Skipped slot card type {CardType} in slot {Slot}: no factory is registered.",
-                cardEntry.Type,
-                cardEntry.Slot);
-            return;
+            if (!SlotCardFactory.TryCreate(this, slotCardFactories, cardEntry.Type, cardEntry.Config, out card))
+            {
+                // No factory registered - silently skip
+                // This allows profiles to declare cards that may not be supported by all hosts
+                logger?.Warning(
+                    "Skipped slot card type {CardType} in slot {Slot}: no factory is registered.",
+                    cardEntry.Type,
+                    cardEntry.Slot);
+                return;
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new InvalidOperationException(
+                $"Slot {cardEntry.Slot} ({cardEntry.Type}) configuration is invalid: {ex.Message}",
+                ex);
         }
 
         // Apply per-card ROM bindings declared in config (e.g. `"rom": "<rom-image-name>"`)

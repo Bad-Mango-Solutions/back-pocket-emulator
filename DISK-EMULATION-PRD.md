@@ -388,7 +388,7 @@ The published ProDOS block-device identification bytes MUST appear, because they
 
 `$Cn07 = $00` is what distinguishes this card from a Disk II ROM, whose boot code has a different byte there. `DiskIIBootRomStub` uses a different, older ID layout (`$05`, `$07`, `$0B`, `$0C`). Block cards MUST NOT copy that layout.
 
-The ProDOS entry is `$Cn80`. The SmartPort entry is `$Cn83` (ProDOS entry + 3). Both bytes are `STP` (`$DB`). If the trap is missing or `TrapCategory.SlotFirmware` is disabled, fetching that byte halts the CPU with `HaltState.Stp`. The handler is registered with `ITrapRegistry.Register(address, name, TrapCategory.SlotFirmware, handler)` for `TrapOperation.Call` in the default ROM context. Registration happens when the card is installed, on the machine's registry, never on a static registry.
+The ProDOS entry is `$Cn80`. The SmartPort entry is `$Cn83` (ProDOS entry + 3). Both bytes are `STP` (`$DB`). If the trap is missing or `TrapCategory.SlotFirmware` is disabled, fetching that byte halts the CPU with `HaltState.Stp`. The handlers are registered with `ITrapRegistry.RegisterSlotDependent(address, slot, name, TrapCategory.SlotFirmware, handler)` (card scope) for `TrapOperation.Call`. Registration happens when the card is installed, on the machine's registry, never on a static registry.
 
 `$Cn00` through `$Cn30` is ordinary 6502 that we wrote to satisfy the ID bytes and to boot. Appendix B is the listing. It sets the zero page, `JSR`s `$Cn80`, and on carry clear loads X with `slot << 4` and `JMP`s `$0801`. On carry set it executes `STP`.
 
