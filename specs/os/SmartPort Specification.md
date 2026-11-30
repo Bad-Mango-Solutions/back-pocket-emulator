@@ -818,7 +818,7 @@ public sealed class SmartPortRamDisk : ISmartPortDevice
     public byte ReadBlock(uint blockNumber, Span<byte> buffer)
     {
         if (blockNumber >= BlockCount)
-            return SmartPortError.VolumeTooLarge;
+            return SmartPortError.BadBlock;
         
         _storage.AsSpan((int)(blockNumber * 512), 512).CopyTo(buffer);
         return SmartPortError.NoError;
@@ -827,7 +827,7 @@ public sealed class SmartPortRamDisk : ISmartPortDevice
     public byte WriteBlock(uint blockNumber, ReadOnlySpan<byte> buffer)
     {
         if (blockNumber >= BlockCount)
-            return SmartPortError.VolumeTooLarge;
+            return SmartPortError.BadBlock;
         
         buffer.CopyTo(_storage.AsSpan((int)(blockNumber * 512), 512));
         return SmartPortError.NoError;

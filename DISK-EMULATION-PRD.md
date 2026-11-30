@@ -492,7 +492,7 @@ Error codes are the SmartPort spec §6 values: `$00` ok, `$01` bad command, `$04
 
 **Disk switched.** Replacing media that was already mounted sets the latch. Mounting into an empty unit does not. The next command to that unit, including status, returns `$2E` and clears the latch, and does not read or write a block. The following command runs normally. Eject alone does not invent a latch on the empty unit; the next mount is a fresh volume.
 
-**I/O errors.** `IBlockMedia.WriteBlock` or `Format` throwing `InvalidOperationException` (read-only) becomes `$2B`. `IOException` and `UnauthorizedAccessException` become `$27`, are logged, and are not wrapped in a bare catch. `ReadBlock` exceptions outside those documented mappings propagate.
+**I/O errors.** `IBlockMedia.WriteBlock` (including during FORMAT) throwing `InvalidOperationException` (read-only) becomes `$2B`. `IOException` and `UnauthorizedAccessException` become `$27`, are logged, and are not wrapped in a bare catch. `ReadBlock` exceptions outside those documented mappings propagate.
 
 ### 13.6 Cards
 
