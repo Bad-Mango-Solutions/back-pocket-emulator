@@ -281,7 +281,7 @@ public sealed class SmartPortCardTests
     public void IoPage_ReadsZeroIgnoresWritesAndLogsOnce()
     {
         var sink = new LogSink();
-        ILogger logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        using Logger logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
         string root = CreateTempRoot();
         try
         {
@@ -565,7 +565,7 @@ public sealed class SmartPortCardTests
     public void Eject_ForceFlushFailure_LogsOnceWhenDispatcherDefers()
     {
         var sink = new LogSink();
-        ILogger logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+        using Logger logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
         var card = new SmartPortCard(logger);
         var dispatcher = new DeferredDispatcher();
         card.Initialize(dispatcher);
