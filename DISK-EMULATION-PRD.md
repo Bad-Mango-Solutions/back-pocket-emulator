@@ -462,7 +462,7 @@ Parameter bytes are read with `cpu.Read8` so a list in auxiliary or language-car
 
 ### 13.4 Extended commands
 
-Extended commands are the standard command with bit 6 set (`$40` STATUS through `$49` WRITE). The Apple IIgs Firmware Reference Chapter 7 defines the field layout: Table 7-3 for command parameter lists, status/read/write/control sections for payloads, and Table 7-6 for error codes. Extended READ/WRITE use 32-bit block numbers and longword pointers (low, high, bank, top). The implementation issue MUST name the table it coded against and lock the offsets with a test vector.
+Extended commands are the standard command with bit 6 set (`$40` STATUS through `$45` INIT). `$46`–`$49` are the extended character-device calls and return bad command. The Apple IIgs Firmware Reference Chapter 7 defines the field layout: Table 7-3 for command parameter lists, status/read/write/control sections for payloads, and Table 7-6 for error codes. Extended READ/WRITE use 32-bit block numbers and longword pointers (low, high, bank, top). The implementation issue MUST name the table it coded against and lock the offsets with a test vector.
 
 Even after that issue:
 
@@ -725,8 +725,7 @@ Synthetic means the bytes are produced in the test process. No test adds a file 
 
 That file remains the command and error-code reference. Where it disagrees with this spec, this spec wins.
 
-- §3.1 requires `$CnFF = $00` and also uses `$CnFF` as the ProDOS entry offset. Both cannot be true. `$CnFF` is the offset and MUST be non-zero. v1 uses `$80`.
-- §3.1 requires `$CnFE = $FF`. Bits 0 and 1 of `$FF` are clear, so ProDOS Technical Note #3 will not install that driver. This spec writes the status byte from §13.1 (`$0F` for one non-removable unit, `$8F` for one removable unit).
+- §3.1 and §11.2 now match `BlockFirmwareImage.Create`. `$CnFF` is the ProDOS entry offset `$80`, not a `$00` signature. `$CnFE` is the §13.1 status byte (`$0F` for one non-removable unit, `$8F` for one removable unit), not `$FF`. The SmartPort entry is `$Cn83`, three bytes after `$Cn00 + ($CnFF)`.
 - §7.1's device-type table does not match SmartPort Technical Note #4. SCSI hard disk is `$07`, not `$04` (`$04` is a ROM disk). `$0A` is a 5.25" disk, not AppleTalk. 3.5" subtype is the characteristic byte from Technical Note #7, not `$01`. See §14.0.
 - §8.1's formula `(D-1) * $10` disagrees with its own example (`$D0`, bit 7). Bit 7 selects drive 2. See §13.2.
 - §8.2's zero-page map (`$42` command, `$43` unit, `$44`–`$45` buffer, `$46`–`$47` block) is the ProDOS entry contract. The accumulator is not.
@@ -734,9 +733,8 @@ That file remains the command and error-code reference. Where it disagrees with 
 - §10.3 returns via RTS after rewriting the stacked address. That part of the idea is right for the SmartPort entry only. The CPU RTS adds 1, so the adjustment is +3 on the stacked value, not a hand-rolled pop that also skips the RTS.
 - §6 listed `$21` for bad unit and `$30` for block out of range. Runtime and tests use `$11` for bad unit and `$2D` for bad block; `$21` is bad control code and `$30`–`$3F` are device-specific.
 - §11.1's `IPeripheral` is not our slot interface. Cards implement `ISlotCard`.
-- §11.2 repeats `$CnFF = $00` and places the SmartPort entry at `$CnFC`. The SmartPort entry is three bytes after the ProDOS entry, and the ProDOS entry is `$Cn00 + ($CnFF)`.
-- §4.2 says extended commands use 3-byte block addresses. That is wrong for IIgs extended calls: READ and WRITE use 4-byte block numbers.
-- §11.2 also lists `$CnFB = $00`. This spec supersedes that with the Figure 7-1 SmartPort ID type byte `$80`.
+- §4.2 now states that extended READ and WRITE use 4-byte block numbers and that extended pointers are longwords (low, high, bank, top). The earlier "3-byte block addresses" wording was wrong.
+- §11.2 now lists the published slot bytes: `$CnFB = $80` (Figure 7-1 SmartPort ID type: extended set, SCSI and RAM-card bits clear), `$CnFC = $EA` (NOP fill, not an entry offset), `$CnFE` as the unit/removable status byte, and `$CnFF = $80`. The earlier `$CnFB = $00` and `$CnFC` entry-offset wording was wrong.
 
 ### 22.2 The May 2026 draft of this PRD
 
@@ -820,7 +818,7 @@ Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 
 ## Appendix B. Clean-room slot ROM
 
-`BlockFirmwareImage.Create(slot, unitCount, anyRemovable)` emits this image. `page` is `$C0 | slot` (`$C7` for slot 7). `unit` is `slot << 4` (drive 1, bit 7 clear, `$70` for slot 7). The listing is the one-unit non-removable card, so `$CnFE` is `$0F`. Bytes the table does not name are `$EA`: `$31`–`$7F`, `$81`–`$82`, and `$84`–`$FD`. The generator is the source of truth; a test locks slot 7 and slot 5.
+`BlockFirmwareImage.Create(slot, unitCount, anyRemovable)` emits this image. `page` is `$C0 | slot` (`$C7` for slot 7). `unit` is `slot << 4` (drive 1, bit 7 clear, `$70` for slot 7). The listing is the one-unit non-removable card, so `$CnFE` is `$0F`. Bytes the table does not name are `$EA`: `$31`–`$7F`, `$81`–`$82`, `$84`–`$FA`, and `$FC`–`$FD`. The generator is the source of truth; a test locks slot 7 and slot 5.
 
 | Offset | Bytes | Instruction | Why |
 |---|---|---|---|

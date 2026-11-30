@@ -97,30 +97,32 @@ SmartPort commands are invoked via a firmware call with inline parameters:
 The SmartPort entry point is located by examining the slot ROM:
 
 ```assembly
-; Locating SmartPort entry point for slot N
-; Slot ROM is at $CN00
-        LDA     $CNFF           ; Signature byte 1
-        CMP     #$00            ; Must be $00 for SmartPort
+; Locating the SmartPort entry. Slot ROM is at $CN00.
+; $CNFE here is one non-removable unit ($0F). A removable unit sets bit 7.
+        LDA     $CNFF
+        CMP     #$80            ; ProDOS entry offset
         BNE     not_smartport
-        LDA     $CNFE           ; Signature byte 2
-        CMP     #$FF            ; Usually $FF
+        LDA     $CNFE
+        AND     #$03            ; ProDOS block device: bits 0 and 1 are set
+        CMP     #$03
         BNE     not_smartport
-        LDA     $CNFB           ; Signature byte 3
-        CMP     #$00            ; Must be $00
+        LDA     $CNFB
+        CMP     #$80            ; Figure 7-1 ID type: extended, not SCSI, not a RAM card
         BNE     not_smartport
-        LDA     $CN07           ; Check ProDOS device signature
-        CMP     #$00            ; Must be $00
+        LDA     $CN07
+        CMP     #$00            ; ProDOS block-device signature
         BNE     not_smartport
-        
-        ; SmartPort entry point offset is at $CNFF
-        ; Actual entry = $CN00 + [$CNFF] + 3
-        LDA     $CNFF           ; Get ProDOS entry offset
+        LDA     $CN05
+        CMP     #$03
+        BNE     not_smartport
+
+        LDA     $CNFF           ; ProDOS entry offset ($80)
         CLC
-        ADC     #$03            ; SmartPort entry is ProDOS+3
+        ADC     #$03            ; SmartPort entry is three bytes later ($83)
         STA     entry_lo
 ```
 
-For slot 5 on the Apple IIc, the SmartPort entry point is typically at $C50D.
+In this emulator the SmartPort entry is `$Cn83` (`$C583` in slot 5, `$C783` in slot 7).
 
 ---
 
@@ -690,16 +692,22 @@ public sealed class SmartPortController : IPeripheral
 
 ### 11.2 Slot ROM Identification
 
-SmartPort slot ROM must contain identifying bytes:
+`BlockFirmwareImage.Create` publishes these identification bytes. Values below are the one-unit, non-removable image. `$CnFE` bit 7 is set when any unit is removable (`$8F` for one removable unit), and bits 5–4 hold the volume count minus one.
 
 ```
-$CnFF = $00     (SmartPort signature)
-$CnFE = $FF     (Usually)
-$CnFB = $80     (SmartPort ID type byte: extended bit set, SCSI and RAM-card bits clear)
-$Cn07 = $00     (ProDOS block device signature)
-$Cn05 = $03     (ProDOS status byte - 3.5" drive)
-$CnFC = SmartPort entry point offset
+$Cn01 = $20     (SmartPort ID byte)
+$Cn03 = $00
+$Cn05 = $03     (ProDOS device-type byte)
+$Cn07 = $00     (ProDOS block-device signature)
+$Cn80 = $DB     (STP; ProDOS entry, replaced by the slot trap)
+$Cn83 = $DB     (STP; SmartPort entry, three bytes after the ProDOS entry)
+$CnFB = $80     (SmartPort ID type, Figure 7-1: extended set, SCSI and RAM-card bits clear)
+$CnFC = $EA     (unused NOP fill, not an entry offset)
+$CnFE = $0F     (unit count and removable status: one unit, not removable)
+$CnFF = $80     (ProDOS entry offset; the entry is $Cn00 + $CnFF)
 ```
+
+The SmartPort entry is `$Cn83`. That address is `$Cn00 + ($CnFF) + 3`.
 
 ### 11.3 Device Registry Integration
 
