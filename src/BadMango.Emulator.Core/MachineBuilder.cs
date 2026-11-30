@@ -4,7 +4,6 @@
 
 namespace BadMango.Emulator.Bus;
 
-using System.Reflection;
 using System.Text.Json;
 
 using BadMango.Emulator.Core.Configuration;
@@ -1250,7 +1249,7 @@ public sealed partial class MachineBuilder
             {
                 open = profileDiskImageFactory.Open(resolvedPath, forceReadOnly: drive.WriteProtect);
             }
-            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or FileNotFoundException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
             {
                 throw new InvalidOperationException(
                     $"Slot {pendingMount.Slot} drive {drive.Unit} image '{imagePath}' failed to open: {ex.Message}",
@@ -1300,15 +1299,10 @@ public sealed partial class MachineBuilder
             throw new InvalidOperationException($"Slot {pendingMount.Slot} ({pendingMount.CardType}) has no installed card.");
         }
 
-        MethodInfo? addUnitMethod = card.GetType().GetMethod(
-            "AddUnit",
-            BindingFlags.Public | BindingFlags.Instance,
-            [typeof(DriveDeclaration), typeof(IBlockMedia), typeof(string)]);
-
-        if (addUnitMethod is null)
+        if (card is not IProfileStorageCard storageCard)
         {
             throw new InvalidOperationException(
-                $"Slot {pendingMount.Slot} ({pendingMount.CardType}) does not expose AddUnit(DriveDeclaration, IBlockMedia?, string?).");
+                $"Slot {pendingMount.Slot} ({pendingMount.CardType}) does not implement IProfileStorageCard.");
         }
 
         foreach (DriveDeclaration drive in pendingMount.Drives)
@@ -1327,7 +1321,7 @@ public sealed partial class MachineBuilder
                         $"Slot {pendingMount.Slot} unit {drive.Unit} is non-removable but has no image.");
                 }
 
-                InvokeAddUnit(addUnitMethod, card, drive, media: null, imagePath: null, pendingMount.Slot);
+                InvokeAddUnit(storageCard, card, drive, media: null, imagePath: null, pendingMount.Slot);
                 continue;
             }
 
@@ -1350,7 +1344,7 @@ public sealed partial class MachineBuilder
             {
                 open = profileDiskImageFactory.Open(resolvedPath, forceReadOnly: drive.WriteProtect);
             }
-            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or FileNotFoundException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
             {
                 throw new InvalidOperationException(
                     $"Slot {pendingMount.Slot} unit {drive.Unit} image '{imagePath}' failed to open: {ex.Message}",
@@ -1373,7 +1367,7 @@ public sealed partial class MachineBuilder
 
             try
             {
-                InvokeAddUnit(addUnitMethod, card, drive, media, resolvedPath, pendingMount.Slot);
+                InvokeAddUnit(storageCard, card, drive, media, resolvedPath, pendingMount.Slot);
             }
             catch
             {
@@ -1385,17 +1379,17 @@ public sealed partial class MachineBuilder
         }
     }
 
-    private static void InvokeAddUnit(MethodInfo addUnitMethod, ISlotCard card, DriveDeclaration drive, IBlockMedia? media, string? imagePath, int slot)
+    private static void InvokeAddUnit(IProfileStorageCard storageCard, ISlotCard card, DriveDeclaration drive, IBlockMedia? media, string? imagePath, int slot)
     {
         try
         {
-            addUnitMethod.Invoke(card, [drive, media, imagePath]);
+            storageCard.AddUnit(drive, media, imagePath);
         }
-        catch (TargetInvocationException ex) when (ex.InnerException is ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
             throw new InvalidOperationException(
-                $"Slot {slot} unit {drive.Unit} mount failed: {ex.InnerException!.Message}",
-                ex.InnerException);
+                $"Slot {slot} unit {drive.Unit} mount failed: {ex.Message}",
+                ex);
         }
     }
 

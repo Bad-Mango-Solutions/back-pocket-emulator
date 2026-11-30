@@ -20,7 +20,7 @@ using Serilog;
 /// SmartPort slot card backed by the shared block-device runtime.
 /// </summary>
 [DeviceType("smartport")]
-public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushableStorage, IResetReceiver, IDisposable
+public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushableStorage, IResetReceiver, IDisposable, IProfileStorageCard
 {
     private const byte ProdosEntryOffset = 0x80;
     private const byte SmartPortEntryOffset = 0x83;
@@ -31,7 +31,6 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     private IBusTarget? romRegion;
     private int slotNumber;
     private int configuredUnitCount;
-    private bool anyRemovableUnit;
     private bool trapsRegistered;
     private bool firmwareOnlyLogged;
 
@@ -100,7 +99,7 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     public bool ExposesSmartPort => true;
 
     /// <inheritdoc />
-    public int DriveCount => UnitCount;
+    public int DriveCount => runtime.HighestConfiguredUnitIndex;
 
     /// <summary>
     /// Creates a smartport card from profile configuration.
@@ -123,8 +122,7 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     public void AddUnit(DriveDeclaration declaration, IBlockMedia? media, string? imagePath)
     {
         runtime.AddUnit(declaration, media, imagePath);
-        configuredUnitCount = runtime.UnitCount;
-        anyRemovableUnit |= declaration.Removable;
+        configuredUnitCount = runtime.HighestConfiguredUnitIndex;
         if (IsMachineOff())
         {
             RegenerateFirmwareRom();
@@ -135,14 +133,41 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     public void Mount(int unitIndex, IBlockMedia media, string? imagePath, bool removable)
     {
         ArgumentNullException.ThrowIfNull(media);
-        Post(() => runtime.Mount(unitIndex, media, imagePath, removable));
+        if (unitIndex is < 0 or > 7)
+        {
+            throw new ArgumentOutOfRangeException(nameof(unitIndex), "Unit index must be in the range 0..7.");
+        }
+
+        if (media.BlockSize != 512)
+        {
+            throw new ArgumentException($"Unit {unitIndex + 1} uses a block size of {media.BlockSize}, expected 512.", nameof(media));
+        }
+
+        if (media.BlockCount is < 1 or > 65535)
+        {
+            throw new ArgumentException($"Unit {unitIndex + 1} has block count {media.BlockCount}, expected 1..65535.", nameof(media));
+        }
+
+        Post(() =>
+        {
+            runtime.Mount(unitIndex, media, imagePath, removable);
+            configuredUnitCount = runtime.HighestConfiguredUnitIndex;
+            if (IsMachineOff())
+            {
+                RegenerateFirmwareRom();
+            }
+        });
     }
 
     /// <inheritdoc />
     public bool Eject(int unitIndex, EjectKind kind)
     {
-        bool result = false;
-        Post(() => result = runtime.Eject(unitIndex, kind));
+        bool result = runtime.ProbeEject(unitIndex, kind);
+        if (result)
+        {
+            Post(() => runtime.Eject(unitIndex, kind));
+        }
+
         return result;
     }
 
@@ -199,7 +224,6 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     {
         trapsRegistered = false;
         eventContext = null;
-        firmwareOnlyLogged = false;
     }
 
     private static BlockTimingOptions ParseTimingOptions(JsonElement? cardConfig)
@@ -297,13 +321,10 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
         }
 
         int romUnits = Math.Max(1, configuredUnitCount);
-        romRegion = new FirmwareRom(BlockFirmwareImage.Create(slotNumber, romUnits, anyRemovableUnit));
+        romRegion = new FirmwareRom(BlockFirmwareImage.Create(slotNumber, romUnits, runtime.AnyRemovableConfiguredUnit));
     }
 
-    private bool IsMachineOff()
-    {
-        return eventContext is IMachine machine && machine.State == MachineState.Off;
-    }
+    private bool IsMachineOff() => eventContext is IMachine machine && machine.State == MachineState.Off;
 
     private void LogFirmwareOnlyAccess()
     {
@@ -332,13 +353,20 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
 
     private byte HandleIoRead(byte offset, in BusAccess context)
     {
-        LogFirmwareOnlyAccess();
+        if (!context.IsSideEffectFree)
+        {
+            LogFirmwareOnlyAccess();
+        }
+
         return 0x00;
     }
 
     private void HandleIoWrite(byte offset, byte value, in BusAccess context)
     {
-        LogFirmwareOnlyAccess();
+        if (!context.IsSideEffectFree)
+        {
+            LogFirmwareOnlyAccess();
+        }
     }
 
     private sealed class FirmwareRom : IBusTarget

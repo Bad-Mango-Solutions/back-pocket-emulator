@@ -121,6 +121,44 @@ public sealed class BlockDeviceRuntime
     public int UnitCount => unitCount;
 
     /// <summary>
+    /// Gets the highest 1-based unit number that is configured, or zero when no unit is configured.
+    /// </summary>
+    public int HighestConfiguredUnitIndex
+    {
+        get
+        {
+            for (int index = MaxUnits - 1; index >= 0; index--)
+            {
+                if (units[index] is not null)
+                {
+                    return index + 1;
+                }
+            }
+
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Gets whether any configured unit is removable.
+    /// </summary>
+    public bool AnyRemovableConfiguredUnit
+    {
+        get
+        {
+            foreach (UnitState? unit in units)
+            {
+                if (unit?.Declaration.Removable == true)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Adds or replaces one configured unit.
     /// </summary>
     /// <param name="declaration">The unit declaration.</param>
@@ -162,10 +200,7 @@ public sealed class BlockDeviceRuntime
         unit.Declaration = unit.Declaration with { Removable = removable };
         unit.Media = media;
         unit.ImagePath = imagePath;
-        if (replacingMountedMedia)
-        {
-            unit.DiskSwitched = true;
-        }
+        unit.DiskSwitched |= replacingMountedMedia;
     }
 
     /// <summary>
@@ -177,12 +212,7 @@ public sealed class BlockDeviceRuntime
     public bool Eject(int unitIndex, EjectKind kind)
     {
         UnitState unit = GetConfiguredUnitByIndex(unitIndex);
-        if (!unit.Declaration.Removable)
-        {
-            return false;
-        }
-
-        if (unit.Media is null)
+        if (!unit.Declaration.Removable || unit.Media is null)
         {
             return false;
         }
@@ -203,9 +233,7 @@ public sealed class BlockDeviceRuntime
                 logger.Warning(ex, "Force eject flush failed for unit {Unit}.", unit.Declaration.Unit);
             }
 
-            unit.Media = null;
-            unit.ImagePath = null;
-            unit.DiskSwitched = false;
+            ClearUnit(unit);
             return true;
         }
 
@@ -219,9 +247,7 @@ public sealed class BlockDeviceRuntime
             return false;
         }
 
-        unit.Media = null;
-        unit.ImagePath = null;
-        unit.DiskSwitched = false;
+        ClearUnit(unit);
         return true;
     }
 
@@ -231,8 +257,12 @@ public sealed class BlockDeviceRuntime
     /// <param name="unitIndex">The zero-based unit index.</param>
     public void Flush(int unitIndex)
     {
-        UnitState unit = GetConfiguredUnitByIndex(unitIndex);
-        unit.Media?.Flush();
+        if ((uint)unitIndex >= MaxUnits || units[unitIndex] is null)
+        {
+            return;
+        }
+
+        units[unitIndex]?.Media?.Flush();
     }
 
     /// <summary>
@@ -254,6 +284,55 @@ public sealed class BlockDeviceRuntime
             BlockSize: media?.BlockSize ?? 0,
             BlockCount: media?.BlockCount ?? 0,
             ImagePath: unit.ImagePath);
+    }
+
+    /// <summary>
+    /// Checks whether an eject can succeed and performs the synchronous flush probe.
+    /// </summary>
+    /// <param name="unitIndex">The zero-based unit index.</param>
+    /// <param name="kind">The eject behavior.</param>
+    /// <returns><see langword="true"/> if eject is eligible; otherwise, <see langword="false"/>.</returns>
+    public bool ProbeEject(int unitIndex, EjectKind kind)
+    {
+        if ((uint)unitIndex >= MaxUnits || units[unitIndex] is not { } unit)
+        {
+            return false;
+        }
+
+        if (!unit.Declaration.Removable || unit.Media is null)
+        {
+            return false;
+        }
+
+        if (busy && kind is EjectKind.Soft or EjectKind.Unmount)
+        {
+            return false;
+        }
+
+        if (kind == EjectKind.Force)
+        {
+            try
+            {
+                unit.Media.Flush();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.Warning(ex, "Force eject flush failed for unit {Unit}.", unit.Declaration.Unit);
+            }
+
+            return true;
+        }
+
+        try
+        {
+            unit.Media.Flush();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.Warning(ex, "Eject flush failed for unit {Unit}.", unit.Declaration.Unit);
+            return false;
+        }
     }
 
     /// <summary>
@@ -394,6 +473,13 @@ public sealed class BlockDeviceRuntime
         {
             busy = false;
         }
+    }
+
+    private static void ClearUnit(UnitState unit)
+    {
+        unit.Media = null;
+        unit.ImagePath = null;
+        unit.DiskSwitched = false;
     }
 
     private static ushort ReadWord(ICpu cpu, ushort address)
@@ -961,8 +1047,7 @@ public sealed class BlockDeviceRuntime
         try
         {
             unit.Media.Flush();
-            unit.Media = null;
-            unit.DiskSwitched = false;
+            ClearUnit(unit);
             return SmartPortError.Ok;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -974,16 +1059,8 @@ public sealed class BlockDeviceRuntime
 
     private byte SoftEjectFromGuest(UnitState unit)
     {
-        bool previousBusy = busy;
         busy = false;
-        try
-        {
-            return SoftEject(unit);
-        }
-        finally
-        {
-            busy = previousBusy;
-        }
+        return SoftEject(unit);
     }
 
     private UnitState GetConfiguredUnitByIndex(int unitIndex)

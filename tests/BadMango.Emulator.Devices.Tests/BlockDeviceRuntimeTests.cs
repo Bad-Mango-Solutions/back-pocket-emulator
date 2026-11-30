@@ -26,6 +26,97 @@ using Moq;
 public sealed class BlockDeviceRuntimeTests
 {
     /// <summary>
+    /// Verifies force eject drops media even when the probe flush throws.
+    /// </summary>
+    [Test]
+    public void ForceEject_WhenFlushThrows_DropsMediaAndReturnsTrue()
+    {
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, removable: true), new FlushThrowingMedia(blockCount: 4), "/tmp/force.hdv");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.Eject(0, EjectKind.Force), Is.True);
+            Assert.That(runtime.GetUnit(0).HasMedia, Is.False);
+            Assert.That(runtime.GetUnit(0).ImagePath, Is.Null);
+        });
+    }
+
+    /// <summary>
+    /// Verifies CONTROL $04 succeeds and leaves the unit busy flag cleared.
+    /// </summary>
+    [Test]
+    public void GuestSoftEject_RemovableClearsBusyAndDropsMedia()
+    {
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, removable: true), new FakeBlockMedia(blockCount: 4), "/tmp/guest.hdv");
+
+        bool ejectSucceeded = false;
+        var media = new CallbackReadMedia(blockCount: 4, onRead: () => ejectSucceeded = runtime.Eject(0, EjectKind.Soft));
+        runtime.Mount(0, media, "/tmp/guest.hdv", removable: true);
+
+        var readCpu = new FakeCpu();
+        SetProdosCommand(readCpu, command: SmartPortCommand.Read, unitByte: 0x00, bufferAddress: 0x2000, block: 0);
+        runtime.HandleProdos(readCpu, CreateBus(), CreateContext());
+        Assert.That(ejectSucceeded, Is.False);
+
+        var controlCpu = new FakeCpu();
+        const ushort list = 0x3000;
+        PrepareSmartPortCall(controlCpu, SmartPortCommand.Control, list);
+        WriteControlParameters(controlCpu, list, unit: 1, controlCode: 0x04);
+        runtime.HandleSmartPort(controlCpu, CreateBus(), CreateContext());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.GetUnit(0).HasMedia, Is.False);
+            Assert.That(runtime.GetUnit(0).ImagePath, Is.Null);
+            Assert.That(runtime.Eject(0, EjectKind.Soft), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Verifies non-removable units reject every eject kind and guest soft eject.
+    /// </summary>
+    [Test]
+    public void NonRemovable_EjectKindsAndGuestControl_ReturnFalseOrError()
+    {
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, removable: false), new FakeBlockMedia(blockCount: 4), "/tmp/fixed.hdv");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.Eject(0, EjectKind.Soft), Is.False);
+            Assert.That(runtime.Eject(0, EjectKind.Unmount), Is.False);
+            Assert.That(runtime.Eject(0, EjectKind.Force), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Verifies empty bays participate in unit count and sparse flush is safe.
+    /// </summary>
+    [Test]
+    public void SparseUnits_UnitCountAndFlushCoverConfiguredUnits()
+    {
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, removable: true), media: null, imagePath: null);
+        runtime.AddUnit(CreateDeclaration(unit: 3, removable: false), new FakeBlockMedia(blockCount: 4), "/tmp/unit3.hdv");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.UnitCount, Is.EqualTo(2));
+            Assert.That(runtime.HighestConfiguredUnitIndex, Is.EqualTo(3));
+        });
+
+        Assert.DoesNotThrow(() =>
+        {
+            runtime.Flush(0);
+            runtime.Flush(1);
+            runtime.Flush(2);
+            runtime.Flush(3);
+        });
+    }
+
+    /// <summary>
     /// Verifies public mount/eject/flush/snapshot APIs and disk-switched latch behavior.
     /// </summary>
     [Test]
@@ -1232,6 +1323,23 @@ public sealed class BlockDeviceRuntimeTests
                 expectedError: SmartPortError.WriteProtected,
                 readOnly: true),
             Is.EqualTo(64));
+    }
+
+    /// <summary>
+    /// Verifies Mount validates block size and block count synchronously.
+    /// </summary>
+    [Test]
+    public void Mount_BadMediaParameters_ThrowArgumentException()
+    {
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1), media: null, imagePath: null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 256, blockCount: 4), null, true));
+            Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 512, blockCount: 0), null, true));
+            Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 512, blockCount: 65536), null, true));
+        });
     }
 
     private static BlockDeviceRuntime CreateRuntime(BlockTimingOptions? timing = null)

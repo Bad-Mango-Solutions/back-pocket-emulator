@@ -1154,39 +1154,46 @@ public class MachineBuilderTests
     {
         string tempRoot = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
         Directory.CreateDirectory(tempRoot);
-        string imageName = "disk.hdv";
-        string imagePath = Path.Join(tempRoot, imageName);
-        File.WriteAllBytes(imagePath, new byte[1024]);
-        var mockCpu = CreateMockCpu();
-        var profile = CreateProfileWithSlotCard(
-            7,
-            "smartport",
-            $$"""
-            {
-              "drives": [
-                { "unit": 1, "image": "{{imageName}}" },
-                { "unit": 2, "removable": true }
-              ]
-            }
-            """);
-        var card = new RecordingBlockControllerSlotCard();
-        using var machine = new MachineBuilder()
-            .WithCpuFactory(_ => mockCpu.Object)
-            .AddComponent(new SlotManager(new IOPageDispatcher()))
-            .RegisterSlotCardFactory("smartport", (_, _) => card)
-            .FromProfile(profile, new ProfilePathResolver(null, Path.Join(tempRoot, "profile.json")))
-            .Build();
-
-        Assert.Multiple(() =>
+        try
         {
-            Assert.That(card.AddUnitCalls.Count, Is.EqualTo(2));
-            Assert.That(card.AddUnitCalls[0].Declaration.Unit, Is.EqualTo(1));
-            Assert.That(card.AddUnitCalls[0].ImagePath, Is.EqualTo(imagePath));
-            Assert.That(card.AddUnitCalls[0].Media, Is.Not.Null);
-            Assert.That(card.AddUnitCalls[1].Declaration.Unit, Is.EqualTo(2));
-            Assert.That(card.AddUnitCalls[1].Declaration.Removable, Is.True);
-            Assert.That(card.AddUnitCalls[1].Media, Is.Null);
-        });
+            string imageName = "disk.hdv";
+            string imagePath = Path.Join(tempRoot, imageName);
+            File.WriteAllBytes(imagePath, new byte[1024]);
+            var mockCpu = CreateMockCpu();
+            var profile = CreateProfileWithSlotCard(
+                7,
+                "smartport",
+                $$"""
+                {
+                  "drives": [
+                    { "unit": 1, "image": "{{imageName}}" },
+                    { "unit": 2, "removable": true }
+                  ]
+                }
+                """);
+            var card = new RecordingBlockControllerSlotCard();
+            using var machine = new MachineBuilder()
+                .WithCpuFactory(_ => mockCpu.Object)
+                .AddComponent(new SlotManager(new IOPageDispatcher()))
+                .RegisterSlotCardFactory("smartport", (_, _) => card)
+                .FromProfile(profile, new ProfilePathResolver(null, Path.Join(tempRoot, "profile.json")))
+                .Build();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.AddUnitCalls.Count, Is.EqualTo(2));
+                Assert.That(card.AddUnitCalls[0].Declaration.Unit, Is.EqualTo(1));
+                Assert.That(card.AddUnitCalls[0].ImagePath, Is.EqualTo(imagePath));
+                Assert.That(card.AddUnitCalls[0].Media, Is.Not.Null);
+                Assert.That(card.AddUnitCalls[1].Declaration.Unit, Is.EqualTo(2));
+                Assert.That(card.AddUnitCalls[1].Declaration.Removable, Is.True);
+                Assert.That(card.AddUnitCalls[1].Media, Is.Null);
+            });
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
     }
 
     /// <summary>
@@ -2158,7 +2165,7 @@ public class MachineBuilderTests
                 drives: []);
     }
 
-    private sealed class RecordingBlockControllerSlotCard : ISlotCard
+    private sealed class RecordingBlockControllerSlotCard : ISlotCard, IProfileStorageCard
     {
         public string Name => "RecordingBlockControllerSlotCard";
 
