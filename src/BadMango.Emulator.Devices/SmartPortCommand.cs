@@ -74,4 +74,44 @@ public static class SmartPortCommand
     /// Extended INIT.
     /// </summary>
     public const byte ExtendedInit = ExtendedBit | Init;
+
+    /// <summary>
+    /// OPEN. Character devices only. A block unit returns bad command.
+    /// </summary>
+    public const byte Open = 0x06;
+
+    /// <summary>
+    /// CLOSE. Character devices only. A block unit returns bad command.
+    /// </summary>
+    public const byte Close = 0x07;
+
+    /// <summary>
+    /// Character READ. A block unit returns bad command.
+    /// </summary>
+    public const byte ReadCharacter = 0x08;
+
+    /// <summary>
+    /// Character WRITE. A block unit returns bad command.
+    /// </summary>
+    public const byte WriteCharacter = 0x09;
+
+    /// <summary>
+    /// Extended OPEN. Character devices only. A block unit returns bad command.
+    /// </summary>
+    public const byte ExtendedOpen = ExtendedBit | Open;
+
+    /// <summary>
+    /// Extended CLOSE. Character devices only. A block unit returns bad command.
+    /// </summary>
+    public const byte ExtendedClose = ExtendedBit | Close;
+
+    /// <summary>
+    /// Extended character READ. A block unit returns bad command.
+    /// </summary>
+    public const byte ExtendedReadCharacter = ExtendedBit | ReadCharacter;
+
+    /// <summary>
+    /// Extended character WRITE. A block unit returns bad command.
+    /// </summary>
+    public const byte ExtendedWriteCharacter = ExtendedBit | WriteCharacter;
 }

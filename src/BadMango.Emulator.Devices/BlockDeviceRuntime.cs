@@ -395,7 +395,7 @@ public sealed class BlockDeviceRuntime
             if (!TryResolveParameterListAddress(cpu, inlineAddress, isExtendedCommand, out ushort parameterListAddress))
             {
                 CommandKind unsupportedAddressKind = ResolveCommandKind(baseCommand);
-                LogSmartPort(cpu, command, parameterListAddress: 0, SmartPortError.UnsupportedAddress);
+                LogRejectedSmartPortPointer(command);
                 SetResult(cpu, SmartPortError.UnsupportedAddress);
                 return TrapResult.Success(GetCycles(unsupportedAddressKind, blocksTransferred: 0));
             }
@@ -977,6 +977,19 @@ public sealed class BlockDeviceRuntime
             resultCode);
     }
 
+    private void LogRejectedSmartPortPointer(byte command)
+    {
+        if (!logger.IsEnabled(LogEventLevel.Debug))
+        {
+            return;
+        }
+
+        logger.Debug(
+            "SmartPort command {Command} rejected an extended parameter-list pointer outside bank 0, result {Result}.",
+            command,
+            SmartPortError.UnsupportedAddress);
+    }
+
     private byte ExecuteProdosStatus(UnitState unit, out CommandKind commandKind)
     {
         commandKind = CommandKind.Status;
@@ -992,9 +1005,6 @@ public sealed class BlockDeviceRuntime
 
         return SmartPortError.Ok;
     }
-
-    private byte ExecuteStatus(UnitState unit, ICpu cpu, ushort bufferAddress, byte statusCode, out CommandKind commandKind)
-        => ExecuteStatus(unit, cpu, bufferAddress, statusCode, out commandKind, extendedLayout: false);
 
     private byte ExecuteStatus(UnitState unit, ICpu cpu, ushort bufferAddress, byte statusCode, out CommandKind commandKind, bool extendedLayout)
     {

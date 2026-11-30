@@ -443,6 +443,23 @@ public sealed class BlockDeviceRuntimeTests
             Assert.That(extendedResult.ReturnMethod, Is.EqualTo(TrapReturnMethod.Rts));
             Assert.That(extendedCpu.Read8(0x01FE), Is.EqualTo(0x07));
             Assert.That(extendedCpu.Read8(0x01FF), Is.EqualTo(0x20));
+            Assert.That(extendedCpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+        });
+
+        var characterCpu = new FakeCpu();
+        var characterRuntime = CreateRuntime();
+        characterRuntime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/smartport-character.po");
+        PrepareSmartPortCall(characterCpu, command: SmartPortCommand.ExtendedOpen, parameterListAddress: 0x3000, isExtended: true);
+
+        TrapResult characterResult = characterRuntime.HandleSmartPort(characterCpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            Assert.That(characterResult.Handled, Is.True);
+            Assert.That(characterResult.ReturnMethod, Is.EqualTo(TrapReturnMethod.Rts));
+            Assert.That(characterCpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.BadCommand));
+            Assert.That(characterCpu.Registers.P.IsCarrySet(), Is.True);
+            Assert.That(characterCpu.Read8(0x01FE), Is.EqualTo(0x07));
+            Assert.That(characterCpu.Read8(0x01FF), Is.EqualTo(0x20));
         });
     }
 
@@ -564,21 +581,25 @@ public sealed class BlockDeviceRuntimeTests
     /// Verifies unsupported extended character-device commands return bad command.
     /// </summary>
     /// <param name="command">The extended command byte to test.</param>
-    [TestCase(0x46)]
-    [TestCase(0x47)]
-    [TestCase(0x48)]
-    [TestCase(0x49)]
+    [TestCase(SmartPortCommand.ExtendedOpen)]
+    [TestCase(SmartPortCommand.ExtendedClose)]
+    [TestCase(SmartPortCommand.ExtendedReadCharacter)]
+    [TestCase(SmartPortCommand.ExtendedWriteCharacter)]
     public void HandleSmartPort_ExtendedCommands_ReturnBadCommand(byte command)
     {
         var cpu = new FakeCpu();
         var runtime = CreateRuntime();
         runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/extended.po");
 
-        PrepareSmartPortCall(cpu, command, parameterListAddress: 0x3000);
+        PrepareSmartPortCall(cpu, command, parameterListAddress: 0x3000, isExtended: true);
 
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
 
-        AssertFailure(cpu, SmartPortError.BadCommand);
+        Assert.Multiple(() =>
+        {
+            AssertFailure(cpu, SmartPortError.BadCommand);
+            Assert.That(ReadStackedReturn(cpu, 0xFD), Is.EqualTo(0x2007));
+        });
     }
 
     /// <summary>
@@ -592,7 +613,7 @@ public sealed class BlockDeviceRuntimeTests
         var runtime = CreateRuntime(timing);
         runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/status-cycles.po");
 
-        PrepareSmartPortCall(cpu, command: 0x46, parameterListAddress: 0x3000, isExtended: true);
+        PrepareSmartPortCall(cpu, command: SmartPortCommand.ExtendedOpen, parameterListAddress: 0x3000, isExtended: true);
         TrapResult result = runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
 
         AssertFailure(cpu, SmartPortError.BadCommand);
@@ -870,6 +891,30 @@ public sealed class BlockDeviceRuntimeTests
             Assert.That(enabledSink.DebugMessages.Any(message => message.Contains("block 16909060", StringComparison.Ordinal)), Is.True);
             Assert.That(disabledSink.DebugMessages, Is.Empty);
         });
+    }
+
+    /// <summary>
+    /// Verifies a rejected extended parameter-list pointer is logged without reading the list or zero page.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_RejectedExtendedPointer_DoesNotReadGuestParameterList()
+    {
+        const ushort list = 0x3000;
+        const ushort inlineBase = 0x2003;
+        var sink = new LogCaptureSink();
+        using Logger logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+        var runtime = new BlockDeviceRuntime(new BlockTimingOptions(), logger);
+        var cpu = new FakeCpu();
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/rejected-pointer.po");
+        cpu.FillMain(0x0000, 16, 0xEE);
+        cpu.FillMain(list, 16, 0xAB);
+
+        AssertRejectedPointerReadsNothing(cpu, runtime, sink, list, inlineBase, bank: 0x01, top: 0x00);
+        AssertRejectedPointerReadsNothing(cpu, runtime, sink, list, inlineBase, bank: 0x00, top: 0x5A);
+
+        Assert.That(
+            sink.DebugMessages.Any(message => message.Contains("rejected an extended parameter-list pointer", StringComparison.Ordinal)),
+            Is.True);
     }
 
     /// <summary>
@@ -1846,6 +1891,40 @@ public sealed class BlockDeviceRuntimeTests
         return bytes;
     }
 
+    private static void AssertRejectedPointerReadsNothing(
+        FakeCpu cpu,
+        BlockDeviceRuntime runtime,
+        LogCaptureSink sink,
+        ushort list,
+        ushort inlineBase,
+        byte bank,
+        byte top)
+    {
+        cpu.Reads.Clear();
+        sink.Clear();
+        PrepareSmartPortCall(cpu, SmartPortCommand.ExtendedRead, list, isExtended: true);
+        WriteExtendedReadWriteParameters(cpu, list, unit: 1, buffer: 0x5000, block: 1);
+        cpu.Write8((ushort)(inlineBase + 3), bank);
+        cpu.Write8((ushort)(inlineBase + 4), top);
+        cpu.FillMain(0x5000, 8, 0xA5);
+        cpu.RecordReads = true;
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        cpu.RecordReads = false;
+
+        ushort[] allowedReads = [0x01FE, 0x01FF, inlineBase, (ushort)(inlineBase + 1), (ushort)(inlineBase + 2), (ushort)(inlineBase + 3), (ushort)(inlineBase + 4)];
+        Assert.Multiple(() =>
+        {
+            AssertFailure(cpu, SmartPortError.UnsupportedAddress);
+            Assert.That(ReadStackedReturn(cpu, 0xFD), Is.EqualTo(0x2007));
+            Assert.That(cpu.Reads, Is.EqualTo(allowedReads));
+            Assert.That(cpu.GetMainSlice(0x5000, 8), Is.All.EqualTo(0xA5));
+            Assert.That(cpu.GetMainSlice(0x0000, 16), Is.All.EqualTo(0xEE));
+            Assert.That(
+                sink.DebugMessages.Any(message => message.Contains("unit", StringComparison.Ordinal) && message.Contains("block", StringComparison.Ordinal)),
+                Is.False);
+        });
+    }
+
     private static void AssertSuccess(FakeCpu cpu, TrapResult? result = null)
     {
         if (result.HasValue)
@@ -1925,6 +2004,8 @@ public sealed class BlockDeviceRuntimeTests
         private readonly List<string> messages = [];
 
         public IReadOnlyList<string> DebugMessages => messages;
+
+        public void Clear() => messages.Clear();
 
         public void Emit(LogEvent logEvent)
         {
@@ -2247,6 +2328,10 @@ public sealed class BlockDeviceRuntimeTests
 
         public ushort? ThrowOnWriteAddress { get; set; }
 
+        public bool RecordReads { get; set; }
+
+        public List<ushort> Reads { get; } = [];
+
         public CpuCapabilities Capabilities => CpuCapabilities.Base6502 | CpuCapabilities.Supports65C02Instructions;
 
         public ref Registers Registers => ref registers;
@@ -2268,6 +2353,11 @@ public sealed class BlockDeviceRuntimeTests
         public byte Read8(Addr address)
         {
             int offset = (int)(address & 0xFFFF);
+            if (RecordReads)
+            {
+                Reads.Add((ushort)offset);
+            }
+
             if (ThrowOnReadAddress.HasValue && offset == ThrowOnReadAddress.Value)
             {
                 throw new InvalidOperationException("Simulated read fault.");
