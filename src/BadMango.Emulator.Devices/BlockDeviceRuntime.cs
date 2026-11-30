@@ -24,24 +24,6 @@ public sealed class BlockDeviceRuntime
 {
     private const int BlockSize = 512;
 
-    private const byte CommandStatus = 0x00;
-    private const byte CommandRead = 0x01;
-    private const byte CommandWrite = 0x02;
-    private const byte CommandFormat = 0x03;
-    private const byte CommandControl = 0x04;
-    private const byte CommandInit = 0x05;
-
-    private const byte ErrorOk = 0x00;
-    private const byte ErrorBadCommand = 0x01;
-    private const byte ErrorBadParamCount = 0x04;
-    private const byte ErrorBadUnit = 0x21;
-    private const byte ErrorIoError = 0x27;
-    private const byte ErrorNoDevice = 0x28;
-    private const byte ErrorWriteProtected = 0x2B;
-    private const byte ErrorDiskSwitched = 0x2E;
-    private const byte ErrorOffline = 0x2F;
-    private const byte ErrorBlockOutOfRange = 0x30;
-
     private readonly UnitState?[] units = new UnitState[8];
     private readonly byte[] transferBuffer = new byte[BlockSize];
     private readonly byte[] zeroBlock = new byte[BlockSize];
@@ -121,21 +103,21 @@ public sealed class BlockDeviceRuntime
 
         if (!TryResolveProdosUnit(unitByte, out int unitNumber, out UnitState unitState))
         {
-            resultCode = ErrorBadUnit;
+            resultCode = SmartPortError.BadUnit;
             commandKind = CommandKind.Status;
         }
         else
         {
             resultCode = command switch
             {
-                CommandStatus => ExecuteStatus(unitState, cpu, bufferAddress, statusCode: 0, out commandKind),
-                CommandRead => ExecuteRead(unitState, cpu, bufferAddress, blockNumber, out commandKind),
-                CommandWrite => ExecuteWrite(unitState, cpu, bufferAddress, blockNumber, out commandKind),
-                CommandFormat => ExecuteFormat(unitState, out commandKind),
+                SmartPortCommand.Status => ExecuteStatus(unitState, cpu, bufferAddress, statusCode: 0, out commandKind),
+                SmartPortCommand.Read => ExecuteRead(unitState, cpu, bufferAddress, blockNumber, out commandKind),
+                SmartPortCommand.Write => ExecuteWrite(unitState, cpu, bufferAddress, blockNumber, out commandKind),
+                SmartPortCommand.Format => ExecuteFormat(unitState, out commandKind),
                 _ => SetBadCommand(out commandKind),
             };
 
-            if (resultCode == ErrorOk && command == CommandStatus && unitState.Media is not null)
+            if (resultCode == SmartPortError.Ok && command == SmartPortCommand.Status && unitState.Media is not null)
             {
                 int blockCount = unitState.Media.BlockCount;
                 cpu.Registers.X.SetByte((byte)(blockCount & 0xFF));
@@ -174,18 +156,18 @@ public sealed class BlockDeviceRuntime
         if (command is >= 0x40 and <= 0x49)
         {
             commandKind = ToCommandKind((byte)(command & 0x0F));
-            resultCode = ErrorBadCommand;
+            resultCode = SmartPortError.BadCommand;
         }
         else
         {
             resultCode = command switch
             {
-                CommandStatus => ExecuteSmartPortStatus(cpu, parameterListAddress, out commandKind),
-                CommandRead => ExecuteSmartPortRead(cpu, parameterListAddress, out commandKind),
-                CommandWrite => ExecuteSmartPortWrite(cpu, parameterListAddress, out commandKind),
-                CommandFormat => ExecuteSmartPortFormat(cpu, parameterListAddress, out commandKind),
-                CommandControl => ExecuteSmartPortControl(cpu, parameterListAddress, out commandKind),
-                CommandInit => ExecuteSmartPortInit(cpu, parameterListAddress, out commandKind),
+                SmartPortCommand.Status => ExecuteSmartPortStatus(cpu, parameterListAddress, out commandKind),
+                SmartPortCommand.Read => ExecuteSmartPortRead(cpu, parameterListAddress, out commandKind),
+                SmartPortCommand.Write => ExecuteSmartPortWrite(cpu, parameterListAddress, out commandKind),
+                SmartPortCommand.Format => ExecuteSmartPortFormat(cpu, parameterListAddress, out commandKind),
+                SmartPortCommand.Control => ExecuteSmartPortControl(cpu, parameterListAddress, out commandKind),
+                SmartPortCommand.Init => ExecuteSmartPortInit(cpu, parameterListAddress, out commandKind),
                 _ => SetBadCommand(out commandKind),
             };
         }
@@ -204,19 +186,19 @@ public sealed class BlockDeviceRuntime
     private static byte SetBadCommand(out CommandKind commandKind)
     {
         commandKind = CommandKind.Status;
-        return ErrorBadCommand;
+        return SmartPortError.BadCommand;
     }
 
     private static CommandKind ToCommandKind(byte command)
     {
         return command switch
         {
-            CommandStatus => CommandKind.Status,
-            CommandRead => CommandKind.Read,
-            CommandWrite => CommandKind.Write,
-            CommandFormat => CommandKind.Format,
-            CommandControl => CommandKind.Control,
-            CommandInit => CommandKind.Init,
+            SmartPortCommand.Status => CommandKind.Status,
+            SmartPortCommand.Read => CommandKind.Read,
+            SmartPortCommand.Write => CommandKind.Write,
+            SmartPortCommand.Format => CommandKind.Format,
+            SmartPortCommand.Control => CommandKind.Control,
+            SmartPortCommand.Init => CommandKind.Init,
             _ => CommandKind.Status,
         };
     }
@@ -250,7 +232,7 @@ public sealed class BlockDeviceRuntime
     private static void SetResult(ICpu cpu, byte resultCode)
     {
         cpu.Registers.A.SetByte(resultCode);
-        cpu.Registers.P.SetCarry(resultCode != ErrorOk);
+        cpu.Registers.P.SetCarry(resultCode != SmartPortError.Ok);
     }
 
     private static bool IsWriteProtected(UnitState unit, IBlockMedia media)
@@ -320,7 +302,7 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Status;
         if (cpu.Read8(parameterListAddress) != 3)
         {
-            return ErrorBadParamCount;
+            return SmartPortError.BadParamCount;
         }
 
         byte unitNumber = cpu.Read8((ushort)(parameterListAddress + 1));
@@ -330,17 +312,17 @@ public sealed class BlockDeviceRuntime
         if (unitNumber == 0)
         {
             cpu.Write8(statusBufferAddress, (byte)unitCount);
-            return ErrorOk;
+            return SmartPortError.Ok;
         }
 
         if (!TryGetSmartPortUnit(unitNumber, out UnitState? unitState))
         {
-            return ErrorBadUnit;
+            return SmartPortError.BadUnit;
         }
 
         if (unitState is null)
         {
-            return ErrorNoDevice;
+            return SmartPortError.NoDevice;
         }
 
         return ExecuteStatus(unitState, cpu, statusBufferAddress, statusCode, out commandKind);
@@ -351,18 +333,18 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Read;
         if (cpu.Read8(parameterListAddress) != 3)
         {
-            return ErrorBadParamCount;
+            return SmartPortError.BadParamCount;
         }
 
         byte unitNumber = cpu.Read8((ushort)(parameterListAddress + 1));
         if (!TryGetSmartPortUnit(unitNumber, out UnitState? unitState))
         {
-            return ErrorBadUnit;
+            return SmartPortError.BadUnit;
         }
 
         if (unitState is null)
         {
-            return ErrorNoDevice;
+            return SmartPortError.NoDevice;
         }
 
         ushort bufferAddress = ReadWord(cpu, (ushort)(parameterListAddress + 2));
@@ -378,18 +360,18 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Write;
         if (cpu.Read8(parameterListAddress) != 3)
         {
-            return ErrorBadParamCount;
+            return SmartPortError.BadParamCount;
         }
 
         byte unitNumber = cpu.Read8((ushort)(parameterListAddress + 1));
         if (!TryGetSmartPortUnit(unitNumber, out UnitState? unitState))
         {
-            return ErrorBadUnit;
+            return SmartPortError.BadUnit;
         }
 
         if (unitState is null)
         {
-            return ErrorNoDevice;
+            return SmartPortError.NoDevice;
         }
 
         ushort bufferAddress = ReadWord(cpu, (ushort)(parameterListAddress + 2));
@@ -405,18 +387,18 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Format;
         if (cpu.Read8(parameterListAddress) != 1)
         {
-            return ErrorBadParamCount;
+            return SmartPortError.BadParamCount;
         }
 
         byte unitNumber = cpu.Read8((ushort)(parameterListAddress + 1));
         if (!TryGetSmartPortUnit(unitNumber, out UnitState? unitState))
         {
-            return ErrorBadUnit;
+            return SmartPortError.BadUnit;
         }
 
         if (unitState is null)
         {
-            return ErrorNoDevice;
+            return SmartPortError.NoDevice;
         }
 
         return ExecuteFormat(unitState, out commandKind);
@@ -427,18 +409,18 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Control;
         if (cpu.Read8(parameterListAddress) != 3)
         {
-            return ErrorBadParamCount;
+            return SmartPortError.BadParamCount;
         }
 
         byte unitNumber = cpu.Read8((ushort)(parameterListAddress + 1));
         if (!TryGetSmartPortUnit(unitNumber, out UnitState? unitState))
         {
-            return ErrorBadUnit;
+            return SmartPortError.BadUnit;
         }
 
         if (unitState is null)
         {
-            return ErrorNoDevice;
+            return SmartPortError.NoDevice;
         }
 
         byte controlCode = cpu.Read8((ushort)(parameterListAddress + 4));
@@ -450,18 +432,18 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Init;
         if (cpu.Read8(parameterListAddress) != 1)
         {
-            return ErrorBadParamCount;
+            return SmartPortError.BadParamCount;
         }
 
         byte unitNumber = cpu.Read8((ushort)(parameterListAddress + 1));
         if (!TryGetSmartPortUnit(unitNumber, out UnitState? unitState))
         {
-            return ErrorBadUnit;
+            return SmartPortError.BadUnit;
         }
 
         if (unitState is null)
         {
-            return ErrorNoDevice;
+            return SmartPortError.NoDevice;
         }
 
         return ExecuteInit(unitState, out commandKind);
@@ -472,20 +454,20 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Status;
         if (ConsumeDiskSwitched(unit))
         {
-            return ErrorDiskSwitched;
+            return SmartPortError.DiskSwitched;
         }
 
         if (unit.Media is null)
         {
-            return ErrorOffline;
+            return SmartPortError.Offline;
         }
 
         return statusCode switch
         {
             0 => WriteDeviceStatus(unit, cpu, bufferAddress),
             3 => WriteDibStatus(unit, cpu, bufferAddress),
-            1 or 2 => ErrorBadCommand,
-            _ => ErrorBadCommand,
+            1 or 2 => SmartPortError.BadCommand,
+            _ => SmartPortError.BadCommand,
         };
     }
 
@@ -499,7 +481,7 @@ public sealed class BlockDeviceRuntime
         cpu.Write8((ushort)(bufferAddress + 1), (byte)(blockCount & 0xFF));
         cpu.Write8((ushort)(bufferAddress + 2), (byte)((blockCount >> 8) & 0xFF));
         cpu.Write8((ushort)(bufferAddress + 3), (byte)((blockCount >> 16) & 0xFF));
-        return ErrorOk;
+        return SmartPortError.Ok;
     }
 
     private byte WriteDibStatus(UnitState unit, ICpu cpu, ushort bufferAddress)
@@ -525,7 +507,7 @@ public sealed class BlockDeviceRuntime
         cpu.Write8((ushort)(bufferAddress + 22), dib.Subtype);
         cpu.Write8((ushort)(bufferAddress + 23), 0x00);
         cpu.Write8((ushort)(bufferAddress + 24), 0x01);
-        return ErrorOk;
+        return SmartPortError.Ok;
     }
 
     private byte ExecuteRead(UnitState unit, ICpu cpu, ushort bufferAddress, int blockNumber, out CommandKind commandKind)
@@ -533,33 +515,33 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Read;
         if (ConsumeDiskSwitched(unit))
         {
-            return ErrorDiskSwitched;
+            return SmartPortError.DiskSwitched;
         }
 
         if (unit.Media is null)
         {
-            return ErrorOffline;
+            return SmartPortError.Offline;
         }
 
         if ((uint)blockNumber >= (uint)unit.Media.BlockCount)
         {
-            return ErrorBlockOutOfRange;
+            return SmartPortError.BlockOutOfRange;
         }
 
         try
         {
             unit.Media.ReadBlock(blockNumber, transferBuffer);
             BusBlockCopy.Write(cpu, bufferAddress, transferBuffer);
-            return ErrorOk;
+            return SmartPortError.Ok;
         }
         catch (InvalidOperationException)
         {
-            return ErrorWriteProtected;
+            return SmartPortError.WriteProtected;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             logger.Error(ex, "Read failed for unit {Unit} block {Block}.", unit.Declaration.Unit, blockNumber);
-            return ErrorIoError;
+            return SmartPortError.IoError;
         }
     }
 
@@ -568,38 +550,38 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Write;
         if (ConsumeDiskSwitched(unit))
         {
-            return ErrorDiskSwitched;
+            return SmartPortError.DiskSwitched;
         }
 
         if (unit.Media is null)
         {
-            return ErrorOffline;
+            return SmartPortError.Offline;
         }
 
         if (IsWriteProtected(unit, unit.Media))
         {
-            return ErrorWriteProtected;
+            return SmartPortError.WriteProtected;
         }
 
         if ((uint)blockNumber >= (uint)unit.Media.BlockCount)
         {
-            return ErrorBlockOutOfRange;
+            return SmartPortError.BlockOutOfRange;
         }
 
         try
         {
             BusBlockCopy.Read(cpu, bufferAddress, transferBuffer);
             unit.Media.WriteBlock(blockNumber, transferBuffer);
-            return ErrorOk;
+            return SmartPortError.Ok;
         }
         catch (InvalidOperationException)
         {
-            return ErrorWriteProtected;
+            return SmartPortError.WriteProtected;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             logger.Error(ex, "Write failed for unit {Unit} block {Block}.", unit.Declaration.Unit, blockNumber);
-            return ErrorIoError;
+            return SmartPortError.IoError;
         }
     }
 
@@ -608,17 +590,17 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Format;
         if (ConsumeDiskSwitched(unit))
         {
-            return ErrorDiskSwitched;
+            return SmartPortError.DiskSwitched;
         }
 
         if (unit.Media is null)
         {
-            return ErrorOffline;
+            return SmartPortError.Offline;
         }
 
         if (IsWriteProtected(unit, unit.Media))
         {
-            return ErrorWriteProtected;
+            return SmartPortError.WriteProtected;
         }
 
         try
@@ -628,16 +610,16 @@ public sealed class BlockDeviceRuntime
                 unit.Media.WriteBlock(index, zeroBlock);
             }
 
-            return ErrorOk;
+            return SmartPortError.Ok;
         }
         catch (InvalidOperationException)
         {
-            return ErrorWriteProtected;
+            return SmartPortError.WriteProtected;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             logger.Error(ex, "Format failed for unit {Unit}.", unit.Declaration.Unit);
-            return ErrorIoError;
+            return SmartPortError.IoError;
         }
     }
 
@@ -646,15 +628,15 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Control;
         if (ConsumeDiskSwitched(unit))
         {
-            return ErrorDiskSwitched;
+            return SmartPortError.DiskSwitched;
         }
 
         return controlCode switch
         {
             0 => ClearDiskSwitched(unit),
             4 => SoftEject(unit),
-            1 or 2 or 3 or 5 => ErrorBadCommand,
-            _ => ErrorBadCommand,
+            1 or 2 or 3 or 5 => SmartPortError.BadCommand,
+            _ => SmartPortError.BadCommand,
         };
     }
 
@@ -663,23 +645,23 @@ public sealed class BlockDeviceRuntime
         commandKind = CommandKind.Init;
         if (ConsumeDiskSwitched(unit))
         {
-            return ErrorDiskSwitched;
+            return SmartPortError.DiskSwitched;
         }
 
         unit.DiskSwitched = false;
-        return ErrorOk;
+        return SmartPortError.Ok;
     }
 
     private byte SoftEject(UnitState unit)
     {
         if (!unit.Declaration.Removable)
         {
-            return ErrorBadCommand;
+            return SmartPortError.BadCommand;
         }
 
         if (unit.Media is null)
         {
-            return ErrorOk;
+            return SmartPortError.Ok;
         }
 
         try
@@ -688,19 +670,19 @@ public sealed class BlockDeviceRuntime
             unit.Media = null;
             unit.ImagePath = null;
             unit.DiskSwitched = false;
-            return ErrorOk;
+            return SmartPortError.Ok;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             logger.Error(ex, "Soft eject failed for unit {Unit}.", unit.Declaration.Unit);
-            return ErrorIoError;
+            return SmartPortError.IoError;
         }
     }
 
     private byte ClearDiskSwitched(UnitState unit)
     {
         unit.DiskSwitched = false;
-        return ErrorOk;
+        return SmartPortError.Ok;
     }
 
     private bool ConsumeDiskSwitched(UnitState unit)
@@ -731,7 +713,7 @@ public sealed class BlockDeviceRuntime
 
     private int GetCommandBlockCount(CommandKind commandKind, byte resultCode, ushort parameterListAddress, ICpu cpu)
     {
-        if (resultCode != ErrorOk)
+        if (resultCode != SmartPortError.Ok)
         {
             return 0;
         }
@@ -759,7 +741,7 @@ public sealed class BlockDeviceRuntime
 
     private int GetProdosBlockCount(CommandKind commandKind, UnitState unitState, byte resultCode)
     {
-        if (resultCode != ErrorOk)
+        if (resultCode != SmartPortError.Ok)
         {
             return 0;
         }

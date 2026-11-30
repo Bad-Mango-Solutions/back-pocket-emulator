@@ -25,14 +25,6 @@ using Moq;
 [TestFixture]
 public sealed class BlockDeviceRuntimeTests
 {
-    private const byte ErrorBadCommand = 0x01;
-    private const byte ErrorBadUnit = 0x21;
-    private const byte ErrorNoDevice = 0x28;
-    private const byte ErrorWriteProtected = 0x2B;
-    private const byte ErrorDiskSwitched = 0x2E;
-    private const byte ErrorOffline = 0x2F;
-    private const byte ErrorBlockOutOfRange = 0x30;
-
     /// <summary>
     /// Verifies ProDOS status/read/write success and primary error paths.
     /// </summary>
@@ -70,21 +62,21 @@ public sealed class BlockDeviceRuntimeTests
 
         SetProdosCommand(cpu, command: 0x00, unitByte: 0x71, bufferAddress: 0x0800, block: 0);
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
-        AssertFailure(cpu, ErrorBadUnit);
+        AssertFailure(cpu, SmartPortError.BadUnit);
 
         SetProdosCommand(cpu, command: 0x01, unitByte: 0xF0, bufferAddress: 0x0800, block: 0);
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
-        AssertFailure(cpu, ErrorOffline);
+        AssertFailure(cpu, SmartPortError.Offline);
 
         SetProdosCommand(cpu, command: 0x01, unitByte: 0x70, bufferAddress: 0x0800, block: 8);
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
-        AssertFailure(cpu, ErrorBlockOutOfRange);
+        AssertFailure(cpu, SmartPortError.BlockOutOfRange);
 
         var readOnlyRuntime = CreateRuntime();
         readOnlyRuntime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4, isReadOnly: true), "/tmp/readonly.po");
         SetProdosCommand(cpu, command: 0x02, unitByte: 0x70, bufferAddress: 0x0800, block: 0);
         readOnlyRuntime.HandleProdos(cpu, CreateBus(), CreateContext());
-        AssertFailure(cpu, ErrorWriteProtected);
+        AssertFailure(cpu, SmartPortError.WriteProtected);
     }
 
     /// <summary>
@@ -158,7 +150,7 @@ public sealed class BlockDeviceRuntimeTests
         SetProdosCommand(cpu, 0x01, 0x70, 0x0800, 0);
 
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
-        AssertFailure(cpu, ErrorDiskSwitched);
+        AssertFailure(cpu, SmartPortError.DiskSwitched);
         Assert.That(cpu.GetMainSlice(0x0800, 512), Is.All.EqualTo(0xC3));
 
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
@@ -285,7 +277,7 @@ public sealed class BlockDeviceRuntimeTests
 
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
 
-        AssertFailure(cpu, ErrorBadCommand);
+        AssertFailure(cpu, SmartPortError.BadCommand);
     }
 
     private static BlockDeviceRuntime CreateRuntime(BlockTimingOptions? timing = null)
