@@ -983,12 +983,14 @@ public sealed partial class MachineBuilder
         }
 
         // Validate slot number
-        if (cardEntry.Slot < 1 || cardEntry.Slot > 7)
+        if (cardEntry.Slot < PeripheralSlots.Minimum || cardEntry.Slot > PeripheralSlots.Maximum)
         {
             throw new InvalidOperationException(
                 $"Invalid slot number {cardEntry.Slot} for card type '{cardEntry.Type}'. " +
-                $"Slot must be between 1 and 7.");
+                $"Slot must be between {PeripheralSlots.Minimum} and {PeripheralSlots.Maximum}.");
         }
+
+        IReadOnlyList<DriveDeclaration> driveDeclarations = SlotCardDriveParser.Parse(cardEntry);
 
         // Look up the card factory
         if (!SlotCardFactory.TryCreate(this, slotCardFactories, cardEntry.Type, cardEntry.Config, out var card))
@@ -1009,6 +1011,10 @@ public sealed partial class MachineBuilder
 
         // Add as a pending slot card (will be installed during build when SlotManager is available)
         AddComponent(new PendingSlotCardFromProfile(cardEntry.Slot, card));
+        if (driveDeclarations.Count > 0)
+        {
+            AddComponent(new PendingStorageMountFromProfile(cardEntry.Slot, cardEntry.Type, driveDeclarations));
+        }
 
         // Also add the card as a device so it gets initialized
         AddDevice(card);
@@ -1030,6 +1036,8 @@ public sealed partial class MachineBuilder
     /// <param name="Slot">The slot number (1-7).</param>
     /// <param name="Card">The slot card to install.</param>
     private sealed record PendingSlotCardFromProfile(int Slot, ISlotCard Card) : IPendingSlotCard;
+
+    private sealed record PendingStorageMountFromProfile(int Slot, string CardType, IReadOnlyList<DriveDeclaration> Drives);
 
     private sealed record ProfilePhysicalRamHardResetMemory(PhysicalMemory Memory) : IHardResetMemory
     {

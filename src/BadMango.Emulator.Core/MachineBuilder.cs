@@ -10,6 +10,8 @@ using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Core.Signaling;
+using BadMango.Emulator.Storage.Formats;
+using BadMango.Emulator.Storage.Media;
 
 using Interfaces;
 
@@ -62,6 +64,7 @@ public sealed partial class MachineBuilder
     private readonly Dictionary<string, Func<MachineBuilder, IBusTarget>> compositeHandlerFactories = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Func<MachineBuilder, IMotherboardDevice>> motherboardDeviceFactories = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Func<MachineBuilder, JsonElement?, ISlotCard>> slotCardFactories = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DiskImageFactory profileDiskImageFactory = new();
 
     // Track physical memory instances created from profile
     private readonly Dictionary<string, PhysicalMemory> physicalMemoryBlocks = new(StringComparer.OrdinalIgnoreCase);
@@ -1049,6 +1052,7 @@ public sealed partial class MachineBuilder
 
         // Install pending slot cards now that SlotManager is available
         InstallPendingSlotCards(machine);
+        ApplyPendingStorageMounts(machine, profilePathResolver ?? new ProfilePathResolver(null), profileDiskImageFactory);
 
         // Run after-slot-card-install callbacks
         foreach (var callback in afterSlotCardInstallCallbacks)
@@ -1152,6 +1156,127 @@ public sealed partial class MachineBuilder
         foreach (var pendingCard in machine.GetComponents<IPendingSlotCard>())
         {
             slotManager.Install(pendingCard.Slot, pendingCard.Card);
+        }
+    }
+
+    private static void ApplyPendingStorageMounts(
+        Machine machine,
+        ProfilePathResolver pathResolver,
+        DiskImageFactory profileDiskImageFactory)
+    {
+        var pendingMounts = machine.GetComponents<PendingStorageMountFromProfile>().ToList();
+        if (pendingMounts.Count == 0)
+        {
+            return;
+        }
+
+        var slotManager = machine.GetComponent<ISlotManager>();
+        if (slotManager is null)
+        {
+            throw new InvalidOperationException("Slot manager is required to apply profile storage mounts.");
+        }
+
+        var openedImages = new List<DiskImageOpenResult>();
+
+        try
+        {
+            foreach (PendingStorageMountFromProfile pendingMount in pendingMounts)
+            {
+                if (pendingMount.CardType.Equals("disk-ii-compatible", StringComparison.OrdinalIgnoreCase))
+                {
+                    ApplyDiskIiMounts(slotManager, pathResolver, profileDiskImageFactory, pendingMount, openedImages);
+                }
+            }
+        }
+        catch
+        {
+            foreach (DiskImageOpenResult open in openedImages)
+            {
+                open.Dispose();
+            }
+
+            throw;
+        }
+
+        foreach (DiskImageOpenResult open in openedImages)
+        {
+            machine.AddComponent(open);
+        }
+    }
+
+    private static void ApplyDiskIiMounts(
+        ISlotManager slotManager,
+        ProfilePathResolver pathResolver,
+        DiskImageFactory profileDiskImageFactory,
+        PendingStorageMountFromProfile pendingMount,
+        List<DiskImageOpenResult> openedImages)
+    {
+        if (slotManager.GetCard(pendingMount.Slot) is not IDiskController controller)
+        {
+            throw new InvalidOperationException(
+                $"Slot {pendingMount.Slot} ({pendingMount.CardType}) is not a disk controller.");
+        }
+
+        foreach (DriveDeclaration drive in pendingMount.Drives)
+        {
+            if (string.IsNullOrWhiteSpace(drive.Image))
+            {
+                continue;
+            }
+
+            string imagePath = drive.Image;
+            if (ProfilePathResolver.IsEmbeddedResource(imagePath))
+            {
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} drive {drive.Unit} image '{imagePath}' is invalid: embedded:// is not supported for disk images.");
+            }
+
+            string resolvedPath = pathResolver.Resolve(imagePath);
+            if (!File.Exists(resolvedPath))
+            {
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} drive {drive.Unit} image '{imagePath}' was not found at '{resolvedPath}'.");
+            }
+
+            DiskImageOpenResult open;
+            try
+            {
+                open = profileDiskImageFactory.Open(resolvedPath, forceReadOnly: drive.WriteProtect);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or FileNotFoundException or IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} drive {drive.Unit} image '{imagePath}' failed to open: {ex.Message}",
+                    ex);
+            }
+
+            I525Media? media = open switch
+            {
+                Image525AndBlockResult both => both.TrackMedia,
+                Image525Result trackOnly => trackOnly.Media,
+                _ => null,
+            };
+
+            if (media is null)
+            {
+                open.Dispose();
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} drive {drive.Unit} image '{imagePath}' has no 5.25\" track view required by disk-ii-compatible.");
+            }
+
+            try
+            {
+                controller.Mount(drive.Unit - 1, media, resolvedPath);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                open.Dispose();
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} drive {drive.Unit} image '{imagePath}' mount failed: {ex.Message}",
+                    ex);
+            }
+
+            openedImages.Add(open);
         }
     }
 

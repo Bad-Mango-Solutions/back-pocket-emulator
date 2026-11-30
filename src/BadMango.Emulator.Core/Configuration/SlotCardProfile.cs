@@ -68,7 +68,7 @@ public sealed class SlotCardProfile
     /// Example configurations:
     /// <list type="bullet">
     /// <item><description>PocketWatch: timeSource, timezoneOffset, frozenTime, ntpServer</description></item>
-    /// <item><description>Disk II: drive1, drive2 (disk image paths)</description></item>
+    /// <item><description>Storage cards: drives (array of unit declarations)</description></item>
     /// </list>
     /// </para>
     /// </remarks>

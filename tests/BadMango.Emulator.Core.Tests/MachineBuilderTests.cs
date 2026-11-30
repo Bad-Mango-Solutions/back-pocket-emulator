@@ -4,8 +4,10 @@
 
 namespace BadMango.Emulator.Bus.Tests;
 
+using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Storage.Media;
 
 using Interfaces;
 
@@ -831,7 +833,7 @@ public class MachineBuilderTests
 
         // Parse a config blob that the fake "diskii"-style factory will require.
         using var configDoc = System.Text.Json.JsonDocument.Parse(
-            "{\"drive1\":\"foo.dsk\",\"drive2\":\"bar.dsk\"}");
+            "{\"drives\":[{\"unit\":1,\"image\":\"foo.dsk\"}],\"custom\":\"value\"}");
         var configElement = configDoc.RootElement.Clone();
 
         var profile = new Core.Configuration.MachineProfile
@@ -893,8 +895,8 @@ public class MachineBuilderTests
         {
             Assert.That(callCount, Is.EqualTo(1), "Slot-card factory should be invoked exactly once.");
             Assert.That(capturedConfig.HasValue, Is.True, "Factory should receive the config blob from SlotCardProfile.Config.");
-            Assert.That(capturedConfig!.Value.GetProperty("drive1").GetString(), Is.EqualTo("foo.dsk"));
-            Assert.That(capturedConfig!.Value.GetProperty("drive2").GetString(), Is.EqualTo("bar.dsk"));
+            Assert.That(capturedConfig!.Value.GetProperty("drives")[0].GetProperty("image").GetString(), Is.EqualTo("foo.dsk"));
+            Assert.That(capturedConfig.Value.GetProperty("custom").GetString(), Is.EqualTo("value"));
         });
     }
 
@@ -969,6 +971,202 @@ public class MachineBuilderTests
         {
             Assert.That(factoryCalled, Is.True);
             Assert.That(capturedConfig.HasValue, Is.False, "Factory should receive null when profile omits config.");
+        });
+    }
+
+    /// <summary>
+    /// Verifies that a Disk II image declared in <c>config.drives</c> mounts during build.
+    /// </summary>
+    [Test]
+    public void FromProfile_DiskIiDrives_MountsDeclaredImageDuringBuild()
+    {
+        var mockCpu = CreateMockCpu();
+        var card = new RecordingDiskControllerSlotCard();
+
+        string tempDir = Path.Join(Path.GetTempPath(), "MachineBuilderTests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string imagePath = Path.Join(tempDir, "disk.do");
+        using (var stream = new FileStream(imagePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            stream.SetLength(35L * 16 * 256);
+        }
+
+        try
+        {
+            var profile = CreateProfileWithSlotCard(
+                6,
+                "disk-ii-compatible",
+                $$"""
+                {
+                  "drives": [
+                    { "unit": 1, "image": "{{Path.GetFileName(imagePath)}}" },
+                    { "unit": 2 }
+                  ]
+                }
+                """);
+
+            string profilePath = Path.Join(tempDir, "test-profile.json");
+            File.WriteAllText(profilePath, "{}");
+            var resolver = new ProfilePathResolver(null, profilePath);
+
+            using IMachine machine = new MachineBuilder()
+                .WithCpuFactory(_ => mockCpu.Object)
+                .AddComponent(new SlotManager(new IOPageDispatcher()))
+                .RegisterSlotCardFactory("disk-ii-compatible", (_, _) => card)
+                .FromProfile(profile, resolver)
+                .Build();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.MountCalls, Has.Count.EqualTo(1));
+                Assert.That(card.MountCalls[0].DriveIndex, Is.EqualTo(0));
+                Assert.That(card.MountCalls[0].ImagePath, Is.EqualTo(Path.GetFullPath(imagePath)));
+                Assert.That(card.GetDriveSnapshot(0).HasMedia, Is.True);
+            });
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that legacy Disk II keys are rejected with guidance to <c>drives</c>.
+    /// </summary>
+    [Test]
+    public void FromProfile_DiskIiLegacyDriveKeys_ThrowsAndMentionsDrives()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            6,
+            "disk-ii-compatible",
+            """
+            {
+              "drive1": null
+            }
+            """);
+
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object)
+            .RegisterSlotCardFactory("disk-ii-compatible", (_, _) => new RecordingDiskControllerSlotCard());
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.FromProfile(profile));
+
+        Assert.That(ex!.Message, Does.Contain("drives"));
+    }
+
+    /// <summary>
+    /// Verifies that missing profile images fail machine build.
+    /// </summary>
+    [Test]
+    public void FromProfile_DiskIiMissingImage_ThrowsInvalidOperationExceptionWithSlotAndPath()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            6,
+            "disk-ii-compatible",
+            """
+            {
+              "drives": [
+                { "unit": 1, "image": "missing.do" }
+              ]
+            }
+            """);
+        var card = new RecordingDiskControllerSlotCard();
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object)
+            .AddComponent(new SlotManager(new IOPageDispatcher()))
+            .RegisterSlotCardFactory("disk-ii-compatible", (_, _) => card)
+            .FromProfile(profile, new ProfilePathResolver(null, Path.Join(Path.GetTempPath(), "profile.json")));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.Build());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain("Slot 6"));
+            Assert.That(ex.Message, Does.Contain("missing.do"));
+        });
+    }
+
+    /// <summary>
+    /// Verifies that embedded-resource image paths are rejected for disk images.
+    /// </summary>
+    [Test]
+    public void FromProfile_DiskIiEmbeddedImage_ThrowsInvalidOperationException()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            6,
+            "disk-ii-compatible",
+            """
+            {
+              "drives": [
+                { "unit": 1, "image": "embedded://My.Assembly/Disks.boot" }
+              ]
+            }
+            """);
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object)
+            .AddComponent(new SlotManager(new IOPageDispatcher()))
+            .RegisterSlotCardFactory("disk-ii-compatible", (_, _) => new RecordingDiskControllerSlotCard())
+            .FromProfile(profile);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.Build());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain("Slot 6"));
+            Assert.That(ex.Message, Does.Contain("embedded://"));
+        });
+    }
+
+    /// <summary>
+    /// Verifies that known block storage card types fail fast on bad <c>drives</c> values.
+    /// </summary>
+    [Test]
+    public void FromProfile_KnownBlockStorageWithInvalidDrives_DoesNotSkipAndThrows()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            5,
+            "smartport",
+            """
+            {
+              "drives": [
+                { "unit": 1 },
+                { "unit": 1 }
+              ]
+            }
+            """);
+        var builder = new MachineBuilder().WithCpuFactory(_ => mockCpu.Object);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.FromProfile(profile));
+
+        Assert.That(ex!.Message, Does.Contain("duplicate unit").IgnoreCase);
+    }
+
+    /// <summary>
+    /// Verifies that unknown card types continue to skip even when config has a malformed drives property.
+    /// </summary>
+    [Test]
+    public void FromProfile_UnknownSlotTypeWithMalformedDrives_KeepsSkipBehavior()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            3,
+            "mystery-storage",
+            """
+            {
+              "drives": "not-an-array"
+            }
+            """);
+
+        Assert.DoesNotThrow(() =>
+        {
+            _ = new MachineBuilder()
+                .WithCpuFactory(_ => mockCpu.Object)
+                .FromProfile(profile)
+                .Build();
         });
     }
 
@@ -1592,6 +1790,49 @@ public class MachineBuilderTests
         };
     }
 
+    private static Core.Configuration.MachineProfile CreateProfileWithSlotCard(int slot, string cardType, string configJson)
+    {
+        using var configDoc = System.Text.Json.JsonDocument.Parse(configJson);
+        return new Core.Configuration.MachineProfile
+        {
+            Name = "test-profile",
+            DisplayName = "Test Profile",
+            Description = "Test",
+            AddressSpace = 16,
+            Cpu = new() { Type = "65C02", ClockSpeed = 1000000 },
+            Memory = new()
+            {
+                Regions =
+                [
+                    new()
+                    {
+                        Name = "test-composite",
+                        Type = "composite",
+                        Start = "0xC000",
+                        Size = "0x1000",
+                        Permissions = "rw",
+                    },
+                ],
+            },
+            Devices = new()
+            {
+                Slots = new()
+                {
+                    Enabled = true,
+                    Cards =
+                    [
+                        new()
+                        {
+                            Slot = slot,
+                            Type = cardType,
+                            Config = configDoc.RootElement.Clone(),
+                        },
+                    ],
+                },
+            },
+        };
+    }
+
     private sealed class TestComponent
     {
         public string Name { get; set; } = string.Empty;
@@ -1693,5 +1934,119 @@ public class MachineBuilderTests
         public void OnExpansionROMDeselected()
         {
         }
+    }
+
+    private sealed class RecordingDiskControllerSlotCard : ISlotCard, IDiskController
+    {
+        private readonly I525Media?[] mounted = new I525Media?[2];
+        private readonly string?[] mountedPaths = new string?[2];
+
+        public string Name => "RecordingDiskControllerSlotCard";
+
+        public string DeviceType => "DiskII";
+
+        public PeripheralKind Kind => PeripheralKind.SlotCard;
+
+        public int SlotNumber { get; set; }
+
+        public SlotIOHandlers? IOHandlers => null;
+
+        public IBusTarget? ROMRegion => null;
+
+        public IBusTarget? ExpansionROMRegion => null;
+
+        public int DriveCount => 2;
+
+        public List<(int DriveIndex, string? ImagePath)> MountCalls { get; } = [];
+
+        public void Initialize(IEventContext context)
+        {
+        }
+
+        public void Reset()
+        {
+        }
+
+        public void OnExpansionROMSelected()
+        {
+        }
+
+        public void OnExpansionROMDeselected()
+        {
+        }
+
+        public void Mount(int driveIndex, I525Media media, string? imagePath = null)
+        {
+            if (driveIndex < 0 || driveIndex >= this.DriveCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(driveIndex));
+            }
+
+            mounted[driveIndex] = media;
+            mountedPaths[driveIndex] = imagePath;
+            MountCalls.Add((driveIndex, imagePath));
+        }
+
+        public bool Eject(int driveIndex)
+        {
+            if (driveIndex < 0 || driveIndex >= this.DriveCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(driveIndex));
+            }
+
+            bool hadMedia = mounted[driveIndex] is not null;
+            mounted[driveIndex] = null;
+            mountedPaths[driveIndex] = null;
+            return hadMedia;
+        }
+
+        public void Flush(int driveIndex)
+        {
+        }
+
+        public DriveSnapshot GetDriveSnapshot(int driveIndex)
+        {
+            if (driveIndex < 0 || driveIndex >= this.DriveCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(driveIndex));
+            }
+
+            return new DriveSnapshot(
+                Selected: false,
+                MotorOn: false,
+                PhaseLatch: 0,
+                QuarterTrack: 0,
+                WriteProtect: mounted[driveIndex]?.IsReadOnly ?? false,
+                HasMedia: mounted[driveIndex] is not null,
+                MountedImagePath: mountedPaths[driveIndex]);
+        }
+
+        public I525Media? GetMedia(int driveIndex)
+        {
+            if (driveIndex < 0 || driveIndex >= this.DriveCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(driveIndex));
+            }
+
+            return mounted[driveIndex];
+        }
+
+        public DiskActivitySnapshot GetActivitySnapshot()
+            => new(
+                dataReadCount: 0,
+                freshByteCount: 0,
+                settleSuppressedReadCount: 0,
+                staleByteCount: 0,
+                dataWriteCount: 0,
+                phasePulseCount: 0,
+                phaseNoOpCount: 0,
+                trackChangeCount: 0,
+                motorOnCount: 0,
+                motorOffCount: 0,
+                driveSelectCount: 0,
+                cacheLoadCount: 0,
+                cacheFlushCount: 0,
+                motorOffPending: false,
+                drives: []);
     }
 }

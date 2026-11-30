@@ -167,8 +167,14 @@
                     "slot": 6,
                     "type": "disk-ii-compatible",
                     "config": {
-                        "drive1": null,
-                        "drive2": null
+                        "drives": [
+                            {
+                                "unit": 1
+                            },
+                            {
+                                "unit": 2
+                            }
+                        ]
                     }
                 }
             ]
