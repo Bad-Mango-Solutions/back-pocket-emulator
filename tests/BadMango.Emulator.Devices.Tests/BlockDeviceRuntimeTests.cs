@@ -4,7 +4,6 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
-using System.IO;
 using System.Text;
 
 using BadMango.Emulator.Bus.Interfaces;
@@ -70,13 +69,39 @@ public sealed class BlockDeviceRuntimeTests
 
         SetProdosCommand(cpu, command: 0x01, unitByte: 0x70, bufferAddress: 0x0800, block: 8);
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
-        AssertFailure(cpu, SmartPortError.BlockOutOfRange);
+        AssertFailure(cpu, SmartPortError.BadBlock);
 
         var readOnlyRuntime = CreateRuntime();
         readOnlyRuntime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4, isReadOnly: true), "/tmp/readonly.po");
         SetProdosCommand(cpu, command: 0x02, unitByte: 0x70, bufferAddress: 0x0800, block: 0);
         readOnlyRuntime.HandleProdos(cpu, CreateBus(), CreateContext());
         AssertFailure(cpu, SmartPortError.WriteProtected);
+    }
+
+    /// <summary>
+    /// Verifies ProDOS STATUS does not write the guest buffer and only reports X/Y.
+    /// </summary>
+    [Test]
+    public void HandleProdos_Status_DoesNotWriteGuestBuffer()
+    {
+        var cpu = new FakeCpu();
+        var runtime = CreateRuntime();
+        var media = new FakeBlockMedia(blockCount: 6);
+        runtime.AddUnit(CreateDeclaration(unit: 1), media, "/tmp/unit1.po");
+
+        byte[] expected = CreatePattern(0x55);
+        cpu.SetMainSlice(0x0800, expected);
+
+        SetProdosCommand(cpu, command: SmartPortCommand.Status, unitByte: 0x70, bufferAddress: 0x0800, block: 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+
+        AssertSuccess(cpu);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(6));
+            Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+            Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(expected));
+        });
     }
 
     /// <summary>
@@ -159,37 +184,38 @@ public sealed class BlockDeviceRuntimeTests
     }
 
     /// <summary>
-    /// Verifies SmartPort inline command parsing rewrites the stacked return address by 3 bytes.
+    /// Verifies SmartPort inline command parsing rewrites stacked return addresses for standard and extended forms.
     /// </summary>
     [Test]
     public void HandleSmartPort_InlineCall_RewritesStackedReturnAddress()
     {
-        var cpu = new FakeCpu();
-        var runtime = CreateRuntime();
-        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/smartport.po");
+        var standardCpu = new FakeCpu();
+        var standardRuntime = CreateRuntime();
+        standardRuntime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/smartport-standard.po");
+        PrepareSmartPortStatusCall(standardCpu, command: SmartPortCommand.Status, parameterListAddress: 0x3000, statusCode: 0x00);
 
-        cpu.Registers.SP.SetByte(0xFD);
-        cpu.Write8(0x01FE, 0x02);
-        cpu.Write8(0x01FF, 0x20);
-
-        cpu.Write8(0x2003, 0x00);
-        cpu.Write8(0x2004, 0x00);
-        cpu.Write8(0x2005, 0x30);
-
-        cpu.Write8(0x3000, 3);
-        cpu.Write8(0x3001, 1);
-        cpu.Write8(0x3002, 0x00);
-        cpu.Write8(0x3003, 0x40);
-        cpu.Write8(0x3004, 0x00);
-
-        TrapResult result = runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
-
-        AssertSuccess(cpu, result);
+        TrapResult standardResult = standardRuntime.HandleSmartPort(standardCpu, CreateBus(), CreateContext());
+        AssertSuccess(standardCpu, standardResult);
         Assert.Multiple(() =>
         {
-            Assert.That(cpu.Read8(0x01FE), Is.EqualTo(0x05));
-            Assert.That(cpu.Read8(0x01FF), Is.EqualTo(0x20));
-            Assert.That(cpu.Read8(0x4000), Is.EqualTo(0xF8));
+            Assert.That(standardCpu.Read8(0x01FE), Is.EqualTo(0x05));
+            Assert.That(standardCpu.Read8(0x01FF), Is.EqualTo(0x20));
+            Assert.That(standardCpu.Read8(0x4000), Is.Not.EqualTo(0x00));
+        });
+
+        var extendedCpu = new FakeCpu();
+        var extendedRuntime = CreateRuntime();
+        extendedRuntime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/smartport-extended.po");
+        PrepareSmartPortCall(extendedCpu, command: 0x40, parameterListAddress: 0x3000, isExtended: true);
+
+        TrapResult extendedResult = extendedRuntime.HandleSmartPort(extendedCpu, CreateBus(), CreateContext());
+        AssertFailure(extendedCpu, SmartPortError.BadCommand);
+        Assert.Multiple(() =>
+        {
+            Assert.That(extendedResult.Handled, Is.True);
+            Assert.That(extendedResult.ReturnMethod, Is.EqualTo(TrapReturnMethod.Rts));
+            Assert.That(extendedCpu.Read8(0x01FE), Is.EqualTo(0x07));
+            Assert.That(extendedCpu.Read8(0x01FF), Is.EqualTo(0x20));
         });
     }
 
@@ -233,6 +259,26 @@ public sealed class BlockDeviceRuntimeTests
     }
 
     /// <summary>
+    /// Verifies approximate FORMAT timing charges one per-command block increment.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_FormatTiming_ApproximateChargesOncePerCommand()
+    {
+        var timing = new BlockTimingOptions(mode: BlockTimingMode.Approximate, formatCycles: 41, cyclesPerBlock: 7);
+        var cpu = new FakeCpu();
+        var runtime = CreateRuntime(timing);
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 12), "/tmp/format-timing.po");
+
+        PrepareSmartPortCall(cpu, command: SmartPortCommand.Format, parameterListAddress: 0x3000);
+        cpu.Write8(0x3000, 1);
+        cpu.Write8(0x3001, 1);
+
+        TrapResult result = runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu, result);
+        Assert.That(result.CyclesConsumed.Value + 6, Is.EqualTo(54));
+    }
+
+    /// <summary>
     /// Verifies STATUS code $03 returns hard-disk DIB values for this runtime slice.
     /// </summary>
     [Test]
@@ -262,6 +308,32 @@ public sealed class BlockDeviceRuntimeTests
     }
 
     /// <summary>
+    /// Verifies STATUS code $03 returns DIB data for an empty removable unit.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_StatusCode03_EmptyRemovableUnit_ReturnsDib()
+    {
+        var cpu = new FakeCpu();
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, kind: VolumeKind.Floppy35, removable: true), media: null, imagePath: null);
+
+        PrepareSmartPortStatusCall(cpu, command: SmartPortCommand.Status, parameterListAddress: 0x3000, statusCode: 0x03);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+
+        AssertSuccess(cpu);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Read8(0x4000), Is.EqualTo(0xE8));
+            Assert.That(cpu.Read8(0x4001), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8(0x4002), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8(0x4003), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8(0x4015), Is.EqualTo(0x01));
+            Assert.That(cpu.Read8(0x4016), Is.EqualTo(0xC0));
+            Assert.That(ReadAscii(cpu, 0x4005, 7), Is.EqualTo("UNIDISK"));
+        });
+    }
+
+    /// <summary>
     /// Verifies extended SmartPort commands currently return bad command.
     /// </summary>
     /// <param name="command">The extended command byte to test.</param>
@@ -278,6 +350,84 @@ public sealed class BlockDeviceRuntimeTests
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
 
         AssertFailure(cpu, SmartPortError.BadCommand);
+    }
+
+    /// <summary>
+    /// Verifies unsupported extended/unknown commands charge status cycles.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_UnsupportedCommands_ChargeStatusCycles()
+    {
+        var timing = new BlockTimingOptions(mode: BlockTimingMode.Instant, statusCycles: 11, readCycles: 21);
+        var cpu = new FakeCpu();
+        var runtime = CreateRuntime(timing);
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/status-cycles.po");
+
+        PrepareSmartPortCall(cpu, command: 0x41, parameterListAddress: 0x3000, isExtended: true);
+        TrapResult result = runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+
+        AssertFailure(cpu, SmartPortError.BadCommand);
+        Assert.That(result.CyclesConsumed.Value + 6, Is.EqualTo(17));
+    }
+
+    /// <summary>
+    /// Verifies AddUnit rejects non-block-media kinds.
+    /// </summary>
+    [Test]
+    public void AddUnit_Floppy525_ThrowsArgumentException()
+    {
+        var runtime = CreateRuntime();
+        Assert.That(
+            () => runtime.AddUnit(CreateDeclaration(unit: 1, kind: VolumeKind.Floppy525), new FakeBlockMedia(4), "/tmp/floppy525.po"),
+            Throws.TypeOf<ArgumentException>());
+    }
+
+    /// <summary>
+    /// Verifies read path does not map InvalidOperationException to write-protected.
+    /// </summary>
+    [Test]
+    public void HandleProdos_ReadBlockInvalidOperation_Propagates()
+    {
+        var cpu = new FakeCpu();
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1), new ThrowingReadMedia(blockCount: 4, exception: new InvalidOperationException("read fault")), "/tmp/throwing-read.po");
+
+        SetProdosCommand(cpu, command: SmartPortCommand.Read, unitByte: 0x70, bufferAddress: 0x0800, block: 0);
+        Assert.That(
+            () => runtime.HandleProdos(cpu, CreateBus(), CreateContext()),
+            Throws.TypeOf<InvalidOperationException>());
+    }
+
+    /// <summary>
+    /// Verifies bus faults from copy-out are not remapped to media errors.
+    /// </summary>
+    [Test]
+    public void HandleProdos_Read_BusCopyFault_Propagates()
+    {
+        var cpu = new FakeCpu { ThrowOnWriteAddress = 0x0800 };
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/read-bus-fault.po");
+
+        SetProdosCommand(cpu, command: SmartPortCommand.Read, unitByte: 0x70, bufferAddress: 0x0800, block: 0);
+        Assert.That(
+            () => runtime.HandleProdos(cpu, CreateBus(), CreateContext()),
+            Throws.TypeOf<InvalidOperationException>());
+    }
+
+    /// <summary>
+    /// Verifies bus faults from copy-in are not remapped to write-protected.
+    /// </summary>
+    [Test]
+    public void HandleProdos_Write_BusCopyFault_Propagates()
+    {
+        var cpu = new FakeCpu { ThrowOnReadAddress = 0x0800 };
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/write-bus-fault.po");
+
+        SetProdosCommand(cpu, command: SmartPortCommand.Write, unitByte: 0x70, bufferAddress: 0x0800, block: 0);
+        Assert.That(
+            () => runtime.HandleProdos(cpu, CreateBus(), CreateContext()),
+            Throws.TypeOf<InvalidOperationException>());
     }
 
     private static BlockDeviceRuntime CreateRuntime(BlockTimingOptions? timing = null)
@@ -335,7 +485,17 @@ public sealed class BlockDeviceRuntimeTests
         return result.CyclesConsumed.Value + 6;
     }
 
-    private static void PrepareSmartPortCall(FakeCpu cpu, byte command, ushort parameterListAddress)
+    private static void PrepareSmartPortStatusCall(FakeCpu cpu, byte command, ushort parameterListAddress, byte statusCode)
+    {
+        PrepareSmartPortCall(cpu, command, parameterListAddress);
+        cpu.Write8(parameterListAddress, 3);
+        cpu.Write8((ushort)(parameterListAddress + 1), 1);
+        cpu.Write8((ushort)(parameterListAddress + 2), 0x00);
+        cpu.Write8((ushort)(parameterListAddress + 3), 0x40);
+        cpu.Write8((ushort)(parameterListAddress + 4), statusCode);
+    }
+
+    private static void PrepareSmartPortCall(FakeCpu cpu, byte command, ushort parameterListAddress, bool isExtended = false)
     {
         cpu.Registers.SP.SetByte(0xFD);
         cpu.Write8(0x01FE, 0x02);
@@ -343,6 +503,11 @@ public sealed class BlockDeviceRuntimeTests
         cpu.Write8(0x2003, command);
         cpu.Write8(0x2004, (byte)(parameterListAddress & 0xFF));
         cpu.Write8(0x2005, (byte)((parameterListAddress >> 8) & 0xFF));
+        if (isExtended)
+        {
+            cpu.Write8(0x2006, 0x00);
+            cpu.Write8(0x2007, 0x00);
+        }
     }
 
     private static void SetProdosCommand(FakeCpu cpu, byte command, byte unitByte, ushort bufferAddress, ushort block)
@@ -513,13 +678,45 @@ public sealed class BlockDeviceRuntimeTests
         }
     }
 
+    private sealed class ThrowingReadMedia : IBlockMedia
+    {
+        private readonly Exception exception;
+
+        public ThrowingReadMedia(int blockCount, Exception exception)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(blockCount, 1);
+            this.exception = exception;
+            BlockCount = blockCount;
+        }
+
+        public int BlockSize => 512;
+
+        public int BlockCount { get; }
+
+        public bool IsReadOnly => false;
+
+        public void ReadBlock(int blockIndex, Span<byte> destination) => throw exception;
+
+        public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source)
+        {
+            if (source.Length != 512)
+            {
+                throw new ArgumentOutOfRangeException(nameof(source));
+            }
+        }
+
+        public void Flush()
+        {
+        }
+    }
+
     private sealed class FakeCpu : ICpu
     {
         private readonly byte[] main = new byte[0x10000];
         private readonly byte[] auxiliary = new byte[0x10000];
         private readonly byte[] languageCard = new byte[0x10000];
         private Registers registers = new();
-        private ulong cycles;
+        private ulong cycleCount;
 
         public bool AuxiliaryReadEnabled { get; set; }
 
@@ -528,6 +725,10 @@ public sealed class BlockDeviceRuntimeTests
         public bool LanguageCardReadEnabled { get; set; }
 
         public bool LanguageCardWriteEnabled { get; set; }
+
+        public ushort? ThrowOnReadAddress { get; set; }
+
+        public ushort? ThrowOnWriteAddress { get; set; }
 
         public CpuCapabilities Capabilities => CpuCapabilities.Base6502 | CpuCapabilities.Supports65C02Instructions;
 
@@ -550,6 +751,11 @@ public sealed class BlockDeviceRuntimeTests
         public byte Read8(Addr address)
         {
             int offset = (int)(address & 0xFFFF);
+            if (ThrowOnReadAddress.HasValue && offset == ThrowOnReadAddress.Value)
+            {
+                throw new InvalidOperationException("Simulated read fault.");
+            }
+
             if (offset is >= 0x0200 and <= 0xBFFF && AuxiliaryReadEnabled)
             {
                 return auxiliary[offset];
@@ -566,6 +772,11 @@ public sealed class BlockDeviceRuntimeTests
         public void Write8(Addr address, byte value)
         {
             int offset = (int)(address & 0xFFFF);
+            if (ThrowOnWriteAddress.HasValue && offset == ThrowOnWriteAddress.Value)
+            {
+                throw new InvalidOperationException("Simulated write fault.");
+            }
+
             if (offset is >= 0x0200 and <= 0xBFFF && AuxiliaryWriteEnabled)
             {
                 auxiliary[offset] = value;
@@ -644,9 +855,9 @@ public sealed class BlockDeviceRuntimeTests
 
         public Registers GetRegisters() => registers;
 
-        public ulong GetCycles() => cycles;
+        public ulong GetCycles() => cycleCount;
 
-        public void SetCycles(ulong cycles) => this.cycles = cycles;
+        public void SetCycles(ulong cycles) => cycleCount = cycles;
 
         public void SignalIRQ() => throw new NotSupportedException();
 

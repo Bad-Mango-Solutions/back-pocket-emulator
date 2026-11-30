@@ -314,14 +314,14 @@ All SmartPort commands return an error code in the accumulator:
 | $00  | NO_ERROR             | Operation successful                 |
 | $01  | BAD_COMMAND          | Invalid command number               |
 | $04  | BAD_PARAM_COUNT      | Wrong number of parameters           |
-| $11  | BUS_ERROR            | Bus communication error              |
-| $21  | BAD_UNIT             | Unit number out of range             |
+| $11  | BAD_UNIT             | Unit number out of range             |
+| $21  | BAD_CONTROL_CODE     | Unsupported control code             |
 | $27  | IO_ERROR             | General I/O error                    |
 | $28  | NO_DEVICE            | No device at specified unit          |
 | $2B  | WRITE_PROTECTED      | Media is write-protected             |
+| $2D  | BAD_BLOCK            | Block number exceeds device capacity |
 | $2E  | DISK_SWITCHED        | Disk changed since last access       |
 | $2F  | DEVICE_OFFLINE       | No media in drive                    |
-| $30  | VOLUME_TOO_LARGE     | Block number exceeds device capacity |
 
 **Note on "Disk Switched"**: This error indicates the media was changed. The host
 should re-read the volume directory before continuing.
@@ -513,14 +513,14 @@ public static class SmartPortError
     public const byte NoError = 0x00;
     public const byte BadCommand = 0x01;
     public const byte BadParamCount = 0x04;
-    public const byte BusError = 0x11;
-    public const byte BadUnit = 0x21;
+    public const byte BadUnit = 0x11;
+    public const byte BadControlCode = 0x21;
     public const byte IoError = 0x27;
     public const byte NoDevice = 0x28;
     public const byte WriteProtected = 0x2B;
+    public const byte BadBlock = 0x2D;
     public const byte DiskSwitched = 0x2E;
     public const byte DeviceOffline = 0x2F;
-    public const byte VolumeTooLarge = 0x30;
 }
 
 /// <summary>

@@ -27,7 +27,7 @@ public static class SmartPortError
     /// <summary>
     /// The unit number is not valid for this device.
     /// </summary>
-    public const byte BadUnit = 0x21;
+    public const byte BadUnit = 0x11;
 
     /// <summary>
     /// An I/O error occurred on the media.
@@ -57,5 +57,5 @@ public static class SmartPortError
     /// <summary>
     /// The block number is beyond the end of the volume.
     /// </summary>
-    public const byte BlockOutOfRange = 0x30;
+    public const byte BadBlock = 0x2D;
 }
