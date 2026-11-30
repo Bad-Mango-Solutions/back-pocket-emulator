@@ -11,6 +11,11 @@ namespace BadMango.Emulator.Devices;
 public static class SmartPortCommand
 {
     /// <summary>
+    /// Bit 6 marks an extended SmartPort command.
+    /// </summary>
+    public const byte ExtendedBit = 0x40;
+
+    /// <summary>
     /// STATUS. The ProDOS driver entry also uses this code.
     /// </summary>
     public const byte Status = 0x00;
@@ -39,4 +44,34 @@ public static class SmartPortCommand
     /// INIT. SmartPort only.
     /// </summary>
     public const byte Init = 0x05;
+
+    /// <summary>
+    /// Extended STATUS.
+    /// </summary>
+    public const byte ExtendedStatus = ExtendedBit | Status;
+
+    /// <summary>
+    /// Extended READ BLOCK.
+    /// </summary>
+    public const byte ExtendedRead = ExtendedBit | Read;
+
+    /// <summary>
+    /// Extended WRITE BLOCK.
+    /// </summary>
+    public const byte ExtendedWrite = ExtendedBit | Write;
+
+    /// <summary>
+    /// Extended FORMAT.
+    /// </summary>
+    public const byte ExtendedFormat = ExtendedBit | Format;
+
+    /// <summary>
+    /// Extended CONTROL.
+    /// </summary>
+    public const byte ExtendedControl = ExtendedBit | Control;
+
+    /// <summary>
+    /// Extended INIT.
+    /// </summary>
+    public const byte ExtendedInit = ExtendedBit | Init;
 }

@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Linq;
 using System.Text.Json;
 
 using BadMango.Emulator.Bus.Interfaces;
@@ -85,10 +86,12 @@ public sealed class SmartPortCardTests
                 Assert.That(cpu.Read8(0xC52C), Is.EqualTo(0x50));
                 Assert.That(cpu.Read8(0xC580), Is.EqualTo(StpOpcode));
                 Assert.That(cpu.Read8(0xC583), Is.EqualTo(StpOpcode));
+                Assert.That(cpu.Read8(0xC5FB), Is.EqualTo(0x80));
                 Assert.That(cpu.Read8(0xC70A), Is.EqualTo(0xC7));
                 Assert.That(cpu.Read8(0xC72C), Is.EqualTo(0x70));
                 Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
                 Assert.That(cpu.Read8(0xC783), Is.EqualTo(StpOpcode));
+                Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
                 Assert.That(registry.HasTrap(0xC580), Is.True);
                 Assert.That(registry.HasTrap(0xC583), Is.True);
                 Assert.That(registry.HasTrap(0xC780), Is.True);
@@ -206,6 +209,44 @@ public sealed class SmartPortCardTests
                 Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
                 Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x5A));
                 Assert.That(cpu.Read8(BlockBuffer + 511), Is.EqualTo(0x5A));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a real <c>JSR $C783</c> extended READ reads a block and resumes after the inline long pointer.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_ReadsBlockAndResumesAfterLongPointer()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string imagePath = WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 3);
+            byte[] updatedBlock = Enumerable.Range(0, 512).Select(index => (byte)(0x80 + index)).ToArray();
+            using (var stream = new FileStream(imagePath, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                stream.Position = 2L * 512L;
+                stream.Write(updatedBlock, 0, updatedBlock.Length);
+            }
+
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            PlantSmartPortExtendedRead(cpu, buffer: BlockBuffer, block: 2);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.GetPC(), Is.EqualTo(0x0308u));
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(updatedBlock[0]));
+                Assert.That(cpu.Read8(BlockBuffer + 511), Is.EqualTo(updatedBlock[511]));
             });
         }
         finally
@@ -629,6 +670,7 @@ public sealed class SmartPortCardTests
             Assert.That(cpu.Read8(0xC703), Is.EqualTo(0x00));
             Assert.That(cpu.Read8(0xC705), Is.EqualTo(0x03));
             Assert.That(cpu.Read8(0xC707), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
             Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
             Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(status));
             Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
@@ -702,6 +744,29 @@ public sealed class SmartPortCardTests
         cpu.Poke8(ParameterList + 4, 0);
         cpu.Poke8(ParameterList + 5, 0);
         cpu.Poke8(ParameterList + 6, 0);
+    }
+
+    private static void PlantSmartPortExtendedRead(ICpu cpu, ushort buffer, uint block)
+    {
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x83);
+        cpu.Poke8(Program + 2, 0xC7);
+        cpu.Poke8(Program + 3, SmartPortCommand.ExtendedRead);
+        cpu.Poke8(Program + 4, (byte)(ParameterList & 0xFF));
+        cpu.Poke8(Program + 5, (byte)(ParameterList >> 8));
+        cpu.Poke8(Program + 6, 0x00);
+        cpu.Poke8(Program + 7, 0x00);
+
+        cpu.Poke8(ParameterList, 3);
+        cpu.Poke8(ParameterList + 1, 1);
+        cpu.Poke8(ParameterList + 2, (byte)buffer);
+        cpu.Poke8(ParameterList + 3, (byte)(buffer >> 8));
+        cpu.Poke8(ParameterList + 4, 0x00);
+        cpu.Poke8(ParameterList + 5, 0x00);
+        cpu.Poke8(ParameterList + 6, (byte)(block & 0xFF));
+        cpu.Poke8(ParameterList + 7, (byte)((block >> 8) & 0xFF));
+        cpu.Poke8(ParameterList + 8, (byte)((block >> 16) & 0xFF));
+        cpu.Poke8(ParameterList + 9, (byte)((block >> 24) & 0xFF));
     }
 
     private static void Power(IMachine machine)

@@ -58,4 +58,9 @@ public static class SmartPortError
     /// The block number is beyond the end of the volume.
     /// </summary>
     public const byte BadBlock = 0x2D;
+
+    /// <summary>
+    /// The request uses an address this device does not support (Apple IIgs Firmware Reference, Table 7-6 device-specific range).
+    /// </summary>
+    public const byte UnsupportedAddress = 0x30;
 }

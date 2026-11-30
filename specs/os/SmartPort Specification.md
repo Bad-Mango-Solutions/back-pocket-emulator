@@ -143,13 +143,13 @@ For slot 5 on the Apple IIc, the SmartPort entry point is typically at $C50D.
 
 ### 4.2 Extended Commands (Apple IIgs)
 
-Extended commands use 3-byte block addresses and 4-byte buffer pointers:
+Extended commands use 4-byte block addresses and 4-byte pointers (low, high, bank, top):
 
 | Cmd  | Name              | Description                            |
 |------|-------------------|----------------------------------------|
 | $40  | STATUS (ext)      | Extended status with long parameters   |
-| $41  | READ BLOCK (ext)  | Extended read with 24-bit addressing   |
-| $42  | WRITE BLOCK (ext) | Extended write with 24-bit addressing  |
+| $41  | READ BLOCK (ext)  | Extended read with 32-bit block number |
+| $42  | WRITE BLOCK (ext) | Extended write with 32-bit block number|
 | $43  | FORMAT (ext)      | Extended format                        |
 | $44  | CONTROL (ext)     | Extended control                       |
 | $45  | INIT (ext)        | Extended init                          |
@@ -196,7 +196,7 @@ Offset  Size  Description
               Bit 2: 1 = Media write-protected
               Bit 1: 1 = Interrupting (device needs attention)
               Bit 0: 1 = Device currently open
-+1      3     Number of blocks (little-endian, 24-bit)
++1      3     Number of blocks (little-endian, 24-bit; extended STATUS returns 4 bytes)
 ```
 
 **Bus Status (Unit 0)**: When unit 0 is specified, returns number of devices
@@ -225,7 +225,7 @@ Offset  Size  Description
 +0      1     Parameter count (always 3)
 +1      1     Unit number (1-8)
 +2      2     Data buffer pointer
-+4      3     Block number (little-endian, 24-bit)
++4      3     Block number (little-endian, 24-bit; extended READ uses +6..+9, 32-bit)
 ```
 
 **Notes**:
@@ -243,7 +243,7 @@ Offset  Size  Description
 +0      1     Parameter count (always 3)
 +1      1     Unit number (1-8)
 +2      2     Data buffer pointer (source)
-+4      3     Block number (little-endian, 24-bit)
++4      3     Block number (little-endian, 24-bit; extended WRITE uses +6..+9, 32-bit)
 ```
 
 ### 5.4 FORMAT Command ($03)
@@ -695,7 +695,7 @@ SmartPort slot ROM must contain identifying bytes:
 ```
 $CnFF = $00     (SmartPort signature)
 $CnFE = $FF     (Usually)
-$CnFB = $00     (SmartPort signature)
+$CnFB = $80     (SmartPort ID type byte: extended bit set, SCSI and RAM-card bits clear)
 $Cn07 = $00     (ProDOS block device signature)
 $Cn05 = $03     (ProDOS status byte - 3.5" drive)
 $CnFC = SmartPort entry point offset

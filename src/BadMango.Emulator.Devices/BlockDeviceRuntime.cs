@@ -31,16 +31,21 @@ public sealed class BlockDeviceRuntime
     private const byte ProdosBlockAddress = 0x46;
     private const byte ProdosDriveMask = 0x80;
     private const byte ProdosLowNibbleMask = 0x0F;
-    private const byte ExtendedCommandBit = 0x40;
     private const ushort StackPage = 0x0100;
     private const int MaxUnits = 8;
     private const int DibIdLength = 16;
-    private const int DibIdLengthOffset = 4;
-    private const int DibIdStringOffset = 5;
-    private const int DibDeviceTypeOffset = 21;
-    private const int DibDeviceSubtypeOffset = 22;
-    private const int DibFirmwareVersionLowOffset = 23;
-    private const int DibFirmwareVersionHighOffset = 24;
+    private const int DibStandardIdLengthOffset = 4;
+    private const int DibStandardIdStringOffset = 5;
+    private const int DibStandardDeviceTypeOffset = 21;
+    private const int DibStandardDeviceSubtypeOffset = 22;
+    private const int DibStandardFirmwareVersionLowOffset = 23;
+    private const int DibStandardFirmwareVersionHighOffset = 24;
+    private const int DibExtendedIdLengthOffset = 5;
+    private const int DibExtendedIdStringOffset = 6;
+    private const int DibExtendedDeviceTypeOffset = 22;
+    private const int DibExtendedDeviceSubtypeOffset = 23;
+    private const int DibExtendedFirmwareVersionLowOffset = 24;
+    private const int DibExtendedFirmwareVersionHighOffset = 25;
     private const byte DibTypeRam = 0x00;
     private const byte DibTypeFloppy35 = 0x01;
     private const byte DibTypeHardDisk = 0x02;
@@ -380,18 +385,36 @@ public sealed class BlockDeviceRuntime
             ushort inlineAddress = (ushort)(stackedReturnAddress + 1);
 
             byte command = cpu.Read8(inlineAddress);
-            ushort parameterListAddress = ReadWord(cpu, (ushort)(inlineAddress + 1));
+            bool isExtendedCommand = IsExtendedCommand(command);
+            byte baseCommand = NormalizeCommand(command);
 
             RewriteStackedReturnAddress(
                 cpu,
-                (ushort)(stackedReturnAddress + (IsExtendedCommand(command) ? SmartPortExtendedInlineBytes : SmartPortStandardInlineBytes)));
+                (ushort)(stackedReturnAddress + (isExtendedCommand ? SmartPortExtendedInlineBytes : SmartPortStandardInlineBytes)));
+
+            if (!TryResolveParameterListAddress(cpu, inlineAddress, isExtendedCommand, out ushort parameterListAddress))
+            {
+                CommandKind unsupportedAddressKind = ResolveCommandKind(baseCommand);
+                LogSmartPort(cpu, command, parameterListAddress: 0, SmartPortError.UnsupportedAddress);
+                SetResult(cpu, SmartPortError.UnsupportedAddress);
+                return TrapResult.Success(GetCycles(unsupportedAddressKind, blocksTransferred: 0));
+            }
 
             CommandKind commandKind;
             int blocksTransferred = 0;
 
-            byte resultCode = IsExtendedCommand(command)
-                ? SetBadCommand(out commandKind)
-                : command switch
+            byte resultCode = isExtendedCommand
+                ? baseCommand switch
+                {
+                    SmartPortCommand.Status => ExecuteSmartPortStatusExtended(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Read => ExecuteSmartPortReadExtended(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Write => ExecuteSmartPortWriteExtended(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Format => ExecuteSmartPortFormat(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Control => ExecuteSmartPortControlExtended(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Init => ExecuteSmartPortInit(cpu, parameterListAddress, out commandKind),
+                    _ => SetBadCommand(out commandKind),
+                }
+                : baseCommand switch
                 {
                     SmartPortCommand.Status => ExecuteSmartPortStatus(cpu, parameterListAddress, out commandKind),
                     SmartPortCommand.Read => ExecuteSmartPortRead(cpu, parameterListAddress, out commandKind),
@@ -402,7 +425,7 @@ public sealed class BlockDeviceRuntime
                     _ => SetBadCommand(out commandKind),
                 };
 
-            if (resultCode == SmartPortError.Ok && command is SmartPortCommand.Read or SmartPortCommand.Write or SmartPortCommand.Format)
+            if (resultCode == SmartPortError.Ok && baseCommand is SmartPortCommand.Read or SmartPortCommand.Write or SmartPortCommand.Format)
             {
                 blocksTransferred = 1;
             }
@@ -493,7 +516,50 @@ public sealed class BlockDeviceRuntime
         return SmartPortError.BadCommand;
     }
 
-    private static bool IsExtendedCommand(byte command) => (command & ExtendedCommandBit) != 0;
+    private static bool IsExtendedCommand(byte command) => (command & SmartPortCommand.ExtendedBit) != 0;
+
+    private static byte NormalizeCommand(byte command)
+        => IsExtendedCommand(command) ? (byte)(command & ~SmartPortCommand.ExtendedBit) : command;
+
+    private static CommandKind ResolveCommandKind(byte command)
+        => command switch
+        {
+            SmartPortCommand.Read => CommandKind.Read,
+            SmartPortCommand.Write => CommandKind.Write,
+            SmartPortCommand.Format => CommandKind.Format,
+            SmartPortCommand.Control => CommandKind.Control,
+            SmartPortCommand.Init => CommandKind.Init,
+            _ => CommandKind.Status,
+        };
+
+    private static bool TryResolveParameterListAddress(ICpu cpu, ushort inlineAddress, bool isExtendedCommand, out ushort parameterListAddress)
+    {
+        parameterListAddress = ReadWord(cpu, (ushort)(inlineAddress + 1));
+        if (!isExtendedCommand)
+        {
+            return true;
+        }
+
+        return IsLongwordPointerInBankZero(cpu, (ushort)(inlineAddress + 1));
+    }
+
+    private static bool IsLongwordPointerInBankZero(ICpu cpu, ushort address)
+    {
+        byte bank = cpu.Read8((ushort)(address + 2));
+        byte top = cpu.Read8((ushort)(address + 3));
+        return bank == 0 && top == 0;
+    }
+
+    private static uint ReadUInt24(ICpu cpu, ushort address)
+        => (uint)cpu.Read8(address)
+            | ((uint)cpu.Read8((ushort)(address + 1)) << 8)
+            | ((uint)cpu.Read8((ushort)(address + 2)) << 16);
+
+    private static uint ReadUInt32(ICpu cpu, ushort address)
+        => (uint)cpu.Read8(address)
+            | ((uint)cpu.Read8((ushort)(address + 1)) << 8)
+            | ((uint)cpu.Read8((ushort)(address + 2)) << 16)
+            | ((uint)cpu.Read8((ushort)(address + 3)) << 24);
 
     private static void ValidateUnitRange(int unit)
     {
@@ -560,14 +626,25 @@ public sealed class BlockDeviceRuntime
         return status;
     }
 
-    private static (byte Type, byte Subtype, string Id) GetDibIdentity(VolumeKind kind)
+    private static void WriteBlockCount(ICpu cpu, ushort startAddress, uint blockCount, bool extendedLayout)
+    {
+        cpu.Write8(startAddress, (byte)(blockCount & 0xFF));
+        cpu.Write8((ushort)(startAddress + 1), (byte)((blockCount >> 8) & 0xFF));
+        cpu.Write8((ushort)(startAddress + 2), (byte)((blockCount >> 16) & 0xFF));
+        if (extendedLayout)
+        {
+            cpu.Write8((ushort)(startAddress + 3), (byte)((blockCount >> 24) & 0xFF));
+        }
+    }
+
+    private static (byte Type, string Id) GetDibIdentity(VolumeKind kind)
     {
         return kind switch
         {
-            VolumeKind.Ram => (DibTypeRam, DibSubtypeNonRemovable, "RAM"),
-            VolumeKind.Floppy35 => (DibTypeFloppy35, DibSubtypeRemovable, "UNIDISK"),
-            VolumeKind.Network => (DibTypeHardDisk, DibSubtypeNonRemovable, "WORKSTATION"),
-            _ => (DibTypeHardDisk, DibSubtypeNonRemovable, "SMARTPORT"),
+            VolumeKind.Ram => (DibTypeRam, "RAM"),
+            VolumeKind.Floppy35 => (DibTypeFloppy35, "UNIDISK"),
+            VolumeKind.Network => (DibTypeHardDisk, "WORKSTATION"),
+            _ => (DibTypeHardDisk, "SMARTPORT"),
         };
     }
 
@@ -645,6 +722,12 @@ public sealed class BlockDeviceRuntime
     }
 
     private byte ExecuteSmartPortStatus(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
+        => ExecuteSmartPortStatusCore(cpu, parameterListAddress, out commandKind, extendedLayout: false);
+
+    private byte ExecuteSmartPortStatusExtended(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
+        => ExecuteSmartPortStatusCore(cpu, parameterListAddress, out commandKind, extendedLayout: true);
+
+    private byte ExecuteSmartPortStatusCore(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, bool extendedLayout)
     {
         commandKind = CommandKind.Status;
         if (cpu.Read8(parameterListAddress) != SmartPortStatusParameterCount)
@@ -654,7 +737,12 @@ public sealed class BlockDeviceRuntime
 
         byte unitNumber = cpu.Read8((ushort)(parameterListAddress + 1));
         ushort statusBufferAddress = ReadWord(cpu, (ushort)(parameterListAddress + 2));
-        byte statusCode = cpu.Read8((ushort)(parameterListAddress + 4));
+        if (extendedLayout && !IsLongwordPointerInBankZero(cpu, (ushort)(parameterListAddress + 2)))
+        {
+            return SmartPortError.UnsupportedAddress;
+        }
+
+        byte statusCode = cpu.Read8((ushort)(parameterListAddress + (extendedLayout ? 6 : 4)));
 
         if (unitNumber == 0)
         {
@@ -672,10 +760,16 @@ public sealed class BlockDeviceRuntime
             return SmartPortError.NoDevice;
         }
 
-        return ExecuteStatus(unitState, cpu, statusBufferAddress, statusCode, out commandKind);
+        return ExecuteStatus(unitState, cpu, statusBufferAddress, statusCode, out commandKind, extendedLayout);
     }
 
     private byte ExecuteSmartPortRead(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
+        => ExecuteSmartPortReadCore(cpu, parameterListAddress, out commandKind, extendedLayout: false);
+
+    private byte ExecuteSmartPortReadExtended(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
+        => ExecuteSmartPortReadCore(cpu, parameterListAddress, out commandKind, extendedLayout: true);
+
+    private byte ExecuteSmartPortReadCore(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, bool extendedLayout)
     {
         commandKind = CommandKind.Read;
         if (cpu.Read8(parameterListAddress) != SmartPortReadWriteParameterCount)
@@ -695,14 +789,25 @@ public sealed class BlockDeviceRuntime
         }
 
         ushort bufferAddress = ReadWord(cpu, (ushort)(parameterListAddress + 2));
-        int blockNumber = cpu.Read8((ushort)(parameterListAddress + 4))
-            | (cpu.Read8((ushort)(parameterListAddress + 5)) << 8)
-            | (cpu.Read8((ushort)(parameterListAddress + 6)) << 16);
+        if (extendedLayout && !IsLongwordPointerInBankZero(cpu, (ushort)(parameterListAddress + 2)))
+        {
+            return SmartPortError.UnsupportedAddress;
+        }
+
+        uint blockNumber = extendedLayout
+            ? ReadUInt32(cpu, (ushort)(parameterListAddress + 6))
+            : ReadUInt24(cpu, (ushort)(parameterListAddress + 4));
 
         return ExecuteRead(unitState, cpu, bufferAddress, blockNumber, out commandKind);
     }
 
     private byte ExecuteSmartPortWrite(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
+        => ExecuteSmartPortWriteCore(cpu, parameterListAddress, out commandKind, extendedLayout: false);
+
+    private byte ExecuteSmartPortWriteExtended(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
+        => ExecuteSmartPortWriteCore(cpu, parameterListAddress, out commandKind, extendedLayout: true);
+
+    private byte ExecuteSmartPortWriteCore(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, bool extendedLayout)
     {
         commandKind = CommandKind.Write;
         if (cpu.Read8(parameterListAddress) != SmartPortReadWriteParameterCount)
@@ -722,9 +827,14 @@ public sealed class BlockDeviceRuntime
         }
 
         ushort bufferAddress = ReadWord(cpu, (ushort)(parameterListAddress + 2));
-        int blockNumber = cpu.Read8((ushort)(parameterListAddress + 4))
-            | (cpu.Read8((ushort)(parameterListAddress + 5)) << 8)
-            | (cpu.Read8((ushort)(parameterListAddress + 6)) << 16);
+        if (extendedLayout && !IsLongwordPointerInBankZero(cpu, (ushort)(parameterListAddress + 2)))
+        {
+            return SmartPortError.UnsupportedAddress;
+        }
+
+        uint blockNumber = extendedLayout
+            ? ReadUInt32(cpu, (ushort)(parameterListAddress + 6))
+            : ReadUInt24(cpu, (ushort)(parameterListAddress + 4));
 
         return ExecuteWrite(unitState, cpu, bufferAddress, blockNumber, out commandKind);
     }
@@ -752,6 +862,12 @@ public sealed class BlockDeviceRuntime
     }
 
     private byte ExecuteSmartPortControl(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
+        => ExecuteSmartPortControlCore(cpu, parameterListAddress, out commandKind, extendedLayout: false);
+
+    private byte ExecuteSmartPortControlExtended(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
+        => ExecuteSmartPortControlCore(cpu, parameterListAddress, out commandKind, extendedLayout: true);
+
+    private byte ExecuteSmartPortControlCore(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, bool extendedLayout)
     {
         commandKind = CommandKind.Control;
         if (cpu.Read8(parameterListAddress) != SmartPortControlParameterCount)
@@ -770,7 +886,12 @@ public sealed class BlockDeviceRuntime
             return SmartPortError.NoDevice;
         }
 
-        byte controlCode = cpu.Read8((ushort)(parameterListAddress + 4));
+        if (extendedLayout && !IsLongwordPointerInBankZero(cpu, (ushort)(parameterListAddress + 2)))
+        {
+            return SmartPortError.UnsupportedAddress;
+        }
+
+        byte controlCode = cpu.Read8((ushort)(parameterListAddress + (extendedLayout ? 6 : 4)));
         return ExecuteControl(unitState, controlCode, out commandKind);
     }
 
@@ -818,12 +939,15 @@ public sealed class BlockDeviceRuntime
             return;
         }
 
-        if (command is SmartPortCommand.Read or SmartPortCommand.Write)
+        bool isExtendedCommand = IsExtendedCommand(command);
+        byte baseCommand = NormalizeCommand(command);
+
+        if (baseCommand is SmartPortCommand.Read or SmartPortCommand.Write)
         {
             byte unitNumber = cpu.Read8((ushort)(parameterListAddress + 1));
-            int blockNumber = cpu.Read8((ushort)(parameterListAddress + 4))
-                | (cpu.Read8((ushort)(parameterListAddress + 5)) << 8)
-                | (cpu.Read8((ushort)(parameterListAddress + 6)) << 16);
+            uint blockNumber = isExtendedCommand
+                ? ReadUInt32(cpu, (ushort)(parameterListAddress + 6))
+                : ReadUInt24(cpu, (ushort)(parameterListAddress + 4));
             logger.Debug(
                 "SmartPort command {Command} parameterList {ParameterListAddress} unit {Unit} block {Block} result {Result}.",
                 command,
@@ -834,7 +958,7 @@ public sealed class BlockDeviceRuntime
             return;
         }
 
-        if (command is SmartPortCommand.Status or SmartPortCommand.Format or SmartPortCommand.Control or SmartPortCommand.Init)
+        if (baseCommand is SmartPortCommand.Status or SmartPortCommand.Format or SmartPortCommand.Control or SmartPortCommand.Init)
         {
             byte unitNumber = cpu.Read8((ushort)(parameterListAddress + 1));
             logger.Debug(
@@ -870,6 +994,9 @@ public sealed class BlockDeviceRuntime
     }
 
     private byte ExecuteStatus(UnitState unit, ICpu cpu, ushort bufferAddress, byte statusCode, out CommandKind commandKind)
+        => ExecuteStatus(unit, cpu, bufferAddress, statusCode, out commandKind, extendedLayout: false);
+
+    private byte ExecuteStatus(UnitState unit, ICpu cpu, ushort bufferAddress, byte statusCode, out CommandKind commandKind, bool extendedLayout)
     {
         commandKind = CommandKind.Status;
         if (ConsumeDiskSwitched(unit))
@@ -882,7 +1009,7 @@ public sealed class BlockDeviceRuntime
         {
             if (unit.Declaration.Removable && statusCode == SmartPortStatusCodeDib)
             {
-                return WriteDibStatus(unit, cpu, bufferAddress, media: null);
+                return WriteDibStatus(unit, cpu, bufferAddress, media: null, extendedLayout);
             }
 
             return SmartPortError.Offline;
@@ -890,52 +1017,55 @@ public sealed class BlockDeviceRuntime
 
         return statusCode switch
         {
-            SmartPortStatusCodeDevice => WriteDeviceStatus(unit, cpu, bufferAddress, media),
-            SmartPortStatusCodeDib => WriteDibStatus(unit, cpu, bufferAddress, media),
+            SmartPortStatusCodeDevice => WriteDeviceStatus(unit, cpu, bufferAddress, media, extendedLayout),
+            SmartPortStatusCodeDib => WriteDibStatus(unit, cpu, bufferAddress, media, extendedLayout),
             _ => SmartPortError.BadCommand,
         };
     }
 
-    private byte WriteDeviceStatus(UnitState unit, ICpu cpu, ushort bufferAddress, IBlockMedia media)
+    private byte WriteDeviceStatus(UnitState unit, ICpu cpu, ushort bufferAddress, IBlockMedia media, bool extendedLayout)
     {
-        int blockCount = media.BlockCount;
+        uint blockCount = (uint)media.BlockCount;
         bool isWriteProtected = IsWriteProtected(unit, media);
         byte statusByte = BuildDeviceStatusByte(isOnline: true, isWriteProtected);
 
         cpu.Write8(bufferAddress, statusByte);
-        cpu.Write8((ushort)(bufferAddress + 1), (byte)(blockCount & 0xFF));
-        cpu.Write8((ushort)(bufferAddress + 2), (byte)((blockCount >> 8) & 0xFF));
-        cpu.Write8((ushort)(bufferAddress + 3), (byte)((blockCount >> 16) & 0xFF));
+        WriteBlockCount(cpu, (ushort)(bufferAddress + 1), blockCount, extendedLayout);
         return SmartPortError.Ok;
     }
 
-    private byte WriteDibStatus(UnitState unit, ICpu cpu, ushort bufferAddress, IBlockMedia? media)
+    private byte WriteDibStatus(UnitState unit, ICpu cpu, ushort bufferAddress, IBlockMedia? media, bool extendedLayout)
     {
-        int blockCount = media?.BlockCount ?? 0;
+        uint blockCount = (uint)(media?.BlockCount ?? 0);
         bool isWriteProtected = media is null ? unit.Declaration.WriteProtect : IsWriteProtected(unit, media);
         byte statusByte = BuildDeviceStatusByte(isOnline: media is not null, isWriteProtected);
         var dib = GetDibIdentity(unit.Declaration.Kind);
+        byte subtype = unit.Declaration.Removable ? DibSubtypeRemovable : DibSubtypeNonRemovable;
+        int idLengthOffset = extendedLayout ? DibExtendedIdLengthOffset : DibStandardIdLengthOffset;
+        int idStringOffset = extendedLayout ? DibExtendedIdStringOffset : DibStandardIdStringOffset;
+        int typeOffset = extendedLayout ? DibExtendedDeviceTypeOffset : DibStandardDeviceTypeOffset;
+        int subtypeOffset = extendedLayout ? DibExtendedDeviceSubtypeOffset : DibStandardDeviceSubtypeOffset;
+        int firmwareLowOffset = extendedLayout ? DibExtendedFirmwareVersionLowOffset : DibStandardFirmwareVersionLowOffset;
+        int firmwareHighOffset = extendedLayout ? DibExtendedFirmwareVersionHighOffset : DibStandardFirmwareVersionHighOffset;
 
         cpu.Write8(bufferAddress, statusByte);
-        cpu.Write8((ushort)(bufferAddress + 1), (byte)(blockCount & 0xFF));
-        cpu.Write8((ushort)(bufferAddress + 2), (byte)((blockCount >> 8) & 0xFF));
-        cpu.Write8((ushort)(bufferAddress + 3), (byte)((blockCount >> 16) & 0xFF));
-        cpu.Write8((ushort)(bufferAddress + DibIdLengthOffset), (byte)dib.Id.Length);
+        WriteBlockCount(cpu, (ushort)(bufferAddress + 1), blockCount, extendedLayout);
+        cpu.Write8((ushort)(bufferAddress + idLengthOffset), (byte)dib.Id.Length);
 
         for (int index = 0; index < DibIdLength; index++)
         {
             byte value = index < dib.Id.Length ? (byte)dib.Id[index] : (byte)' ';
-            cpu.Write8((ushort)(bufferAddress + DibIdStringOffset + index), value);
+            cpu.Write8((ushort)(bufferAddress + idStringOffset + index), value);
         }
 
-        cpu.Write8((ushort)(bufferAddress + DibDeviceTypeOffset), dib.Type);
-        cpu.Write8((ushort)(bufferAddress + DibDeviceSubtypeOffset), dib.Subtype);
-        cpu.Write8((ushort)(bufferAddress + DibFirmwareVersionLowOffset), (byte)(DibFirmwareVersion & 0xFF));
-        cpu.Write8((ushort)(bufferAddress + DibFirmwareVersionHighOffset), (byte)((DibFirmwareVersion >> 8) & 0xFF));
+        cpu.Write8((ushort)(bufferAddress + typeOffset), dib.Type);
+        cpu.Write8((ushort)(bufferAddress + subtypeOffset), subtype);
+        cpu.Write8((ushort)(bufferAddress + firmwareLowOffset), (byte)(DibFirmwareVersion & 0xFF));
+        cpu.Write8((ushort)(bufferAddress + firmwareHighOffset), (byte)((DibFirmwareVersion >> 8) & 0xFF));
         return SmartPortError.Ok;
     }
 
-    private byte ExecuteRead(UnitState unit, ICpu cpu, ushort bufferAddress, int blockNumber, out CommandKind commandKind)
+    private byte ExecuteRead(UnitState unit, ICpu cpu, ushort bufferAddress, uint blockNumber, out CommandKind commandKind)
     {
         commandKind = CommandKind.Read;
         if (ConsumeDiskSwitched(unit))
@@ -948,18 +1078,20 @@ public sealed class BlockDeviceRuntime
             return SmartPortError.Offline;
         }
 
-        if ((uint)blockNumber >= (uint)unit.Media.BlockCount)
+        if (blockNumber >= (uint)unit.Media.BlockCount)
         {
             return SmartPortError.BadBlock;
         }
 
+        int mediaBlock = (int)blockNumber;
+
         try
         {
-            unit.Media.ReadBlock(blockNumber, transferBuffer);
+            unit.Media.ReadBlock(mediaBlock, transferBuffer);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            logger.Error(ex, "Read failed for unit {Unit} block {Block}.", unit.Declaration.Unit, blockNumber);
+            logger.Error(ex, "Read failed for unit {Unit} block {Block}.", unit.Declaration.Unit, mediaBlock);
             return SmartPortError.IoError;
         }
 
@@ -967,7 +1099,7 @@ public sealed class BlockDeviceRuntime
         return SmartPortError.Ok;
     }
 
-    private byte ExecuteWrite(UnitState unit, ICpu cpu, ushort bufferAddress, int blockNumber, out CommandKind commandKind)
+    private byte ExecuteWrite(UnitState unit, ICpu cpu, ushort bufferAddress, uint blockNumber, out CommandKind commandKind)
     {
         commandKind = CommandKind.Write;
         if (ConsumeDiskSwitched(unit))
@@ -985,16 +1117,18 @@ public sealed class BlockDeviceRuntime
             return SmartPortError.WriteProtected;
         }
 
-        if ((uint)blockNumber >= (uint)unit.Media.BlockCount)
+        if (blockNumber >= (uint)unit.Media.BlockCount)
         {
             return SmartPortError.BadBlock;
         }
+
+        int mediaBlock = (int)blockNumber;
 
         BusBlockCopy.Read(cpu, bufferAddress, transferBuffer);
 
         try
         {
-            unit.Media.WriteBlock(blockNumber, transferBuffer);
+            unit.Media.WriteBlock(mediaBlock, transferBuffer);
             return SmartPortError.Ok;
         }
         catch (InvalidOperationException)
@@ -1003,7 +1137,7 @@ public sealed class BlockDeviceRuntime
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            logger.Error(ex, "Write failed for unit {Unit} block {Block}.", unit.Declaration.Unit, blockNumber);
+            logger.Error(ex, "Write failed for unit {Unit} block {Block}.", unit.Declaration.Unit, mediaBlock);
             return SmartPortError.IoError;
         }
     }
