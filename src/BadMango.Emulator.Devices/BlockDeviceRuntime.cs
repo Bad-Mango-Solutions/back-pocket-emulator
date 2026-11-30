@@ -24,6 +24,7 @@ using Serilog.Events;
 public sealed class BlockDeviceRuntime
 {
     private const int BlockSize = 512;
+    private const int MaxBlockCount = 65535;
     private const byte ProdosCommandAddress = 0x42;
     private const byte ProdosUnitAddress = 0x43;
     private const byte ProdosBufferAddress = 0x44;
@@ -123,7 +124,7 @@ public sealed class BlockDeviceRuntime
     /// <summary>
     /// Gets the highest 1-based unit number that is configured, or zero when no unit is configured.
     /// </summary>
-    public int HighestConfiguredUnitIndex
+    public int HighestConfiguredUnit
     {
         get
         {
@@ -140,7 +141,7 @@ public sealed class BlockDeviceRuntime
     }
 
     /// <summary>
-    /// Gets whether any configured unit is removable.
+    /// Gets a value indicating whether any configured unit is removable.
     /// </summary>
     public bool AnyRemovableConfiguredUnit
     {
@@ -193,8 +194,7 @@ public sealed class BlockDeviceRuntime
     /// <param name="removable">Whether the mounted media is removable.</param>
     public void Mount(int unitIndex, IBlockMedia media, string? imagePath, bool removable)
     {
-        ArgumentNullException.ThrowIfNull(media);
-        ValidateMedia(media, unitIndex + 1);
+        ValidateMount(unitIndex, media);
         UnitState unit = GetConfiguredUnitByIndex(unitIndex);
         bool replacingMountedMedia = unit.Media is not null;
         unit.Declaration = unit.Declaration with { Removable = removable };
@@ -212,38 +212,13 @@ public sealed class BlockDeviceRuntime
     public bool Eject(int unitIndex, EjectKind kind)
     {
         UnitState unit = GetConfiguredUnitByIndex(unitIndex);
-        if (!unit.Declaration.Removable || unit.Media is null)
+        if (!IsEjectAllowed(unit, kind))
         {
             return false;
         }
 
-        if (busy && kind is EjectKind.Soft or EjectKind.Unmount)
+        if (!FlushForEject(unit, kind))
         {
-            return false;
-        }
-
-        if (kind == EjectKind.Force)
-        {
-            try
-            {
-                unit.Media.Flush();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                logger.Warning(ex, "Force eject flush failed for unit {Unit}.", unit.Declaration.Unit);
-            }
-
-            ClearUnit(unit);
-            return true;
-        }
-
-        try
-        {
-            unit.Media.Flush();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            logger.Warning(ex, "Eject flush failed for unit {Unit}.", unit.Declaration.Unit);
             return false;
         }
 
@@ -257,12 +232,12 @@ public sealed class BlockDeviceRuntime
     /// <param name="unitIndex">The zero-based unit index.</param>
     public void Flush(int unitIndex)
     {
-        if ((uint)unitIndex >= MaxUnits || units[unitIndex] is null)
+        if ((uint)unitIndex >= MaxUnits || units[unitIndex] is not UnitState configured)
         {
             return;
         }
 
-        units[unitIndex]?.Media?.Flush();
+        configured.Media?.Flush();
     }
 
     /// <summary>
@@ -294,45 +269,12 @@ public sealed class BlockDeviceRuntime
     /// <returns><see langword="true"/> if eject is eligible; otherwise, <see langword="false"/>.</returns>
     public bool ProbeEject(int unitIndex, EjectKind kind)
     {
-        if ((uint)unitIndex >= MaxUnits || units[unitIndex] is not { } unit)
+        if (!TryGetConfiguredUnit(unitIndex, out UnitState? unit) || !IsEjectAllowed(unit, kind))
         {
             return false;
         }
 
-        if (!unit.Declaration.Removable || unit.Media is null)
-        {
-            return false;
-        }
-
-        if (busy && kind is EjectKind.Soft or EjectKind.Unmount)
-        {
-            return false;
-        }
-
-        if (kind == EjectKind.Force)
-        {
-            try
-            {
-                unit.Media.Flush();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                logger.Warning(ex, "Force eject flush failed for unit {Unit}.", unit.Declaration.Unit);
-            }
-
-            return true;
-        }
-
-        try
-        {
-            unit.Media.Flush();
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            logger.Warning(ex, "Eject flush failed for unit {Unit}.", unit.Declaration.Unit);
-            return false;
-        }
+        return FlushForEject(unit, kind);
     }
 
     /// <summary>
@@ -475,6 +417,62 @@ public sealed class BlockDeviceRuntime
         }
     }
 
+    /// <summary>
+    /// Drops media after <see cref="ProbeEject"/> has already reported that the eject can proceed.
+    /// </summary>
+    /// <param name="unitIndex">The zero-based unit index.</param>
+    /// <param name="kind">The eject behavior.</param>
+    /// <param name="flushAgain">
+    /// <see langword="true"/> to flush once more before dropping the media. Force ejects pass
+    /// <see langword="false"/> because the probe already flushed and logged.
+    /// </param>
+    internal void FinishEject(int unitIndex, EjectKind kind, bool flushAgain)
+    {
+        if (!TryGetConfiguredUnit(unitIndex, out UnitState? unit) || !IsEjectAllowed(unit, kind))
+        {
+            return;
+        }
+
+        // Soft and unmount flushes run again here. A write can land after the probe
+        // succeeded, and this flush can then fail; the caller was already told the
+        // eject worked. DiskIIController.ApplyEject has the same window. Force skips
+        // this flush so a failed probe flush is not logged a second time.
+        if (flushAgain && !FlushForEject(unit, kind))
+        {
+            return;
+        }
+
+        ClearUnit(unit);
+    }
+
+    /// <summary>
+    /// Rejects a mount that the runtime cannot apply.
+    /// </summary>
+    /// <param name="unitIndex">The zero-based unit index.</param>
+    /// <param name="media">The block media to mount.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="media"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="unitIndex"/> is outside the supported unit range.</exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown when the unit is not configured or the media geometry is not a legal block volume.
+    /// </exception>
+    internal void ValidateMount(int unitIndex, IBlockMedia media)
+    {
+        ArgumentNullException.ThrowIfNull(media);
+        if ((uint)unitIndex >= MaxUnits)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(unitIndex),
+                $"Unit index must be in the range 0..{MaxUnits - 1}.");
+        }
+
+        if (units[unitIndex] is null)
+        {
+            throw new ArgumentException($"Unit index {unitIndex} is not configured.", nameof(unitIndex));
+        }
+
+        ValidateMedia(media, unitIndex + 1);
+    }
+
     private static void ClearUnit(UnitState unit)
     {
         unit.Media = null;
@@ -527,9 +525,9 @@ public sealed class BlockDeviceRuntime
             throw new ArgumentException($"Unit {unit} uses a block size of {media.BlockSize}, expected {BlockSize}.", nameof(media));
         }
 
-        if (media.BlockCount is < 1 or > 65535)
+        if (media.BlockCount is < 1 or > MaxBlockCount)
         {
-            throw new ArgumentException($"Unit {unit} has block count {media.BlockCount}, expected 1..65535.", nameof(media));
+            throw new ArgumentException($"Unit {unit} has block count {media.BlockCount}, expected 1..{MaxBlockCount}.", nameof(media));
         }
     }
 
@@ -571,6 +569,49 @@ public sealed class BlockDeviceRuntime
             VolumeKind.Network => (DibTypeHardDisk, DibSubtypeNonRemovable, "WORKSTATION"),
             _ => (DibTypeHardDisk, DibSubtypeNonRemovable, "SMARTPORT"),
         };
+    }
+
+    private bool TryGetConfiguredUnit(int unitIndex, [NotNullWhen(true)] out UnitState? unit)
+    {
+        if ((uint)unitIndex >= MaxUnits)
+        {
+            unit = null;
+            return false;
+        }
+
+        unit = units[unitIndex];
+        return unit is not null;
+    }
+
+    private bool IsEjectAllowed(UnitState unit, EjectKind kind)
+        => unit.Declaration.Removable
+            && unit.Media is not null
+            && !(busy && kind is EjectKind.Soft or EjectKind.Unmount);
+
+    private bool FlushForEject(UnitState unit, EjectKind kind)
+    {
+        IBlockMedia? media = unit.Media;
+        if (media is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            media.Flush();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (kind == EjectKind.Force)
+            {
+                logger.Warning(ex, "Force eject flush failed for unit {Unit}.", unit.Declaration.Unit);
+                return true;
+            }
+
+            logger.Warning(ex, "Eject flush failed for unit {Unit}.", unit.Declaration.Unit);
+            return false;
+        }
     }
 
     private bool TryResolveProdosUnit(byte unitByte, [NotNullWhen(true)] out UnitState? unitState)

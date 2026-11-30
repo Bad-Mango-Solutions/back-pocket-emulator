@@ -99,7 +99,7 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     public bool ExposesSmartPort => true;
 
     /// <inheritdoc />
-    public int DriveCount => runtime.HighestConfiguredUnitIndex;
+    public int DriveCount => runtime.HighestConfiguredUnit;
 
     /// <summary>
     /// Creates a smartport card from profile configuration.
@@ -122,7 +122,7 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     public void AddUnit(DriveDeclaration declaration, IBlockMedia? media, string? imagePath)
     {
         runtime.AddUnit(declaration, media, imagePath);
-        configuredUnitCount = runtime.HighestConfiguredUnitIndex;
+        configuredUnitCount = runtime.HighestConfiguredUnit;
         if (IsMachineOff())
         {
             RegenerateFirmwareRom();
@@ -132,26 +132,11 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     /// <inheritdoc />
     public void Mount(int unitIndex, IBlockMedia media, string? imagePath, bool removable)
     {
-        ArgumentNullException.ThrowIfNull(media);
-        if (unitIndex is < 0 or > 7)
-        {
-            throw new ArgumentOutOfRangeException(nameof(unitIndex), "Unit index must be in the range 0..7.");
-        }
-
-        if (media.BlockSize != 512)
-        {
-            throw new ArgumentException($"Unit {unitIndex + 1} uses a block size of {media.BlockSize}, expected 512.", nameof(media));
-        }
-
-        if (media.BlockCount is < 1 or > 65535)
-        {
-            throw new ArgumentException($"Unit {unitIndex + 1} has block count {media.BlockCount}, expected 1..65535.", nameof(media));
-        }
-
+        runtime.ValidateMount(unitIndex, media);
         Post(() =>
         {
             runtime.Mount(unitIndex, media, imagePath, removable);
-            configuredUnitCount = runtime.HighestConfiguredUnitIndex;
+            configuredUnitCount = runtime.HighestConfiguredUnit;
             if (IsMachineOff())
             {
                 RegenerateFirmwareRom();
@@ -162,13 +147,19 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     /// <inheritdoc />
     public bool Eject(int unitIndex, EjectKind kind)
     {
-        bool result = runtime.ProbeEject(unitIndex, kind);
-        if (result)
+        // The probe flushes on the caller thread and is the result this method returns.
+        // Soft and unmount post a second flush so a write in the gap is persisted. That
+        // posted flush can fail after the caller has already been told the eject worked;
+        // DiskIIController.ApplyEject has the same window. Force already flushed and, when
+        // that flush failed, already logged, so the posted finish only drops the media.
+        bool eligible = runtime.ProbeEject(unitIndex, kind);
+        if (!eligible)
         {
-            Post(() => runtime.Eject(unitIndex, kind));
+            return false;
         }
 
-        return result;
+        Post(() => runtime.FinishEject(unitIndex, kind, flushAgain: kind != EjectKind.Force));
+        return true;
     }
 
     /// <inheritdoc />

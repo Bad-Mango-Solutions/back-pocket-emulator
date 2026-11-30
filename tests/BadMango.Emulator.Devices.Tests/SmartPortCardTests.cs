@@ -1,0 +1,961 @@
+// <copyright file="SmartPortCardTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Devices.Tests;
+
+using System.Text.Json;
+
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core;
+using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Core.Interfaces.Signaling;
+using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Storage.Gcr;
+using BadMango.Emulator.Storage.Media;
+using BadMango.Unit.Components;
+
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
+
+/// <summary>
+/// Machine-level tests for <see cref="SmartPortCard"/> built from a profile.
+/// </summary>
+[TestFixture]
+public sealed class SmartPortCardTests
+{
+    private const ushort Program = 0x0300;
+    private const ushort BlockBuffer = 0x2000;
+    private const ushort ParameterList = 0x0400;
+    private const byte StpOpcode = 0xDB;
+
+    /// <summary>
+    /// Verifies a slot-7 profile mount reports hard-disk media, the block count, and the resolved path.
+    /// </summary>
+    [Test]
+    public void FromProfile_Slot7Hdv_GetUnitReportsHardDiskCountAndPath()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string imagePath = WriteHdv(root, "disk.hdv", fill: 0x3C, blocks: 2);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            SmartPortCard card = CardIn(machine, 7);
+            BlockUnitSnapshot unit = card.GetUnit(0);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(unit.Kind, Is.EqualTo(VolumeKind.HardDisk));
+                Assert.That(unit.BlockCount, Is.EqualTo(2));
+                Assert.That(unit.HasMedia, Is.True);
+                Assert.That(unit.ImagePath, Is.EqualTo(Path.GetFullPath(imagePath)));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies two SmartPort cards each serve their own ROM, traps, and media.
+    /// </summary>
+    [Test]
+    public void FromProfile_TwoCards_EachServesItsOwnRomAndTraps()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "slot5.hdv", fill: 0x51);
+            WriteHdv(root, "slot7.hdv", fill: 0x71);
+            using IMachine machine = Build(
+                root,
+                Card(5, """{ "drives": [ { "unit": 1, "image": "slot5.hdv" } ] }"""),
+                Card(7, """{ "drives": [ { "unit": 1, "image": "slot7.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(0xC50A), Is.EqualTo(0xC5));
+                Assert.That(cpu.Read8(0xC52C), Is.EqualTo(0x50));
+                Assert.That(cpu.Read8(0xC580), Is.EqualTo(StpOpcode));
+                Assert.That(cpu.Read8(0xC583), Is.EqualTo(StpOpcode));
+                Assert.That(cpu.Read8(0xC70A), Is.EqualTo(0xC7));
+                Assert.That(cpu.Read8(0xC72C), Is.EqualTo(0x70));
+                Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
+                Assert.That(cpu.Read8(0xC783), Is.EqualTo(StpOpcode));
+                Assert.That(registry.HasTrap(0xC580), Is.True);
+                Assert.That(registry.HasTrap(0xC583), Is.True);
+                Assert.That(registry.HasTrap(0xC780), Is.True);
+                Assert.That(registry.HasTrap(0xC783), Is.True);
+            });
+
+            PlantProdosRead(cpu, slot: 5, buffer: BlockBuffer);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x51));
+
+            PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.GetPC(), Is.EqualTo(0x0303u));
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x71));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies slot-7 ROM bytes read over the bus for each unit-count and removable combination.
+    /// </summary>
+    [Test]
+    public void Rom_BusRead_MatchesSignatureStatusAndBootStub()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "one.hdv", fill: 0x11);
+            WriteHdv(root, "two.hdv", fill: 0x22);
+            AssertSlot7Rom(root, """{ "drives": [ { "unit": 1, "image": "one.hdv" } ] }""", 0x0F);
+            AssertSlot7Rom(
+                root,
+                """
+                { "drives": [
+                    { "unit": 1, "image": "one.hdv" },
+                    { "unit": 2, "image": "two.hdv" }
+                ] }
+                """,
+                0x1F);
+            AssertSlot7Rom(
+                root,
+                """
+                { "drives": [
+                    { "unit": 1, "image": "one.hdv" },
+                    { "unit": 2, "removable": true }
+                ] }
+                """,
+                0x9F);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a real <c>JSR $C780</c> reads a block and returns with A clear and carry clear.
+    /// </summary>
+    [Test]
+    public void ProdosJsr_ReadsBlockAndReturnsAfterCall()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x44);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.GetPC(), Is.EqualTo(0x0303u));
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x44));
+                Assert.That(cpu.Read8(BlockBuffer + 511), Is.EqualTo(0x44));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a real <c>JSR $C783</c> reads a block and resumes after the inline parameter word.
+    /// </summary>
+    [Test]
+    public void SmartPortJsr_ReadsBlockAndResumesAfterParameterWord()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x5A);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            PlantSmartPortRead(cpu, buffer: BlockBuffer);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.GetPC(), Is.EqualTo(0x0306u));
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x5A));
+                Assert.That(cpu.Read8(BlockBuffer + 511), Is.EqualTo(0x5A));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a disabled slot-firmware category lets the entry <c>STP</c> halt the CPU.
+    /// </summary>
+    [Test]
+    public void SlotFirmwareDisabled_JsrEntryHaltsWithStp()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x01);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            machine.GetComponent<ITrapRegistry>()!.SetCategoryEnabled(TrapCategory.SlotFirmware, enabled: false);
+            PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer);
+            cpu.SetPC(Program);
+            machine.Step();
+
+            Assert.That(cpu.GetPC(), Is.EqualTo(0xC780u));
+            machine.Step();
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Halted, Is.True);
+                Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies approximate timing adds <c>cyclesPerBlock</c> to a ProDOS read.
+    /// </summary>
+    [Test]
+    public void ApproximateTiming_AddsCyclesPerBlockToRead()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "instant.hdv", fill: 0x10);
+            WriteHdv(root, "approx.hdv", fill: 0x10);
+            using IMachine instant = Build(
+                root,
+                Card(7, """{ "timing": "instant", "drives": [ { "unit": 1, "image": "instant.hdv" } ] }"""));
+            using IMachine approximate = Build(
+                root,
+                Card(7, """{ "timing": "approximate", "cyclesPerBlock": 7, "drives": [ { "unit": 1, "image": "approx.hdv" } ] }"""));
+
+            ulong instantCycles = ReadCycles(instant);
+            ulong approximateCycles = ReadCycles(approximate);
+            Assert.That(approximateCycles - instantCycles, Is.EqualTo(7));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies the slot I/O window reads zero, ignores writes, and logs the stub once.
+    /// </summary>
+    [Test]
+    public void IoPage_ReadsZeroIgnoresWritesAndLogsOnce()
+    {
+        var sink = new LogSink();
+        ILogger logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = Build(
+                root,
+                logger,
+                Card(7, """{ "drives": [ { "unit": 1, "removable": true } ] }"""));
+            ICpu cpu = machine.Cpu;
+            for (ushort address = 0xC0F0; address <= 0xC0FF; address++)
+            {
+                Assert.That(cpu.Read8(address), Is.EqualTo(0x00), $"${address:X4}");
+            }
+
+            for (ushort address = 0xC0F0; address <= 0xC0FF; address++)
+            {
+                cpu.Write8(address, 0xA5);
+                Assert.That(cpu.Read8(address), Is.EqualTo(0x00), $"${address:X4}");
+            }
+
+            string[] firmwareLines = sink.Information.Where(line => line.Contains("firmware-only", StringComparison.Ordinal)).ToArray();
+            Assert.That(firmwareLines, Has.Length.EqualTo(1));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a missing image fails the build and names the slot.
+    /// </summary>
+    [Test]
+    public void FromProfile_MissingImage_NamesSlot()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            AssertBuildNamesSlot(7, """{ "drives": [ { "unit": 1, "image": "missing.hdv" } ] }""", "not found", root);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies an <c>embedded://</c> image fails the build and names the slot.
+    /// </summary>
+    [Test]
+    public void FromProfile_EmbeddedImage_NamesSlot()
+    {
+        AssertBuildNamesSlot(
+            6,
+            """{ "drives": [ { "unit": 1, "image": "embedded://Example/Disks.hdv" } ] }""",
+            "embedded://",
+            directory: null);
+    }
+
+    /// <summary>
+    /// Verifies RAM backing fails the build and names the slot.
+    /// </summary>
+    [Test]
+    public void FromProfile_RamBacking_NamesSlot()
+    {
+        AssertBuildNamesSlot(
+            5,
+            """{ "drives": [ { "unit": 1, "backing": "ram", "kind": "ram" } ] }""",
+            "RAM",
+            directory: null);
+    }
+
+    /// <summary>
+    /// Verifies a 5.25-inch nibble image fails the build and names the slot.
+    /// </summary>
+    [Test]
+    public void FromProfile_525OnlyImage_NamesSlot()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            File.WriteAllBytes(Path.Join(root, "disk.nib"), new byte[GcrEncoder.StandardTrackLength]);
+            AssertBuildNamesSlot(4, """{ "drives": [ { "unit": 1, "image": "disk.nib" } ] }""", "block-media", root);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies <c>config.rom</c> on a SmartPort card fails the build and names the slot.
+    /// </summary>
+    [Test]
+    public void FromProfile_ConfigRom_NamesSlot()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string romPath = Path.Join(root, "boot.rom");
+            File.WriteAllBytes(romPath, new byte[256]);
+            var profile = Profile(Card(3, """{ "rom": "slot-boot" }"""));
+            profile.Memory.RomImages =
+            [
+                new RomImageProfile
+                {
+                    Name = "slot-boot",
+                    Source = romPath,
+                    Size = "0x100",
+                },
+            ];
+
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => Builder().FromProfile(profile).Build())!;
+            Assert.Multiple(() =>
+            {
+                Assert.That(ex.Message, Does.Contain("Slot 3"));
+                Assert.That(ex.Message, Does.Contain("LoadBootRom"));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies removal while off flushes storage, drops the call traps, and accepts a new card.
+    /// </summary>
+    [Test]
+    public void RemoveWhileOff_FlushesClearsTrapsAndAcceptsNewCard()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x22);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            SmartPortCard card = CardIn(machine, 7);
+            var counting = new RamBlockMedia(blockCount: 4);
+            card.Mount(0, counting, Path.Join(root, "disk.hdv"), removable: true);
+            ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.GetMedia(0), Is.SameAs(counting));
+                Assert.That(registry.HasTrap(0xC780), Is.True);
+                Assert.That(registry.HasTrap(0xC783), Is.True);
+            });
+
+            machine.RemoveSlotCard(7);
+            Assert.Multiple(() =>
+            {
+                Assert.That(counting.FlushCount, Is.EqualTo(1));
+                Assert.That(registry.HasTrap(0xC780), Is.False);
+                Assert.That(registry.HasTrap(0xC783), Is.False);
+                Assert.That(machine.GetComponent<ISlotManager>()!.GetCard(7), Is.Null);
+            });
+
+            var replacement = new SmartPortCard(Generator.Log().Object);
+            machine.InsertSlotCard(7, replacement);
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.GetComponent<ISlotManager>()!.GetCard(7), Is.SameAs(replacement));
+                Assert.That(registry.HasTrap(0xC780), Is.True);
+                Assert.That(registry.HasTrap(0xC783), Is.True);
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies reset clears the busy flag and leaves mounted media and the disk-switched latch.
+    /// </summary>
+    [Test]
+    public void Reset_ClearsBusyAndPreservesMediaAndDiskSwitched()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "removable": true }, { "unit": 2, "removable": true } ] }"""));
+            Power(machine);
+            SmartPortCard card = CardIn(machine, 7);
+            var kept = new RamBlockMedia(blockCount: 2);
+            card.Mount(1, new RamBlockMedia(blockCount: 2), "/tmp/first.hdv", removable: true);
+            card.Mount(1, kept, "/tmp/second.hdv", removable: true);
+
+            bool softBlockedWhileBusy = false;
+            bool softSucceededAfterReset = false;
+            var reading = new RamBlockMedia(
+                blockCount: 2,
+                onRead: () =>
+                {
+                    softBlockedWhileBusy = card.Eject(0, EjectKind.Soft) == false;
+                    machine.GetComponent<SlotManager>()!.OnResetAsserted(Cycle.Zero);
+                    BlockUnitSnapshot survived = card.GetUnit(1);
+                    Assert.Multiple(() =>
+                    {
+                        Assert.That(survived.HasMedia, Is.True);
+                        Assert.That(survived.DiskSwitched, Is.True);
+                        Assert.That(card.GetMedia(1), Is.SameAs(kept));
+                    });
+                    softSucceededAfterReset = card.Eject(0, EjectKind.Soft);
+                });
+            card.Mount(0, reading, "/tmp/read.hdv", removable: true);
+            PlantProdosRead(machine.Cpu, slot: 7, buffer: BlockBuffer);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(softBlockedWhileBusy, Is.True);
+                Assert.That(softSucceededAfterReset, Is.True);
+                Assert.That(card.GetUnit(1).HasMedia, Is.True);
+                Assert.That(card.GetUnit(1).DiskSwitched, Is.True);
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies replacing a removable unit with a fixed one while off clears status bit 7.
+    /// </summary>
+    [Test]
+    public void ReplaceRemovableWhileOff_ClearsStatusBit7()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "removable": true } ] }"""));
+            ICpu cpu = machine.Cpu;
+            Assert.That(cpu.Read8(0xC7FE) & 0x80, Is.EqualTo(0x80));
+
+            CardIn(machine, 7).Mount(0, new RamBlockMedia(blockCount: 4), null, removable: false);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(0xC7FE) & 0x80, Is.EqualTo(0));
+                Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(0x0F));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies eject reports success before a deferring dispatcher runs the state change.
+    /// </summary>
+    [Test]
+    public void Eject_DeferredDispatcher_ReturnsTrueBeforeMediaLeaves()
+    {
+        var card = new SmartPortCard(Generator.Log().Object);
+        var dispatcher = new DeferredDispatcher();
+        card.Initialize(dispatcher);
+        var media = new RamBlockMedia(blockCount: 4);
+        card.AddUnit(Declaration(unit: 1, removable: true), media, "/tmp/eject.hdv");
+
+        bool ejected = card.Eject(0, EjectKind.Soft);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ejected, Is.True);
+            Assert.That(card.GetMedia(0), Is.SameAs(media));
+            Assert.That(dispatcher.PostedCount, Is.EqualTo(1));
+        });
+
+        dispatcher.Run();
+        Assert.That(card.GetMedia(0), Is.Null);
+    }
+
+    /// <summary>
+    /// Verifies a force eject flushes and logs once when the dispatcher has not run yet.
+    /// </summary>
+    [Test]
+    public void Eject_ForceFlushFailure_LogsOnceWhenDispatcherDefers()
+    {
+        var sink = new LogSink();
+        ILogger logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+        var card = new SmartPortCard(logger);
+        var dispatcher = new DeferredDispatcher();
+        card.Initialize(dispatcher);
+        var media = new RamBlockMedia(blockCount: 4, throwOnFlush: true);
+        card.AddUnit(Declaration(unit: 1, removable: true), media, "/tmp/force.hdv");
+
+        bool ejected = card.Eject(0, EjectKind.Force);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ejected, Is.True);
+            Assert.That(card.GetMedia(0), Is.SameAs(media));
+            Assert.That(media.FlushCount, Is.EqualTo(1));
+            Assert.That(sink.Warnings, Is.EqualTo(1));
+        });
+
+        dispatcher.Run();
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.GetMedia(0), Is.Null);
+            Assert.That(media.FlushCount, Is.EqualTo(1));
+            Assert.That(sink.Warnings, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// Verifies mount validation throws <see cref="ArgumentException"/> on the caller thread.
+    /// </summary>
+    [Test]
+    public void Mount_InvalidUnit_ThrowsArgumentExceptionBeforePost()
+    {
+        var card = new SmartPortCard(Generator.Log().Object);
+        var dispatcher = new DeferredDispatcher();
+        card.Initialize(dispatcher);
+
+        Assert.That(
+            () => card.Mount(0, new RamBlockMedia(blockCount: 4), null, removable: true),
+            Throws.TypeOf<ArgumentException>().With.Message.Contains("not configured"));
+        Assert.That(dispatcher.PostedCount, Is.EqualTo(0));
+
+        card.AddUnit(Declaration(unit: 1, removable: true), media: null, imagePath: null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                () => card.Mount(0, new RamBlockMedia(blockCount: 4, blockSize: 256), null, removable: true),
+                Throws.TypeOf<ArgumentException>().With.Message.Contains("block size"));
+            Assert.That(
+                () => card.Mount(0, new RamBlockMedia(blockCount: 65536), null, removable: true),
+                Throws.TypeOf<ArgumentException>().With.Message.Contains("block count"));
+            Assert.That(dispatcher.PostedCount, Is.EqualTo(0));
+        });
+    }
+
+    private static void AssertSlot7Rom(string root, string config, byte status)
+    {
+        using IMachine machine = Build(root, Card(7, config));
+        ICpu cpu = machine.Cpu;
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Read8(0xC701), Is.EqualTo(0x20));
+            Assert.That(cpu.Read8(0xC703), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8(0xC705), Is.EqualTo(0x03));
+            Assert.That(cpu.Read8(0xC707), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+            Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(status));
+            Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
+            Assert.That(cpu.Read8(0xC783), Is.EqualTo(StpOpcode));
+            Assert.That(cpu.Read8(0xC72B), Is.EqualTo(0xA2));
+            Assert.That(cpu.Read8(0xC72C), Is.EqualTo(0x70));
+            Assert.That(cpu.Read8(0xC72D), Is.EqualTo(0x4C));
+            Assert.That(cpu.Read8(0xC72E), Is.EqualTo(0x01));
+            Assert.That(cpu.Read8(0xC72F), Is.EqualTo(0x08));
+        });
+    }
+
+    private static void AssertBuildNamesSlot(int slot, string config, string excerpt, string? directory)
+    {
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
+            Builder().FromProfile(Profile(Card(slot, config)), Resolver(directory)).Build())!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.Message, Does.Contain($"Slot {slot}"));
+            Assert.That(ex.Message, Does.Contain(excerpt).IgnoreCase);
+        });
+    }
+
+    private static ulong ReadCycles(IMachine machine)
+    {
+        Power(machine);
+        ICpu cpu = machine.Cpu;
+        PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer);
+        CpuStepResult trapped = RunPlantedCall(machine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+            Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
+            Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x10));
+        });
+        return trapped.CyclesConsumed.Value;
+    }
+
+    private static CpuStepResult RunPlantedCall(IMachine machine)
+    {
+        machine.Cpu.SetPC(Program);
+        machine.Step();
+        return machine.Step();
+    }
+
+    private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer)
+    {
+        cpu.Poke8(0x42, SmartPortCommand.Read);
+        cpu.Poke8(0x43, (byte)(slot << 4));
+        cpu.Poke8(0x44, (byte)buffer);
+        cpu.Poke8(0x45, (byte)(buffer >> 8));
+        cpu.Poke8(0x46, 0);
+        cpu.Poke8(0x47, 0);
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x80);
+        cpu.Poke8(Program + 2, (byte)(0xC0 | slot));
+    }
+
+    private static void PlantSmartPortRead(ICpu cpu, ushort buffer)
+    {
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x83);
+        cpu.Poke8(Program + 2, 0xC7);
+        cpu.Poke8(Program + 3, SmartPortCommand.Read);
+        cpu.Poke8(Program + 4, (byte)(ParameterList & 0xFF));
+        cpu.Poke8(Program + 5, (byte)(ParameterList >> 8));
+        cpu.Poke8(ParameterList, 3);
+        cpu.Poke8(ParameterList + 1, 1);
+        cpu.Poke8(ParameterList + 2, (byte)buffer);
+        cpu.Poke8(ParameterList + 3, (byte)(buffer >> 8));
+        cpu.Poke8(ParameterList + 4, 0);
+        cpu.Poke8(ParameterList + 5, 0);
+        cpu.Poke8(ParameterList + 6, 0);
+    }
+
+    private static void Power(IMachine machine)
+    {
+        if (machine.State == MachineState.Off)
+        {
+            machine.PowerOnAsync().GetAwaiter().GetResult();
+        }
+    }
+
+    private static SmartPortCard CardIn(IMachine machine, int slot)
+        => (SmartPortCard)machine.GetComponent<ISlotManager>()!.GetCard(slot)!;
+
+    private static IMachine Build(string? directory, params SlotCardProfile[] cards)
+        => Build(directory, logger: null, cards);
+
+    private static IMachine Build(string? directory, ILogger? logger, params SlotCardProfile[] cards)
+    {
+        MachineBuilder builder = Builder();
+        if (logger is not null)
+        {
+            builder.RegisterSlotCardFactory(
+                "smartport",
+                (_, cardConfig) => SmartPortCard.FromProfileConfig(cardConfig, logger));
+        }
+
+        return builder.FromProfile(Profile(cards), Resolver(directory)).Build();
+    }
+
+    private static MachineBuilder Builder()
+        => new MachineBuilder()
+            .WithCpuFactory(context => new Cpu65C02(context))
+            .RegisterCompositeIOHandler()
+            .RegisterStandardDeviceFactories();
+
+    private static ProfilePathResolver? Resolver(string? directory)
+        => directory is null ? null : new ProfilePathResolver(null, Path.Join(directory, "profile.json"));
+
+    private static MachineProfile Profile(params SlotCardProfile[] cards)
+        => new()
+        {
+            Name = "smartport-card",
+            DisplayName = "SmartPort card",
+            Cpu = new CpuProfileSection { Type = "65C02", ClockSpeed = 1_000_000 },
+            AddressSpace = 16,
+            Memory = new MemoryProfileSection
+            {
+                Physical =
+                [
+                    new PhysicalMemoryProfile { Name = "main-ram", Size = "0xC000", Fill = "0x00" },
+                    new PhysicalMemoryProfile { Name = "high-ram", Size = "0x3000", Fill = "0x00" },
+                ],
+                Regions =
+                [
+                    new MemoryRegionProfile
+                    {
+                        Name = "main-ram",
+                        Type = "ram",
+                        Start = "0x0000",
+                        Size = "0xC000",
+                        Permissions = "rwx",
+                        Source = "main-ram",
+                        SourceOffset = "0x0000",
+                    },
+                    new MemoryRegionProfile
+                    {
+                        Name = "io",
+                        Type = "composite",
+                        Start = "0xC000",
+                        Size = "0x1000",
+                        Permissions = "rwx",
+                        Handler = "composite-io",
+                    },
+                    new MemoryRegionProfile
+                    {
+                        Name = "high-ram",
+                        Type = "ram",
+                        Start = "0xD000",
+                        Size = "0x3000",
+                        Permissions = "rwx",
+                        Source = "high-ram",
+                        SourceOffset = "0x0000",
+                    },
+                ],
+            },
+            Devices = new DevicesProfile
+            {
+                Slots = new SlotSystemProfile { Enabled = true, Cards = [.. cards] },
+            },
+        };
+
+    private static SlotCardProfile Card(int slot, string configJson)
+    {
+        using JsonDocument document = JsonDocument.Parse(configJson);
+        return new SlotCardProfile
+        {
+            Slot = slot,
+            Type = "smartport",
+            Config = document.RootElement.Clone(),
+        };
+    }
+
+    private static DriveDeclaration Declaration(int unit, bool removable)
+        => new(
+            Unit: unit,
+            Kind: VolumeKind.HardDisk,
+            Backing: VolumeBacking.Image,
+            Image: null,
+            SaveImage: null,
+            Blocks: null,
+            Removable: removable,
+            WriteProtect: false);
+
+    private static string CreateTempRoot()
+    {
+        string root = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(root);
+        return root;
+    }
+
+    private static string WriteHdv(string root, string name, byte fill, int blocks = 1)
+    {
+        var data = new byte[blocks * 512];
+        Array.Fill(data, fill);
+        string path = Path.Join(root, name);
+        File.WriteAllBytes(path, data);
+        return path;
+    }
+
+    private sealed class RamBlockMedia : IBlockMedia
+    {
+        private readonly byte[] block;
+        private readonly Action? onRead;
+
+        public RamBlockMedia(int blockCount, int blockSize = 512, byte fill = 0, bool throwOnFlush = false, Action? onRead = null)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(blockCount, 1);
+            ArgumentOutOfRangeException.ThrowIfLessThan(blockSize, 1);
+            BlockCount = blockCount;
+            BlockSize = blockSize;
+            ThrowOnFlush = throwOnFlush;
+            this.onRead = onRead;
+            block = new byte[blockSize];
+            Array.Fill(block, fill);
+        }
+
+        public int BlockSize { get; }
+
+        public int BlockCount { get; }
+
+        public bool IsReadOnly => false;
+
+        public int FlushCount { get; private set; }
+
+        public bool ThrowOnFlush { get; }
+
+        public void ReadBlock(int blockIndex, Span<byte> destination)
+        {
+            if ((uint)blockIndex >= (uint)BlockCount || destination.Length != BlockSize)
+            {
+                throw new ArgumentOutOfRangeException(nameof(blockIndex));
+            }
+
+            onRead?.Invoke();
+            block.CopyTo(destination);
+        }
+
+        public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source)
+        {
+            if ((uint)blockIndex >= (uint)BlockCount || source.Length != BlockSize)
+            {
+                throw new ArgumentOutOfRangeException(nameof(blockIndex));
+            }
+
+            source.CopyTo(block);
+        }
+
+        public void Flush()
+        {
+            FlushCount++;
+            if (ThrowOnFlush)
+            {
+                throw new IOException("flush failed");
+            }
+        }
+    }
+
+    private sealed class DeferredDispatcher : IEventContext, IMachineDispatcher
+    {
+        private readonly List<Action> posted = [];
+
+        public int PostedCount => posted.Count;
+
+        public bool IsOnMachineThread => false;
+
+        public Cycle Now => Cycle.Zero;
+
+        public IScheduler Scheduler => throw new NotSupportedException();
+
+        public ISignalBus Signals => throw new NotSupportedException();
+
+        public IMemoryBus Bus => throw new NotSupportedException();
+
+        public void Post(Action action)
+        {
+            ArgumentNullException.ThrowIfNull(action);
+            posted.Add(action);
+        }
+
+        public void Run()
+        {
+            Action[] pending = [.. posted];
+            posted.Clear();
+            foreach (Action action in pending)
+            {
+                action();
+            }
+        }
+
+        public T? GetComponent<T>()
+            where T : class
+            => null;
+
+        public IEnumerable<T> GetComponents<T>()
+            where T : class
+            => [];
+
+        public bool HasComponent<T>()
+            where T : class
+            => false;
+
+        public void AddComponent<T>(T component)
+            where T : class
+        {
+        }
+    }
+
+    private sealed class LogSink : ILogEventSink
+    {
+        public int Warnings { get; private set; }
+
+        public List<string> Information { get; } = [];
+
+        public void Emit(LogEvent logEvent)
+        {
+            if (logEvent.Level == LogEventLevel.Warning)
+            {
+                Warnings++;
+            }
+
+            if (logEvent.Level == LogEventLevel.Information)
+            {
+                Information.Add(logEvent.RenderMessage());
+            }
+        }
+    }
+}

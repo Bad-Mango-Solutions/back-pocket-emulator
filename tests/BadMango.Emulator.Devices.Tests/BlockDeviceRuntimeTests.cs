@@ -70,7 +70,8 @@ public sealed class BlockDeviceRuntimeTests
         {
             Assert.That(runtime.GetUnit(0).HasMedia, Is.False);
             Assert.That(runtime.GetUnit(0).ImagePath, Is.Null);
-            Assert.That(runtime.Eject(0, EjectKind.Soft), Is.False);
+            Assert.That(controlCpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+            Assert.That(controlCpu.Registers.P.IsCarrySet(), Is.False);
         });
     }
 
@@ -83,11 +84,20 @@ public sealed class BlockDeviceRuntimeTests
         var runtime = CreateRuntime();
         runtime.AddUnit(CreateDeclaration(unit: 1, removable: false), new FakeBlockMedia(blockCount: 4), "/tmp/fixed.hdv");
 
+        var cpu = new FakeCpu();
+        const ushort list = 0x3000;
+        PrepareSmartPortCall(cpu, SmartPortCommand.Control, list);
+        WriteControlParameters(cpu, list, unit: 1, controlCode: 0x04);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+
         Assert.Multiple(() =>
         {
             Assert.That(runtime.Eject(0, EjectKind.Soft), Is.False);
             Assert.That(runtime.Eject(0, EjectKind.Unmount), Is.False);
             Assert.That(runtime.Eject(0, EjectKind.Force), Is.False);
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.BadCommand));
+            Assert.That(cpu.Registers.P.IsCarrySet(), Is.True);
+            Assert.That(runtime.GetUnit(0).HasMedia, Is.True);
         });
     }
 
@@ -98,13 +108,14 @@ public sealed class BlockDeviceRuntimeTests
     public void SparseUnits_UnitCountAndFlushCoverConfiguredUnits()
     {
         var runtime = CreateRuntime();
+        var unitThree = new FlushCountingMedia(blockCount: 4);
         runtime.AddUnit(CreateDeclaration(unit: 1, removable: true), media: null, imagePath: null);
-        runtime.AddUnit(CreateDeclaration(unit: 3, removable: false), new FakeBlockMedia(blockCount: 4), "/tmp/unit3.hdv");
+        runtime.AddUnit(CreateDeclaration(unit: 3, removable: false), unitThree, "/tmp/unit3.hdv");
 
         Assert.Multiple(() =>
         {
             Assert.That(runtime.UnitCount, Is.EqualTo(2));
-            Assert.That(runtime.HighestConfiguredUnitIndex, Is.EqualTo(3));
+            Assert.That(runtime.HighestConfiguredUnit, Is.EqualTo(3));
         });
 
         Assert.DoesNotThrow(() =>
@@ -114,6 +125,12 @@ public sealed class BlockDeviceRuntimeTests
             runtime.Flush(2);
             runtime.Flush(3);
         });
+        Assert.That(unitThree.FlushCount, Is.EqualTo(1));
+
+        var card = new SmartPortCard(Generator.Log().Object);
+        card.AddUnit(CreateDeclaration(unit: 1, removable: true), media: null, imagePath: null);
+        card.AddUnit(CreateDeclaration(unit: 3, removable: false), new FlushCountingMedia(blockCount: 4), "/tmp/unit3.hdv");
+        Assert.That(card.DriveCount, Is.EqualTo(3));
     }
 
     /// <summary>
@@ -1720,6 +1737,40 @@ public sealed class BlockDeviceRuntimeTests
 
         public void Flush()
         {
+        }
+    }
+
+    private sealed class FlushCountingMedia : IBlockMedia
+    {
+        private readonly byte[] block = new byte[512];
+
+        public FlushCountingMedia(int blockCount)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(blockCount, 1);
+            BlockCount = blockCount;
+        }
+
+        public int BlockSize => 512;
+
+        public int BlockCount { get; }
+
+        public bool IsReadOnly => false;
+
+        public int FlushCount { get; private set; }
+
+        public void ReadBlock(int blockIndex, Span<byte> destination)
+        {
+            block.AsSpan().CopyTo(destination);
+        }
+
+        public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source)
+        {
+            source.CopyTo(block);
+        }
+
+        public void Flush()
+        {
+            FlushCount++;
         }
     }
 

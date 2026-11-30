@@ -1321,7 +1321,7 @@ public sealed partial class MachineBuilder
                         $"Slot {pendingMount.Slot} unit {drive.Unit} is non-removable but has no image.");
                 }
 
-                InvokeAddUnit(storageCard, card, drive, media: null, imagePath: null, pendingMount.Slot);
+                InvokeAddUnit(storageCard, drive, media: null, imagePath: null, pendingMount.Slot);
                 continue;
             }
 
@@ -1367,7 +1367,7 @@ public sealed partial class MachineBuilder
 
             try
             {
-                InvokeAddUnit(storageCard, card, drive, media, resolvedPath, pendingMount.Slot);
+                InvokeAddUnit(storageCard, drive, media, resolvedPath, pendingMount.Slot);
             }
             catch
             {
@@ -1379,7 +1379,7 @@ public sealed partial class MachineBuilder
         }
     }
 
-    private static void InvokeAddUnit(IProfileStorageCard storageCard, ISlotCard card, DriveDeclaration drive, IBlockMedia? media, string? imagePath, int slot)
+    private static void InvokeAddUnit(IProfileStorageCard storageCard, DriveDeclaration drive, IBlockMedia? media, string? imagePath, int slot)
     {
         try
         {
