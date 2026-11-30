@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Bus.Tests;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Storage.Media;
 
 using Interfaces;
@@ -1146,6 +1147,113 @@ public class MachineBuilderTests
     }
 
     /// <summary>
+    /// Verifies smartport drive declarations are applied as AddUnit calls, including empty bays.
+    /// </summary>
+    [Test]
+    public void FromProfile_SmartPortDrives_AreAppliedBeforeBuildReturns()
+    {
+        string tempRoot = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(tempRoot);
+        string imageName = "disk.hdv";
+        string imagePath = Path.Join(tempRoot, imageName);
+        File.WriteAllBytes(imagePath, new byte[1024]);
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            7,
+            "smartport",
+            $$"""
+            {
+              "drives": [
+                { "unit": 1, "image": "{{imageName}}" },
+                { "unit": 2, "removable": true }
+              ]
+            }
+            """);
+        var card = new RecordingBlockControllerSlotCard();
+        using var machine = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object)
+            .AddComponent(new SlotManager(new IOPageDispatcher()))
+            .RegisterSlotCardFactory("smartport", (_, _) => card)
+            .FromProfile(profile, new ProfilePathResolver(null, Path.Join(tempRoot, "profile.json")))
+            .Build();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.AddUnitCalls.Count, Is.EqualTo(2));
+            Assert.That(card.AddUnitCalls[0].Declaration.Unit, Is.EqualTo(1));
+            Assert.That(card.AddUnitCalls[0].ImagePath, Is.EqualTo(imagePath));
+            Assert.That(card.AddUnitCalls[0].Media, Is.Not.Null);
+            Assert.That(card.AddUnitCalls[1].Declaration.Unit, Is.EqualTo(2));
+            Assert.That(card.AddUnitCalls[1].Declaration.Removable, Is.True);
+            Assert.That(card.AddUnitCalls[1].Media, Is.Null);
+        });
+    }
+
+    /// <summary>
+    /// Verifies smartport rejects non-removable image-backed units that omit an image path.
+    /// </summary>
+    [Test]
+    public void FromProfile_SmartPortNonRemovableWithoutImage_Throws()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            7,
+            "smartport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "removable": false }
+              ]
+            }
+            """);
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object)
+            .AddComponent(new SlotManager(new IOPageDispatcher()))
+            .RegisterSlotCardFactory("smartport", (_, _) => new RecordingBlockControllerSlotCard())
+            .FromProfile(profile);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.Build());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain("Slot 7"));
+            Assert.That(ex.Message, Does.Contain("non-removable"));
+        });
+    }
+
+    /// <summary>
+    /// Verifies smartport factory timing errors include slot context.
+    /// </summary>
+    [Test]
+    public void FromProfile_SmartPortTimingError_ReportsSlot()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            7,
+            "smartport",
+            """
+            {
+              "timing": "instant",
+              "cyclesPerBlock": 7
+            }
+            """);
+
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object)
+            .RegisterSlotCardFactory(
+                "smartport",
+                (_, config) =>
+                {
+                    var logger = new Moq.Mock<Serilog.ILogger>(Moq.MockBehavior.Strict);
+                    logger.Setup(log => log.ForContext<SmartPortCard>()).Returns(logger.Object);
+                    return SmartPortCard.FromProfileConfig(config, logger.Object);
+                });
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.FromProfile(profile));
+        Assert.That(ex!.Message, Does.Contain("Slot 7"));
+    }
+
+    /// <summary>
     /// Verifies that unknown card types continue to skip even when config has a malformed drives property.
     /// </summary>
     [Test]
@@ -2048,5 +2156,46 @@ public class MachineBuilderTests
                 cacheFlushCount: 0,
                 motorOffPending: false,
                 drives: []);
+    }
+
+    private sealed class RecordingBlockControllerSlotCard : ISlotCard
+    {
+        public string Name => "RecordingBlockControllerSlotCard";
+
+        public string DeviceType => "SmartPort";
+
+        public PeripheralKind Kind => PeripheralKind.SlotCard;
+
+        public int SlotNumber { get; set; }
+
+        public SlotIOHandlers? IOHandlers => null;
+
+        public IBusTarget? ROMRegion => null;
+
+        public IBusTarget? ExpansionROMRegion => null;
+
+        public List<(DriveDeclaration Declaration, IBlockMedia? Media, string? ImagePath)> AddUnitCalls { get; } = [];
+
+        public void AddUnit(DriveDeclaration declaration, IBlockMedia? media, string? imagePath)
+        {
+            ArgumentNullException.ThrowIfNull(declaration);
+            AddUnitCalls.Add((declaration, media, imagePath));
+        }
+
+        public void Initialize(IEventContext context)
+        {
+        }
+
+        public void Reset()
+        {
+        }
+
+        public void OnExpansionROMSelected()
+        {
+        }
+
+        public void OnExpansionROMDeselected()
+        {
+        }
     }
 }

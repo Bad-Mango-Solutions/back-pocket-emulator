@@ -292,6 +292,14 @@ public static class DeviceFactoryRegistry
             return;
         }
 
+        if (deviceType == typeof(SmartPortCard))
+        {
+            slotCardFactories[typeId] = (_, cardConfig) => SmartPortCard.FromProfileConfig(
+                cardConfig,
+                ResolveLogger(typeof(SmartPortCard)));
+            return;
+        }
+
         slotCardFactories[typeId] = (_, _) => (ISlotCard)InvokeConstructor(constructor, deviceType);
     }
 

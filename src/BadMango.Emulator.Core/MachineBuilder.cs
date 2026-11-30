@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Bus;
 
+using System.Reflection;
 using System.Text.Json;
 
 using BadMango.Emulator.Core.Configuration;
@@ -1185,6 +1186,12 @@ public sealed partial class MachineBuilder
                 if (pendingMount.CardType.Equals("disk-ii-compatible", StringComparison.OrdinalIgnoreCase))
                 {
                     ApplyDiskIiMounts(slotManager, pathResolver, profileDiskImageFactory, pendingMount, openedImages);
+                    continue;
+                }
+
+                if (pendingMount.CardType.Equals("smartport", StringComparison.OrdinalIgnoreCase))
+                {
+                    ApplySmartPortMounts(slotManager, pathResolver, profileDiskImageFactory, pendingMount, openedImages);
                 }
             }
         }
@@ -1277,6 +1284,118 @@ public sealed partial class MachineBuilder
             }
 
             openedImages.Add(open);
+        }
+    }
+
+    private static void ApplySmartPortMounts(
+        ISlotManager slotManager,
+        ProfilePathResolver pathResolver,
+        DiskImageFactory profileDiskImageFactory,
+        PendingStorageMountFromProfile pendingMount,
+        List<DiskImageOpenResult> openedImages)
+    {
+        var card = slotManager.GetCard(pendingMount.Slot);
+        if (card is null)
+        {
+            throw new InvalidOperationException($"Slot {pendingMount.Slot} ({pendingMount.CardType}) has no installed card.");
+        }
+
+        MethodInfo? addUnitMethod = card.GetType().GetMethod(
+            "AddUnit",
+            BindingFlags.Public | BindingFlags.Instance,
+            [typeof(DriveDeclaration), typeof(IBlockMedia), typeof(string)]);
+
+        if (addUnitMethod is null)
+        {
+            throw new InvalidOperationException(
+                $"Slot {pendingMount.Slot} ({pendingMount.CardType}) does not expose AddUnit(DriveDeclaration, IBlockMedia?, string?).");
+        }
+
+        foreach (DriveDeclaration drive in pendingMount.Drives)
+        {
+            if (drive.Backing == VolumeBacking.Ram || drive.Kind == VolumeKind.Ram)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} unit {drive.Unit} uses RAM backing, which is not supported until issue #484.");
+            }
+
+            if (drive.Backing == VolumeBacking.Image && string.IsNullOrWhiteSpace(drive.Image))
+            {
+                if (!drive.Removable)
+                {
+                    throw new InvalidOperationException(
+                        $"Slot {pendingMount.Slot} unit {drive.Unit} is non-removable but has no image.");
+                }
+
+                InvokeAddUnit(addUnitMethod, card, drive, media: null, imagePath: null, pendingMount.Slot);
+                continue;
+            }
+
+            string imagePath = drive.Image!;
+            if (ProfilePathResolver.IsEmbeddedResource(imagePath))
+            {
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} unit {drive.Unit} image '{imagePath}' is invalid: embedded:// is not supported for disk images.");
+            }
+
+            string resolvedPath = pathResolver.Resolve(imagePath);
+            if (!File.Exists(resolvedPath))
+            {
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} unit {drive.Unit} image '{imagePath}' was not found at '{resolvedPath}'.");
+            }
+
+            DiskImageOpenResult open;
+            try
+            {
+                open = profileDiskImageFactory.Open(resolvedPath, forceReadOnly: drive.WriteProtect);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or FileNotFoundException or IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} unit {drive.Unit} image '{imagePath}' failed to open: {ex.Message}",
+                    ex);
+            }
+
+            IBlockMedia? media = open switch
+            {
+                ImageBlockResult block => block.Media,
+                Image525AndBlockResult both => both.BlockMedia,
+                _ => null,
+            };
+
+            if (media is null)
+            {
+                open.Dispose();
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} unit {drive.Unit} image '{imagePath}' has no block-media view required by smartport.");
+            }
+
+            try
+            {
+                InvokeAddUnit(addUnitMethod, card, drive, media, resolvedPath, pendingMount.Slot);
+            }
+            catch
+            {
+                open.Dispose();
+                throw;
+            }
+
+            openedImages.Add(open);
+        }
+    }
+
+    private static void InvokeAddUnit(MethodInfo addUnitMethod, ISlotCard card, DriveDeclaration drive, IBlockMedia? media, string? imagePath, int slot)
+    {
+        try
+        {
+            addUnitMethod.Invoke(card, [drive, media, imagePath]);
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is ArgumentException or InvalidOperationException)
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} unit {drive.Unit} mount failed: {ex.InnerException!.Message}",
+                ex.InnerException);
         }
     }
 

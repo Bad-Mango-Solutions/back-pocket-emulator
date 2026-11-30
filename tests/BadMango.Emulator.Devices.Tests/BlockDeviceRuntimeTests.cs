@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.IO;
 using System.Text;
 
 using BadMango.Emulator.Bus.Interfaces;
@@ -24,6 +25,120 @@ using Moq;
 [TestFixture]
 public sealed class BlockDeviceRuntimeTests
 {
+    /// <summary>
+    /// Verifies public mount/eject/flush/snapshot APIs and disk-switched latch behavior.
+    /// </summary>
+    [Test]
+    public void UnitManagement_MountAndSnapshot_RoundTripsState()
+    {
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, removable: true), media: null, imagePath: null);
+        var first = new FakeBlockMedia(blockCount: 4);
+        var replacement = new FakeBlockMedia(blockCount: 6);
+
+        runtime.Mount(0, first, "/tmp/first.hdv", removable: true);
+        BlockUnitSnapshot afterFirstMount = runtime.GetUnit(0);
+        runtime.Mount(0, replacement, "/tmp/second.hdv", removable: true);
+        BlockUnitSnapshot afterReplace = runtime.GetUnit(0);
+        runtime.Flush(0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.UnitCount, Is.EqualTo(1));
+            Assert.That(afterFirstMount.HasMedia, Is.True);
+            Assert.That(afterFirstMount.DiskSwitched, Is.False);
+            Assert.That(afterFirstMount.Kind, Is.EqualTo(VolumeKind.HardDisk));
+            Assert.That(afterFirstMount.BlockCount, Is.EqualTo(4));
+            Assert.That(afterFirstMount.ImagePath, Is.EqualTo("/tmp/first.hdv"));
+            Assert.That(afterReplace.DiskSwitched, Is.True);
+            Assert.That(afterReplace.BlockCount, Is.EqualTo(6));
+            Assert.That(afterReplace.ImagePath, Is.EqualTo("/tmp/second.hdv"));
+            Assert.That(runtime.GetMedia(0), Is.SameAs(replacement));
+        });
+    }
+
+    /// <summary>
+    /// Verifies host eject behavior while busy, including force-eject semantics.
+    /// </summary>
+    [Test]
+    public void Eject_WhenBusy_RejectsSoftAndAllowsForce()
+    {
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, removable: true), media: null, imagePath: null);
+        bool? softResult = null;
+        bool? unmountResult = null;
+        bool? forceResult = null;
+        var media = new CallbackReadMedia(
+            blockCount: 4,
+            onRead: () =>
+            {
+                softResult = runtime.Eject(0, EjectKind.Soft);
+                unmountResult = runtime.Eject(0, EjectKind.Unmount);
+                forceResult = runtime.Eject(0, EjectKind.Force);
+            });
+        runtime.Mount(0, media, "/tmp/busy.hdv", removable: true);
+
+        var cpu = new FakeCpu();
+        SetProdosCommand(cpu, command: SmartPortCommand.Read, unitByte: 0x00, bufferAddress: 0x2000, block: 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        BlockUnitSnapshot unit = runtime.GetUnit(0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(softResult, Is.False);
+            Assert.That(unmountResult, Is.False);
+            Assert.That(forceResult, Is.True);
+            Assert.That(unit.HasMedia, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Verifies CONTROL $04 clears busy and returns I/O error when flush fails.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_ControlSoftEject_FlushFailureReturnsIoErrorAndKeepsMedia()
+    {
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, removable: true), new FlushThrowingMedia(blockCount: 4), "/tmp/removable.hdv");
+        var cpu = new FakeCpu();
+        const ushort list = 0x3000;
+        PrepareSmartPortCall(cpu, SmartPortCommand.Control, list);
+        WriteControlParameters(cpu, list, unit: 1, controlCode: 0x04);
+
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+
+        Assert.Multiple(() =>
+        {
+            AssertFailure(cpu, SmartPortError.IoError);
+            Assert.That(runtime.GetUnit(0).HasMedia, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// Verifies ProDOS slot-bit validation when runtime slot number is assigned.
+    /// </summary>
+    [Test]
+    public void HandleProdos_WithAssignedSlot_RejectsOtherSlotNibble()
+    {
+        var runtime = CreateRuntime();
+        runtime.Slot = 7;
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/unit1.hdv");
+        runtime.AddUnit(CreateDeclaration(unit: 2), new FakeBlockMedia(blockCount: 4), "/tmp/unit2.hdv");
+        var cpu = new FakeCpu();
+
+        SetProdosCommand(cpu, command: SmartPortCommand.Status, unitByte: 0x60, bufferAddress: 0x0800, block: 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertFailure(cpu, SmartPortError.BadUnit);
+
+        SetProdosCommand(cpu, command: SmartPortCommand.Status, unitByte: 0x70, bufferAddress: 0x0800, block: 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+
+        SetProdosCommand(cpu, command: SmartPortCommand.Status, unitByte: 0xF0, bufferAddress: 0x0800, block: 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+    }
+
     /// <summary>
     /// Verifies ProDOS status/read/write success and primary error paths.
     /// </summary>
@@ -1494,6 +1609,70 @@ public sealed class BlockDeviceRuntimeTests
         public void ReadBlock(int blockIndex, Span<byte> destination) => throw new NotSupportedException();
 
         public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source) => throw new NotSupportedException();
+
+        public void Flush()
+        {
+        }
+    }
+
+    private sealed class FlushThrowingMedia : IBlockMedia
+    {
+        private readonly byte[] block = new byte[512];
+
+        public FlushThrowingMedia(int blockCount)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(blockCount, 1);
+            BlockCount = blockCount;
+        }
+
+        public int BlockSize => 512;
+
+        public int BlockCount { get; }
+
+        public bool IsReadOnly => false;
+
+        public void ReadBlock(int blockIndex, Span<byte> destination)
+        {
+            block.AsSpan().CopyTo(destination);
+        }
+
+        public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source)
+        {
+            source.CopyTo(block);
+        }
+
+        public void Flush() => throw new IOException("flush failed");
+    }
+
+    private sealed class CallbackReadMedia : IBlockMedia
+    {
+        private readonly Action onRead;
+        private readonly byte[] block = new byte[512];
+
+        public CallbackReadMedia(int blockCount, Action onRead)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(blockCount, 1);
+            ArgumentNullException.ThrowIfNull(onRead);
+            BlockCount = blockCount;
+            this.onRead = onRead;
+        }
+
+        public int BlockSize => 512;
+
+        public int BlockCount { get; }
+
+        public bool IsReadOnly => false;
+
+        public void ReadBlock(int blockIndex, Span<byte> destination)
+        {
+            onRead();
+            block.AsSpan().CopyTo(destination);
+        }
+
+        public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source)
+        {
+            source.CopyTo(block);
+        }
 
         public void Flush()
         {

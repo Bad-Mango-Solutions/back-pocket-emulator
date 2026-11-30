@@ -70,6 +70,8 @@ public sealed class BlockDeviceRuntime
     private readonly BlockTimingOptions timing;
     private readonly ILogger logger;
     private int unitCount;
+    private bool busy;
+    private int slot;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
@@ -96,6 +98,29 @@ public sealed class BlockDeviceRuntime
     }
 
     /// <summary>
+    /// Gets or sets the hosting slot number used for ProDOS unit-byte slot validation.
+    /// </summary>
+    /// <value>The slot number (1-7), or <c>0</c> to disable slot-bit validation.</value>
+    public int Slot
+    {
+        get => slot;
+        set
+        {
+            if (value is < 0 or > 7)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), "Slot must be in the range 0..7.");
+            }
+
+            slot = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of configured units, including empty bays.
+    /// </summary>
+    public int UnitCount => unitCount;
+
+    /// <summary>
     /// Adds or replaces one configured unit.
     /// </summary>
     /// <param name="declaration">The unit declaration.</param>
@@ -118,7 +143,136 @@ public sealed class BlockDeviceRuntime
             unitCount++;
         }
 
-        units[unitIndex] = new UnitState(declaration, media, diskSwitched);
+        units[unitIndex] = new UnitState(declaration, media, imagePath, diskSwitched);
+    }
+
+    /// <summary>
+    /// Mounts block media in one configured unit.
+    /// </summary>
+    /// <param name="unitIndex">The zero-based unit index.</param>
+    /// <param name="media">The block media to mount.</param>
+    /// <param name="imagePath">The mounted image path, if any.</param>
+    /// <param name="removable">Whether the mounted media is removable.</param>
+    public void Mount(int unitIndex, IBlockMedia media, string? imagePath, bool removable)
+    {
+        ArgumentNullException.ThrowIfNull(media);
+        ValidateMedia(media, unitIndex + 1);
+        UnitState unit = GetConfiguredUnitByIndex(unitIndex);
+        bool replacingMountedMedia = unit.Media is not null;
+        unit.Declaration = unit.Declaration with { Removable = removable };
+        unit.Media = media;
+        unit.ImagePath = imagePath;
+        if (replacingMountedMedia)
+        {
+            unit.DiskSwitched = true;
+        }
+    }
+
+    /// <summary>
+    /// Ejects media from one configured unit.
+    /// </summary>
+    /// <param name="unitIndex">The zero-based unit index.</param>
+    /// <param name="kind">The eject behavior.</param>
+    /// <returns><see langword="true"/> if media was removed; otherwise, <see langword="false"/>.</returns>
+    public bool Eject(int unitIndex, EjectKind kind)
+    {
+        UnitState unit = GetConfiguredUnitByIndex(unitIndex);
+        if (!unit.Declaration.Removable)
+        {
+            return false;
+        }
+
+        if (unit.Media is null)
+        {
+            return false;
+        }
+
+        if (busy && kind is EjectKind.Soft or EjectKind.Unmount)
+        {
+            return false;
+        }
+
+        if (kind == EjectKind.Force)
+        {
+            try
+            {
+                unit.Media.Flush();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.Warning(ex, "Force eject flush failed for unit {Unit}.", unit.Declaration.Unit);
+            }
+
+            unit.Media = null;
+            unit.ImagePath = null;
+            unit.DiskSwitched = false;
+            return true;
+        }
+
+        try
+        {
+            unit.Media.Flush();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.Warning(ex, "Eject flush failed for unit {Unit}.", unit.Declaration.Unit);
+            return false;
+        }
+
+        unit.Media = null;
+        unit.ImagePath = null;
+        unit.DiskSwitched = false;
+        return true;
+    }
+
+    /// <summary>
+    /// Flushes pending writes for one configured unit.
+    /// </summary>
+    /// <param name="unitIndex">The zero-based unit index.</param>
+    public void Flush(int unitIndex)
+    {
+        UnitState unit = GetConfiguredUnitByIndex(unitIndex);
+        unit.Media?.Flush();
+    }
+
+    /// <summary>
+    /// Gets a snapshot of one configured unit.
+    /// </summary>
+    /// <param name="unitIndex">The zero-based unit index.</param>
+    /// <returns>The unit snapshot.</returns>
+    public BlockUnitSnapshot GetUnit(int unitIndex)
+    {
+        UnitState unit = GetConfiguredUnitByIndex(unitIndex);
+        IBlockMedia? media = unit.Media;
+        bool writeProtect = unit.Declaration.WriteProtect || (media?.IsReadOnly ?? false);
+        return new(
+            HasMedia: media is not null,
+            Removable: unit.Declaration.Removable,
+            WriteProtect: writeProtect,
+            DiskSwitched: unit.DiskSwitched,
+            Kind: unit.Declaration.Kind,
+            BlockSize: media?.BlockSize ?? 0,
+            BlockCount: media?.BlockCount ?? 0,
+            ImagePath: unit.ImagePath);
+    }
+
+    /// <summary>
+    /// Gets media from one configured unit.
+    /// </summary>
+    /// <param name="unitIndex">The zero-based unit index.</param>
+    /// <returns>The mounted media, or <see langword="null"/>.</returns>
+    public IBlockMedia? GetMedia(int unitIndex)
+    {
+        UnitState unit = GetConfiguredUnitByIndex(unitIndex);
+        return unit.Media;
+    }
+
+    /// <summary>
+    /// Clears the busy flag set while command handlers are executing.
+    /// </summary>
+    public void ClearBusyFlag()
+    {
+        busy = false;
     }
 
     /// <summary>
@@ -134,47 +288,55 @@ public sealed class BlockDeviceRuntime
         ArgumentNullException.ThrowIfNull(bus);
         ArgumentNullException.ThrowIfNull(context);
 
-        byte command = cpu.Read8(ProdosCommandAddress);
-        byte unitByte = cpu.Read8(ProdosUnitAddress);
-        ushort bufferAddress = ReadWord(cpu, ProdosBufferAddress);
-        ushort blockNumber = ReadWord(cpu, ProdosBlockAddress);
-
-        byte resultCode;
-        CommandKind commandKind;
-        int blocksTransferred = 0;
-
-        if (!TryResolveProdosUnit(unitByte, out UnitState? unitState))
+        busy = true;
+        try
         {
-            resultCode = SmartPortError.BadUnit;
-            commandKind = CommandKind.Status;
-        }
-        else
-        {
-            resultCode = command switch
-            {
-                SmartPortCommand.Status => ExecuteProdosStatus(unitState, out commandKind),
-                SmartPortCommand.Read => ExecuteRead(unitState, cpu, bufferAddress, blockNumber, out commandKind),
-                SmartPortCommand.Write => ExecuteWrite(unitState, cpu, bufferAddress, blockNumber, out commandKind),
-                SmartPortCommand.Format => ExecuteFormat(unitState, out commandKind),
-                _ => SetBadCommand(out commandKind),
-            };
+            byte command = cpu.Read8(ProdosCommandAddress);
+            byte unitByte = cpu.Read8(ProdosUnitAddress);
+            ushort bufferAddress = ReadWord(cpu, ProdosBufferAddress);
+            ushort blockNumber = ReadWord(cpu, ProdosBlockAddress);
 
-            if (resultCode == SmartPortError.Ok && command == SmartPortCommand.Status && unitState.Media is not null)
+            byte resultCode;
+            CommandKind commandKind;
+            int blocksTransferred = 0;
+
+            if (!TryResolveProdosUnit(unitByte, out UnitState? unitState))
             {
-                int blockCount = unitState.Media.BlockCount;
-                cpu.Registers.X.SetByte((byte)(blockCount & 0xFF));
-                cpu.Registers.Y.SetByte((byte)((blockCount >> 8) & 0xFF));
+                resultCode = SmartPortError.BadUnit;
+                commandKind = CommandKind.Status;
+            }
+            else
+            {
+                resultCode = command switch
+                {
+                    SmartPortCommand.Status => ExecuteProdosStatus(unitState, out commandKind),
+                    SmartPortCommand.Read => ExecuteRead(unitState, cpu, bufferAddress, blockNumber, out commandKind),
+                    SmartPortCommand.Write => ExecuteWrite(unitState, cpu, bufferAddress, blockNumber, out commandKind),
+                    SmartPortCommand.Format => ExecuteFormat(unitState, out commandKind),
+                    _ => SetBadCommand(out commandKind),
+                };
+
+                if (resultCode == SmartPortError.Ok && command == SmartPortCommand.Status && unitState.Media is not null)
+                {
+                    int blockCount = unitState.Media.BlockCount;
+                    cpu.Registers.X.SetByte((byte)(blockCount & 0xFF));
+                    cpu.Registers.Y.SetByte((byte)((blockCount >> 8) & 0xFF));
+                }
+
+                if (resultCode == SmartPortError.Ok && command is SmartPortCommand.Read or SmartPortCommand.Write or SmartPortCommand.Format)
+                {
+                    blocksTransferred = 1;
+                }
             }
 
-            if (resultCode == SmartPortError.Ok && command is SmartPortCommand.Read or SmartPortCommand.Write or SmartPortCommand.Format)
-            {
-                blocksTransferred = 1;
-            }
+            LogProdos(command, unitByte, blockNumber, resultCode);
+            SetResult(cpu, resultCode);
+            return TrapResult.Success(GetCycles(commandKind, blocksTransferred));
         }
-
-        LogProdos(command, unitByte, blockNumber, resultCode);
-        SetResult(cpu, resultCode);
-        return TrapResult.Success(GetCycles(commandKind, blocksTransferred));
+        finally
+        {
+            busy = false;
+        }
     }
 
     /// <summary>
@@ -190,40 +352,48 @@ public sealed class BlockDeviceRuntime
         ArgumentNullException.ThrowIfNull(bus);
         ArgumentNullException.ThrowIfNull(context);
 
-        ushort stackedReturnAddress = ReadStackedReturnAddress(cpu);
-        ushort inlineAddress = (ushort)(stackedReturnAddress + 1);
-
-        byte command = cpu.Read8(inlineAddress);
-        ushort parameterListAddress = ReadWord(cpu, (ushort)(inlineAddress + 1));
-
-        RewriteStackedReturnAddress(
-            cpu,
-            (ushort)(stackedReturnAddress + (IsExtendedCommand(command) ? SmartPortExtendedInlineBytes : SmartPortStandardInlineBytes)));
-
-        CommandKind commandKind;
-        int blocksTransferred = 0;
-
-        byte resultCode = IsExtendedCommand(command)
-            ? SetBadCommand(out commandKind)
-            : command switch
-            {
-                SmartPortCommand.Status => ExecuteSmartPortStatus(cpu, parameterListAddress, out commandKind),
-                SmartPortCommand.Read => ExecuteSmartPortRead(cpu, parameterListAddress, out commandKind),
-                SmartPortCommand.Write => ExecuteSmartPortWrite(cpu, parameterListAddress, out commandKind),
-                SmartPortCommand.Format => ExecuteSmartPortFormat(cpu, parameterListAddress, out commandKind),
-                SmartPortCommand.Control => ExecuteSmartPortControl(cpu, parameterListAddress, out commandKind),
-                SmartPortCommand.Init => ExecuteSmartPortInit(cpu, parameterListAddress, out commandKind),
-                _ => SetBadCommand(out commandKind),
-            };
-
-        if (resultCode == SmartPortError.Ok && command is SmartPortCommand.Read or SmartPortCommand.Write or SmartPortCommand.Format)
+        busy = true;
+        try
         {
-            blocksTransferred = 1;
-        }
+            ushort stackedReturnAddress = ReadStackedReturnAddress(cpu);
+            ushort inlineAddress = (ushort)(stackedReturnAddress + 1);
 
-        LogSmartPort(cpu, command, parameterListAddress, resultCode);
-        SetResult(cpu, resultCode);
-        return TrapResult.Success(GetCycles(commandKind, blocksTransferred));
+            byte command = cpu.Read8(inlineAddress);
+            ushort parameterListAddress = ReadWord(cpu, (ushort)(inlineAddress + 1));
+
+            RewriteStackedReturnAddress(
+                cpu,
+                (ushort)(stackedReturnAddress + (IsExtendedCommand(command) ? SmartPortExtendedInlineBytes : SmartPortStandardInlineBytes)));
+
+            CommandKind commandKind;
+            int blocksTransferred = 0;
+
+            byte resultCode = IsExtendedCommand(command)
+                ? SetBadCommand(out commandKind)
+                : command switch
+                {
+                    SmartPortCommand.Status => ExecuteSmartPortStatus(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Read => ExecuteSmartPortRead(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Write => ExecuteSmartPortWrite(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Format => ExecuteSmartPortFormat(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Control => ExecuteSmartPortControl(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Init => ExecuteSmartPortInit(cpu, parameterListAddress, out commandKind),
+                    _ => SetBadCommand(out commandKind),
+                };
+
+            if (resultCode == SmartPortError.Ok && command is SmartPortCommand.Read or SmartPortCommand.Write or SmartPortCommand.Format)
+            {
+                blocksTransferred = 1;
+            }
+
+            LogSmartPort(cpu, command, parameterListAddress, resultCode);
+            SetResult(cpu, resultCode);
+            return TrapResult.Success(GetCycles(commandKind, blocksTransferred));
+        }
+        finally
+        {
+            busy = false;
+        }
     }
 
     private static ushort ReadWord(ICpu cpu, ushort address)
@@ -320,6 +490,11 @@ public sealed class BlockDeviceRuntime
     private bool TryResolveProdosUnit(byte unitByte, [NotNullWhen(true)] out UnitState? unitState)
     {
         unitState = null;
+        if (slot != 0 && (unitByte & 0x70) != (slot << 4))
+        {
+            return false;
+        }
+
         if ((unitByte & ProdosLowNibbleMask) != 0)
         {
             return false;
@@ -755,7 +930,7 @@ public sealed class BlockDeviceRuntime
         return controlCode switch
         {
             SmartPortControlCodeClearDiskSwitched => SmartPortError.Ok,
-            SmartPortControlCodeSoftEject => SoftEject(unit),
+            SmartPortControlCodeSoftEject => SoftEjectFromGuest(unit),
             _ => SmartPortError.BadCommand,
         };
     }
@@ -795,6 +970,36 @@ public sealed class BlockDeviceRuntime
             logger.Error(ex, "Soft eject failed for unit {Unit}.", unit.Declaration.Unit);
             return SmartPortError.IoError;
         }
+    }
+
+    private byte SoftEjectFromGuest(UnitState unit)
+    {
+        bool previousBusy = busy;
+        busy = false;
+        try
+        {
+            return SoftEject(unit);
+        }
+        finally
+        {
+            busy = previousBusy;
+        }
+    }
+
+    private UnitState GetConfiguredUnitByIndex(int unitIndex)
+    {
+        if ((uint)unitIndex >= MaxUnits)
+        {
+            throw new ArgumentOutOfRangeException(nameof(unitIndex), $"Unit index must be in the range 0..{MaxUnits - 1}.");
+        }
+
+        UnitState? unit = units[unitIndex];
+        if (unit is null)
+        {
+            throw new ArgumentOutOfRangeException(nameof(unitIndex), $"Unit index {unitIndex} is not configured.");
+        }
+
+        return unit;
     }
 
     private bool ConsumeDiskSwitched(UnitState unit)
@@ -846,16 +1051,19 @@ public sealed class BlockDeviceRuntime
 
     private sealed class UnitState
     {
-        public UnitState(DriveDeclaration declaration, IBlockMedia? media, bool diskSwitched)
+        public UnitState(DriveDeclaration declaration, IBlockMedia? media, string? imagePath, bool diskSwitched)
         {
             Declaration = declaration;
             Media = media;
+            ImagePath = imagePath;
             DiskSwitched = diskSwitched;
         }
 
-        public DriveDeclaration Declaration { get; }
+        public DriveDeclaration Declaration { get; set; }
 
         public IBlockMedia? Media { get; set; }
+
+        public string? ImagePath { get; set; }
 
         public bool DiskSwitched { get; set; }
     }

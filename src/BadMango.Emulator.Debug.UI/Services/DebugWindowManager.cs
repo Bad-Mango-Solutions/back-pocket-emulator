@@ -230,8 +230,8 @@ public class DebugWindowManager : IDebugWindowManager
             // This surfaces motor / head / phase activity alongside the live
             // address-field stream parsed from each drive, mirroring the
             // text-mode `diskmon` command in the status window. The same
-            // pattern will host SmartPort / SCSI controllers once they
-            // implement IDiskController.
+            // pattern can be extended for block-device controllers through
+            // their own status extensions.
             var slotManager = machine.GetComponent<ISlotManager>();
             if (slotManager is not null)
             {
