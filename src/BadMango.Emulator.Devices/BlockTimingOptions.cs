@@ -51,40 +51,40 @@ public sealed record BlockTimingOptions
     /// <summary>
     /// Gets the timing mode.
     /// </summary>
-    public BlockTimingMode Mode { get; init; }
+    public BlockTimingMode Mode { get; private init; }
 
     /// <summary>
     /// Gets the fixed status-operation cycle count.
     /// </summary>
-    public int StatusCycles { get; init; }
+    public int StatusCycles { get; private init; }
 
     /// <summary>
     /// Gets the fixed read-operation cycle count.
     /// </summary>
-    public int ReadCycles { get; init; }
+    public int ReadCycles { get; private init; }
 
     /// <summary>
     /// Gets the fixed write-operation cycle count.
     /// </summary>
-    public int WriteCycles { get; init; }
+    public int WriteCycles { get; private init; }
 
     /// <summary>
     /// Gets the fixed format-operation cycle count.
     /// </summary>
-    public int FormatCycles { get; init; }
+    public int FormatCycles { get; private init; }
 
     /// <summary>
     /// Gets the fixed control-operation cycle count.
     /// </summary>
-    public int ControlCycles { get; init; }
+    public int ControlCycles { get; private init; }
 
     /// <summary>
     /// Gets the fixed initialization-operation cycle count.
     /// </summary>
-    public int InitCycles { get; init; }
+    public int InitCycles { get; private init; }
 
     /// <summary>
     /// Gets the approximate cycle count per block.
     /// </summary>
-    public int CyclesPerBlock { get; init; }
+    public int CyclesPerBlock { get; private init; }
 }
