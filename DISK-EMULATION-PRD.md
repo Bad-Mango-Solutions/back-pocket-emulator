@@ -231,7 +231,7 @@ For those clients the v1 behavior is defined and deterministic:
 
 - **FR-T1** Each card has a timing mode, set from the profile, default `instant`.
 - **FR-T2** `instant` charges a fixed cycle count per command: status 32, read 64, write 64, format 128, control and init 32. These counts are the `CyclesConsumed` of the trap. The CPU's RTS adds 6 more when the return method is `Rts`. Tests MAY rely on the sum.
-- **FR-T3** `approximate` charges `cyclesPerBlock` on read, write, and format, default 4096, plus the `instant` fixed cost. Status, control, and init stay at the fixed cost. `cyclesPerBlock` MUST be a positive integer in the profile. The charge is a function of the command only. It MUST NOT read a clock, a timer, or a random source.
+- **FR-T3** `approximate` charges `cyclesPerBlock` on read and write per transferred block, default 4096, plus the `instant` fixed cost. Format adds `cyclesPerBlock` once per command, not once per formatted block. Status, control, and init stay at the fixed cost. `cyclesPerBlock` MUST be a positive integer in the profile. The charge is a function of the command only. It MUST NOT read a clock, a timer, or a random source.
 - **FR-T4** Both modes are deterministic: the same image bytes, the same call, and the same mode produce the same registers, the same memory, and the same cycle count. Headless replay depends on this.
 - **FR-T5** The trap runs to completion inside `Cpu65C02.Step` on the CPU thread. File-backed `ReadBlock` / `WriteBlock` run on that thread. A 512-byte read is the expected cost. The handler MUST NOT `Post` work or wait on another thread.
 
@@ -451,7 +451,7 @@ The handler MUST:
 
 1. Read those two stack bytes with `cpu.Read8`. Do not change SP.
 2. Read the command and the parameter pointer with `cpu.Read8`, starting at `stacked + 1`.
-3. Add 3 to the stacked value and write the bytes back to the same two addresses. RTS adds one more, so execution resumes on the instruction after the inline word.
+3. Add 3 to the stacked value for standard commands, or 5 when bit 6 of the command byte is set (extended inline form), then write the bytes back to the same two addresses. RTS adds one more, so execution resumes on the instruction after the inline parameter pointer.
 4. Return `TrapResult.Success(cycles)`.
 
 The handler MUST NOT pop the return address itself. A fault from the stack read propagates; the handler does not catch it and does not return not-handled after a partial write. A normal `JSR` from RAM does not fault.
@@ -466,7 +466,7 @@ Extended commands are the standard command with bit 6 set (`$40` STATUS through 
 
 Even after that issue:
 
-- A block number greater than or equal to the unit's block count returns `$30` (volume too large / out of range) and does not touch the buffer.
+- A block number greater than or equal to the unit's block count returns `$2D` (bad block) and does not touch the buffer.
 - A bank byte other than 0 returns bad parameter. v1 does not write other banks. Lifting either limit is a later GS/OS decision, not a silent change.
 - The ProDOS entry is unchanged and remains 16-bit.
 
@@ -478,7 +478,7 @@ Block size is 512. Block count MUST be in 1..65535 at mount. Mount outside that 
 |---|---|
 | Status, unit 0 | Writes the configured unit count (including empty removable bays) to the first byte of the status buffer. A = 0, carry clear. Does not report how many have media. |
 | Status, unit 1–8, code `$00` | Four-byte device status from the SmartPort spec's status byte, then the 24-bit block count, little-endian. Offline (no media) returns `$2F` and does not write the buffer. |
-| Status code `$03` | Device information block. Type and subtype come from §14.0. ID string is an ASCII name we choose (`SMARTPORT`, `SCSI`, `RAM`, `UNIDISK`, `WORKSTATION`), space-padded to 16, length set honestly. Firmware version is `$0100`. |
+| Status code `$03` | Device information block. Type and subtype come from §14.0. ID string is an ASCII name we choose (`SMARTPORT`, `SCSI`, `RAM`, `UNIDISK`, `WORKSTATION`), space-padded to 16, length set honestly. Firmware version is `$0100`. On an empty removable bay this status still returns DIB data (not `$2F`). |
 | Status code `$01` or `$02` | Bad command. We have no vendor DCB and no character device. |
 | Read | Copies block `n` into the guest buffer via `BusBlockCopy.Write`. |
 | Write | Copies the guest buffer out via `BusBlockCopy.Read`, then `IBlockMedia.WriteBlock`. |
@@ -488,11 +488,11 @@ Block size is 512. Block count MUST be in 1..65535 at mount. Mount outside that 
 | Control `$01`, `$02`, `$03`, `$05` | Bad command. |
 | Init | Same as control `$00`. |
 
-Error codes are the SmartPort spec §6 values: `$00` ok, `$01` bad command, `$04` bad parameter count, `$21` bad unit, `$27` I/O error, `$28` no device, `$2B` write protected, `$2E` disk switched, `$2F` offline, `$30` block out of range. `$11` (bus error) is reserved and unused in v1.
+Error codes are the SmartPort spec §6 values: `$00` ok, `$01` bad command, `$04` bad parameter count, `$11` bad unit, `$27` I/O error, `$28` no device, `$2B` write protected, `$2D` bad block, `$2E` disk switched, `$2F` offline. `$21` is reserved for bad control code and remains unused in v1.
 
 **Disk switched.** Replacing media that was already mounted sets the latch. Mounting into an empty unit does not. The next command to that unit, including status, returns `$2E` and clears the latch, and does not read or write a block. The following command runs normally. Eject alone does not invent a latch on the empty unit; the next mount is a fresh volume.
 
-**I/O errors.** `IBlockMedia` throwing `InvalidOperationException` (read-only) becomes `$2B`. `IOException` and `UnauthorizedAccessException` become `$27`, are logged, and are not wrapped in a bare catch. Anything else propagates.
+**I/O errors.** `IBlockMedia.WriteBlock` (including during FORMAT) throwing `InvalidOperationException` (read-only) becomes `$2B`. `IOException` and `UnauthorizedAccessException` become `$27`, are logged, and are not wrapped in a bare catch. `ReadBlock` exceptions outside those documented mappings propagate.
 
 ### 13.6 Cards
 
@@ -732,6 +732,7 @@ That file remains the command and error-code reference. Where it disagrees with 
 - §8.2's zero-page map (`$42` command, `$43` unit, `$44`–`$45` buffer, `$46`–`$47` block) is the ProDOS entry contract. The accumulator is not.
 - §10.3's sample calls `cpu.PopWord`, `cpu.SetCarry`, and `cpu.A`, and it uses `bus.Read16` / `bus.Write8(ushort)`. The real handler signature is `TrapHandler`. Registers are `cpu.Registers`. Guest memory goes through `ICpu.Read8` / `Write8`. The sample is not implementable as written.
 - §10.3 returns via RTS after rewriting the stacked address. That part of the idea is right for the SmartPort entry only. The CPU RTS adds 1, so the adjustment is +3 on the stacked value, not a hand-rolled pop that also skips the RTS.
+- §6 listed `$21` for bad unit and `$30` for block out of range. Runtime and tests use `$11` for bad unit and `$2D` for bad block; `$21` is bad control code and `$30`–`$3F` are device-specific.
 - §11.1's `IPeripheral` is not our slot interface. Cards implement `ISlotCard`.
 - §11.2 repeats `$CnFF = $00` and places the SmartPort entry at `$CnFC`. The SmartPort entry is three bytes after the ProDOS entry, and the ProDOS entry is `$Cn00 + ($CnFF)`.
 
