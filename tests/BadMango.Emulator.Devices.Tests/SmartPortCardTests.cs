@@ -14,6 +14,7 @@ using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Core.Interfaces.Signaling;
 using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
 using BadMango.Unit.Components;
@@ -874,16 +875,243 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
-    /// Verifies RAM backing fails the build and names the slot.
+    /// Verifies a RAM unit starts zeroed and ProDOS write/read round-trips through the bus copy path.
     /// </summary>
     [Test]
-    public void FromProfile_RamBacking_NamesSlot()
+    public void FromProfile_RamUnit_StartsZeroed_ProdosWriteThenRead_RoundTripsThroughBus()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 4 } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 512, 0x00);
+            PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+
+            Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0x00));
+
+            byte[] pattern = Enumerable.Range(0, 512).Select(index => (byte)(index ^ 0x5A)).ToArray();
+            for (int index = 0; index < pattern.Length; index++)
+            {
+                cpu.Poke8((ushort)(BlockBuffer + index), pattern[index]);
+            }
+
+            PlantProdosWrite(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+
+            FillGuest(cpu, BlockBuffer, 512, 0x00);
+            PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.EqualTo(pattern));
+
+            FillGuest(cpu, BlockBuffer, 512, 0xFF);
+            PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer, block: 2);
+            RunPlantedCall(machine);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0x00));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies RAM DIB identity reports type $00, subtype $E0, and ID "RAM".
+    /// </summary>
+    [Test]
+    public void FromProfile_RamUnit_SmartPortStatus03_ReturnsType00SubtypeE0IdRam()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 4 } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 32, 0xCC);
+            PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x03);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 21)), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 22)), Is.EqualTo(0xE0));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 4)), Is.EqualTo(0x03));
+                Assert.That(ReadAscii(cpu, (ushort)(BlockBuffer + 5), 3), Is.EqualTo("RAM"));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies RAM image-backed media loads bytes but guest writes do not mutate the source file.
+    /// </summary>
+    [Test]
+    public void FromProfile_RamImage_FillsBufferAndDoesNotMutateSourceOnGuestWrite()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string imagePath = Path.Join(root, "ram.po");
+            byte[] original = new byte[1024];
+            Array.Fill(original, (byte)0x11, 0, 512);
+            Array.Fill(original, (byte)0x22, 512, 512);
+            File.WriteAllBytes(imagePath, original);
+
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.po" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 512, 0x00);
+            PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0x22));
+
+            FillGuest(cpu, BlockBuffer, 512, 0x7B);
+            PlantProdosWrite(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+            Assert.That(File.ReadAllBytes(imagePath), Is.EqualTo(original));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a RAM image whose block count mismatches blocks fails build and names slot and unit.
+    /// </summary>
+    [Test]
+    public void FromProfile_RamImage_BlocksMismatch_FailsBuildAndNamesSlot()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            File.WriteAllBytes(Path.Join(root, "ram.po"), new byte[1024]);
+            AssertBuildNamesSlot(
+                7,
+                """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 3, "image": "ram.po" } ] }""",
+                "block count",
+                root);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies RAM units without both blocks and image fail build and name slot/unit.
+    /// </summary>
+    [Test]
+    public void FromProfile_RamUnit_MissingBlocksAndImage_FailsBuildAndNamesSlot()
     {
         AssertBuildNamesSlot(
             5,
             """{ "drives": [ { "unit": 1, "backing": "ram", "kind": "ram" } ] }""",
-            "RAM",
+            "require blocks",
             directory: null);
+    }
+
+    /// <summary>
+    /// Verifies out-of-range RAM blocks fail build and name slot/unit.
+    /// </summary>
+    [Test]
+    public void FromProfile_RamUnit_BlocksOutOfRange_FailsBuildAndNamesSlot()
+    {
+        Assert.Multiple(() =>
+        {
+            AssertBuildNamesSlot(
+                7,
+                """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 0 } ] }""",
+                "out of range",
+                directory: null);
+            AssertBuildNamesSlot(
+                7,
+                """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 65536 } ] }""",
+                "out of range",
+                directory: null);
+        });
+    }
+
+    /// <summary>
+    /// Verifies removable RAM declarations fail build and name slot/unit.
+    /// </summary>
+    [Test]
+    public void FromProfile_RamUnit_Removable_FailsBuildAndNamesSlot()
+    {
+        AssertBuildNamesSlot(
+            7,
+            """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 4, "removable": true } ] }""",
+            "cannot be removable",
+            directory: null);
+    }
+
+    /// <summary>
+    /// Verifies kind=ram with omitted backing infers RAM backing and mounts.
+    /// </summary>
+    [Test]
+    public void FromProfile_KindRamOmitsBacking_MountsRamUnit()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "blocks": 2048, "saveImage": "ram.po" } ] }"""));
+            BlockUnitSnapshot unit = CardIn(machine, 7).GetUnit(0);
+            Assert.Multiple(() =>
+            {
+                Assert.That(unit.HasMedia, Is.True);
+                Assert.That(unit.Kind, Is.EqualTo(VolumeKind.Ram));
+                Assert.That(unit.BlockCount, Is.EqualTo(2048));
+                Assert.That(unit.ImagePath, Is.Null);
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies RAM load images reject container formats and accept headerless 140K .po images.
+    /// </summary>
+    [Test]
+    public void FromProfile_RamImage_RejectsContainerFormats()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string twoImg = Path.Join(root, "ram.2mg");
+            File.WriteAllBytes(twoImg, [0x32, 0x49, 0x4D, 0x47, 0x00, 0x00, 0x00, 0x00]);
+            AssertBuildNamesSlot(
+                7,
+                """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.2mg" } ] }""",
+                "headerless 512-byte block image",
+                root);
+
+            string nib = Path.Join(root, "ram.nib");
+            File.WriteAllBytes(nib, new byte[455 * 512]);
+            AssertBuildNamesSlot(
+                7,
+                """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.nib" } ] }""",
+                "headerless 512-byte block image",
+                root);
+
+            string po = Path.Join(root, "ram.po");
+            File.WriteAllBytes(po, new byte[280 * 512]);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.po" } ] }"""));
+            Assert.That(CardIn(machine, 7).GetUnit(0).BlockCount, Is.EqualTo(280));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     /// <summary>
@@ -1152,6 +1380,259 @@ public sealed class SmartPortCardTests
         });
     }
 
+    /// <summary>
+    /// Verifies explicit flush writes and replaces the RAM save image.
+    /// </summary>
+    [Test]
+    public void Flush_WritesSaveImageAtomically_ReplacesExistingFile()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string savePath = Path.Join(root, "ram.po");
+            File.WriteAllBytes(savePath, Enumerable.Repeat((byte)0x3D, 1024).ToArray());
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 2, "saveImage": "ram.po" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 512, 0xA7);
+            PlantProdosWrite(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            CardIn(machine, 7).Flush(0);
+
+            byte[] written = File.ReadAllBytes(savePath);
+            Assert.Multiple(() =>
+            {
+                Assert.That(written.Length, Is.EqualTo(1024));
+                Assert.That(written.Take(512), Is.All.EqualTo(0x00));
+                Assert.That(written.Skip(512), Is.All.EqualTo(0xA7));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies explicit flush save failures throw IO/Unauthorized exceptions.
+    /// </summary>
+    [Test]
+    public void Flush_Failure_Throws()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string blocker = Path.Join(root, "blocked");
+            File.WriteAllText(blocker, "not-a-directory");
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 2, "saveImage": "blocked/ram.po" } ] }"""));
+            SmartPortCard card = CardIn(machine, 7);
+            Assert.That(
+                () => card.Flush(0),
+                Throws.TypeOf<IOException>().Or.TypeOf<UnauthorizedAccessException>());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies power-off propagates save failures from RAM flush.
+    /// </summary>
+    [Test]
+    public void PowerOff_SaveFailure_Throws()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string blocker = Path.Join(root, "blocked");
+            File.WriteAllText(blocker, "not-a-directory");
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 2, "saveImage": "blocked/ram.po" } ] }"""));
+            Assert.That(
+                () => machine.PowerOffAsync().GetAwaiter().GetResult(),
+                Throws.TypeOf<IOException>().Or.TypeOf<UnauthorizedAccessException>());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies SmartPort and machine dispose log save failures without throwing.
+    /// </summary>
+    [Test]
+    public void Dispose_SaveFailure_LogsAndDoesNotThrow()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            var sink = new LogSink();
+            using Logger logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+            string blocker = Path.Join(root, "blocked");
+            File.WriteAllText(blocker, "not-a-directory");
+            string savePath = Path.Join(blocker, "ram.po");
+
+            var card = new SmartPortCard(logger);
+            card.AddUnit(
+                new DriveDeclaration(1, VolumeKind.Ram, VolumeBacking.Ram, null, savePath, 2, false, false),
+                new RamVolumeMedia(2, writeProtected: false, savePath),
+                null);
+            Assert.DoesNotThrow(card.Dispose);
+
+            using IMachine machine = Build(
+                root,
+                logger,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 2, "saveImage": "blocked/ram.po" } ] }"""));
+            Assert.DoesNotThrow(machine.Dispose);
+            Assert.That(sink.Warnings, Is.GreaterThanOrEqualTo(1));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies machine dispose persists RAM saves even without power off.
+    /// </summary>
+    [Test]
+    public void MachineDispose_WritesSaveImage()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string savePath = Path.Join(root, "ram.po");
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 2, "saveImage": "ram.po" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 512, 0x66);
+            PlantProdosWrite(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            machine.Dispose();
+
+            byte[] written = File.ReadAllBytes(savePath);
+            Assert.That(written.Skip(512), Is.All.EqualTo(0x66));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies host eject and guest control $04 are rejected for fixed RAM units.
+    /// </summary>
+    [Test]
+    public void RamUnit_GuestEjectAndControl04_Rejected()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 2 } ] }"""));
+            Power(machine);
+            SmartPortCard card = CardIn(machine, 7);
+            ICpu cpu = machine.Cpu;
+            bool ejected = card.Eject(0, EjectKind.Soft);
+
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedControl);
+            WriteExtendedControlList(cpu, unit: 1, controlCode: 0x04);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(ejected, Is.False);
+                AssertExtendedResult(cpu, SmartPortError.BadCommand);
+                Assert.That(card.GetUnit(0).HasMedia, Is.True);
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies using the same path for image and saveImage persists guest writes across rebuild.
+    /// </summary>
+    [Test]
+    public void ImageAndSaveImageSamePath_FlushPersistsGuestWrites()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string imagePath = Path.Join(root, "ram.po");
+            File.WriteAllBytes(imagePath, new byte[1024]);
+            using (IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.po", "saveImage": "ram.po" } ] }""")))
+            {
+                Power(machine);
+                ICpu cpu = machine.Cpu;
+                FillGuest(cpu, BlockBuffer, 512, 0xB4);
+                PlantProdosWrite(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+                RunPlantedCall(machine);
+                CardIn(machine, 7).Flush(0);
+            }
+
+            using IMachine reloaded = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.po", "saveImage": "ram.po" } ] }"""));
+            Power(reloaded);
+            ICpu readCpu = reloaded.Cpu;
+            FillGuest(readCpu, BlockBuffer, 512, 0x00);
+            PlantProdosRead(readCpu, slot: 7, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(reloaded);
+            Assert.That(ReadGuest(readCpu, BlockBuffer, 512), Is.All.EqualTo(0xB4));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies write-protected RAM rejects guest writes and flush still persists the unchanged image.
+    /// </summary>
+    [Test]
+    public void WriteProtect_RejectsGuestWrite_FlushStillWritesSaveImage()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string imagePath = Path.Join(root, "seed.po");
+            byte[] original = Enumerable.Repeat((byte)0x39, 1024).ToArray();
+            File.WriteAllBytes(imagePath, original);
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "seed.po", "saveImage": "saved.po", "writeProtect": true } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 512, 0x7E);
+            PlantProdosWrite(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.WriteProtected));
+
+            CardIn(machine, 7).Flush(0);
+            byte[] saved = File.ReadAllBytes(Path.Join(root, "saved.po"));
+            Assert.That(saved, Is.EqualTo(original));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void AssertSlot7Rom(string root, string config, byte status)
     {
         using IMachine machine = Build(root, Card(7, config));
@@ -1208,14 +1689,27 @@ public sealed class SmartPortCardTests
         return machine.Step();
     }
 
-    private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer)
+    private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer, ushort block = 0)
     {
         cpu.Poke8(0x42, SmartPortCommand.Read);
         cpu.Poke8(0x43, (byte)(slot << 4));
         cpu.Poke8(0x44, (byte)buffer);
         cpu.Poke8(0x45, (byte)(buffer >> 8));
-        cpu.Poke8(0x46, 0);
-        cpu.Poke8(0x47, 0);
+        cpu.Poke8(0x46, (byte)(block & 0xFF));
+        cpu.Poke8(0x47, (byte)(block >> 8));
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x80);
+        cpu.Poke8(Program + 2, (byte)(0xC0 | slot));
+    }
+
+    private static void PlantProdosWrite(ICpu cpu, int slot, ushort buffer, ushort block = 0)
+    {
+        cpu.Poke8(0x42, SmartPortCommand.Write);
+        cpu.Poke8(0x43, (byte)(slot << 4));
+        cpu.Poke8(0x44, (byte)buffer);
+        cpu.Poke8(0x45, (byte)(buffer >> 8));
+        cpu.Poke8(0x46, (byte)(block & 0xFF));
+        cpu.Poke8(0x47, (byte)(block >> 8));
         cpu.Poke8(Program, 0x20);
         cpu.Poke8(Program + 1, 0x80);
         cpu.Poke8(Program + 2, (byte)(0xC0 | slot));

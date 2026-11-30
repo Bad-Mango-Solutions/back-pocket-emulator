@@ -644,6 +644,7 @@ public sealed class Machine : IMachine
 
         Stop();
         Signals.SignalChanged -= OnSignalChanged;
+        FlushStorageForDispose();
 
         foreach (var disposable in components.OfType<IDisposable>().Reverse())
         {
@@ -860,6 +861,28 @@ public sealed class Machine : IMachine
             for (int drive = 0; drive < storage.DriveCount; drive++)
             {
                 storage.Flush(drive);
+            }
+        }
+    }
+
+    private void FlushStorageForDispose()
+    {
+        foreach (var storage in EnumerateFlushableStorage())
+        {
+            for (int driveIndex = 0; driveIndex < storage.DriveCount; driveIndex++)
+            {
+                try
+                {
+                    storage.Flush(driveIndex);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.Warning(
+                        ex,
+                        "Failed to flush controller {ControllerType} drive {DriveIndex} during machine disposal.",
+                        storage.GetType().FullName,
+                        driveIndex);
+                }
             }
         }
     }

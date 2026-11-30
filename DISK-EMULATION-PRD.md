@@ -556,9 +556,9 @@ Our cards implement extended calls and return `$2E` on a media change, so bits 7
 
 ### 14.4 Host-backed RAM volumes
 
-- **FR-RAM1** A unit with `Backing = Ram` stores its blocks in a `RamStorageBackend` owned by the runtime. `Blocks` is required when no image is loaded, and MUST be in 1..65535. The buffer starts zeroed. DIB type `$00`, subtype `$E0` (§14.0). `Kind = Ram`. `Removable` MUST be false.
-- **FR-RAM2** Optional `image` loads that file into the RAM buffer at mount. The file's block count MUST equal `Blocks` when `Blocks` is set, and sets the count when `Blocks` is omitted.
-- **FR-RAM3** Optional `saveImage` is written on eject (RAM units are not ejectable from the guest, so this is machine dispose and an explicit `Flush`), using the same temp-file-and-replace pattern the image writer already uses for `disk create`. Dispose logs an `IOException` and does not throw out of `Dispose`. An explicit `Flush` that fails throws, so the caller learns the save did not happen.
+- **FR-RAM1** A unit with `Backing = Ram` stores its blocks in a `RamStorageBackend` owned by the runtime. `Kind = Ram` and `Removable = false`. When `kind` is `ram` and `backing` is omitted, the parser infers `backing = ram` (symmetric with omitted `kind` + `backing = ram` inferring `kind = ram`). `Blocks` is required when no image is loaded, and MUST be in `1..65535`. The buffer starts zeroed. DIB type `$00`, subtype `$E0` (§14.0).
+- **FR-RAM2** Optional `image` and `saveImage` are headerless 512-byte block images (`blockCount * 512` raw bytes, same layout as hard-disk `.po` / `.hdv`). `image` is copied into RAM at mount and then closed; guest writes do not mutate the source file unless `saveImage` points to that same path and a later flush runs. `image` length MUST be a positive multiple of 512, with block count in `1..65535`. Reject 2IMG / WOZ containers (magic `2IMG`, `WOZ1`, `WOZ2`) and reject `.nib`, `.woz`, `.d13`, `.do`, `.dsk`, `.2mg`, and `.2img` for both `image` and `saveImage`; RAM volumes require a headerless block image. `embedded://` is rejected; `library://` is allowed.
+- **FR-RAM3** Optional `saveImage` is written by explicit `Flush`, by `PowerOffAsync`, and by disposal paths that flush storage. Writes use sibling temp-file staging in the destination directory (`Path.Join`, `.{name}.{guid}.tmp`) and `File.Move(..., overwrite: true)`. Explicit `Flush` and `PowerOffAsync` propagate `IOException` / `UnauthorizedAccessException`. `Machine.Dispose` and `SmartPortCard.Dispose` log save failures and continue without throwing.
 - **FR-RAM4** ProDOS `/RAM` in auxiliary memory is not this unit. A test that wants a RAM volume declares one. Software that allocates `/RAM` itself keeps using aux memory and is not intercepted.
 
 ## 15. Profile and mount-at-build
@@ -608,7 +608,7 @@ On a block card, omitted `kind` means `hardDisk` when `backing` is `image` and `
 
 ### 15.2 When the mount happens
 
-- **FR-P1** After `ConfigureSlotCard` has constructed the card and loaded `config.rom`, and before `MachineBuilder` returns the machine, the builder mounts each declared drive. The card MUST implement a new `IProfileStorageCard.Apply(DriveDeclaration, mounted media)` or the builder calls `IDiskController.Mount` / `IBlockDeviceController.Mount` directly. One parser produces `DriveDeclaration` values. Cards do not re-parse JSON.
+- **FR-P1** After `ConfigureSlotCard` has constructed the card and loaded `config.rom`, and before `MachineBuilder` returns the machine, the builder mounts each declared drive. The card MUST implement `IProfileStorageCard.AddUnit(DriveDeclaration, mounted media, image path)` or the builder calls `IDiskController.Mount` / `IBlockDeviceController.Mount` directly. One parser produces `DriveDeclaration` values. Cards do not re-parse JSON.
 - **FR-P2** Image paths are resolved with the `ProfilePathResolver` already used for ROM sources: `library://`, `app://`, absolute, and relative to the profile file. `embedded://` MUST be rejected for disk images, with the same rationale as `IDebugPathResolver` (disk I/O is not an assembly resource). A missing file, a bad format, or a kind mismatch throws `InvalidOperationException` and the machine is not returned.
 - **FR-P3** Unknown slot `type` values keep today's behavior: `ConfigureSlotCard` skips them. A known storage type with a bad `drives` entry MUST NOT skip; it fails the build.
 - **FR-P4** Non-ejectable media is declared here. Removable media MAY be declared here or inserted later. Both paths share `Mount`.
@@ -795,7 +795,7 @@ For epic #219. "Rewrites" means the existing issue's acceptance criteria are rep
 | D3 | SmartPort card: clean-room stub, ProDOS trap, standard SmartPort commands | Replaces #195, first half | D1, D2 | L | P1 |
 | D4 | SmartPort extended commands under the 65 535 block cap | Replaces #195, second half | D3 | M | P1 |
 | D5 | SCSI card on the shared block runtime, I/O page defined and not a 5380 | NEW | D3 | M | P1 |
-| D6 | Host-backed RAM volumes, including optional load and save images | NEW | D3 | M | P1 |
+| D6 | Host-backed RAM volumes, including optional load and save images | NEW | D3 and D4 (both already on main) | M | P1 |
 | D7 | 3.5" removable units: insert, soft eject, force eject, `disk force-eject` | Rewrites #214 | D3 | M | P1 |
 | D8 | 3.5" synthetic boot (1600 blocks, no ProDOS image) | Rewrites #215 | D7 | S | P1 |
 | D9 | Hard-disk synthetic boot with no ProDOS image and no Apple ROM; X = slot*16 at `$0801` | Rewrites #213 | D3 | S | P1 |
