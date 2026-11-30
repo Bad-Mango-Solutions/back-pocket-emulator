@@ -195,13 +195,9 @@ public sealed class BlockDeviceRuntime
         CommandKind commandKind;
         int blocksTransferred = 0;
 
-        if (command is >= 0x40 and <= 0x49)
-        {
-            resultCode = SetBadCommand(out commandKind);
-        }
-        else
-        {
-            resultCode = command switch
+        resultCode = IsExtendedCommand(command)
+            ? SetBadCommand(out commandKind)
+            : command switch
             {
                 SmartPortCommand.Status => ExecuteSmartPortStatus(cpu, parameterListAddress, out commandKind),
                 SmartPortCommand.Read => ExecuteSmartPortRead(cpu, parameterListAddress, out commandKind),
@@ -211,7 +207,6 @@ public sealed class BlockDeviceRuntime
                 SmartPortCommand.Init => ExecuteSmartPortInit(cpu, parameterListAddress, out commandKind),
                 _ => SetBadCommand(out commandKind),
             };
-        }
 
         if (resultCode == SmartPortError.Ok && command is SmartPortCommand.Read or SmartPortCommand.Write or SmartPortCommand.Format)
         {
