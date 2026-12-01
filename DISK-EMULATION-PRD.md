@@ -723,7 +723,7 @@ Synthetic means the bytes are produced in the test process. No test adds a file 
 | Timing | `instant` and `approximate` cycle counts, including the extra 6 for RTS. Two runs match. No wall clock is read (a test can substitute a scheduler and compare cycles only). |
 | Profile mount | A temp image, a profile, `FromProfile`. The controller's unit 1 has that media. `drive1` in the JSON throws. A missing file throws. `embedded://` throws. An empty Disk II `drives` array builds. |
 | Hard-disk boot | Block 0 is a program built in the test: at offset 1, store a marker and `STP`. PC set to `$Cn00`. When PC reaches `$0801`, X equals `slot << 4` (`$70` in slot 7). After run, `ReadMemory` shows the marker and the CPU is stopped. No ProDOS image, no Apple ROM. This is the rewrite of #213 (D9). |
-| 3.5" boot | Same pattern, 1600-block volume, removable, including X = `slot << 4` at `$0801`. |
+| 3.5" boot | Same pattern on a removable Floppy35 unit for each listed size (800, 1440, 1600, 2880 blocks), including X = `slot << 4` at `$0801`. |
 | SCSI and RAM boot | Same pattern through those device types, including the X check. |
 | DIB types | STATUS `$03` returns the type and subtype from §14.0: RAM `$00`/`$E0`, 3.5" `$01`/`$C0`, block-mode 5.25" `$0A`/`$C0` / `FLOPPY525`, hard disk `$02`/`$E0`, SCSI `$07`/`$E0`, network `$02`/`$E0`. Empty removable bays still return that DIB. |
 | Floppy sizes | Floppy35 accepts 800, 1440, 1600, and 2880 blocks. Block-mode Floppy525 accepts 280, 288, 320, 360, 640, 720, 1440, and 2400. A 140K DOS-order image mounted on Floppy525 is read through `AsBlockMedia()` / `SectorSkew`. |
@@ -816,7 +816,7 @@ For epic #219. "Rewrites" means the existing issue's acceptance criteria are rep
 | D5 | SCSI card on the shared block runtime, I/O page defined and not a 5380 | NEW | D3 | M | P1 |
 | D6 | Host-backed RAM volumes, including optional load and save images | NEW | D3 and D4 (both already on main) | M | P1 |
 | D7 | 3.5" and block-mode 5.25" removable units, the compatibility list, DiskCopy 4.2, and the session disk surface | Rewrites #214 | D3 | M | P1 |
-| D8 | 3.5" synthetic boot (1600 blocks, no ProDOS image) | Rewrites #215 | D7 | S | P1 |
+| D8 | 3.5" synthetic boot with no ProDOS image and no Apple ROM; X = slot*16 at `$0801` (removable Floppy35, sizes 800/1440/1600/2880) | Rewrites #215 | D7 | S | P1 |
 | D9 | Hard-disk synthetic boot with no ProDOS image and no Apple ROM; X = slot*16 at `$0801` | Rewrites #213 | D3 | S | P1 |
 | D10 | Headless synthetic-boot suite that uses the session disk API from D7 | NEW. Builds on #435. Does not invent `MountDisk` / `EjectDisk` / `ListDisks` for block cards; D7 does that | D1, D3, D7, D9, and #435 on main | M | P1 |
 | D11 | Schema and Machine Profile Configuration Guide for `drives[]`, `smartport`, `scsi`, `workstation` | Rewrites #217 as a Task | This spec | S | P1 |
