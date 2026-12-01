@@ -60,6 +60,7 @@ internal static class DiskFileSystemSupport
         bool hex = false;
         bool raw = false;
         bool logical = false;
+        bool verbose = false;
         var positionals = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
@@ -85,6 +86,12 @@ internal static class DiskFileSystemSupport
             if (arg.Equals("--logical", StringComparison.OrdinalIgnoreCase))
             {
                 logical = true;
+                continue;
+            }
+
+            if (arg.Equals("--verbose", StringComparison.OrdinalIgnoreCase))
+            {
+                verbose = true;
                 continue;
             }
 
@@ -146,12 +153,19 @@ internal static class DiskFileSystemSupport
             positionals.Add(arg);
         }
 
+        if (verb == Verb.Info && verbose)
+        {
+            request = null;
+            error = "disk fsinfo accepts only a drive or --image, plus --json.";
+            return false;
+        }
+
         if (verb != Verb.Read && (hex || raw || logical || exportTo is not null))
         {
             request = null;
             error = verb == Verb.Info
                 ? "disk fsinfo accepts only a drive or --image, plus --json."
-                : "disk cat accepts only a drive or --image, an optional directory, and --json.";
+                : "disk cat accepts only a drive or --image, an optional directory, --json, and --verbose.";
             return false;
         }
 
@@ -168,7 +182,7 @@ internal static class DiskFileSystemSupport
             return false;
         }
 
-        request = new ParsedRequest(slotDrive, image, path, json, hex, raw, logical, exportTo);
+        request = new ParsedRequest(slotDrive, image, path, json, hex, raw, logical, exportTo, verbose);
         error = null;
         return true;
     }
@@ -424,10 +438,20 @@ internal static class DiskFileSystemSupport
 
     /// <summary>Explains why no volume was selected.</summary>
     /// <param name="result">The detector result.</param>
-    /// <returns>A command error that names every probe.</returns>
-    internal static string UnrecognizedMessage(FileSystemDetectionResult result)
+    /// <param name="verbose">Whether to append each probe's reason.</param>
+    /// <returns>
+    /// <c>No DOS 3.3, ProDOS, or Pascal volume was recognized.</c>
+    /// When <paramref name="verbose"/> is <see langword="true"/>, the same line plus each probe's reason.
+    /// </returns>
+    internal static string UnrecognizedMessage(FileSystemDetectionResult result, bool verbose)
     {
-        var text = new StringBuilder("No DOS 3.3, ProDOS, or Pascal volume was recognized.");
+        const string summary = "No DOS 3.3, ProDOS, or Pascal volume was recognized.";
+        if (!verbose)
+        {
+            return summary;
+        }
+
+        var text = new StringBuilder(summary);
         foreach (var attempt in result.Attempts)
         {
             text.Append(' ');
@@ -760,8 +784,8 @@ internal static class DiskFileSystemSupport
                 error = verb switch
                 {
                     Verb.Info => "Usage: disk fsinfo <slot:drive> | disk fsinfo --image <path>",
-                    Verb.Catalog => "Usage: disk cat <slot:drive> [path] | disk cat --image <path> [path]",
-                    _ => "Usage: disk read <slot:drive> <file> | disk read --image <path> <file>",
+                    Verb.Catalog => "Usage: disk cat <slot:drive> [path] | disk cat --image <path> [path] [--json] [--verbose]",
+                    _ => "Usage: disk read <slot:drive> <file> | disk read --image <path> <file> [--verbose]",
                 };
                 return false;
             }
@@ -779,7 +803,7 @@ internal static class DiskFileSystemSupport
         {
             if (positionals.Count != 1)
             {
-                error = "Usage: disk read <slot:drive> <file> [--hex] [--raw|--logical] [--to <name>]";
+                error = "Usage: disk read <slot:drive> <file> [--hex] [--raw|--logical] [--to <name>] [--json] [--verbose]";
                 return false;
             }
 
@@ -800,7 +824,7 @@ internal static class DiskFileSystemSupport
 
         if (positionals.Count > 1)
         {
-            error = "Usage: disk cat <slot:drive> [path] | disk cat --image <path> [path]";
+            error = "Usage: disk cat <slot:drive> [path] | disk cat --image <path> [path] [--json] [--verbose]";
             return false;
         }
 
@@ -1152,7 +1176,8 @@ internal static class DiskFileSystemSupport
         /// <param name="raw">Whether <c>--raw</c> was set.</param>
         /// <param name="logical">Whether <c>--logical</c> was set.</param>
         /// <param name="exportTo">The <c>--to</c> path, or <see langword="null"/>.</param>
-        public ParsedRequest(string? slotDrive, string? image, string? path, bool json, bool hex, bool raw, bool logical, string? exportTo)
+        /// <param name="verbose">Whether <c>--verbose</c> was set.</param>
+        public ParsedRequest(string? slotDrive, string? image, string? path, bool json, bool hex, bool raw, bool logical, string? exportTo, bool verbose)
         {
             this.SlotDrive = slotDrive;
             this.Image = image;
@@ -1162,6 +1187,7 @@ internal static class DiskFileSystemSupport
             this.Raw = raw;
             this.Logical = logical;
             this.ExportTo = exportTo;
+            this.Verbose = verbose;
         }
 
         /// <summary>Gets the mounted drive, when the source is not an image.</summary>
@@ -1195,6 +1221,10 @@ internal static class DiskFileSystemSupport
         /// <summary>Gets the <c>--to</c> path.</summary>
         /// <value>The relative export path, or <see langword="null"/>.</value>
         public string? ExportTo { get; }
+
+        /// <summary>Gets a value indicating whether probe reasons were requested.</summary>
+        /// <value><see langword="true"/> when <c>--verbose</c> was passed.</value>
+        public bool Verbose { get; }
 
         /// <summary>Gets the file view to read.</summary>
         /// <value><see cref="FileReadView.Raw"/> when <see cref="Raw"/> is set; otherwise logical.</value>

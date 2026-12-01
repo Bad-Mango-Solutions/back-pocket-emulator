@@ -205,7 +205,7 @@ public sealed class SmartPortCardTests
             ICpu cpu = machine.Cpu;
             cpu.Registers.X.SetByte(0xEA);
             cpu.Registers.Y.SetByte(0xEA);
-            PlantProdosStatus(cpu, slot: 7, unitByte: 0x70, buffer: BlockBuffer);
+            PlantProdosStatus(cpu, slot: 7, buffer: BlockBuffer);
             RunPlantedCall(machine);
 
             Assert.Multiple(() =>
@@ -214,6 +214,8 @@ public sealed class SmartPortCardTests
                 Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
                 Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(blockCount & 0xFF));
                 Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo((blockCount >> 8) & 0xFF));
+                Assert.That(cpu.Read8(0xC7FC), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(0xC7FD), Is.EqualTo(0x00));
             });
         }
         finally
@@ -238,7 +240,7 @@ public sealed class SmartPortCardTests
             ICpu cpu = machine.Cpu;
             cpu.Registers.X.SetByte(0xEA);
             cpu.Registers.Y.SetByte(0xEA);
-            PlantProdosStatus(cpu, slot: 7, unitByte: 0x70, buffer: BlockBuffer);
+            PlantProdosStatus(cpu, slot: 7, buffer: BlockBuffer);
             RunPlantedCall(machine);
 
             Assert.Multiple(() =>
@@ -247,6 +249,8 @@ public sealed class SmartPortCardTests
                 Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
                 Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0xFF));
                 Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0xFF));
+                Assert.That(cpu.Read8(0xC7FC), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(0xC7FD), Is.EqualTo(0x00));
             });
         }
         finally
@@ -2425,10 +2429,10 @@ public sealed class SmartPortCardTests
         cpu.Poke8(Program + 2, (byte)(0xC0 | slot));
     }
 
-    private static void PlantProdosStatus(ICpu cpu, int slot, byte unitByte, ushort buffer)
+    private static void PlantProdosStatus(ICpu cpu, int slot, ushort buffer)
     {
         cpu.Poke8(0x42, SmartPortCommand.Status);
-        cpu.Poke8(0x43, unitByte);
+        cpu.Poke8(0x43, (byte)(slot << 4));
         cpu.Poke8(0x44, (byte)buffer);
         cpu.Poke8(0x45, (byte)(buffer >> 8));
         cpu.Poke8(0x46, 0);

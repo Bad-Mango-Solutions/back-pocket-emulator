@@ -755,7 +755,7 @@ That file remains the command and error-code reference. Where it disagrees with 
 - §6 listed `$21` for bad unit and `$30` for block out of range. Runtime and tests use `$11` for bad unit and `$2D` for bad block; `$21` is bad control code and `$30`–`$3F` are device-specific.
 - §11.1's `IPeripheral` is not our slot interface. Cards implement `ISlotCard`.
 - §4.2 now states that extended READ and WRITE use 4-byte block numbers and that extended pointers are longwords (low, high, bank, top). The earlier "3-byte block addresses" wording was wrong.
-- §11.2 now lists the published slot bytes: `$CnFB = $80` (Figure 7-1 SmartPort ID type: extended set, SCSI and RAM-card bits clear), `$CnFC/$CnFD = $0000` (total block count via STATUS for removable or multi-size units), `$CnFE` as the unit/removable status byte, and `$CnFF = $80`. The earlier `$CnFB = $00` and `$CnFC` entry-offset wording was wrong.
+- §11.2 now lists the published slot bytes: `$CnFB = $80` (Figure 7-1 SmartPort ID type: extended set, SCSI and RAM-card bits clear), `$CnFC/$CnFD = $0000` (always; callers query STATUS for the block count, ProDOS 8 Technical Reference §6.3.1, matching Apple's SmartPort controllers), `$CnFE` as the unit/removable status byte, and `$CnFF = $80`. The earlier `$CnFB = $00` and `$CnFC` entry-offset wording was wrong.
 
 ### 22.2 The May 2026 draft of this PRD
 

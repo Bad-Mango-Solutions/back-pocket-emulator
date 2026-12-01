@@ -12,8 +12,10 @@ using Serilog;
 /// <remarks>
 /// The probe calls <see cref="ProdosLayout.IsVolumeDirectoryKeyBlock"/> and returns
 /// <see cref="FileSystemProbeAttempt.Reject"/> when block 2 is not a volume key block.
-/// It does not catch. A block read that throws leaves the detector. The constructor's
-/// <see cref="ArgumentException"/> is the guard for a caller that skips this check.
+/// <see cref="ProdosLayout.TryGetOversizedVolumeHeaderTotalBlocks"/> names a header whose
+/// <c>total_blocks</c> exceeds the media. It does not catch. A block read that throws
+/// leaves the detector. The constructor's <see cref="ArgumentException"/> is the guard
+/// for a caller that skips this check.
 /// </remarks>
 public sealed class ProdosFileSystemProbe : IAppleFileSystemProbe
 {
@@ -57,12 +59,9 @@ public sealed class ProdosFileSystemProbe : IAppleFileSystemProbe
         blocks.ReadBlock(ProdosLayout.VolumeKeyBlock, key);
         if (!ProdosLayout.IsVolumeDirectoryKeyBlock(key, blocks.BlockCount))
         {
-            if (ProdosLayout.TryGetOversizedVolumeHeaderTotalBlocks(key, blocks.BlockCount, out int totalBlocks))
-            {
-                return FileSystemProbeAttempt.Reject(this.Kind, $"Block 2 volume header total_blocks {totalBlocks} exceeds media size {blocks.BlockCount}.");
-            }
-
-            return FileSystemProbeAttempt.Reject(this.Kind, "Block 2 is not a ProDOS volume directory.");
+            return ProdosLayout.TryGetOversizedVolumeHeaderTotalBlocks(key, blocks.BlockCount, out int headerTotal)
+                ? FileSystemProbeAttempt.Reject(this.Kind, $"Block 2 volume header total_blocks {headerTotal} exceeds media size {blocks.BlockCount}.")
+                : FileSystemProbeAttempt.Reject(this.Kind, "Block 2 is not a ProDOS volume directory.");
         }
 
         return FileSystemProbeAttempt.Match(

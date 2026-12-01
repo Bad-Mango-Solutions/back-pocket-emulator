@@ -41,7 +41,7 @@ public sealed class DiskCatCommand : CommandHandlerBase, ICommandHelp
     public override IReadOnlyList<string> Aliases { get; } = ["disk-catalog", "diskcatalog", "diskcat"];
 
     /// <inheritdoc/>
-    public override string Usage => "disk-cat <slot:drive> [path] | disk-cat --image <path> [path] [--json]";
+    public override string Usage => "disk-cat <slot:drive> [path] | disk-cat --image <path> [path] [--json] [--verbose]";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -53,13 +53,15 @@ public sealed class DiskCatCommand : CommandHandlerBase, ICommandHelp
         "columns (type, blocks, modified, created, endfile, aux type) and a blocks free/used/total " +
         "footer from the volume bitmap. DOS 3.3 shows the type letter, sector count, and a VTOC " +
         "sectors free/used/total footer. Inverse and flashing catalog characters are escaped so they " +
-        "stay visible on a host terminal. JSON is an emudbg/v1 envelope. 'disk catalog' runs this same command.";
+        "stay visible on a host terminal. An unrecognized volume prints one line. --verbose appends " +
+        "each probe's reason. JSON is an emudbg/v1 envelope. 'disk catalog' runs this same command.";
 
     /// <inheritdoc/>
     public IReadOnlyList<CommandOption> Options { get; } =
     [
         new("--image", null, "path", "Read an offline image instead of a mounted drive.", null),
         new("--json", null, "flag", "Emit an emudbg/v1 JSON envelope.", null),
+        new("--verbose", null, "flag", "When the volume is unrecognized, append each probe's reason.", null),
     ];
 
     /// <inheritdoc/>
@@ -68,6 +70,7 @@ public sealed class DiskCatCommand : CommandHandlerBase, ICommandHelp
         "disk cat 6:1",
         "disk catalog 6:1",
         "disk cat --image volume.hdv SUB",
+        "disk cat --image blank.hdv --verbose",
         "disk-cat --image game.dsk --json",
     ];
 
@@ -87,7 +90,7 @@ public sealed class DiskCatCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error(error ?? "Usage: disk cat <slot:drive> [path]");
         }
 
-        if (!this.files.TryList(context, request.Image, request.SlotDrive, request.Path, out DiskCatalogPayload? payload, out error) || payload is null)
+        if (!this.files.TryList(context, request.Image, request.SlotDrive, request.Path, request.Verbose, out DiskCatalogPayload? payload, out error) || payload is null)
         {
             return CommandResult.Error(error ?? "Cannot read the file system.");
         }
