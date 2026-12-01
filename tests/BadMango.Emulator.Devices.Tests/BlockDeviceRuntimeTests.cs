@@ -1507,6 +1507,24 @@ public sealed class BlockDeviceRuntimeTests
             Assert.That(
                 () => runtime.AddUnit(CreateDeclaration(unit: 9), media: null, imagePath: null),
                 Throws.TypeOf<ArgumentOutOfRangeException>());
+            Assert.That(
+                () => runtime.AddUnit(
+                    new DriveDeclaration(1, VolumeKind.Ram, VolumeBacking.Ram, null, null, null, false, false),
+                    media: null,
+                    imagePath: null),
+                Throws.TypeOf<ArgumentException>().With.Message.Contains("require mounted media"));
+            Assert.That(
+                () => runtime.AddUnit(
+                    new DriveDeclaration(1, VolumeKind.Ram, VolumeBacking.Ram, null, null, 2, true, false),
+                    new StubBlockMedia(blockSize: 512, blockCount: 2),
+                    imagePath: null),
+                Throws.TypeOf<ArgumentException>().With.Message.Contains("cannot be removable"));
+            Assert.That(
+                () => runtime.AddUnit(
+                    new DriveDeclaration(1, VolumeKind.Ram, VolumeBacking.Image, null, null, 2, false, false),
+                    new StubBlockMedia(blockSize: 512, blockCount: 2),
+                    imagePath: null),
+                Throws.TypeOf<ArgumentException>().With.Message.Contains("requires RAM backing"));
         });
     }
 
@@ -1694,7 +1712,7 @@ public sealed class BlockDeviceRuntimeTests
         => new(
             Unit: unit,
             Kind: kind,
-            Backing: VolumeBacking.Image,
+            Backing: kind == VolumeKind.Ram ? VolumeBacking.Ram : VolumeBacking.Image,
             Image: null,
             SaveImage: null,
             Blocks: null,

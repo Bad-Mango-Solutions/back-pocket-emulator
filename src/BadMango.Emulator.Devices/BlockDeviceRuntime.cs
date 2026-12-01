@@ -175,7 +175,9 @@ public sealed class BlockDeviceRuntime
         ArgumentNullException.ThrowIfNull(declaration);
         ValidateUnitRange(declaration.Unit);
         ValidateDeclarationKind(declaration.Kind);
+        ValidateDeclarationBacking(declaration);
         ValidateMedia(media, declaration.Unit);
+        ValidateRamDeclaration(declaration, media);
 
         int unitIndex = declaration.Unit - 1;
         UnitState? existing = units[unitIndex];
@@ -299,6 +301,40 @@ public sealed class BlockDeviceRuntime
     public void ClearBusyFlag()
     {
         busy = false;
+    }
+
+    /// <summary>
+    /// Flushes and disposes all configured RAM unit media.
+    /// </summary>
+    /// <returns>A list of flush failures encountered per unit.</returns>
+    public IReadOnlyList<(int Unit, Exception Error)> FlushAndDisposeRamUnits()
+    {
+        var failures = new List<(int Unit, Exception Error)>();
+        foreach (UnitState? unit in units)
+        {
+            if (unit?.Declaration.Backing != VolumeBacking.Ram || unit.Media is null)
+            {
+                continue;
+            }
+
+            IBlockMedia media = unit.Media;
+            try
+            {
+                using var disposable = media as IDisposable;
+                media.Flush();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                failures.Add((unit.Declaration.Unit, ex));
+            }
+            finally
+            {
+                unit.Media = null;
+                unit.ImagePath = null;
+            }
+        }
+
+        return failures;
     }
 
     /// <summary>
@@ -577,6 +613,49 @@ public sealed class BlockDeviceRuntime
         }
 
         throw new ArgumentException($"Unsupported block-device kind '{kind}'.", nameof(kind));
+    }
+
+    private static void ValidateDeclarationBacking(DriveDeclaration declaration)
+    {
+        if (declaration.Backing == VolumeBacking.Ram && declaration.Kind != VolumeKind.Ram)
+        {
+            throw new ArgumentException("RAM backing requires kind 'ram'.", nameof(declaration));
+        }
+
+        if (declaration.Kind == VolumeKind.Ram && declaration.Backing != VolumeBacking.Ram)
+        {
+            throw new ArgumentException("Kind 'ram' requires RAM backing.", nameof(declaration));
+        }
+    }
+
+    private static void ValidateRamDeclaration(DriveDeclaration declaration, IBlockMedia? media)
+    {
+        if (declaration.Kind != VolumeKind.Ram)
+        {
+            return;
+        }
+
+        if (declaration.Removable)
+        {
+            throw new ArgumentException("RAM volumes cannot be removable.", nameof(declaration));
+        }
+
+        if (declaration.Blocks.HasValue && declaration.Blocks.Value is < 1 or > MaxBlockCount)
+        {
+            throw new ArgumentException($"RAM volume blocks must be in the range 1..{MaxBlockCount}.", nameof(declaration));
+        }
+
+        if (media is null)
+        {
+            throw new ArgumentException("RAM volumes require mounted media.", nameof(media));
+        }
+
+        if (declaration.Blocks.HasValue && declaration.Blocks.Value != media.BlockCount)
+        {
+            throw new ArgumentException(
+                $"RAM volume blocks {declaration.Blocks.Value} do not match media block count {media.BlockCount}.",
+                nameof(declaration));
+        }
     }
 
     private static void ValidateMedia(IBlockMedia? media, int unit)

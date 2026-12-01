@@ -74,7 +74,12 @@ public static class SlotCardDriveParser
                     $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind must be 'floppy525' for disk-ii-compatible drives.");
             }
 
-            VolumeBacking backing = ReadOptionalBacking(drive, defaultValue: VolumeBacking.Image, card, unit);
+            VolumeBacking backing = ReadOptionalBackingOrInfer(
+                drive,
+                defaultValue: VolumeBacking.Image,
+                explicitKind: null,
+                card,
+                unit);
             if (backing != VolumeBacking.Image)
             {
                 throw new InvalidOperationException(
@@ -113,8 +118,9 @@ public static class SlotCardDriveParser
             EnsureUniqueUnit(units, unit, card);
 
             bool removable = ReadOptionalBoolean(drive, "removable", defaultValue: false, card, unit);
-            VolumeBacking backing = ReadOptionalBacking(drive, defaultValue: VolumeBacking.Image, card, unit);
-            VolumeKind kind = ReadOptionalKindOrInfer(drive, backing, removable, card, unit);
+            VolumeKind? explicitKind = TryReadOptionalKind(drive, card, unit);
+            VolumeBacking backing = ReadOptionalBackingOrInfer(drive, defaultValue: VolumeBacking.Image, explicitKind, card, unit);
+            VolumeKind kind = explicitKind ?? InferKind(backing, removable);
 
             if (backing == VolumeBacking.Ram && kind != VolumeKind.Ram)
             {
@@ -230,13 +236,15 @@ public static class SlotCardDriveParser
         return ParseKind(value, card, unit);
     }
 
-    private static VolumeKind ReadOptionalKindOrInfer(JsonElement drive, VolumeBacking backing, bool removable, SlotCardProfile card, int unit)
+    private static VolumeKind? TryReadOptionalKind(JsonElement drive, SlotCardProfile card, int unit)
     {
-        if (drive.TryGetProperty("kind", out JsonElement value))
-        {
-            return ParseKind(value, card, unit);
-        }
+        return drive.TryGetProperty("kind", out JsonElement value)
+            ? ParseKind(value, card, unit)
+            : null;
+    }
 
+    private static VolumeKind InferKind(VolumeBacking backing, bool removable)
+    {
         if (backing == VolumeBacking.Ram)
         {
             return VolumeKind.Ram;
@@ -271,10 +279,20 @@ public static class SlotCardDriveParser
         };
     }
 
-    private static VolumeBacking ReadOptionalBacking(JsonElement drive, VolumeBacking defaultValue, SlotCardProfile card, int unit)
+    private static VolumeBacking ReadOptionalBackingOrInfer(
+        JsonElement drive,
+        VolumeBacking defaultValue,
+        VolumeKind? explicitKind,
+        SlotCardProfile card,
+        int unit)
     {
         if (!drive.TryGetProperty("backing", out JsonElement value))
         {
+            if (explicitKind == VolumeKind.Ram)
+            {
+                return VolumeBacking.Ram;
+            }
+
             return defaultValue;
         }
 

@@ -8,7 +8,10 @@ using System.Text.Json;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
+using BadMango.Emulator.Devices;
+using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.Backends;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Gcr;
@@ -577,6 +580,62 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(result.Message, Does.Contain("nothing to flush"));
         });
         ctl.Verify(c => c.Flush(It.IsAny<int>()), Times.Never);
+    }
+
+    /// <summary><c>disk flush</c> flushes SmartPort RAM units through the block-controller path.</summary>
+    [Test]
+    public void DiskFlush_SmartPortRamUnit_WritesSaveImage()
+    {
+        string savePath = Path.Join(this.tempRoot, "ram.po");
+        using var card = new SmartPortCard(this.logger);
+        var media = new RamVolumeMedia(blockCount: 2, writeProtected: false, savePath);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Ram, VolumeBacking.Ram, null, savePath, 2, false, false),
+            media,
+            imagePath: null);
+        var block = Enumerable.Repeat((byte)0x4C, 512).ToArray();
+        media.WriteBlock(1, block);
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(card);
+
+        var result = new DiskFlushCommand().Execute(this.debugContext, ["6:1"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(File.Exists(savePath), Is.True);
+            Assert.That(File.ReadAllBytes(savePath).Skip(512), Is.EqualTo(block));
+        });
+    }
+
+    /// <summary>
+    /// Verifies a gap in the unit list still flushes the configured unit, and a missing unit reports nothing to flush.
+    /// </summary>
+    [Test]
+    public void DiskFlush_UnconfiguredSmartPortUnit_ReportsNothingToFlush()
+    {
+        string savePath = Path.Join(this.tempRoot, "unit3.po");
+        using var card = new SmartPortCard(this.logger);
+        var media = new RamVolumeMedia(blockCount: 1, writeProtected: false, savePath);
+        card.AddUnit(
+            new DriveDeclaration(3, VolumeKind.Ram, VolumeBacking.Ram, null, savePath, 1, false, false),
+            media,
+            imagePath: null);
+        media.WriteBlock(0, Enumerable.Repeat((byte)0x6E, 512).ToArray());
+        this.slotManager.Setup(m => m.GetCard(7)).Returns(card);
+
+        var missing = new DiskFlushCommand().Execute(this.debugContext, ["7:2"]);
+        var present = new DiskFlushCommand().Execute(this.debugContext, ["7:3"]);
+        var outOfRange = new DiskFlushCommand().Execute(this.debugContext, ["7:9"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(missing.Success, Is.False);
+            Assert.That(missing.Message, Does.Contain("nothing to flush"));
+            Assert.That(present.Success, Is.True, present.Message);
+            Assert.That(File.ReadAllBytes(savePath), Is.All.EqualTo(0x6E));
+            Assert.That(outOfRange.Success, Is.False);
+            Assert.That(outOfRange.Message, Does.Contain("1..8"));
+        });
     }
 
     /// <summary><c>disk eject</c> rejects out-of-range drive numbers with a clear error.</summary>

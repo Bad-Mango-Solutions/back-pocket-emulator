@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Storage.Media;
 
@@ -13,13 +15,16 @@ using BadMango.Emulator.Storage.Media;
 /// <remarks>
 /// <para>
 /// Implements <c>disk flush &lt;slot&gt;:&lt;drive&gt;</c>. Forwards to
-/// <see cref="IDiskController.Flush"/>. Unlike <see cref="DiskEjectCommand"/>, the medium
-/// stays mounted on completion.
+/// <see cref="IFlushableStorage.Flush"/> when available, otherwise to the slot card's
+/// controller-specific flush implementation. Unlike <see cref="DiskEjectCommand"/>, the
+/// medium stays mounted on completion.
 /// </para>
 /// </remarks>
 [DeviceDebugCommand]
 public sealed class DiskFlushCommand : CommandHandlerBase, ICommandHelp
 {
+    private const int MaxBlockUnits = 8;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="DiskFlushCommand"/> class.
     /// </summary>
@@ -81,27 +86,102 @@ public sealed class DiskFlushCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error(managerError!);
         }
 
-        if (!DiskRuntimeHelpers.TryGetController(slotManager!, slot, drive, out var controller, out var driveIndex, out var ctlError))
+        var card = slotManager!.GetCard(slot);
+        if (card is null)
         {
-            return CommandResult.Error(ctlError!);
+            return CommandResult.Error($"Slot {slot} is empty.");
         }
 
-        var snapshot = controller!.GetDriveSnapshot(driveIndex);
-        if (!snapshot.HasMedia)
+        int driveIndex = drive - 1;
+        if (!TryResolveFlushTarget(card, slot, drive, driveIndex, out var flush, out var hasMedia, out var error))
+        {
+            return CommandResult.Error(error!);
+        }
+
+        if (!hasMedia)
         {
             return CommandResult.Error($"Slot {slot} drive {drive} is empty; nothing to flush.");
         }
 
         try
         {
-            controller.Flush(driveIndex);
+            flush!(driveIndex);
         }
-            catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             return CommandResult.Error($"Flush failed for slot {slot} drive {drive}: {ex.Message}");
         }
 
         context.Output.WriteLine($"Flushed slot {slot} drive {drive}.");
         return CommandResult.Ok();
+    }
+
+    private static bool TryResolveFlushTarget(
+        ISlotCard card,
+        int slot,
+        int drive,
+        int driveIndex,
+        out Action<int>? flush,
+        out bool hasMedia,
+        out string? error)
+    {
+        flush = null;
+        hasMedia = false;
+        error = null;
+
+        if (card is IDiskController diskController)
+        {
+            if (drive < 1 || drive > diskController.DriveCount)
+            {
+                error = $"Drive must be in 1..{diskController.DriveCount} for slot {slot}; got {drive}.";
+                return false;
+            }
+
+            hasMedia = diskController.GetDriveSnapshot(driveIndex).HasMedia;
+            flush = diskController.Flush;
+            return true;
+        }
+
+        if (card is IBlockDeviceController blockController)
+        {
+            // Block cards expose units 1..8. UnitCount is how many are configured, not the
+            // highest unit number, so a gap (unit 3 with no unit 2) is still a legal flush target.
+            // An unconfigured unit in that range has nothing to flush.
+            if (drive < 1 || drive > MaxBlockUnits)
+            {
+                error = $"Drive must be in 1..{MaxBlockUnits} for slot {slot}; got {drive}.";
+                return false;
+            }
+
+            try
+            {
+                hasMedia = blockController.GetUnit(driveIndex).HasMedia;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                // GetUnit throws when the unit was never configured. That is an empty bay,
+                // not a failed flush.
+                hasMedia = false;
+            }
+
+            flush = blockController.Flush;
+            return true;
+        }
+
+        if (card is IFlushableStorage flushable)
+        {
+            if (drive < 1 || drive > flushable.DriveCount)
+            {
+                error = $"Drive must be in 1..{flushable.DriveCount} for slot {slot}; got {drive}.";
+                return false;
+            }
+
+            hasMedia = true;
+            flush = flushable.Flush;
+            return true;
+        }
+
+        error = $"Slot {slot} ({card.Name}) is not a disk controller.";
+        return false;
     }
 }

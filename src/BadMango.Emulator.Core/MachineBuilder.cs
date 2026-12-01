@@ -10,6 +10,7 @@ using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Core.Signaling;
+using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
 
@@ -45,6 +46,7 @@ using Interfaces;
 public sealed partial class MachineBuilder
 {
     private const long DefaultProfileCpuClockHz = 1_000_000;
+    private const int MaxBlockCount = 65535;
 
     private readonly List<object> components = [];
     private readonly List<IScheduledDevice> scheduledDevices = [];
@@ -1309,8 +1311,18 @@ public sealed partial class MachineBuilder
         {
             if (drive.Backing == VolumeBacking.Ram || drive.Kind == VolumeKind.Ram)
             {
-                throw new InvalidOperationException(
-                    $"Slot {pendingMount.Slot} unit {drive.Unit} uses RAM backing, which is not supported until issue #484.");
+                var (ramMedia, resolvedImagePath) = BuildRamMedia(pathResolver, pendingMount.Slot, drive);
+                try
+                {
+                    InvokeAddUnit(storageCard, drive, ramMedia, resolvedImagePath, pendingMount.Slot);
+                }
+                catch
+                {
+                    ramMedia.Dispose();
+                    throw;
+                }
+
+                continue;
             }
 
             if (drive.Backing == VolumeBacking.Image && string.IsNullOrWhiteSpace(drive.Image))
@@ -1376,6 +1388,141 @@ public sealed partial class MachineBuilder
             }
 
             openedImages.Add(open);
+        }
+    }
+
+    private static (RamVolumeMedia Media, string? ResolvedImagePath) BuildRamMedia(
+        ProfilePathResolver pathResolver,
+        int slot,
+        DriveDeclaration drive)
+    {
+        if (drive.Kind != VolumeKind.Ram || drive.Backing != VolumeBacking.Ram)
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} unit {drive.Unit} mount failed: RAM volumes require kind 'ram' and backing 'ram'.");
+        }
+
+        if (drive.Removable)
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} unit {drive.Unit} mount failed: RAM volumes cannot be removable.");
+        }
+
+        string? resolvedSavePath = ResolveRamSavePath(pathResolver, slot, drive);
+        if (!string.IsNullOrWhiteSpace(drive.Image))
+        {
+            string resolvedImagePath = ResolveRamImagePath(pathResolver, slot, drive);
+            if (!File.Exists(resolvedImagePath))
+            {
+                throw new InvalidOperationException(
+                    $"Slot {slot} unit {drive.Unit} image '{drive.Image}' was not found at '{resolvedImagePath}'.");
+            }
+
+            RamVolumeMedia media;
+            try
+            {
+                media = RamVolumeMedia.Load(resolvedImagePath, drive.WriteProtect, resolvedSavePath);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {slot} unit {drive.Unit} image '{drive.Image}' failed to open: {ex.Message}",
+                    ex);
+            }
+
+            try
+            {
+                ValidateBlockDeclaration(slot, drive, media.BlockCount);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException)
+            {
+                media.Dispose();
+                throw;
+            }
+
+            return (media, resolvedImagePath);
+        }
+
+        if (!drive.Blocks.HasValue)
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} unit {drive.Unit} mount failed: RAM volumes require blocks when image is omitted.");
+        }
+
+        ValidateBlockDeclaration(slot, drive, actualBlockCount: null);
+        return (new RamVolumeMedia(drive.Blocks.Value, drive.WriteProtect, resolvedSavePath), null);
+    }
+
+    private static void ValidateBlockDeclaration(int slot, DriveDeclaration drive, int? actualBlockCount)
+    {
+        if (drive.Blocks.HasValue && drive.Blocks.Value is < 1 or > MaxBlockCount)
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} unit {drive.Unit} mount failed: blocks {drive.Blocks.Value} is out of range (1..{MaxBlockCount}).");
+        }
+
+        if (actualBlockCount.HasValue && drive.Blocks.HasValue && drive.Blocks.Value != actualBlockCount.Value)
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} unit {drive.Unit} mount failed: image block count {actualBlockCount.Value} does not match blocks {drive.Blocks.Value}.");
+        }
+    }
+
+    private static string ResolveRamImagePath(ProfilePathResolver pathResolver, int slot, DriveDeclaration drive)
+    {
+        string imagePath = drive.Image!;
+        if (ProfilePathResolver.IsEmbeddedResource(imagePath))
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} unit {drive.Unit} image '{imagePath}' is invalid: embedded:// is not supported for disk images.");
+        }
+
+        return ResolvePath(pathResolver, imagePath, slot, drive.Unit, "image");
+    }
+
+    private static string? ResolveRamSavePath(ProfilePathResolver pathResolver, int slot, DriveDeclaration drive)
+    {
+        if (string.IsNullOrWhiteSpace(drive.SaveImage))
+        {
+            return null;
+        }
+
+        string saveImage = drive.SaveImage!;
+        if (ProfilePathResolver.IsEmbeddedResource(saveImage))
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} unit {drive.Unit} saveImage '{saveImage}' is invalid: embedded:// is not supported for disk images.");
+        }
+
+        RejectUnsupportedRamImageExtension(slot, drive.Unit, saveImage, "saveImage");
+        return ResolvePath(pathResolver, saveImage, slot, drive.Unit, "saveImage");
+    }
+
+    private static string ResolvePath(ProfilePathResolver pathResolver, string rawPath, int slot, int unit, string pathType)
+    {
+        try
+        {
+            return pathResolver.Resolve(rawPath);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} unit {unit} {pathType} '{rawPath}' failed to resolve: {ex.Message}",
+                ex);
+        }
+    }
+
+    private static void RejectUnsupportedRamImageExtension(int slot, int unit, string path, string fieldName)
+    {
+        string extension = Path.GetExtension(path);
+        if (extension.Equals(".nib", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".woz", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".d13", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".do", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".dsk", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} unit {unit} {fieldName} '{path}' must be a headerless block image (.po or .hdv) or a format-1 2IMG (.2mg / .2img).");
         }
     }
 

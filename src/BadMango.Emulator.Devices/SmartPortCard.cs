@@ -213,6 +213,15 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     /// <inheritdoc />
     public void Dispose()
     {
+        foreach (var failure in runtime.FlushAndDisposeRamUnits())
+        {
+            logger.Warning(
+                failure.Error,
+                "Failed to flush RAM save image for unit {Unit} while disposing SmartPort card in slot {Slot}.",
+                failure.Unit,
+                slotNumber);
+        }
+
         trapsRegistered = false;
         eventContext = null;
     }
