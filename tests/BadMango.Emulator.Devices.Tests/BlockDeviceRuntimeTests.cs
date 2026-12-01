@@ -584,6 +584,52 @@ public sealed class BlockDeviceRuntimeTests
     }
 
     /// <summary>
+    /// Verifies a hard-disk DIB identity longer than the 16-byte field is rejected.
+    /// </summary>
+    [Test]
+    public void Constructor_HardDiskIdentityLongerThanDibField_ThrowsArgumentException()
+    {
+        var ex = Assert.Throws<ArgumentException>(() =>
+            new BlockDeviceRuntime(
+                new BlockTimingOptions(),
+                new HardDiskDibIdentity(0x07, new string('A', 17)),
+                Generator.Log().Object));
+
+        Assert.That(ex!.ParamName, Is.EqualTo("hardDiskIdentity"));
+        Assert.That(ex.Message, Does.Contain("16"));
+    }
+
+    /// <summary>
+    /// Verifies a hard-disk DIB identity that is not printable ASCII is rejected.
+    /// </summary>
+    /// <param name="id">The rejected identity string.</param>
+    [TestCase("SCSI\u00A9")]
+    [TestCase("SCSI\n")]
+    [TestCase("\u007FSCSI")]
+    public void Constructor_HardDiskIdentityNotPrintableAscii_ThrowsArgumentException(string id)
+    {
+        var ex = Assert.Throws<ArgumentException>(() =>
+            new BlockDeviceRuntime(
+                new BlockTimingOptions(),
+                new HardDiskDibIdentity(0x07, id),
+                Generator.Log().Object));
+
+        Assert.That(ex!.ParamName, Is.EqualTo("hardDiskIdentity"));
+        Assert.That(ex.Message, Does.Contain("ASCII"));
+    }
+
+    /// <summary>
+    /// Verifies STATUS $03 writes SCSI and SmartPort DIB bytes whose length matches the ID field.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_StatusCode03_ScsiAndSmartPortIdentities_WriteMatchingDibBytes()
+    {
+        AssertStatus03Dib(identity: null, expectedType: 0x02, expectedId: "SMARTPORT");
+        AssertStatus03Dib(new HardDiskDibIdentity(0x07, "SCSI"), expectedType: 0x07, expectedId: "SCSI");
+        AssertStatus03Dib(new HardDiskDibIdentity(0x07, "0123456789ABCDEF"), expectedType: 0x07, expectedId: "0123456789ABCDEF");
+    }
+
+    /// <summary>
     /// Verifies STATUS code $03 returns DIB data for an empty removable unit.
     /// </summary>
     [Test]
@@ -1767,6 +1813,28 @@ public sealed class BlockDeviceRuntimeTests
 
     private static BlockDeviceRuntime CreateRuntime(BlockTimingOptions? timing = null)
         => new(timing ?? new BlockTimingOptions(), Generator.Log().Object);
+
+    private static void AssertStatus03Dib(HardDiskDibIdentity? identity, byte expectedType, string expectedId)
+    {
+        var cpu = new FakeCpu();
+        var runtime = identity is null
+            ? CreateRuntime()
+            : new BlockDeviceRuntime(new BlockTimingOptions(), identity.Value, Generator.Log().Object);
+        runtime.AddUnit(CreateDeclaration(unit: 1, kind: VolumeKind.HardDisk), new FakeBlockMedia(blockCount: 32), "/tmp/dib.po");
+
+        PrepareSmartPortCall(cpu, command: 0x00, parameterListAddress: 0x3000);
+        WriteStatusParameters(cpu, list: 0x3000, unit: 1, buffer: 0x4000, statusCode: 0x03);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+
+        AssertSuccess(cpu);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Read8(0x4015), Is.EqualTo(expectedType));
+            Assert.That(cpu.Read8(0x4016), Is.EqualTo(0xE0));
+            Assert.That(cpu.Read8(0x4004), Is.EqualTo(expectedId.Length));
+            Assert.That(ReadAscii(cpu, 0x4005, 16), Is.EqualTo(expectedId.PadRight(16)));
+        });
+    }
 
     private static DriveDeclaration CreateDeclaration(
         int unit,

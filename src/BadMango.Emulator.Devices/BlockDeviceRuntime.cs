@@ -109,10 +109,7 @@ public sealed class BlockDeviceRuntime
     {
         ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
-        if (string.IsNullOrWhiteSpace(hardDiskIdentity.Id))
-        {
-            throw new ArgumentException("Hard-disk DIB identity string is required.", nameof(hardDiskIdentity));
-        }
+        ValidateHardDiskIdentity(hardDiskIdentity, nameof(hardDiskIdentity));
 
         this.timing = timing;
         this.hardDiskIdentity = hardDiskIdentity;
@@ -735,6 +732,40 @@ public sealed class BlockDeviceRuntime
         }
     }
 
+    private static void ValidateHardDiskIdentity(HardDiskDibIdentity identity, string paramName)
+    {
+        string id = identity.Id;
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            throw new ArgumentException("Hard-disk DIB identity string is required.", paramName);
+        }
+
+        if (id.Length > DibIdLength)
+        {
+            throw new ArgumentException(
+                $"Hard-disk DIB identity must fit the {DibIdLength}-byte DIB ID field.",
+                paramName);
+        }
+
+        if (!IsPrintableAscii(id))
+        {
+            throw new ArgumentException("Hard-disk DIB identity must be printable ASCII.", paramName);
+        }
+    }
+
+    private static bool IsPrintableAscii(string value)
+    {
+        foreach (char character in value)
+        {
+            if (character is < (char)0x20 or > (char)0x7E)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static void SetResult(ICpu cpu, byte resultCode)
     {
         cpu.Registers.A.SetByte(resultCode);
@@ -1199,11 +1230,12 @@ public sealed class BlockDeviceRuntime
 
         cpu.Write8(bufferAddress, statusByte);
         WriteBlockCount(cpu, (ushort)(bufferAddress + 1), blockCount, extendedLayout);
-        cpu.Write8((ushort)(bufferAddress + idLengthOffset), (byte)dib.Id.Length);
+        int idLength = Math.Min(dib.Id.Length, DibIdLength);
+        cpu.Write8((ushort)(bufferAddress + idLengthOffset), (byte)idLength);
 
         for (int index = 0; index < DibIdLength; index++)
         {
-            byte value = index < dib.Id.Length ? (byte)dib.Id[index] : (byte)' ';
+            byte value = index < idLength ? (byte)dib.Id[index] : (byte)' ';
             cpu.Write8((ushort)(bufferAddress + idStringOffset + index), value);
         }
 
