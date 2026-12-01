@@ -527,7 +527,7 @@
                     "properties": {
                         "drives": {
                             "type": "array",
-                            "description": "Block-storage or Disk II drive declarations",
+                            "description": "Storage-card drive declarations (keys/values depend on card type)",
                             "items": {
                                 "$ref": "#/$defs/driveDeclaration"
                             }
