@@ -244,7 +244,7 @@ public sealed class DiskFileSystemCommandsTests
         var disk = new DiskCommand();
 
         var cat = disk.Execute(this.context, ["cat", "--image", path]);
-        var read = disk.Execute(this.context, ["read", "--image", path, "HELLO"]);
+        var readResult = disk.Execute(this.context, ["read", "--image", path, "HELLO"]);
         var catVerbose = disk.Execute(this.context, ["catalog", "--verbose", "--image", path]);
         var readVerbose = disk.Execute(this.context, ["read", "--image", path, "HELLO", "--Verbose"]);
         var infoVerbose = this.fsInfo.Execute(this.context, ["--image", path, "--verbose"]);
@@ -253,8 +253,8 @@ public sealed class DiskFileSystemCommandsTests
         {
             Assert.That(cat.Success, Is.False);
             Assert.That(cat.Message, Is.EqualTo(summary));
-            Assert.That(read.Success, Is.False);
-            Assert.That(read.Message, Is.EqualTo(summary));
+            Assert.That(readResult.Success, Is.False);
+            Assert.That(readResult.Message, Is.EqualTo(summary));
             Assert.That(catVerbose.Success, Is.False);
             Assert.That(catVerbose.Message, Does.Contain(summary));
             Assert.That(catVerbose.Message, Does.Contain(oversized));
