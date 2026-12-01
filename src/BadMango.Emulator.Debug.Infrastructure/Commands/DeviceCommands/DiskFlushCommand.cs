@@ -23,6 +23,8 @@ using BadMango.Emulator.Storage.Media;
 [DeviceDebugCommand]
 public sealed class DiskFlushCommand : CommandHandlerBase, ICommandHelp
 {
+    private const int MaxBlockUnits = 8;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="DiskFlushCommand"/> class.
     /// </summary>
@@ -142,13 +144,26 @@ public sealed class DiskFlushCommand : CommandHandlerBase, ICommandHelp
 
         if (card is IBlockDeviceController blockController)
         {
-            if (drive < 1 || drive > blockController.UnitCount)
+            // Block cards expose units 1..8. UnitCount is how many are configured, not the
+            // highest unit number, so a gap (unit 3 with no unit 2) is still a legal flush target.
+            // An unconfigured unit in that range has nothing to flush.
+            if (drive < 1 || drive > MaxBlockUnits)
             {
-                error = $"Drive must be in 1..{blockController.UnitCount} for slot {slot}; got {drive}.";
+                error = $"Drive must be in 1..{MaxBlockUnits} for slot {slot}; got {drive}.";
                 return false;
             }
 
-            hasMedia = blockController.GetUnit(driveIndex).HasMedia;
+            try
+            {
+                hasMedia = blockController.GetUnit(driveIndex).HasMedia;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                // GetUnit throws when the unit was never configured. That is an empty bay,
+                // not a failed flush.
+                hasMedia = false;
+            }
+
             flush = blockController.Flush;
             return true;
         }
