@@ -117,7 +117,7 @@ public sealed class MachineIoSessionDiskTests
     public void MountDisk_EmptySlot_Throws()
     {
         var ex = Assert.Throws<InvalidOperationException>(() => this.session.MountDisk(4, 1, this.WriteBlankImage()));
-        Assert.That(ex!.Message, Does.Contain("does not contain a disk controller"));
+        Assert.That(ex!.Message, Does.Contain("is empty"));
     }
 
     /// <summary>A drive number past the controller's drive count is rejected.</summary>
@@ -206,8 +206,28 @@ public sealed class MachineIoSessionDiskTests
         var ex = Assert.Throws<InvalidOperationException>(() => this.session.MountDisk(6, 1, path));
         Assert.Multiple(() =>
         {
-            Assert.That(ex!.Message, Does.Contain("remains mounted"));
-            Assert.That(this.log.ToString(), Does.Contain("will not be disposed"));
+            Assert.That(ex!.Message, Does.Contain("remains mounted").And.Contain("returned false"));
+            Assert.That(this.log.ToString(), Does.Contain("returned false").And.Contain("will not be disposed"));
+            Assert.That(this.log.ToString(), Does.Not.Contain("could not be flushed"));
+            Assert.That(IsFileOpen(path), Is.True);
+        });
+    }
+
+    /// <summary>An eject that throws during rollback is logged as that exception, not as a flush failure.</summary>
+    [Test]
+    public void MountDisk_WhenTrackingDisposedAndEjectThrows_NamesTheException()
+    {
+        string path = this.WriteBlankImage();
+        this.context.Dispose();
+        this.controller.Setup(c => c.Eject(0)).Throws(new InvalidOperationException("phase latch busy"));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => this.session.MountDisk(6, 1, path));
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain("InvalidOperationException").And.Contain("phase latch busy").And.Contain("remains mounted"));
+            Assert.That(this.log.ToString(), Does.Contain("InvalidOperationException").And.Contain("phase latch busy"));
+            Assert.That(this.log.ToString(), Does.Not.Contain("could not be flushed"));
+            Assert.That(this.log.ToString(), Does.Not.Contain("returned false"));
             Assert.That(IsFileOpen(path), Is.True);
         });
     }

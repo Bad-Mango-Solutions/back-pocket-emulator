@@ -164,8 +164,10 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
                 {
                     text.AppendLine(string.Format(
                         CultureInfo.InvariantCulture,
-                        "    Drive {0}: empty (selected={1}, motor={2}, quarter-track={3})",
+                        "    Drive {0}: empty (kind={1}, blocks={2}, selected={3}, motor={4}, quarter-track={5})",
                         snap.Drive,
+                        snap.Kind,
+                        snap.BlockCount?.ToString(CultureInfo.InvariantCulture) ?? "-",
                         YesNo(snap.Selected),
                         YesNo(snap.MotorOn),
                         snap.QuarterTrack));
@@ -177,6 +179,11 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
                     "    Drive {0}: mounted '{1}'",
                     snap.Drive,
                     snap.MountedImagePath ?? "<unknown>"));
+                text.AppendLine(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "      kind={0} blocks={1}",
+                    snap.Kind,
+                    snap.BlockCount?.ToString(CultureInfo.InvariantCulture) ?? "-"));
                 text.AppendLine(string.Format(
                     CultureInfo.InvariantCulture,
                     "      write-protect={0} selected={1} motor={2} quarter-track={3}",

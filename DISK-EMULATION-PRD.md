@@ -363,9 +363,9 @@ void EjectDisk(int slot, int drive, EjectKind kind = EjectKind.Unmount);
 IReadOnlyList<DiskControllerSnapshot> ListDisks();
 ```
 
-`MountDisk` resolves the path with `IDebugPathResolver` (`library://`, `app://`, absolute, relative). `embedded://` is rejected. The slot's card MUST implement `IDiskController` or `IBlockDeviceController`. A track image mounts on Disk II. A block image mounts on a block card. An image that exposes both views follows the card: track view on Disk II, block view on a block card. A mismatch (800K image on Disk II, 140K-only track image on a hard-disk unit) throws `InvalidOperationException` naming the slot, the drive, and the kind. Mount rollback stays as #435 implements it: if `MountedDiskRegistry.Track` fails, eject and dispose, and if that eject's flush fails, leave the image mounted and log.
+`MountDisk` resolves the path with `IDebugPathResolver` (`library://`, `app://`, absolute, relative). `embedded://` is rejected. The slot's card MUST implement `IDiskController` or `IBlockDeviceController`. A track image mounts on Disk II. A block image mounts on a block card. An image that exposes both views follows the card: track view on Disk II, block view on a block card. A mismatch (800K image on Disk II, 140K image in a Floppy35 unit, 800K image in a block-mode Floppy525 unit) throws `InvalidOperationException` naming the slot, the drive, the kind, and, when the compatibility list misses, the allowed sizes. Mount rollback stays as #435 implements it: if `MountedDiskRegistry.Track` fails, eject and dispose, and if that eject's flush fails, leave the image mounted and log.
 
-`EjectDisk` without a kind, and `EjectKind.Unmount`, are today's Disk II unmount. On a 3.5" unit, `Unmount` and `Soft` are the soft eject. `Force` is the paperclip. On a non-removable unit every kind throws `InvalidOperationException`. `ListDisks` includes block controllers. Per-drive failures still become a row with `Error` set, and the listing continues.
+`EjectDisk` without a kind, and `EjectKind.Unmount`, are today's Disk II unmount. On a 3.5" or block-mode 5.25" unit, `Unmount` and `Soft` are the soft eject. `Force` is the paperclip. On a non-removable unit every kind throws `InvalidOperationException`. `ListDisks` includes block controllers. Per-drive failures still become a row with `Error` set, and the listing continues. `disk insert`, `disk eject`, `disk force-eject`, `disk flush`, and `disk drives` call this session surface. That disk surface lands in D7 / #214. D10 keeps the headless synthetic-boot suite that uses it.
 
 Screen, keyboard, and `WaitForScreenText` are #435's contract and are not changed here.
 
@@ -530,6 +530,7 @@ Our cards implement extended calls and return `$2E` on a media change, so bits 7
 |---|---|---|---|
 | RAM | `$00` | `$E0` | TN #4: Memory Expansion Card (RAM disk). The Firmware Reference's example subtype `$00` would claim removable media (bit 5 clear). Ours does not. |
 | 3.5" | `$01` | `$C0` | TN #4: 3.5" disk. UniDisk Technical Note: a UniDisk 3.5 returns type `$01` subtype `$00`; an Apple 3.5 Drive returns `$01` / `$C0`. We use `$C0` because bits 7 and 6 are set. The old subtype `$01` sets a reserved bit and is not used. |
+| 5.25" block | `$0A` | `$C0` | TN #4: 5.25" disk. This is a SmartPort unit, not Disk II. ID string `FLOPPY525`. Subtype `$C0` because the unit is removable and bits 7 and 6 are set. |
 | Hard disk | `$02` | `$E0` | TN #4: ProFile-type hard disk. The old subtype `$01` sets a reserved bit and is not used. |
 | SCSI | `$07` | `$E0` | TN #4: SCSI hard disk. `$04` in that note is a ROM disk, not a SCSI disk. `$03` is generic SCSI. |
 | Network | `$02` | `$E0` | TN #4 has no AppleTalk or network type. `$0A` in that note is a 5.25" disk. A Workstation Card volume is a non-removable block device, so it uses the ProFile-type code. The ID string is `WORKSTATION`, and the profile kind stays `network`. |
@@ -548,16 +549,26 @@ Our cards implement extended calls and return `$2E` on a media change, so bits 7
 
 ### 14.3 3.5" UniDisk
 
-- **FR-35A** A 3.5" drive is a `smartport` unit with `Kind = Floppy35`, `Removable = true`, and a block count of exactly 1600 (800K). DIB type `$01`, subtype `$C0` (§14.0). Any other block count at mount is an error that names the expected count.
+- **FR-35A** A 3.5" drive is a `smartport` unit with `Kind = Floppy35`, `Removable = true`, and a block count of 800, 1440, 1600, or 2880 (400K, 720K, 800K, or 1.44MB). DIB type `$01`, subtype `$C0` (§14.0). Any other block count at mount or insert is an error that names the kind and the allowed sizes. The allowed counts live in one table, `BlockDriveMediaSizes`, shared by profile mount, `ValidateMount`, `disk insert`, and `IMachineIoSession.MountDisk`.
 - **FR-35B** The unit MAY omit `image` and start empty. `MountDisk` / `disk insert` supplies the image later. A non-removable unit MUST have media at the end of machine build.
 - **FR-35C** Soft eject (`EjectKind.Soft`, `EjectKind.Unmount`, `disk eject`, SmartPort control `$04`) flushes, then unmounts, when the busy flag is clear. When the flag is set it returns `false` from `Eject` and `$27` from the guest control call, and the media stays. Guest control `$04` runs inside the trap, so the flag is set; the handler clears the flag before performing the eject that the command itself requested. The flag rejects a nested or host eject that arrives while a read or write is still inside `HandleProdos` / `HandleSmartPort`.
 - **FR-35D** Force eject (`EjectKind.Force`, `disk force-eject`) flushes if it can. If the flush throws, it still drops the media, logs the failure, and returns `true`. The host has asked to give up the volume. A subsequent command sees the unit offline. Disk II does not have this split: `disk force-eject` on a Disk II drive is `Eject`, and a flush failure still leaves the disk mounted (FR-D3).
 - **FR-35E** Insert and eject of a 3.5" unit reset the disk-switched latch as in §13.5 and reset no nibble state, because there is none.
 
+### 14.3a Block-mode 5.25"
+
+- **FR-525A** A block-mode 5.25" drive is a `smartport` unit with explicit `kind: "floppy525"`. It is not a Disk II controller and not a second card type. Omitted `kind` with `removable: true` still infers `floppy35` (§15.1). DIB type `$0A`, subtype `$C0`, ID string `FLOPPY525`, firmware version `$0100`.
+- **FR-525B** The unit is always removable. Omitted `removable` defaults to true. `removable: false` fails the build and names the contradiction. The unit MAY omit `image` and start empty. STATUS `$00` on an empty bay is offline. STATUS `$03` still returns the DIB.
+- **FR-525C** The block count MUST be one of 280, 288, 320, 360, 640, 720, 1440, or 2400 (Apple 140K, Apple 36-track 147K, PC 160K, 180K, 320K, 360K, 720K, and 1.2MB). A miss names the kind and those sizes. 720K is legal on both Floppy35 and Floppy525. An 800K image in Floppy525, or a 140K image in Floppy35, fails.
+- **FR-525D** A 140K or 147K `.po` / `.do` / `.dsk`, and a format-0 or format-1 2IMG with a 5.25" payload, mounts the block view from `SectorImageMedia.AsBlockMedia()`. That view is ProDOS-order 512-byte blocks. DOS-order images are translated by the existing `SectorSkew` path. PC-sized images are headerless 512-byte blocks and are not skewed. The nibble / `I525Media` view is not mounted on the SmartPort unit.
+- **FR-525E** Eject, the busy flag, CONTROL `$04`, and the disk-switched latch use the Floppy35 policy (FR-35C through FR-35E). There is no second eject path. Disk II in slot 6 is unchanged and does not share this controller.
+
 ### 14.4 Host-backed RAM volumes
 
 - **FR-RAM1** A unit with `Backing = Ram` stores its blocks in a `RamStorageBackend` owned by the runtime. `Kind = Ram` and `Removable = false`. When `kind` is `ram` and `backing` is omitted, the parser infers `backing = ram` (symmetric with omitted `kind` + `backing = ram` inferring `kind = ram`). `Blocks` is required when no image is loaded, and MUST be in `1..65535`. The buffer starts zeroed. DIB type `$00`, subtype `$E0` (§14.0).
 - **FR-RAM2** Optional `image` is copied into the RAM buffer at mount and then closed. The source file is not the live store. Guest writes do not mutate it unless `saveImage` is that same resolved path and a flush has run. Resolve both paths with `ProfilePathResolver`. Reject `embedded://`. A missing `image` fails the build and names the slot and unit. `library://` is allowed for `saveImage`.
+
+  A DiskCopy 4.2 image (magic `$0100` at offset `$52`, with the structural checks in `DiskCopy42Image`) is accepted the same way as a format-1 2IMG: the block payload is copied into the RAM buffer and tags are not required. Open treats `.img` as DiskCopy 4.2 only when that header validates. A 143360- or 147456-byte `.img` stays a 5.25" sector image, and any other non-matching `.img` stays raw. Saving back to the same path keeps the format that was opened, so a raw `.img` is not rewritten as DiskCopy 4.2. A new `.dc42`, `.image`, or `.img` save (and `disk create` of those extensions) writes DiskCopy 4.2. Saving over the loaded DiskCopy file preserves the header and tag bytes and rewrites the checksums. A new file gets a tagless header. Do not force tags onto a RAM volume.
 
   A file whose first four bytes are `2IMG` (`$32 $49 $4D $47`) is a Universal Disk Image, whatever its extension. The layout is the one in the [CiderPress 2IMG notes](https://ciderpress2.com/formatdoc/TwoIMG-notes.html) and [a2img.fmt](http://www.textfiles.com/apple/a2img.fmt). Accept only image format 1 (ProDOS-order blocks). Format 0, format 2, and any other format code fail the build and name the slot, unit, and format code. Version must be 1. Header length must be at least 64. Data offset must be at least the header length. Data length must equal the header block count times 512, the block count must be in `1..65535`, and the data range must lie inside the file. Do not accept a useful block count paired with a zero data length. Comment and creator-data chunks, when present, must lie inside the file, must not overlap the data, and must follow the order header, data, comment, creator data. A zero length requires a zero offset. Flags bit 31 (locked) is OR'd with the profile `writeProtect`: the unit is write-protected when either is set, and guest writes then return write-protected without changing the buffer. The creator code, comment text, and creator-data bytes are read-only properties of the RAM media. They are null or empty when the volume was not loaded from a 2IMG. RAM loads do not go through `DiskImageFactory.Open`.
 
@@ -608,7 +619,7 @@ Our cards implement extended calls and return `$2E` on a media change, so bits 7
 
 On `disk-ii-compatible`, every drive is `floppy525` and removable. `kind` and `removable` MUST be omitted or set to those values. `backing` is `image`. An empty drive omits `image`.
 
-On a block card, omitted `kind` means `hardDisk` when `backing` is `image` and `removable` is false, `ram` when `backing` is `ram`, and `floppy35` when `removable` is true. Omitted `backing` with `kind` `ram` infers `backing` `ram`, which is why the slot 7 example can omit `backing`. An explicit `kind` that contradicts the block count or the backing fails the build. `removable: false` with no image and a backing of `image` fails the build. `removable` defaults to false.
+On a block card, omitted `kind` means `hardDisk` when `backing` is `image` and `removable` is false, `ram` when `backing` is `ram`, and `floppy35` when `removable` is true. Omitted kind plus `removable: true` still means `floppy35`. Block-mode 5.25" must be spelled `kind: "floppy525"`. Omitted `backing` with `kind` `ram` infers `backing` `ram`, which is why the slot 7 example can omit `backing`. An explicit `kind` that contradicts the block count or the backing fails the build. `removable: false` with no image and a backing of `image` fails the build. `removable` defaults to false, except `floppy35` and `floppy525`, which default to true and reject `removable: false`.
 
 `unit` values MUST be unique, in 1..8 for block cards and in 1..2 for Disk II, and SHOULD be contiguous from 1. A gap is allowed and still consumes a unit number (unit 2 with no unit 1 is a hard disk whose boot unit is empty, which is legal and will not boot).
 
@@ -659,12 +670,12 @@ Existing commands stay. The extensions are:
 
 | Command | Requirement |
 |---|---|
-| `disk drives` | Includes block controllers. `--json` matches §12.5 once #435's JSON path exists. |
-| `disk insert` | Works for removable block units. Rejects non-removable units and kind mismatches with a message that says which. |
-| `disk eject` | Disk II: FR-D4. 3.5": soft eject. Non-removable: error. |
-| `disk force-eject` | New. Disk II: alias of `disk eject`. 3.5": FR-35D. Non-removable: error. |
-| `disk flush` | Calls `Flush` on either controller. |
-| `disk create` / `disk info` | Unchanged. They remain the supported way to build a file image in a test. |
+| `disk drives` | Includes Disk II and block controllers. `--json` matches §12.5. This lands in D7 / #214, not D10. |
+| `disk insert` | Works for Disk II and removable block units, including Floppy35 and block-mode Floppy525. Size checks use `BlockDriveMediaSizes` and apply only to those floppy kinds. Rejects non-removable units and kind or list mismatches with a message that names the slot, unit, kind, actual count, and allowed sizes. |
+| `disk eject` | Disk II: FR-D4. 3.5" and block-mode 5.25": soft eject. Non-removable: error. |
+| `disk force-eject` | Disk II: alias of `disk eject`. 3.5" and block-mode 5.25": FR-35D. Non-removable: error. |
+| `disk flush` | Calls `Flush` on either controller through the same session surface as insert and eject. |
+| `disk create` / `disk info` | Author and describe DiskCopy 4.2 (`.dc42` / `.image` / `.img`). `disk create foo.img` writes DiskCopy 4.2. Opening a `.img` uses that container only when the header validates; a 143360- or 147456-byte `.img` stays a 5.25" sector image. |
 
 Paths keep going through `IDebugPathResolver`. Commands that report a path SHOULD print both the form the user typed and the resolved path when they differ.
 
@@ -714,9 +725,11 @@ Synthetic means the bytes are produced in the test process. No test adds a file 
 | Hard-disk boot | Block 0 is a program built in the test: at offset 1, store a marker and `STP`. PC set to `$Cn00`. When PC reaches `$0801`, X equals `slot << 4` (`$70` in slot 7). After run, `ReadMemory` shows the marker and the CPU is stopped. No ProDOS image, no Apple ROM. This is the rewrite of #213 (D9). |
 | 3.5" boot | Same pattern, 1600-block volume, removable, including X = `slot << 4` at `$0801`. |
 | SCSI and RAM boot | Same pattern through those device types, including the X check. |
-| DIB types | STATUS `$03` returns the type and subtype from §14.0: RAM `$00`/`$E0`, 3.5" `$01`/`$C0`, hard disk `$02`/`$E0`, SCSI `$07`/`$E0`, network `$02`/`$E0`. |
+| DIB types | STATUS `$03` returns the type and subtype from §14.0: RAM `$00`/`$E0`, 3.5" `$01`/`$C0`, block-mode 5.25" `$0A`/`$C0` / `FLOPPY525`, hard disk `$02`/`$E0`, SCSI `$07`/`$E0`, network `$02`/`$E0`. Empty removable bays still return that DIB. |
+| Floppy sizes | Floppy35 accepts 800, 1440, 1600, and 2880 blocks. Block-mode Floppy525 accepts 280, 288, 320, 360, 640, 720, 1440, and 2400. A 140K DOS-order image mounted on Floppy525 is read through `AsBlockMedia()` / `SectorSkew`. |
+| DiskCopy 4.2 | `DiskImageFactory` detects the 84-byte header without relying on the extension, verifies the data checksum and the tag checksum (which skips the first 12 tag bytes), and a save preserves the header and tags. `.dc42`, `.image`, and `.img` share that helper. `disk create foo.img` writes DiskCopy 4.2. A 143360- or 147456-byte `.img` stays a 5.25" sector image. Saving an opened image back keeps the format that was opened. `disk info` names DiskCopy 4.2. |
 | Eject | Soft eject refused while the busy flag is held (call `Eject` from a test hook the handler exposes, or set the flag through an internal test seam). Force eject drops the media anyway. Disk II force-eject matches eject, including flush failure. Non-removable eject throws. |
-| Session | Once #435 is on main: `MountDisk` of a block image, `ListDisks` JSON kind and block count, `EjectDisk` with `Force`. Until then the controller tests above are the gate, and the session tests are added in the same issue that extends the interface. |
+| Session | `MountDisk` of a block image, `ListDisks` JSON kind and block count for Floppy35 and Floppy525, and `EjectDisk` with `Force`. Disk II rows stay `kind: floppy525` with a null block size. The commands and the session share one implementation. The headless boot suite that uses this API stays in D10. |
 | DOS 3.3 regression | A synthetic 35-track image from `disk create` or the nibblizer, mounted by the profile. A guest loop that mimics a sector read (or the existing controller nibble test) sees the address field and the data bytes. It does not call RWTS in the Apple ROM. |
 | Opt-in | User P5A plus a user disk image, `Assert.Ignore` when either file is absent. Not required for CI. |
 | WOZ | Parser vectors and an LSS vector from bytes the test builds. Integration test uses that fixture. |
@@ -802,10 +815,10 @@ For epic #219. "Rewrites" means the existing issue's acceptance criteria are rep
 | D4 | SmartPort extended commands under the 65 535 block cap | Replaces #195, second half | D3 | M | P1 |
 | D5 | SCSI card on the shared block runtime, I/O page defined and not a 5380 | NEW | D3 | M | P1 |
 | D6 | Host-backed RAM volumes, including optional load and save images | NEW | D3 and D4 (both already on main) | M | P1 |
-| D7 | 3.5" removable units: insert, soft eject, force eject, `disk force-eject` | Rewrites #214 | D3 | M | P1 |
+| D7 | 3.5" and block-mode 5.25" removable units, the compatibility list, DiskCopy 4.2, and the session disk surface | Rewrites #214 | D3 | M | P1 |
 | D8 | 3.5" synthetic boot (1600 blocks, no ProDOS image) | Rewrites #215 | D7 | S | P1 |
 | D9 | Hard-disk synthetic boot with no ProDOS image and no Apple ROM; X = slot*16 at `$0801` | Rewrites #213 | D3 | S | P1 |
-| D10 | Extend `IMachineIoSession` to block images and run the synthetic boots headless | NEW. Builds on #435 | D1, D3, D9, and #435 on main | M | P1 |
+| D10 | Headless synthetic-boot suite that uses the session disk API from D7 | NEW. Builds on #435. Does not invent `MountDisk` / `EjectDisk` / `ListDisks` for block cards; D7 does that | D1, D3, D7, D9, and #435 on main | M | P1 |
 | D11 | Schema and Machine Profile Configuration Guide for `drives[]`, `smartport`, `scsi`, `workstation` | Rewrites #217 as a Task | This spec | S | P1 |
 | D12 | Example profiles that validate and mount a synthetic image in a test | Rewrites #218 as a Task. Drops the requirement to boot a user-supplied ROM | D11, D1, D3 | S | P2 |
 | D13 | Workstation Card and network boot over `IBlockVolumeSource` | NEW | D3 | L | P2 |

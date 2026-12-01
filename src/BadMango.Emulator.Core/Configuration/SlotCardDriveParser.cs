@@ -7,6 +7,8 @@ namespace BadMango.Emulator.Core.Configuration;
 using System.Collections.Frozen;
 using System.Text.Json;
 
+using BadMango.Emulator.Storage;
+
 /// <summary>
 /// Parses storage-card drive declarations from a slot card configuration object.
 /// </summary>
@@ -117,10 +119,31 @@ public static class SlotCardDriveParser
             int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: 8);
             EnsureUniqueUnit(units, unit, card);
 
-            bool removable = ReadOptionalBoolean(drive, "removable", defaultValue: false, card, unit);
             VolumeKind? explicitKind = TryReadOptionalKind(drive, card, unit);
+            bool removable = ReadOptionalBoolean(
+                drive,
+                "removable",
+                defaultValue: explicitKind is VolumeKind.Floppy35 or VolumeKind.Floppy525,
+                card,
+                unit);
             VolumeBacking backing = ReadOptionalBackingOrInfer(drive, defaultValue: VolumeBacking.Image, explicitKind, card, unit);
             VolumeKind kind = explicitKind ?? InferKind(backing, removable);
+            int? blocks = ReadOptionalInt(drive, "blocks", card, unit);
+
+            if (kind is VolumeKind.Floppy35 or VolumeKind.Floppy525 && !removable)
+            {
+                string kindName = kind == VolumeKind.Floppy525 ? "floppy525" : "floppy35";
+                throw new InvalidOperationException(
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind '{kindName}' cannot set removable false. {kindName} units are removable.");
+            }
+
+            if (blocks.HasValue
+                && BlockDriveMediaSizes.HasCompatibilityList(kind.ToString())
+                && !BlockDriveMediaSizes.IsAllowed(kind.ToString(), blocks.Value))
+            {
+                throw new InvalidOperationException(
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: {BlockDriveMediaSizes.FormatMiss(kind.ToString(), blocks.Value)}");
+            }
 
             if (backing == VolumeBacking.Ram && kind != VolumeKind.Ram)
             {
@@ -140,7 +163,7 @@ public static class SlotCardDriveParser
                 Backing: backing,
                 Image: ReadOptionalString(drive, "image", card, unit),
                 SaveImage: ReadOptionalString(drive, "saveImage", card, unit),
-                Blocks: ReadOptionalInt(drive, "blocks", card, unit),
+                Blocks: blocks,
                 Removable: removable,
                 WriteProtect: ReadOptionalBoolean(drive, "writeProtect", defaultValue: false, card, unit)));
         }

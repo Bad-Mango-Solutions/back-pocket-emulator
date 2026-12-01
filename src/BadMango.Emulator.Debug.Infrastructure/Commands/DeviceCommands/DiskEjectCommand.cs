@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
+using BadMango.Emulator.Debug.Abstractions;
+using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Storage.Media;
 
@@ -12,11 +14,9 @@ using BadMango.Emulator.Storage.Media;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Implements <c>disk eject &lt;slot&gt;:&lt;drive&gt;</c>. Forwards to
-/// <see cref="IDiskController.Eject"/>, which flushes any dirty state first and rejects
-/// the eject if the flush fails (PRD FR-R2). When the controller returns
-/// <see langword="false"/> the command surfaces a clear error rather than reporting
-/// success.
+/// Implements <c>disk eject &lt;slot&gt;:&lt;drive&gt;</c>. Disk II drives use
+/// <see cref="IDiskController.Eject"/>. SmartPort block units use
+/// <see cref="IBlockDeviceController.Eject"/> with <see cref="EjectKind.Soft"/>.
 /// </para>
 /// </remarks>
 [DeviceDebugCommand]
@@ -62,7 +62,7 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
         "deferred to the next scheduler turn (PRD FR-R1).";
 
     /// <inheritdoc/>
-    public IReadOnlyList<string> SeeAlso { get; } = ["disk", "disk-drives", "disk-insert", "disk-flush"];
+    public IReadOnlyList<string> SeeAlso { get; } = ["disk", "disk-drives", "disk-insert", "disk-force-eject", "disk-flush"];
 
     /// <inheritdoc/>
     public override CommandResult Execute(ICommandContext context, string[] args)
@@ -75,60 +75,28 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("Usage: " + this.Usage);
         }
 
-        if (!DiskRuntimeHelpers.TryParseSlotDrive(args[0], out var slot, out var drive, out var parseError))
+        if (!DiskRuntimeHelpers.TryParseSlotDrive(args[0], out int slot, out int drive, out string? parseError))
         {
             return CommandResult.Error(parseError!);
         }
 
-        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out var slotManager, out var managerError))
+        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out _, out string? managerError))
         {
             return CommandResult.Error(managerError!);
         }
 
-        if (!DiskRuntimeHelpers.TryGetController(slotManager!, slot, drive, out var controller, out var driveIndex, out var ctlError))
+        if (context is not DebugContext debug || debug.GetSharedSession() is not IMachineIoSession session)
         {
-            return CommandResult.Error(ctlError!);
+            return CommandResult.Error("No machine I/O session is available.");
         }
 
-        bool ejected;
         try
         {
-            ejected = controller!.Eject(driveIndex);
+            session.EjectDisk(slot, drive);
         }
-        catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
         {
-            return CommandResult.Error($"Eject failed for slot {slot} drive {drive}: {ex.Message}");
-        }
-
-        if (!ejected)
-        {
-            // Eject returns false when the drive was empty OR when the flush failed and
-            // the eject was rejected per FR-R2. Distinguish via the snapshot.
-            var snapshot = controller.GetDriveSnapshot(driveIndex);
-            return snapshot.HasMedia
-                ? CommandResult.Error($"Eject of slot {slot} drive {drive} rejected: flush failed (image remains mounted).")
-                : CommandResult.Error($"Slot {slot} drive {drive} is already empty.");
-        }
-
-        // Release any DiskImageOpenResult the runtime insert path tracked for this drive
-        // so the underlying file handle is closed instead of leaking until process exit.
-        // Safe no-op if the medium was mounted by some other path (e.g. a profile load).
-        // The Disk II hardware has no latch interlock — opening the drive door during a
-        // read is always physically permitted — so a torn-down registry must NOT crash
-        // the emulator. Consult IsDisposed first, and swallow any ObjectDisposedException
-        // raised by a teardown race (logging-only) so the eject still completes cleanly.
-        if (context is IDebugContext debugContext && !debugContext.MountedDisks.IsDisposed)
-        {
-            try
-            {
-                debugContext.MountedDisks.Release(slot, driveIndex);
-            }
-            catch (ObjectDisposedException)
-            {
-                // Registry was disposed between the IsDisposed check and the Release
-                // call. The controller eject already happened; the file handle will be
-                // reclaimed by the registry's own Dispose path. Don't fail the command.
-            }
+            return CommandResult.Error(ex.Message);
         }
 
         context.Output.WriteLine($"Ejected slot {slot} drive {drive}.");

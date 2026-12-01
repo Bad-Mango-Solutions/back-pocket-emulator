@@ -13,6 +13,7 @@ using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.Media;
 
 using Serilog;
@@ -48,6 +49,7 @@ public sealed class BlockDeviceRuntime
     private const int DibExtendedFirmwareVersionHighOffset = 25;
     private const byte DibTypeRam = 0x00;
     private const byte DibTypeFloppy35 = 0x01;
+    private const byte DibTypeFloppy525 = 0x0A;
     private const byte DibTypeHardDisk = 0x02;
     private const byte DibSubtypeRemovable = 0xC0;
     private const byte DibSubtypeNonRemovable = 0xE0;
@@ -176,7 +178,8 @@ public sealed class BlockDeviceRuntime
         ValidateUnitRange(declaration.Unit);
         ValidateDeclarationKind(declaration.Kind);
         ValidateDeclarationBacking(declaration);
-        ValidateMedia(media, declaration.Unit);
+        ValidateRemovableFloppyDeclaration(declaration);
+        ValidateMedia(media, declaration.Unit, declaration.Kind);
         ValidateRamDeclaration(declaration, media);
 
         int unitIndex = declaration.Unit - 1;
@@ -524,12 +527,13 @@ public sealed class BlockDeviceRuntime
                 $"Unit index must be in the range 0..{MaxUnits - 1}.");
         }
 
-        if (units[unitIndex] is null)
+        UnitState? configuredUnit = units[unitIndex];
+        if (configuredUnit is null)
         {
             throw new ArgumentException($"Unit index {unitIndex} is not configured.", nameof(unitIndex));
         }
 
-        ValidateMedia(media, unitIndex + 1);
+        ValidateMedia(media, unitIndex + 1, configuredUnit.Declaration.Kind);
     }
 
     private static void ClearUnit(UnitState unit)
@@ -607,7 +611,7 @@ public sealed class BlockDeviceRuntime
 
     private static void ValidateDeclarationKind(VolumeKind kind)
     {
-        if (kind is VolumeKind.Floppy35 or VolumeKind.HardDisk or VolumeKind.Ram or VolumeKind.Network)
+        if (kind is VolumeKind.Floppy35 or VolumeKind.Floppy525 or VolumeKind.HardDisk or VolumeKind.Ram or VolumeKind.Network)
         {
             return;
         }
@@ -658,7 +662,30 @@ public sealed class BlockDeviceRuntime
         }
     }
 
-    private static void ValidateMedia(IBlockMedia? media, int unit)
+    private static void ValidateRemovableFloppyDeclaration(DriveDeclaration declaration)
+    {
+        if (declaration.Kind is not (VolumeKind.Floppy35 or VolumeKind.Floppy525))
+        {
+            return;
+        }
+
+        string kind = declaration.Kind.ToString();
+        if (!declaration.Removable)
+        {
+            throw new ArgumentException(
+                $"{kind} volumes must be removable. removable false contradicts kind '{kind}'.",
+                nameof(declaration));
+        }
+
+        if (declaration.Blocks.HasValue && !BlockDriveMediaSizes.IsAllowed(kind, declaration.Blocks.Value))
+        {
+            throw new ArgumentException(
+                $"Unit {declaration.Unit} {BlockDriveMediaSizes.FormatMiss(kind, declaration.Blocks.Value)}",
+                nameof(declaration));
+        }
+    }
+
+    private static void ValidateMedia(IBlockMedia? media, int unit, VolumeKind kind)
     {
         if (media is null)
         {
@@ -673,6 +700,14 @@ public sealed class BlockDeviceRuntime
         if (media.BlockCount is < 1 or > MaxBlockCount)
         {
             throw new ArgumentException($"Unit {unit} has block count {media.BlockCount}, expected 1..{MaxBlockCount}.", nameof(media));
+        }
+
+        if (BlockDriveMediaSizes.HasCompatibilityList(kind.ToString())
+            && !BlockDriveMediaSizes.IsAllowed(kind.ToString(), media.BlockCount))
+        {
+            throw new ArgumentException(
+                $"Unit {unit} {BlockDriveMediaSizes.FormatMiss(kind.ToString(), media.BlockCount)}",
+                nameof(media));
         }
     }
 
@@ -722,6 +757,7 @@ public sealed class BlockDeviceRuntime
         {
             VolumeKind.Ram => (DibTypeRam, "RAM"),
             VolumeKind.Floppy35 => (DibTypeFloppy35, "UNIDISK"),
+            VolumeKind.Floppy525 => (DibTypeFloppy525, "FLOPPY525"),
             VolumeKind.Network => (DibTypeHardDisk, "WORKSTATION"),
             _ => (DibTypeHardDisk, "SMARTPORT"),
         };

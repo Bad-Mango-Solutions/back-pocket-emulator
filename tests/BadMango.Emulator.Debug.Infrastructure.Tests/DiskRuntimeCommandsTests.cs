@@ -9,6 +9,8 @@ using System.Text.Json;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Debug.Abstractions;
+using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Storage;
@@ -24,7 +26,7 @@ using Serilog;
 
 /// <summary>
 /// Unit tests for the runtime <see cref="DiskDrivesCommand"/>, <see cref="DiskInsertCommand"/>,
-/// <see cref="DiskEjectCommand"/>, and <see cref="DiskFlushCommand"/> debug subcommands
+/// <see cref="DiskEjectCommand"/>, <see cref="DiskForceEjectCommand"/>, and <see cref="DiskFlushCommand"/> debug subcommands
 /// (PRD §6.5 FR-DC3..FR-DC6).
 /// </summary>
 [TestFixture]
@@ -90,6 +92,7 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(typeof(DiskDrivesCommand).GetCustomAttributes(attr, inherit: false), Is.Not.Empty);
             Assert.That(typeof(DiskInsertCommand).GetCustomAttributes(attr, inherit: false), Is.Not.Empty);
             Assert.That(typeof(DiskEjectCommand).GetCustomAttributes(attr, inherit: false), Is.Not.Empty);
+            Assert.That(typeof(DiskForceEjectCommand).GetCustomAttributes(attr, inherit: false), Is.Not.Empty);
             Assert.That(typeof(DiskFlushCommand).GetCustomAttributes(attr, inherit: false), Is.Not.Empty);
             Assert.That(drives.Name, Is.EqualTo("disk-drives"));
             Assert.That(drives.Aliases, Is.EqualTo(new[] { "diskdrives" }));
@@ -251,6 +254,8 @@ public sealed class DiskRuntimeCommandsTests
       "drives": [
         {
           "drive": 1,
+          "kind": "floppy525",
+          "removable": true,
           "selected": true,
           "motorOn": true,
           "phaseLatch": 1,
@@ -654,6 +659,196 @@ public sealed class DiskRuntimeCommandsTests
         });
     }
 
+    /// <summary><c>disk insert</c> mounts a 1600-block <c>.po</c> into a removable Floppy35 SmartPort unit.</summary>
+    [Test]
+    public void DiskInsert_SmartPortFloppy35Po_MountsBlockMedia()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media: null,
+            imagePath: null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var path = this.WriteBlankBlockImage(".po", 1600);
+        var result = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.GetUnit(0).HasMedia, Is.True);
+            Assert.That(card.GetUnit(0).BlockCount, Is.EqualTo(1600));
+            Assert.That(this.debugContext.MountedDisks.Count, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary><c>disk insert</c> rejects non-removable SmartPort units with a clear error.</summary>
+    [Test]
+    public void DiskInsert_SmartPortNonRemovableUnit_ReturnsError()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.HardDisk, VolumeBacking.Image, null, null, null, false, false),
+            media: null,
+            imagePath: null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var path = this.WriteBlankBlockImage(".hdv", 1600);
+        var result = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("not removable").And.Contain("HardDisk"));
+    }
+
+    /// <summary><c>disk insert</c> rejects block-count mismatches for Floppy35 units.</summary>
+    [Test]
+    public void DiskInsert_SmartPortFloppy35WrongBlockCount_ReturnsError()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media: null,
+            imagePath: null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var path = this.WriteBlankSectorImage(".po");
+        var result = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("not an allowed size").And.Contain("280").And.Contain("1600"));
+    }
+
+    /// <summary><c>disk insert</c> over mounted SmartPort media rejects on flush failure and leaves existing media.</summary>
+    [Test]
+    public void DiskInsert_SmartPortReplaceWhenFlushFails_LeavesExistingMedia()
+    {
+        using var card = new SmartPortCard(this.logger);
+        var failing = new ThrowOnFlushBlockMedia(blockCount: 1600);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            failing,
+            "/tmp/old.po");
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var path = this.WriteBlankBlockImage(".po", 1600);
+        var result = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain("flush failed").And.Contain("remains mounted"));
+            Assert.That(card.GetUnit(0).HasMedia, Is.True);
+            Assert.That(card.GetUnit(0).DiskSwitched, Is.False);
+            Assert.That(card.GetUnit(0).ImagePath, Is.EqualTo("/tmp/old.po"));
+        });
+    }
+
+    /// <summary><c>disk insert</c> replacing mounted SmartPort media sets the disk-switched latch.</summary>
+    [Test]
+    public void DiskInsert_SmartPortReplaceMountedMedia_SetsDiskSwitchedLatch()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            new RamVolumeMedia(1600, writeProtected: false, null),
+            "/tmp/old.po");
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var path = this.WriteBlankBlockImage(".po", 1600);
+        var result = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.GetUnit(0).HasMedia, Is.True);
+            Assert.That(card.GetUnit(0).DiskSwitched, Is.True);
+            Assert.That(card.GetUnit(0).ImagePath, Is.EqualTo(path));
+        });
+    }
+
+    /// <summary><c>disk eject</c> soft-ejects removable SmartPort media.</summary>
+    [Test]
+    public void DiskEject_SmartPortFloppy35_SoftEjects()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            new RamVolumeMedia(1600, writeProtected: false, null),
+            "/tmp/eject.po");
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var result = new DiskEjectCommand().Execute(this.debugContext, ["5:1"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.GetUnit(0).HasMedia, Is.False);
+        });
+    }
+
+    /// <summary><c>disk force-eject</c> drops SmartPort media even when flush throws.</summary>
+    [Test]
+    public void DiskForceEject_SmartPortFloppy35_DropsMediaWhenFlushFails()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            new ThrowOnFlushBlockMedia(blockCount: 1600),
+            "/tmp/force.po");
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var result = new DiskForceEjectCommand().Execute(this.debugContext, ["5:1"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.GetUnit(0).HasMedia, Is.False);
+        });
+    }
+
+    /// <summary><c>disk force-eject</c> on Disk II mirrors <c>disk eject</c> behavior.</summary>
+    [Test]
+    public void DiskForceEject_DiskIiFlushFailure_LeavesMounted()
+    {
+        var (card, ctl) = MakeMockController(slot: 6, driveCount: 2);
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(card.Object);
+        ctl.Setup(c => c.Eject(0)).Returns(false);
+        ctl.Setup(c => c.GetDriveSnapshot(0)).Returns(EmptySnapshot() with
+        {
+            HasMedia = true,
+            MountedImagePath = "/tmp/disk.dsk",
+        });
+
+        var result = new DiskForceEjectCommand().Execute(this.debugContext, ["6:1"]);
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("flush failed").And.Contain("remains mounted"));
+    }
+
+    /// <summary><c>disk eject</c> and <c>disk force-eject</c> reject non-removable SmartPort units.</summary>
+    [Test]
+    public void DiskEjectCommands_SmartPortNonRemovableUnit_ReturnsError()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.HardDisk, VolumeBacking.Image, null, null, null, false, false),
+            new RamVolumeMedia(16, writeProtected: false, null),
+            "/tmp/fixed.hdv");
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var soft = new DiskEjectCommand().Execute(this.debugContext, ["5:1"]);
+        var force = new DiskForceEjectCommand().Execute(this.debugContext, ["5:1"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(soft.Success, Is.False);
+            Assert.That(force.Success, Is.False);
+            Assert.That(soft.Message, Does.Contain("not removable").And.Contain("HardDisk"));
+            Assert.That(force.Message, Does.Contain("not removable").And.Contain("HardDisk"));
+            Assert.That(card.GetUnit(0).HasMedia, Is.True);
+        });
+    }
+
     /// <summary>
     /// <c>disk insert</c> registers the open result with the debug context's
     /// <see cref="MountedDiskRegistry"/> so the file handle can be released later.
@@ -880,6 +1075,7 @@ public sealed class DiskRuntimeCommandsTests
     {
         var (card, ctl) = MakeMockController(slot: 6, driveCount: 2);
         this.slotManager.Setup(m => m.GetCard(6)).Returns(card.Object);
+        ctl.Setup(c => c.Eject(0)).Returns(true);
         var path = this.WriteBlankSectorImage(".dsk");
 
         this.debugContext.MountedDisks.Dispose();
@@ -1207,6 +1403,194 @@ public sealed class DiskRuntimeCommandsTests
         Assert.That(result.Success, Is.False);
     }
 
+    /// <summary>Each listed floppy size mounts into the matching empty unit. One 3.5" image is DiskCopy 4.2 and the 140K image is DOS order.</summary>
+    [Test]
+    public void DiskInsert_ListedSizes_MountIntoTheMatchingUnit()
+    {
+        (VolumeKind Kind, int Blocks, string Extension)[] cases =
+        [
+            (VolumeKind.Floppy35, 800, ".dc42"),
+            (VolumeKind.Floppy35, 1440, ".po"),
+            (VolumeKind.Floppy35, 1600, ".hdv"),
+            (VolumeKind.Floppy35, 2880, ".po"),
+            (VolumeKind.Floppy525, 280, ".do"),
+            (VolumeKind.Floppy525, 288, ".po"),
+            (VolumeKind.Floppy525, 320, ".po"),
+            (VolumeKind.Floppy525, 360, ".hdv"),
+            (VolumeKind.Floppy525, 640, ".po"),
+            (VolumeKind.Floppy525, 720, ".po"),
+            (VolumeKind.Floppy525, 1440, ".po"),
+            (VolumeKind.Floppy525, 2400, ".po"),
+        ];
+
+        Assert.Multiple(() =>
+        {
+            foreach ((VolumeKind kind, int blocks, string extension) in cases)
+            {
+                using var card = new SmartPortCard(this.logger);
+                card.AddUnit(
+                    new DriveDeclaration(1, kind, VolumeBacking.Image, null, null, null, true, false),
+                    media: null,
+                    imagePath: null);
+                this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+                string path = this.WriteSizedImage(extension, blocks);
+                var result = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path, "--write-protect"]);
+                Assert.That(result.Success, Is.True, $"{kind} {blocks} {extension}: {result.Message}");
+                Assert.That(card.GetUnit(0).BlockCount, Is.EqualTo(blocks), $"{kind} {blocks}");
+                Assert.That(card.GetUnit(0).WriteProtect, Is.True, $"{kind} {blocks}");
+            }
+        });
+    }
+
+    /// <summary>An 800K image is rejected by Floppy525, and a 140K image is rejected by Floppy35.</summary>
+    [Test]
+    public void DiskInsert_KindMismatch_NamesTheAllowedSizes()
+    {
+        using var floppy35 = new SmartPortCard(this.logger);
+        floppy35.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false), null, null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(floppy35);
+        string dos = this.WriteSizedImage(".do", 280);
+        var tooSmall = new DiskInsertCommand().Execute(this.debugContext, ["5:1", dos]);
+
+        using var floppy525 = new SmartPortCard(this.logger);
+        floppy525.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false), null, null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(floppy525);
+        string eightHundred = this.WriteSizedImage(".dc42", 1600);
+        var tooBig = new DiskInsertCommand().Execute(this.debugContext, ["5:1", eightHundred]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(tooSmall.Success, Is.False);
+            Assert.That(tooSmall.Message, Does.Contain("floppy35").And.Contain("280").And.Contain("1600"));
+            Assert.That(tooBig.Success, Is.False);
+            Assert.That(tooBig.Message, Does.Contain("floppy525").And.Contain("1600").And.Contain("280"));
+            Assert.That(floppy35.GetUnit(0).HasMedia, Is.False);
+            Assert.That(floppy525.GetUnit(0).HasMedia, Is.False);
+        });
+    }
+
+    /// <summary>A removable hard-disk bay accepts a block count that is not a floppy size.</summary>
+    [Test]
+    public void DiskInsert_RemovableHardDisk_AcceptsNonFloppySize()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.HardDisk, VolumeBacking.Image, null, null, null, true, false), null, null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+        string path = this.WriteSizedImage(".hdv", 32);
+        var result = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.GetUnit(0).BlockCount, Is.EqualTo(32));
+        });
+    }
+
+    /// <summary><c>disk eject</c> and <c>disk force-eject</c> work for a block-mode Floppy525 unit.</summary>
+    [Test]
+    public void DiskEject_Floppy525_SoftAndForce()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false),
+            new RamVolumeMedia(280, writeProtected: false, null),
+            "/tmp/floppy525.do");
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+        var soft = new DiskEjectCommand().Execute(this.debugContext, ["5:1"]);
+        Assert.That(soft.Success, Is.True, soft.Message);
+        Assert.That(card.GetUnit(0).HasMedia, Is.False);
+
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false),
+            new ThrowOnFlushBlockMedia(blockCount: 280),
+            "/tmp/force525.do");
+        var force = new DiskForceEjectCommand().Execute(this.debugContext, ["5:1"]);
+        Assert.That(force.Success, Is.True, force.Message);
+        Assert.That(card.GetUnit(0).HasMedia, Is.False);
+    }
+
+    /// <summary><c>disk drives</c> and <see cref="IMachineIoSession"/> list Floppy35 and Floppy525, and force-eject matches the command.</summary>
+    [Test]
+    public void DiskDrivesAndSession_IncludeBlockRemovableUnits()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false), null, null);
+        card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false), null, null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+        var (diskCard, disk) = MakeMockController(slot: 6, driveCount: 2);
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(diskCard.Object);
+        disk.Setup(c => c.GetDriveSnapshot(It.IsAny<int>())).Returns(EmptySnapshot());
+        disk.Setup(c => c.Eject(It.IsAny<int>())).Returns(true);
+
+        var session = new MachineDebugSession(this.debugContext, this.logger);
+        IReadOnlyList<DiskControllerSnapshot> empty = session.ListDisks();
+        DiskDriveSnapshot empty35 = FindDrive(empty, slot: 5, drive: 1);
+        DiskDriveSnapshot empty525 = FindDrive(empty, slot: 5, drive: 2);
+        DiskDriveSnapshot diskIi = FindDrive(empty, slot: 6, drive: 1);
+        Assert.Multiple(() =>
+        {
+            Assert.That(empty35.Kind, Is.EqualTo("floppy35"));
+            Assert.That(empty35.BlockCount, Is.EqualTo(0));
+            Assert.That(empty35.BlockSize, Is.EqualTo(512));
+            Assert.That(empty35.MountedImagePath, Is.Null);
+            Assert.That(empty525.Kind, Is.EqualTo("floppy525"));
+            Assert.That(empty525.Removable, Is.True);
+            Assert.That(diskIi.Kind, Is.EqualTo("floppy525"));
+            Assert.That(diskIi.Removable, Is.True);
+            Assert.That(diskIi.BlockSize, Is.Null);
+            Assert.That(diskIi.BlockCount, Is.Null);
+        });
+
+        string image35 = this.WriteSizedImage(".dc42", 800);
+        string image525 = this.WriteSizedImage(".do", 280);
+        session.MountDisk(5, 1, image35);
+        session.MountDisk(5, 2, image525, writeProtect: true);
+        DiskDriveSnapshot mounted35 = FindDrive(session.ListDisks(), 5, 1);
+        DiskDriveSnapshot mounted525 = FindDrive(session.ListDisks(), 5, 2);
+        Assert.Multiple(() =>
+        {
+            Assert.That(mounted35.BlockCount, Is.EqualTo(800));
+            Assert.That(mounted35.MountedImagePath, Is.EqualTo(image35));
+            Assert.That(mounted525.BlockCount, Is.EqualTo(280));
+            Assert.That(mounted525.MountedImagePath, Is.EqualTo(image525));
+            Assert.That(mounted525.WriteProtect, Is.True);
+            Assert.That(mounted525.Geometry, Is.Not.Null);
+        });
+
+        this.outputWriter.GetStringBuilder().Clear();
+        var drives = new DiskDrivesCommand().Execute(this.debugContext, ["--json"]);
+        Assert.That(drives.Success, Is.True, drives.Message);
+        string json = this.outputWriter.ToString();
+        Assert.That(json, Does.Contain("\"kind\": \"floppy35\"").And.Contain("\"kind\": \"floppy525\""));
+
+        session.EjectDisk(5, 1, EjectKind.Force);
+        Assert.That(card.GetUnit(0).HasMedia, Is.False);
+        var command = new DiskEjectCommand().Execute(this.debugContext, ["5:2"]);
+        Assert.That(command.Success, Is.True, command.Message);
+        Assert.That(card.GetUnit(1).HasMedia, Is.False);
+    }
+
+    private static DiskDriveSnapshot FindDrive(IReadOnlyList<DiskControllerSnapshot> controllers, int slot, int drive)
+    {
+        foreach (DiskControllerSnapshot controller in controllers)
+        {
+            if (controller.Slot != slot)
+            {
+                continue;
+            }
+
+            foreach (DiskDriveSnapshot row in controller.Drives)
+            {
+                if (row.Drive == drive)
+                {
+                    return row;
+                }
+            }
+        }
+
+        Assert.Fail($"Slot {slot} drive {drive} was not listed.");
+        return null!;
+    }
+
     private static (Mock<ISlotCard> Card, Mock<IDiskController> Controller) MakeMockController(int slot, int driveCount)
     {
         // Single mock object that implements both ISlotCard (for GetCard) and IDiskController
@@ -1239,6 +1623,26 @@ public sealed class DiskRuntimeCommandsTests
     {
         var path = Path.Combine(this.tempRoot, $"img-{Guid.NewGuid():N}{ext}");
         File.WriteAllBytes(path, new byte[35 * 16 * 256]);
+        return path;
+    }
+
+    private string WriteBlankBlockImage(string ext, int blocks)
+    {
+        var path = Path.Join(this.tempRoot, $"img-{Guid.NewGuid():N}{ext}");
+        File.WriteAllBytes(path, new byte[blocks * 512]);
+        return path;
+    }
+
+    private string WriteSizedImage(string extension, int blocks)
+    {
+        string path = Path.Join(this.tempRoot, $"img-{Guid.NewGuid():N}{extension}");
+        if (extension.Equals(".dc42", StringComparison.OrdinalIgnoreCase))
+        {
+            File.WriteAllBytes(path, DiskCopy42Image.Compose(new byte[blocks * 512], "INS"));
+            return path;
+        }
+
+        File.WriteAllBytes(path, new byte[blocks * 512]);
         return path;
     }
 
@@ -1310,6 +1714,36 @@ public sealed class DiskRuntimeCommandsTests
 
         public void Flush()
         {
+        }
+    }
+
+    private sealed class ThrowOnFlushBlockMedia : IBlockMedia
+    {
+        private readonly byte[] zero = new byte[512];
+
+        public ThrowOnFlushBlockMedia(int blockCount)
+        {
+            this.BlockCount = blockCount;
+        }
+
+        public int BlockSize => 512;
+
+        public int BlockCount { get; }
+
+        public bool IsReadOnly => false;
+
+        public void ReadBlock(int blockIndex, Span<byte> destination)
+        {
+            this.zero.CopyTo(destination);
+        }
+
+        public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source)
+        {
+        }
+
+        public void Flush()
+        {
+            throw new IOException("flush failed");
         }
     }
 }

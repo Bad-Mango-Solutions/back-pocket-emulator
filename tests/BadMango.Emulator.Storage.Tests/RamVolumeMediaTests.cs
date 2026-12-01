@@ -299,6 +299,138 @@ public sealed class RamVolumeMediaTests
         }
     }
 
+    /// <summary>A DiskCopy 4.2 source loads its blocks, and saving the same path keeps the header and tags.</summary>
+    [Test]
+    public void LoadAndFlush_DiskCopy42_PreservesHeaderAndTags()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string path = Path.Join(root, "ram.dc42");
+            var data = new byte[1024];
+            data[0] = 0x3C;
+            var tags = new byte[24];
+            tags[0] = 0xAB;
+            tags[12] = 0xCD;
+            var file = new byte[DiskCopy42Image.HeaderLength + data.Length + tags.Length];
+            DiskCopy42Image.WriteHeader(
+                file,
+                "RAMVOL",
+                (uint)data.Length,
+                (uint)tags.Length,
+                encoding: 1,
+                formatByte: 0x24,
+                DiskCopy42Image.Checksum(data),
+                DiskCopy42Image.TagChecksum(tags));
+            data.CopyTo(file.AsSpan(DiskCopy42Image.HeaderLength));
+            tags.CopyTo(file.AsSpan(DiskCopy42Image.HeaderLength + data.Length));
+            File.WriteAllBytes(path, file);
+
+            using (var media = RamVolumeMedia.Load(path, writeProtected: false, path))
+            {
+                var first = new byte[512];
+                media.ReadBlock(0, first);
+                Assert.That(first[0], Is.EqualTo(0x3C));
+                first[0] = 0x44;
+                media.WriteBlock(0, first);
+                media.Flush();
+            }
+
+            byte[] saved = File.ReadAllBytes(path);
+            Assert.Multiple(() =>
+            {
+                Assert.That(saved.AsSpan(0, 0x48).ToArray(), Is.EqualTo(file.AsSpan(0, 0x48).ToArray()));
+                Assert.That(saved.AsSpan(0x50, 4).ToArray(), Is.EqualTo(file.AsSpan(0x50, 4).ToArray()));
+                Assert.That(saved[DiskCopy42Image.HeaderLength], Is.EqualTo(0x44));
+                Assert.That(saved.AsSpan(DiskCopy42Image.HeaderLength + data.Length).ToArray(), Is.EqualTo(tags));
+            });
+            using var reopened = RamVolumeMedia.Load(path, writeProtected: true, savePath: null);
+            var check = new byte[512];
+            reopened.ReadBlock(0, check);
+            Assert.That(check[0], Is.EqualTo(0x44));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>Saving a raw <c>.img</c> back keeps the raw bytes. A new <c>.img</c> save writes DiskCopy 4.2.</summary>
+    [Test]
+    public void Flush_Img_KeepsOpenedFormatAndCreatesDiskCopy()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string rawPath = Path.Join(root, "raw.img");
+            var raw = new byte[1024];
+            raw[0] = 0x11;
+            File.WriteAllBytes(rawPath, raw);
+            using (var media = RamVolumeMedia.Load(rawPath, writeProtected: false, rawPath))
+            {
+                var block = new byte[512];
+                block[0] = 0x22;
+                media.WriteBlock(0, block);
+                media.Flush();
+            }
+
+            byte[] savedRaw = File.ReadAllBytes(rawPath);
+            Assert.That(savedRaw.Length, Is.EqualTo(1024));
+            Assert.That(savedRaw[0], Is.EqualTo(0x22));
+            Assert.That(DiskCopy42Image.TryMatch(savedRaw, savedRaw.Length), Is.False);
+
+            string createdPath = Path.Join(root, "new.img");
+            using (var media = new RamVolumeMedia(2, writeProtected: false, createdPath))
+            {
+                media.Flush();
+            }
+
+            byte[] created = File.ReadAllBytes(createdPath);
+            Assert.That(DiskCopy42Image.TryMatch(created, created.Length), Is.True);
+            using var opened = new DiskImageFactory().Open(createdPath);
+            Assert.That(opened.Format, Is.EqualTo(DiskImageFormat.DiskCopy42));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>A DiskCopy <c>.img</c> saved back stays DiskCopy 4.2.</summary>
+    [Test]
+    public void Flush_DiskCopyImg_StaysDiskCopy()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string path = Path.Join(root, "copy.img");
+            File.WriteAllBytes(path, DiskCopy42Image.Compose(new byte[1024], "IMG"));
+            using (var media = RamVolumeMedia.Load(path, writeProtected: false, path))
+            {
+                var block = new byte[512];
+                block[0] = 0x61;
+                media.WriteBlock(0, block);
+                media.Flush();
+            }
+
+            byte[] saved = File.ReadAllBytes(path);
+            Assert.That(DiskCopy42Image.TryMatch(saved, saved.Length), Is.True);
+            using var opened = new DiskImageFactory().Open(path);
+            var image = (DiskCopy42Image)((ImageBlockResult)opened).Media;
+            var first = new byte[512];
+            image.ReadBlock(0, first);
+            Assert.Multiple(() =>
+            {
+                Assert.That(image.Name, Is.EqualTo("IMG"));
+                Assert.That(first[0], Is.EqualTo(0x61));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void AssertNewTwoImg(string root, string name, bool writeProtected, bool locked)
     {
         string path = Path.Join(root, name);

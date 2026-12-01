@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Debug.Abstractions;
 
+using BadMango.Emulator.Devices;
+
 /// <summary>
 /// Defines machine I/O helpers for screen, keyboard, and removable-disk workflows.
 /// </summary>
@@ -38,27 +40,41 @@ public interface IMachineIoSession
     void MountDisk(int slot, int drive, string path, bool writeProtect = false);
 
     /// <summary>
-    /// Unmounts the disk image from the selected drive.
+    /// Unmounts or ejects the disk image from the selected drive.
     /// </summary>
     /// <param name="slot">The peripheral slot number (1-7).</param>
     /// <param name="drive">The drive number (1-based).</param>
+    /// <param name="kind">
+    /// How to eject. The two-argument call is <see cref="EjectKind.Unmount"/>.
+    /// On Disk II every kind is the existing unmount. On a 3.5" or block-mode 5.25" unit,
+    /// <see cref="EjectKind.Unmount"/> and <see cref="EjectKind.Soft"/> are the soft eject and
+    /// <see cref="EjectKind.Force"/> is the paperclip. A non-removable unit throws for every kind.
+    /// </param>
     /// <remarks>
-    /// <para>
-    /// Today's controllers are Disk II drives. Unmount flushes pending writes, releases the
-    /// image, and leaves the drive empty. A flush or write-back failure is reported and the
-    /// image stays mounted. Eject signaling, eject-inhibit, and media lock belong to later
-    /// removable drives and are not part of this operation.
-    /// </para>
+    /// Disk II unmount flushes pending writes, releases the image, and leaves the drive empty.
+    /// A flush failure is reported and the image stays mounted. Soft eject of a busy block unit
+    /// leaves the media mounted. Force eject of a block unit drops the media even when flush throws.
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// The drive is empty, the slot has no disk controller, or pending writes could not be flushed.
+    /// The drive is empty, the slot has no disk controller, the unit is not removable,
+    /// or pending writes could not be flushed.
     /// </exception>
-    void EjectDisk(int slot, int drive);
+    void EjectDisk(int slot, int drive, EjectKind kind = EjectKind.Unmount);
 
     /// <summary>
-    /// Lists installed disk controllers and current per-drive snapshot data.
+    /// Flushes pending writes for a Disk II drive or a block unit. The medium stays mounted.
     /// </summary>
-    /// <returns>The live controller and drive list.</returns>
+    /// <param name="slot">The peripheral slot number (1-7).</param>
+    /// <param name="drive">The drive number (1-based).</param>
+    /// <exception cref="InvalidOperationException">
+    /// The slot is empty, the card is not storage, the drive is empty, or the flush failed.
+    /// </exception>
+    void FlushDisk(int slot, int drive);
+
+    /// <summary>
+    /// Lists installed Disk II controllers and block controllers, with current per-drive snapshot data.
+    /// </summary>
+    /// <returns>The live controller and drive list. A per-drive failure is a row with <see cref="DiskDriveSnapshot.Error"/> set.</returns>
     IReadOnlyList<DiskControllerSnapshot> ListDisks();
 
     /// <summary>

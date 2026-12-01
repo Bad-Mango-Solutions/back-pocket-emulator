@@ -8,22 +8,38 @@ namespace BadMango.Emulator.Debug.Abstractions;
 /// Represents a drive snapshot.
 /// </summary>
 /// <param name="Drive">1-based drive number.</param>
+/// <param name="Kind">
+/// <c>floppy525</c>, <c>floppy35</c>, <c>hardDisk</c>, <c>ram</c>, or <c>network</c>.
+/// Disk II rows use <c>floppy525</c>.
+/// </param>
+/// <param name="Removable">Whether the drive accepts insert and eject.</param>
 /// <param name="Selected">Whether the drive is selected.</param>
-/// <param name="MotorOn">Whether the motor is on.</param>
-/// <param name="PhaseLatch">Current phase latch.</param>
-/// <param name="QuarterTrack">Current quarter-track position.</param>
+/// <param name="MotorOn">Whether the motor is on. Block rows are <see langword="false"/>.</param>
+/// <param name="PhaseLatch">Current phase latch. Block rows are zero.</param>
+/// <param name="QuarterTrack">Current quarter-track position. Block rows are zero.</param>
 /// <param name="WriteProtect">Whether media is write-protected.</param>
 /// <param name="HasMedia">Whether media is present.</param>
 /// <param name="MountedImagePath">Mounted image path, if available.</param>
-/// <param name="Geometry">Mounted-media geometry, if available.</param>
-/// <param name="MotorOffPending">
-/// Whether this drive holds the motor enable while the NE556 hold is still counting.
+/// <param name="Geometry">
+/// Mounted-media geometry, if available. Block rows are null unless the image also has a 5.25" geometry.
+/// </param>
+/// <param name="BlockSize">
+/// Block size in bytes for a block unit, or <see langword="null"/> for a Disk II row.
+/// </param>
+/// <param name="BlockCount">
+/// Mounted block count for a block unit (zero when the bay is empty), or <see langword="null"/> for a Disk II row.
 /// </param>
 /// <param name="Error">
 /// The error reported while reading this drive, when the rest of the controller listing succeeded.
 /// </param>
+/// <param name="MotorOffPending">
+/// Whether this drive holds the motor enable while the NE556 hold is still counting.
+/// Block rows are <see langword="false"/>.
+/// </param>
 public sealed record DiskDriveSnapshot(
     int Drive,
+    string Kind,
+    bool Removable,
     bool Selected,
     bool MotorOn,
     int PhaseLatch,
@@ -32,5 +48,7 @@ public sealed record DiskDriveSnapshot(
     bool HasMedia,
     string? MountedImagePath,
     DiskGeometrySnapshot? Geometry,
-    bool MotorOffPending = false,
-    string? Error = null);
+    int? BlockSize,
+    int? BlockCount,
+    string? Error = null,
+    bool MotorOffPending = false);

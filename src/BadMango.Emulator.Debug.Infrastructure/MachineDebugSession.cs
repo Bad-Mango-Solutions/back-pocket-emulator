@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
+using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Debug.Abstractions;
@@ -17,6 +18,7 @@ using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
+using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
 
@@ -679,110 +681,125 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
         ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-
-        IMachine machine = Machine;
-        IDiskController controller = ResolveController(machine, slot, drive, out int driveIndex);
-        IDebugPathResolver? resolver = debugContext.PathResolver;
-        string resolvedPath = path;
-        if (resolver is not null)
+        if (ProfilePathResolver.IsEmbeddedResource(path))
         {
-            if (!resolver.TryResolve(path, out string? resolved))
-            {
-                throw new InvalidOperationException($"Cannot resolve path: '{path}'.");
-            }
-
-            resolvedPath = resolved!;
+            throw new InvalidOperationException(
+                $"Cannot resolve path: '{path}'. embedded:// is not supported for disk images.");
         }
 
+        ISlotCard card = RequireStorageCard(slot);
+        string resolvedPath = ResolveDiskPath(path);
         if (!File.Exists(resolvedPath))
         {
-            throw new FileNotFoundException("Disk image file not found.", resolvedPath);
+            throw new InvalidOperationException($"File not found: '{resolvedPath}'.");
         }
 
         DiskImageFactory factory = debugContext.DiskImageFactory
             ?? throw new InvalidOperationException("DiskImageFactory is not available on the debug context.");
-        DiskImageOpenResult open = factory.Open(resolvedPath, forceReadOnly: writeProtect);
-
-        I525Media? media = open switch
-        {
-            Image525AndBlockResult both => both.TrackMedia,
-            Image525Result trackOnly => trackOnly.Media,
-            _ => null,
-        };
-
-        if (media is null)
-        {
-            open.Dispose();
-            throw new InvalidOperationException(
-                $"Image '{resolvedPath}' has no 5.25\" track view and cannot be mounted on slot {slot}.");
-        }
-
+        DiskImageOpenResult open;
         try
         {
-            controller.Mount(driveIndex, media, resolvedPath);
+            open = factory.Open(resolvedPath, forceReadOnly: writeProtect);
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or FileNotFoundException or IOException or UnauthorizedAccessException)
         {
-            open.Dispose();
-            throw new InvalidOperationException($"Mount rejected: {ex.Message}", ex);
+            throw new InvalidOperationException($"Cannot open '{resolvedPath}': {ex.Message}", ex);
         }
 
-        if (debugContext.MountedDisks.IsDisposed)
+        if (card is IDiskController disk)
         {
-            RollbackMount(controller, slot, drive, driveIndex, open, disposed: null);
+            MountOnDiskController(disk, slot, drive, resolvedPath, open);
+            return;
         }
 
-        try
+        if (card is IBlockDeviceController block)
         {
-            debugContext.MountedDisks.Track(slot, driveIndex, open);
+            MountOnBlockController(block, slot, drive, resolvedPath, open);
+            return;
         }
-        catch (ObjectDisposedException ex)
-        {
-            RollbackMount(controller, slot, drive, driveIndex, open, ex);
-        }
+
+        open.Dispose();
+        throw new InvalidOperationException($"Slot {slot} ({card.Name}) is not a disk controller.");
     }
 
     /// <inheritdoc />
-    public void EjectDisk(int slot, int drive)
+    public void EjectDisk(int slot, int drive, EjectKind kind = EjectKind.Unmount)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
         ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
 
-        IMachine machine = Machine;
-        IDiskController controller = ResolveController(machine, slot, drive, out int driveIndex);
-        bool ejected = controller.Eject(driveIndex);
-        if (!ejected)
+        ISlotCard card = RequireStorageCard(slot);
+        if (card is IDiskController disk)
         {
-            DriveSnapshot snapshot = controller.GetDriveSnapshot(driveIndex);
-            if (snapshot.HasMedia)
-            {
-                logger.Error(
-                    "Unmount of slot {Slot} drive {Drive} failed because pending writes could not be flushed. The image remains mounted.",
-                    slot,
-                    drive);
-                throw new InvalidOperationException(
-                    $"Eject of slot {slot} drive {drive} failed because pending writes could not be flushed. The image remains mounted.");
-            }
-
-            throw new InvalidOperationException($"Slot {slot} drive {drive} is already empty.");
+            EjectDiskController(disk, slot, drive, kind);
+            return;
         }
 
-        if (!debugContext.MountedDisks.IsDisposed)
+        if (card is IBlockDeviceController block)
         {
+            EjectBlockController(block, slot, drive, kind);
+            return;
+        }
+
+        throw new InvalidOperationException($"Slot {slot} ({card.Name}) is not a disk controller.");
+    }
+
+    /// <inheritdoc />
+    public void FlushDisk(int slot, int drive)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
+        ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
+
+        ISlotCard card = RequireStorageCard(slot);
+        int driveIndex = drive - 1;
+        if (card is IDiskController disk)
+        {
+            RequireDiskDrive(disk, slot, drive);
+            if (!disk.GetDriveSnapshot(driveIndex).HasMedia)
+            {
+                throw new InvalidOperationException($"Slot {slot} drive {drive} is empty; nothing to flush.");
+            }
+
             try
             {
-                debugContext.MountedDisks.Release(slot, driveIndex);
+                disk.Flush(driveIndex);
             }
-            catch (ObjectDisposedException ex)
+            catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
             {
-                logger.Warning(
-                    ex,
-                    "Mounted-disk registry was disposed while releasing the image for slot {Slot} drive {Drive}. The drive was already unmounted.",
-                    slot,
-                    drive);
+                throw new InvalidOperationException($"Flush failed for slot {slot} drive {drive}: {ex.Message}", ex);
             }
+
+            return;
         }
+
+        if (card is IBlockDeviceController block)
+        {
+            FlushBlockController(block, slot, drive, driveIndex);
+            return;
+        }
+
+        if (card is IFlushableStorage flushable)
+        {
+            if (drive > flushable.DriveCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(drive), $"Drive must be in 1..{flushable.DriveCount} for slot {slot}.");
+            }
+
+            try
+            {
+                flushable.Flush(driveIndex);
+            }
+            catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException($"Flush failed for slot {slot} drive {drive}: {ex.Message}", ex);
+            }
+
+            return;
+        }
+
+        throw new InvalidOperationException($"Slot {slot} ({card.Name}) is not a disk controller.");
     }
 
     /// <inheritdoc />
@@ -796,27 +813,16 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         for (int slot = PeripheralSlots.Minimum; slot <= PeripheralSlots.Maximum; slot++)
         {
             ISlotCard? card = slotManager.GetCard(slot);
-            if (card is not IDiskController controller)
+            if (card is IDiskController controller)
             {
+                controllers.Add(ListDiskController(slot, card, controller));
                 continue;
             }
 
-            var drives = new List<BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot>(controller.DriveCount);
-            for (int i = 0; i < controller.DriveCount; i++)
+            if (card is IBlockDeviceController block)
             {
-                try
-                {
-                    DriveSnapshot snapshot = controller.GetDriveSnapshot(i);
-                    drives.Add(ToDriveSnapshot(i + 1, snapshot));
-                }
-                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
-                {
-                    logger.Warning(ex, "Drive {Drive} on slot {Slot} could not be read.", i + 1, slot);
-                    drives.Add(UnreadableDrive(i + 1, ex.Message));
-                }
+                controllers.Add(ListBlockController(slot, card, block));
             }
-
-            controllers.Add(new DiskControllerSnapshot(slot, card.Name, controller.DriveCount, drives));
         }
 
         return controllers;
@@ -936,6 +942,8 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
                 snapshot.Geometry.Value.TotalBytes);
         return new(
             Drive: drive,
+            Kind: "floppy525",
+            Removable: true,
             Selected: snapshot.Selected,
             MotorOn: snapshot.MotorOn,
             PhaseLatch: snapshot.PhaseLatch,
@@ -944,12 +952,21 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             HasMedia: snapshot.HasMedia,
             MountedImagePath: snapshot.MountedImagePath,
             Geometry: geometry,
+            BlockSize: null,
+            BlockCount: null,
             MotorOffPending: snapshot.MotorOffPending);
     }
 
-    private static BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot UnreadableDrive(int drive, string error) =>
+    private static BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot UnreadableDrive(
+        int drive,
+        string kind,
+        bool removable,
+        int? blockSize,
+        string error) =>
         new(
             Drive: drive,
+            Kind: kind,
+            Removable: removable,
             Selected: false,
             MotorOn: false,
             PhaseLatch: 0,
@@ -958,6 +975,8 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             HasMedia: false,
             MountedImagePath: null,
             Geometry: null,
+            BlockSize: blockSize,
+            BlockCount: null,
             Error: error);
 
     private static RunResult CreateResult(IMachine bound, StopReason stopReason, ulong instructions, ulong cycles, TimeSpan elapsed, string message) =>
@@ -1055,68 +1074,442 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         }
     }
 
-    private IDiskController ResolveController(IMachine machine, int slot, int drive, out int driveIndex)
+    private ISlotCard RequireStorageCard(int slot)
     {
+        IMachine machine = Machine;
         ISlotManager slotManager = machine.GetComponent<ISlotManager>()
             ?? throw new InvalidOperationException("No slot manager available on the attached machine.");
-        if (slotManager.GetCard(slot) is not IDiskController controller)
+        ISlotCard? card = slotManager.GetCard(slot);
+        if (card is null)
         {
-            throw new InvalidOperationException($"Slot {slot} does not contain a disk controller.");
+            throw new InvalidOperationException($"Slot {slot} is empty.");
         }
 
-        if (drive > controller.DriveCount)
-        {
-            throw new ArgumentOutOfRangeException(nameof(drive), $"Drive must be in 1..{controller.DriveCount} for slot {slot}.");
-        }
-
-        driveIndex = drive - 1;
-        return controller;
+        return card;
     }
 
-    private void RollbackMount(
-        IDiskController controller,
-        int slot,
-        int drive,
-        int driveIndex,
-        DiskImageOpenResult open,
-        ObjectDisposedException? disposed)
+    private string ResolveDiskPath(string path)
     {
-        if (!TryUnmountForRollback(controller, slot, drive, driveIndex))
+        IDebugPathResolver? resolver = debugContext.PathResolver;
+        if (resolver is null)
         {
+            return path;
+        }
+
+        if (!resolver.TryResolve(path, out string? resolved) || string.IsNullOrWhiteSpace(resolved))
+        {
+            throw new InvalidOperationException($"Cannot resolve path: '{path}'.");
+        }
+
+        return resolved;
+    }
+
+    private void MountOnDiskController(IDiskController disk, int slot, int drive, string resolvedPath, DiskImageOpenResult open)
+    {
+        RequireDiskDrive(disk, slot, drive);
+        int driveIndex = drive - 1;
+        I525Media? media = open switch
+        {
+            Image525AndBlockResult both => both.TrackMedia,
+            Image525Result trackOnly => trackOnly.Media,
+            _ => null,
+        };
+
+        if (media is null)
+        {
+            open.Dispose();
             throw new InvalidOperationException(
-                "Mount tracking is unavailable because the debug context has been disposed, and rolling back the mount failed. The image remains mounted.",
-                disposed);
+                $"Image '{resolvedPath}' has no 5.25\" track view (format: {open.Format}); cannot mount on slot {slot} ({disk.GetType().Name}).");
         }
 
-        open.Dispose();
-        throw new InvalidOperationException(
-            "Mount tracking is unavailable because the debug context has been disposed.",
-            disposed);
-    }
-
-    private bool TryUnmountForRollback(IDiskController controller, int slot, int drive, int driveIndex)
-    {
         try
         {
-            if (controller.Eject(driveIndex))
-            {
-                return true;
-            }
-
-            logger.Error(
-                "Rollback unmount of slot {Slot} drive {Drive} failed because pending writes could not be flushed. The image remains mounted and will not be disposed.",
-                slot,
-                drive);
-            return false;
+            disk.Mount(driveIndex, media, resolvedPath);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
+            open.Dispose();
+            throw new InvalidOperationException($"Mount rejected: {ex.Message}", ex);
+        }
+
+        TrackMounted(slot, drive, driveIndex, open, () => disk.Eject(driveIndex));
+    }
+
+    private void MountOnBlockController(IBlockDeviceController block, int slot, int drive, string resolvedPath, DiskImageOpenResult open)
+    {
+        int driveIndex = drive - 1;
+        BlockUnitSnapshot unit;
+        try
+        {
+            unit = block.GetUnit(driveIndex);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            open.Dispose();
+            throw new InvalidOperationException($"Drive {drive} is not configured for slot {slot}.");
+        }
+
+        if (!unit.Removable)
+        {
+            open.Dispose();
+            throw new InvalidOperationException($"Slot {slot} drive {drive} is not removable (kind: {unit.Kind}).");
+        }
+
+        IBlockMedia? media = open switch
+        {
+            Image525AndBlockResult both => both.BlockMedia,
+            ImageBlockResult blockImage => blockImage.Media,
+            _ => null,
+        };
+        if (media is null)
+        {
+            open.Dispose();
+            throw new InvalidOperationException(
+                $"Image '{resolvedPath}' has no block view (format: {open.Format}); cannot mount on slot {slot} drive {drive} ({unit.Kind}).");
+        }
+
+        if (BlockDriveMediaSizes.HasCompatibilityList(unit.Kind.ToString())
+            && !BlockDriveMediaSizes.IsAllowed(unit.Kind.ToString(), media.BlockCount))
+        {
+            open.Dispose();
+            throw new InvalidOperationException(
+                "Mount rejected: " + BlockDriveMediaSizes.FormatMountRejection(slot, drive, unit.Kind.ToString(), media.BlockCount));
+        }
+
+        if (unit.HasMedia)
+        {
+            try
+            {
+                block.Flush(driveIndex);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                open.Dispose();
+                throw new InvalidOperationException(
+                    $"Insert rejected for slot {slot} drive {drive}: flush failed ({ex.Message}); existing image remains mounted.",
+                    ex);
+            }
+        }
+
+        try
+        {
+            block.Mount(driveIndex, media, resolvedPath, unit.Removable);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            open.Dispose();
+            throw new InvalidOperationException($"Mount rejected: {ex.Message}", ex);
+        }
+
+        TrackMounted(slot, drive, driveIndex, open, () => block.Eject(driveIndex, EjectKind.Force));
+    }
+
+    private void EjectDiskController(IDiskController disk, int slot, int drive, EjectKind kind)
+    {
+        if (kind is not (EjectKind.Unmount or EjectKind.Soft or EjectKind.Force))
+        {
+            throw new ArgumentOutOfRangeException(nameof(kind), kind, "Eject kind is not a known value.");
+        }
+
+        RequireDiskDrive(disk, slot, drive);
+        int driveIndex = drive - 1;
+        bool ejected = disk.Eject(driveIndex);
+        if (!ejected)
+        {
+            DriveSnapshot snapshot = disk.GetDriveSnapshot(driveIndex);
+            if (snapshot.HasMedia)
+            {
+                logger.Error(
+                    "Unmount of slot {Slot} drive {Drive} failed because pending writes could not be flushed. The image remains mounted.",
+                    slot,
+                    drive);
+                throw new InvalidOperationException(
+                    $"Eject of slot {slot} drive {drive} rejected: flush failed (image remains mounted).");
+            }
+
+            throw new InvalidOperationException($"Slot {slot} drive {drive} is already empty.");
+        }
+
+        ReleaseMounted(slot, drive, driveIndex);
+    }
+
+    private void EjectBlockController(IBlockDeviceController block, int slot, int drive, EjectKind kind)
+    {
+        int driveIndex = drive - 1;
+        BlockUnitSnapshot before;
+        try
+        {
+            before = block.GetUnit(driveIndex);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            throw new InvalidOperationException($"Drive {drive} is not configured for slot {slot}.");
+        }
+
+        if (!before.Removable)
+        {
+            throw new InvalidOperationException($"Slot {slot} drive {drive} is not removable (kind: {before.Kind}).");
+        }
+
+        if (!before.HasMedia)
+        {
+            throw new InvalidOperationException($"Slot {slot} drive {drive} is already empty.");
+        }
+
+        EjectKind applied = kind == EjectKind.Force ? EjectKind.Force : EjectKind.Soft;
+        bool ejected;
+        try
+        {
+            ejected = block.Eject(driveIndex, applied);
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
+        {
+            throw new InvalidOperationException($"Eject failed for slot {slot} drive {drive}: {ex.Message}", ex);
+        }
+
+        if (!ejected)
+        {
+            if (applied == EjectKind.Force)
+            {
+                throw new InvalidOperationException($"Force-eject of slot {slot} drive {drive} was rejected.");
+            }
+
+            try
+            {
+                block.Flush(driveIndex);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException(
+                    $"Eject of slot {slot} drive {drive} rejected: flush failed (image remains mounted): {ex.Message}",
+                    ex);
+            }
+
+            throw new InvalidOperationException($"Eject of slot {slot} drive {drive} rejected: unit is busy (image remains mounted).");
+        }
+
+        ReleaseMounted(slot, drive, driveIndex);
+    }
+
+    private void FlushBlockController(IBlockDeviceController block, int slot, int drive, int driveIndex)
+    {
+        const int MaxBlockUnits = 8;
+        if (drive > MaxBlockUnits)
+        {
+            throw new InvalidOperationException($"Drive must be in 1..{MaxBlockUnits} for slot {slot}; got {drive}.");
+        }
+
+        bool hasMedia;
+        try
+        {
+            hasMedia = block.GetUnit(driveIndex).HasMedia;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            hasMedia = false;
+        }
+
+        if (!hasMedia)
+        {
+            throw new InvalidOperationException($"Slot {slot} drive {drive} is empty; nothing to flush.");
+        }
+
+        try
+        {
+            block.Flush(driveIndex);
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException($"Flush failed for slot {slot} drive {drive}: {ex.Message}", ex);
+        }
+    }
+
+    private void RequireDiskDrive(IDiskController disk, int slot, int drive)
+    {
+        if (drive > disk.DriveCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(drive), $"Drive must be in 1..{disk.DriveCount} for slot {slot}.");
+        }
+    }
+
+    private DiskControllerSnapshot ListDiskController(int slot, ISlotCard card, IDiskController controller)
+    {
+        var drives = new List<BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot>(controller.DriveCount);
+        for (int index = 0; index < controller.DriveCount; index++)
+        {
+            try
+            {
+                drives.Add(ToDriveSnapshot(index + 1, controller.GetDriveSnapshot(index)));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
+            {
+                logger.Warning(ex, "Drive {Drive} on slot {Slot} could not be read.", index + 1, slot);
+                drives.Add(UnreadableDrive(index + 1, "floppy525", removable: true, blockSize: null, ex.Message));
+            }
+        }
+
+        return new DiskControllerSnapshot(slot, card.Name, controller.DriveCount, drives);
+    }
+
+    private DiskControllerSnapshot ListBlockController(int slot, ISlotCard card, IBlockDeviceController block)
+    {
+        int driveCount = card is IFlushableStorage flushable ? flushable.DriveCount : block.UnitCount;
+        var drives = new List<BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot>(driveCount);
+        for (int index = 0; index < driveCount; index++)
+        {
+            try
+            {
+                drives.Add(ToBlockSnapshot(slot, index + 1, block.GetUnit(index)));
+            }
+            catch (Exception ex) when (ex is ArgumentException or ArgumentOutOfRangeException or InvalidOperationException or NotSupportedException)
+            {
+                logger.Warning(ex, "Drive {Drive} on slot {Slot} could not be read.", index + 1, slot);
+                drives.Add(UnreadableDrive(index + 1, "hardDisk", removable: false, blockSize: BlockDriveMediaSizes.BlockSize, ex.Message));
+            }
+        }
+
+        return new DiskControllerSnapshot(slot, card.Name, driveCount, drives);
+    }
+
+    private BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot ToBlockSnapshot(int slot, int drive, BlockUnitSnapshot unit)
+    {
+        return new(
+            Drive: drive,
+            Kind: KindName(unit.Kind),
+            Removable: unit.Removable,
+            Selected: false,
+            MotorOn: false,
+            PhaseLatch: 0,
+            QuarterTrack: 0,
+            WriteProtect: unit.WriteProtect,
+            HasMedia: unit.HasMedia,
+            MountedImagePath: unit.ImagePath,
+            Geometry: GeometryFromRegistry(slot, drive - 1),
+            BlockSize: BlockDriveMediaSizes.BlockSize,
+            BlockCount: unit.BlockCount,
+            MotorOffPending: false);
+    }
+
+    private DiskGeometrySnapshot? GeometryFromRegistry(int slot, int driveIndex)
+    {
+        if (debugContext.MountedDisks.IsDisposed)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (!debugContext.MountedDisks.TryGet(slot, driveIndex, out DiskImageOpenResult? open)
+                || open is not Image525AndBlockResult both)
+            {
+                return null;
+            }
+
+            DiskGeometry geometry = both.TrackMedia.Geometry;
+            return new DiskGeometrySnapshot(
+                geometry.TrackCount,
+                geometry.SectorsPerTrack,
+                geometry.BytesPerSector,
+                geometry.SectorOrder.ToString(),
+                geometry.TotalBytes);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    private string KindName(VolumeKind kind)
+        => kind switch
+        {
+            VolumeKind.Floppy525 => "floppy525",
+            VolumeKind.Floppy35 => "floppy35",
+            VolumeKind.HardDisk => "hardDisk",
+            VolumeKind.Ram => "ram",
+            VolumeKind.Network => "network",
+            _ => kind.ToString(),
+        };
+
+    private void TrackMounted(int slot, int drive, int driveIndex, DiskImageOpenResult open, Func<bool> tryEject)
+    {
+        if (debugContext.MountedDisks.IsDisposed)
+        {
+            RollbackMounted(slot, drive, open, tryEject, disposed: null);
+        }
+
+        try
+        {
+            debugContext.MountedDisks.Track(slot, driveIndex, open);
+        }
+        catch (ObjectDisposedException ex)
+        {
+            RollbackMounted(slot, drive, open, tryEject, ex);
+        }
+    }
+
+    private void RollbackMounted(int slot, int drive, DiskImageOpenResult open, Func<bool> tryEject, ObjectDisposedException? disposed)
+    {
+        bool dropped;
+        Exception? ejectFailure = null;
+        try
+        {
+            dropped = tryEject();
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            dropped = false;
+            ejectFailure = ex;
+        }
+
+        if (dropped)
+        {
+            open.Dispose();
+            throw new InvalidOperationException(
+                "Mount tracking is unavailable because the debug context has been disposed.",
+                disposed);
+        }
+
+        if (ejectFailure is not null)
+        {
             logger.Error(
+                ejectFailure,
+                "Rollback unmount of slot {Slot} drive {Drive} failed with {ExceptionType}: {ExceptionMessage}. The image remains mounted and will not be disposed.",
+                slot,
+                drive,
+                ejectFailure.GetType().Name,
+                ejectFailure.Message);
+            throw new InvalidOperationException(
+                $"Mount tracking is unavailable because the debug context has been disposed, and rolling back the mount failed with {ejectFailure.GetType().Name}: {ejectFailure.Message}. The image remains mounted.",
+                ejectFailure);
+        }
+
+        logger.Error(
+            "Rollback unmount of slot {Slot} drive {Drive} returned false. The image remains mounted and will not be disposed.",
+            slot,
+            drive);
+        throw new InvalidOperationException(
+            "Mount tracking is unavailable because the debug context has been disposed, and rolling back the mount returned false. The image remains mounted.",
+            disposed);
+    }
+
+    private void ReleaseMounted(int slot, int drive, int driveIndex)
+    {
+        if (debugContext.MountedDisks.IsDisposed)
+        {
+            return;
+        }
+
+        try
+        {
+            debugContext.MountedDisks.Release(slot, driveIndex);
+        }
+        catch (ObjectDisposedException ex)
+        {
+            logger.Warning(
                 ex,
-                "Rollback unmount of slot {Slot} drive {Drive} failed. The image remains mounted and will not be disposed.",
+                "Mounted-disk registry was disposed while releasing the image for slot {Slot} drive {Drive}. The drive was already unmounted.",
                 slot,
                 drive);
-            return false;
         }
     }
 

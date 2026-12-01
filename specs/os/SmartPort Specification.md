@@ -339,8 +339,8 @@ Device type is returned in the DIB (STATUS code $03):
 | Type | Subtype | Device                                   |
 |------|---------|------------------------------------------|
 | $00  | $00     | Memory expansion (RAM disk)              |
-| $01  | $00     | 3.5" floppy disk (400K/800K)             |
-| $01  | $01     | 3.5" floppy disk (Apple UniDisk 3.5)     |
+| $01  | $C0     | 3.5" floppy disk (400K, 720K, 800K, or 1.44MB, removable) |
+| $0A  | $C0     | 5.25" block-mode floppy (`FLOPPY525`, removable; not Disk II) |
 | $02  | $00     | ProFile hard disk                        |
 | $02  | $01     | Generic hard disk                        |
 | $03  | $xx     | Generic SCSI device                      |
@@ -350,6 +350,8 @@ Device type is returned in the DIB (STATUS code $03):
 | $08  | $00     | Host adapter                             |
 | $09  | $00     | Serial/character device                  |
 | $0A  | $00     | AppleTalk/network device                 |
+
+Note: historical UniDisk 3.5 hardware was documented with subtype $00. This implementation publishes subtype $C0 because characteristic bits 7 and 6 are set, matching PRD §14.0 guidance.
 
 ### 7.2 Determining Device Characteristics
 
