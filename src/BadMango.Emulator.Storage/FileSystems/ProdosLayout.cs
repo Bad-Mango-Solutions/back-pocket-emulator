@@ -297,6 +297,66 @@ public static class ProdosLayout
         return (long)bitmap + bitmapBlocks <= total;
     }
 
+    /// <summary>
+    /// Returns whether block 2 has a valid ProDOS volume header shape whose <c>total_blocks</c> value exceeds the media size.
+    /// </summary>
+    /// <param name="block">Block 2. A short buffer is not a key block candidate.</param>
+    /// <param name="blockCount">Blocks the media exposes.</param>
+    /// <param name="totalBlocks">The header <c>total_blocks</c> value when the method returns <see langword="true"/>.</param>
+    /// <returns>
+    /// <see langword="true"/> when block 2 has a valid volume-header layout and bitmap bounds relative to its own
+    /// header total, but that total exceeds <paramref name="blockCount"/>; otherwise <see langword="false"/>.
+    /// </returns>
+    public static bool TryGetOversizedVolumeHeaderTotalBlocks(ReadOnlySpan<byte> block, int blockCount, out int totalBlocks)
+    {
+        totalBlocks = 0;
+        if (block.Length < BlockSize || blockCount <= VolumeKeyBlock || block[0] != 0 || block[1] != 0)
+        {
+            return false;
+        }
+
+        var next = block[2] | (block[3] << 8);
+        if (next != 0 && (next <= VolumeKeyBlock || next >= blockCount))
+        {
+            return false;
+        }
+
+        var storageAndLength = block[Directory.FirstEntryOffset];
+        if ((storageAndLength >> 4) != (byte)ProdosStorageType.VolumeHeader)
+        {
+            return false;
+        }
+
+        var nameLength = storageAndLength & 0x0F;
+        if (!IsValidName(block.Slice(Directory.FirstEntryOffset + Entry.NameOffset, nameLength)))
+        {
+            return false;
+        }
+
+        var header = Directory.FirstEntryOffset;
+        if (block[header + VolumeHeader.EntryLengthOffset] != Entry.Length
+            || block[header + VolumeHeader.EntriesPerBlockOffset] != Directory.EntriesPerBlock)
+        {
+            return false;
+        }
+
+        var total = block[header + VolumeHeader.TotalBlocksOffset] | (block[header + VolumeHeader.TotalBlocksOffset + 1] << 8);
+        var bitmap = block[header + VolumeHeader.BitmapPointerOffset] | (block[header + VolumeHeader.BitmapPointerOffset + 1] << 8);
+        if (total < 4 || total <= blockCount || bitmap <= VolumeKeyBlock)
+        {
+            return false;
+        }
+
+        var bitmapBlocks = BitmapBlockCount(total);
+        if ((long)bitmap + bitmapBlocks > total)
+        {
+            return false;
+        }
+
+        totalBlocks = total;
+        return true;
+    }
+
     private static bool IsUpperLetter(byte c) => c is >= (byte)'A' and <= (byte)'Z';
 
     private static bool IsDigit(byte c) => c is >= (byte)'0' and <= (byte)'9';

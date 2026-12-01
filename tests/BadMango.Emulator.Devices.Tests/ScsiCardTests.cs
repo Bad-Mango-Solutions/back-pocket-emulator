@@ -221,6 +221,8 @@ public sealed class ScsiCardTests
             {
                 Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(0x0F));
                 Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
+                Assert.That(cpu.Read8(0xC7FC), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(0xC7FD), Is.EqualTo(0x00));
             });
         }
         finally

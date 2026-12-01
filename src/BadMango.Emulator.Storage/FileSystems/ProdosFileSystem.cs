@@ -82,6 +82,11 @@ public sealed class ProdosFileSystem : IAppleFileSystem
         this.blocks.ReadBlock(ProdosLayout.VolumeKeyBlock, this.blockBuffer);
         if (!ProdosLayout.IsVolumeDirectoryKeyBlock(this.blockBuffer, this.blocks.BlockCount))
         {
+            if (ProdosLayout.TryGetOversizedVolumeHeaderTotalBlocks(this.blockBuffer, this.blocks.BlockCount, out int totalBlocks))
+            {
+                throw new ArgumentException($"Block 2 volume header total_blocks {totalBlocks} exceeds media size {this.blocks.BlockCount}.", nameof(blocks));
+            }
+
             throw new ArgumentException("Block 2 is not a ProDOS volume directory key block.", nameof(blocks));
         }
 

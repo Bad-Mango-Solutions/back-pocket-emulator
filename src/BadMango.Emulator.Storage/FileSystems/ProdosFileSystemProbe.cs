@@ -57,6 +57,11 @@ public sealed class ProdosFileSystemProbe : IAppleFileSystemProbe
         blocks.ReadBlock(ProdosLayout.VolumeKeyBlock, key);
         if (!ProdosLayout.IsVolumeDirectoryKeyBlock(key, blocks.BlockCount))
         {
+            if (ProdosLayout.TryGetOversizedVolumeHeaderTotalBlocks(key, blocks.BlockCount, out int totalBlocks))
+            {
+                return FileSystemProbeAttempt.Reject(this.Kind, $"Block 2 volume header total_blocks {totalBlocks} exceeds media size {blocks.BlockCount}.");
+            }
+
             return FileSystemProbeAttempt.Reject(this.Kind, "Block 2 is not a ProDOS volume directory.");
         }
 
