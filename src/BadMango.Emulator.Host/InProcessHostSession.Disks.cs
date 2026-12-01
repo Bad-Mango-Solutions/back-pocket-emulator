@@ -554,6 +554,8 @@ public sealed partial class InProcessHostSession
     {
         return new DiskDriveSnapshot(
             drive,
+            "floppy525",
+            true,
             snapshot.Selected,
             snapshot.MotorOn,
             snapshot.PhaseLatch,
@@ -562,12 +564,14 @@ public sealed partial class InProcessHostSession
             snapshot.HasMedia,
             snapshot.MountedImagePath,
             Geometry: null,
+            BlockSize: null,
+            BlockCount: null,
             MotorOffPending: snapshot.MotorOffPending);
     }
 
     private DiskDriveSnapshot EmptySnapshot(int drive)
     {
-        return new DiskDriveSnapshot(drive, false, false, 0, 0, false, false, null, null);
+        return new DiskDriveSnapshot(drive, "floppy525", true, false, false, 0, 0, false, false, null, null, null, null);
     }
 
     private bool ResolveFixedLibrary(string path, out string? resolved)

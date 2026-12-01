@@ -117,7 +117,7 @@ public sealed class MachineIoSessionDiskTests
     public void MountDisk_EmptySlot_Throws()
     {
         var ex = Assert.Throws<InvalidOperationException>(() => this.session.MountDisk(4, 1, this.WriteBlankImage()));
-        Assert.That(ex!.Message, Does.Contain("does not contain a disk controller"));
+        Assert.That(ex!.Message, Does.Contain("is empty"));
     }
 
     /// <summary>A drive number past the controller's drive count is rejected.</summary>

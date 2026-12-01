@@ -252,6 +252,8 @@ public sealed class DiskRuntimeCommandsTests
       "drives": [
         {
           "drive": 1,
+          "kind": "floppy525",
+          "removable": true,
           "selected": true,
           "motorOn": true,
           "phaseLatch": 1,
@@ -1071,6 +1073,7 @@ public sealed class DiskRuntimeCommandsTests
     {
         var (card, ctl) = MakeMockController(slot: 6, driveCount: 2);
         this.slotManager.Setup(m => m.GetCard(6)).Returns(card.Object);
+        ctl.Setup(c => c.Eject(0)).Returns(true);
         var path = this.WriteBlankSectorImage(".dsk");
 
         this.debugContext.MountedDisks.Dispose();
