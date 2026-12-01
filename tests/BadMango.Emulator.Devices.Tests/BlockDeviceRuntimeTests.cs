@@ -918,15 +918,25 @@ public sealed class BlockDeviceRuntimeTests
     }
 
     /// <summary>
-    /// Verifies AddUnit rejects non-block-media kinds.
+    /// Block-mode Floppy525 is removable, accepts a listed size, and rejects a size that is not on the list.
     /// </summary>
     [Test]
-    public void AddUnit_Floppy525_ThrowsArgumentException()
+    public void AddUnit_Floppy525_UsesTheCompatibilityList()
     {
         var runtime = CreateRuntime();
+        Assert.DoesNotThrow(() => runtime.AddUnit(
+            CreateDeclaration(unit: 1, kind: VolumeKind.Floppy525, removable: true),
+            new FakeBlockMedia(blockCount: 280),
+            "/tmp/floppy525.do"));
         Assert.That(
-            () => runtime.AddUnit(CreateDeclaration(unit: 1, kind: VolumeKind.Floppy525), new FakeBlockMedia(4), "/tmp/floppy525.po"),
-            Throws.TypeOf<ArgumentException>());
+            () => runtime.AddUnit(
+                CreateDeclaration(unit: 2, kind: VolumeKind.Floppy525, removable: true),
+                new FakeBlockMedia(blockCount: 1600),
+                "/tmp/too-big.po"),
+            Throws.TypeOf<ArgumentException>().With.Message.Contains("floppy525").And.Message.Contains("1600").And.Message.Contains("280"));
+        Assert.That(
+            () => runtime.AddUnit(CreateDeclaration(unit: 3, kind: VolumeKind.Floppy525), media: null, imagePath: null),
+            Throws.TypeOf<ArgumentException>().With.Message.Contains("must be removable"));
     }
 
     /// <summary>
@@ -1185,6 +1195,7 @@ public sealed class BlockDeviceRuntimeTests
             (VolumeKind.Ram, false, 32, 0x00, 0xE0, "RAM"),
             (VolumeKind.Network, false, 32, 0x02, 0xE0, "WORKSTATION"),
             (VolumeKind.Floppy35, true, 1600, 0x01, 0xC0, "UNIDISK"),
+            (VolumeKind.Floppy525, true, 280, 0x0A, 0xC0, "FLOPPY525"),
         ];
 
         foreach ((VolumeKind kind, bool removable, int blockCount, byte type, byte subtype, string id) in cases)
