@@ -25,8 +25,9 @@ using BadMango.Emulator.Storage.Media;
 /// </para>
 /// <para>
 /// The container is selected from the file extension (<c>.dsk</c> / <c>.do</c> /
-/// <c>.po</c> / <c>.2mg</c>/<c>.2img</c> / <c>.hdv</c>). The output is round-trippable
-/// through <see cref="Storage.Formats.DiskImageFactory"/>.
+/// <c>.po</c> / <c>.2mg</c>/<c>.2img</c> / <c>.hdv</c> /
+/// <c>.dc42</c> / <c>.image</c> / <c>.img</c>). <c>.img</c> is authored as DiskCopy 4.2.
+/// The output is round-trippable through <see cref="Storage.Formats.DiskImageFactory"/>.
 /// </para>
 /// <para>
 /// The <c>raw</c> format produces a zero-filled image at the requested geometry.
@@ -264,7 +265,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         var container = ContainerFromExtension(ext);
         if (container == ContainerKind.Unsupported)
         {
-            return CommandResult.Error($"Unsupported extension '{ext}'. Use .dsk / .do / .po / .2mg / .2img / .hdv / .dc42 / .image.");
+            return CommandResult.Error($"Unsupported extension '{ext}'. Use .dsk / .do / .po / .2mg / .2img / .hdv / {DiskCopy42Image.ContainerExtensionList()}.");
         }
 
         var formatResult = ParseFormat(formatArg);
@@ -387,16 +388,23 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         return (resolved, null);
     }
 
-    private static ContainerKind ContainerFromExtension(string ext) => ext switch
+    private static ContainerKind ContainerFromExtension(string ext)
     {
-        ".dsk" => ContainerKind.DskAmbiguous,
-        ".do" => ContainerKind.Do,
-        ".po" => ContainerKind.Po,
-        ".2mg" or ".2img" => ContainerKind.TwoImg,
-        ".hdv" => ContainerKind.Hdv,
-        ".dc42" or ".image" => ContainerKind.DiskCopy42,
-        _ => ContainerKind.Unsupported,
-    };
+        if (DiskCopy42Image.IsContainerExtension(ext))
+        {
+            return ContainerKind.DiskCopy42;
+        }
+
+        return ext switch
+        {
+            ".dsk" => ContainerKind.DskAmbiguous,
+            ".do" => ContainerKind.Do,
+            ".po" => ContainerKind.Po,
+            ".2mg" or ".2img" => ContainerKind.TwoImg,
+            ".hdv" => ContainerKind.Hdv,
+            _ => ContainerKind.Unsupported,
+        };
+    }
 
     private static (FormatKind Format, string? Error) ParseFormat(string s) => s switch
     {

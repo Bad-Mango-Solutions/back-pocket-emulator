@@ -1522,7 +1522,7 @@ public sealed partial class MachineBuilder
             || extension.Equals(".dsk", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
-                $"Slot {slot} unit {unit} {fieldName} '{path}' must be a headerless block image (.po or .hdv), a format-1 2IMG (.2mg / .2img), or a DiskCopy 4.2 image (.dc42 / .image / .img).");
+                $"Slot {slot} unit {unit} {fieldName} '{path}' must be a headerless block image (.po or .hdv), a format-1 2IMG (.2mg / .2img), or a DiskCopy 4.2 image ({DiskCopy42Image.ContainerExtensionList()}). A .img file is DiskCopy 4.2 when its header validates; a 143360- or 147456-byte .img is a 5.25\" sector image.");
         }
     }
 

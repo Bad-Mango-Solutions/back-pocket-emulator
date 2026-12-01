@@ -355,6 +355,82 @@ public sealed class RamVolumeMediaTests
         }
     }
 
+    /// <summary>Saving a raw <c>.img</c> back keeps the raw bytes. A new <c>.img</c> save writes DiskCopy 4.2.</summary>
+    [Test]
+    public void Flush_Img_KeepsOpenedFormatAndCreatesDiskCopy()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string rawPath = Path.Join(root, "raw.img");
+            var raw = new byte[1024];
+            raw[0] = 0x11;
+            File.WriteAllBytes(rawPath, raw);
+            using (var media = RamVolumeMedia.Load(rawPath, writeProtected: false, rawPath))
+            {
+                var block = new byte[512];
+                block[0] = 0x22;
+                media.WriteBlock(0, block);
+                media.Flush();
+            }
+
+            byte[] savedRaw = File.ReadAllBytes(rawPath);
+            Assert.That(savedRaw.Length, Is.EqualTo(1024));
+            Assert.That(savedRaw[0], Is.EqualTo(0x22));
+            Assert.That(DiskCopy42Image.TryMatch(savedRaw, savedRaw.Length), Is.False);
+
+            string createdPath = Path.Join(root, "new.img");
+            using (var media = new RamVolumeMedia(2, writeProtected: false, createdPath))
+            {
+                media.Flush();
+            }
+
+            byte[] created = File.ReadAllBytes(createdPath);
+            Assert.That(DiskCopy42Image.TryMatch(created, created.Length), Is.True);
+            using var opened = new DiskImageFactory().Open(createdPath);
+            Assert.That(opened.Format, Is.EqualTo(DiskImageFormat.DiskCopy42));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>A DiskCopy <c>.img</c> saved back stays DiskCopy 4.2.</summary>
+    [Test]
+    public void Flush_DiskCopyImg_StaysDiskCopy()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string path = Path.Join(root, "copy.img");
+            File.WriteAllBytes(path, DiskCopy42Image.Compose(new byte[1024], "IMG"));
+            using (var media = RamVolumeMedia.Load(path, writeProtected: false, path))
+            {
+                var block = new byte[512];
+                block[0] = 0x61;
+                media.WriteBlock(0, block);
+                media.Flush();
+            }
+
+            byte[] saved = File.ReadAllBytes(path);
+            Assert.That(DiskCopy42Image.TryMatch(saved, saved.Length), Is.True);
+            using var opened = new DiskImageFactory().Open(path);
+            var image = (DiskCopy42Image)((ImageBlockResult)opened).Media;
+            var first = new byte[512];
+            image.ReadBlock(0, first);
+            Assert.Multiple(() =>
+            {
+                Assert.That(image.Name, Is.EqualTo("IMG"));
+                Assert.That(first[0], Is.EqualTo(0x61));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void AssertNewTwoImg(string root, string name, bool writeProtected, bool locked)
     {
         string path = Path.Join(root, name);

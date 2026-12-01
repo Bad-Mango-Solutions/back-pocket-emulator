@@ -914,6 +914,26 @@ public sealed class DiskCommandsTests
         });
     }
 
+    /// <summary><c>disk create foo.img</c> writes DiskCopy 4.2, the Mac DiskCopy convention for that extension.</summary>
+    [Test]
+    public void DiskCreate_Img_WritesDiskCopy()
+    {
+        var path = this.TempPath(".img");
+        var create = new DiskCreateCommand().Execute(
+            this.debugContext,
+            [path, "--size", "800K", "--format", "prodos", "--volume-name", "IMGVOL"]);
+        Assert.That(create.Success, Is.True, create.Message);
+
+        using var open = new DiskImageFactory().Open(path);
+        var media = (DiskCopy42Image)((ImageBlockResult)open).Media;
+        Assert.Multiple(() =>
+        {
+            Assert.That(open.Format, Is.EqualTo(DiskImageFormat.DiskCopy42));
+            Assert.That(media.BlockCount, Is.EqualTo(1600));
+            Assert.That(media.Name, Is.EqualTo("IMGVOL"));
+        });
+    }
+
     /// <summary>
     /// <c>--size NM</c> (1..32 megabytes, case-insensitive) selects an N-megabyte ProDOS
     /// volume. <c>32M</c> remains clamped at the ProDOS maximum of 65535 blocks.

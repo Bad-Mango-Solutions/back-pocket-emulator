@@ -24,7 +24,7 @@ using BadMango.Emulator.Storage.Media;
 /// <item><description><c>.2mg</c>/<c>.2img</c> — 2MG-wrapped DOS / ProDOS / nibble payload.</description></item>
 /// <item><description><c>.nib</c> — raw nibble image.</description></item>
 /// <item><description><c>.hdv</c> — raw 512-byte block image (hard disk).</description></item>
-/// <item><description><c>.dc42</c> / <c>.image</c> / <c>.img</c> — DiskCopy 4.2 when the 84-byte header matches; otherwise a headerless block image.</description></item>
+/// <item><description><c>.dc42</c> / <c>.image</c> / <c>.img</c> — one open path. DiskCopy 4.2 when the 84-byte header validates. A 143360- or 147456-byte <c>.img</c> stays a 5.25" sector image. Any other file that is not DiskCopy 4.2 is a headerless block image. <c>disk create</c> writes DiskCopy 4.2 for all three extensions.</description></item>
 /// <item><description><c>.d13</c> — recognised and refused with a clear error.</description></item>
 /// <item><description><c>.woz</c> — out of scope here (PRD row 14).</description></item>
 /// </list>
@@ -58,6 +58,11 @@ public class DiskImageFactory
             throw new FileNotFoundException("Disk image not found.", path);
         }
 
+        if (DiskCopy42Image.HasContainerExtension(path))
+        {
+            return this.OpenDiskCopyOrHeaderless(path, forceReadOnly);
+        }
+
         var ext = Path.GetExtension(path).ToLowerInvariant();
         return ext switch
         {
@@ -69,7 +74,6 @@ public class DiskImageFactory
             ".po" => this.OpenPo(path, forceReadOnly),
             ".dsk" => this.OpenDsk(path, forceReadOnly),
             ".2mg" or ".2img" => this.OpenTwoImg(path, forceReadOnly),
-            ".dc42" or ".image" or ".img" => this.OpenDiskCopyOrHeaderless(path, forceReadOnly),
             _ => this.OpenByMagic(path, forceReadOnly),
         };
     }
