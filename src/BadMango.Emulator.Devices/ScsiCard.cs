@@ -102,7 +102,7 @@ public sealed class ScsiCard : ISlotCard, IBlockDeviceController, IFlushableStor
     public int DriveCount => runtime.HighestConfiguredUnit;
 
     /// <summary>
-    /// Creates a smartport card from profile configuration.
+    /// Creates a SCSI card from profile configuration.
     /// </summary>
     /// <param name="cardConfig">The card configuration object.</param>
     /// <param name="logger">The logger.</param>
