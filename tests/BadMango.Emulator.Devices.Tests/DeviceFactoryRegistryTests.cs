@@ -141,7 +141,35 @@ public class DeviceFactoryRegistryTests
             Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("PocketWatch"));
             Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("DISK-II-COMPATIBLE"));
             Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("Disk-II-Compatible"));
+            Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("SCSI"));
+            Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("Scsi"));
         });
+    }
+
+    /// <summary>
+    /// Verifies that EnsureInitialized discovers the SCSI slot card factory.
+    /// </summary>
+    [Test]
+    public void EnsureInitialized_DiscoversScsiFactory()
+    {
+        DeviceFactoryRegistry.EnsureInitialized();
+
+        Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("scsi"));
+    }
+
+    /// <summary>
+    /// Verifies that the SCSI factory creates a valid <see cref="ScsiCard"/>.
+    /// </summary>
+    [Test]
+    public void ScsiFactory_CreatesScsiCard()
+    {
+        DeviceFactoryRegistry.EnsureInitialized();
+
+        var factory = DeviceFactoryRegistry.SlotCardFactories["scsi"];
+        var card = factory(null!, null);
+
+        Assert.That(card, Is.InstanceOf<ScsiCard>());
+        Assert.That(card.Name, Is.EqualTo("SCSI"));
     }
 
     /// <summary>

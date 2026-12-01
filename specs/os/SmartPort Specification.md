@@ -344,7 +344,7 @@ Device type is returned in the DIB (STATUS code $03):
 | $02  | $00     | ProFile hard disk                        |
 | $02  | $01     | Generic hard disk                        |
 | $03  | $xx     | Generic SCSI device                      |
-| $04  | $00     | SCSI hard disk                           |
+| $07  | $E0     | SCSI hard disk (TN #4: $04 is a ROM disk) |
 | $05  | $00     | SCSI tape drive                          |
 | $06  | $00     | SCSI CD-ROM                              |
 | $08  | $00     | Host adapter                             |

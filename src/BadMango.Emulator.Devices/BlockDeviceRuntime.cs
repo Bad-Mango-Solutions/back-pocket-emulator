@@ -20,6 +20,13 @@ using Serilog;
 using Serilog.Events;
 
 /// <summary>
+/// Describes the DIB identity used for hard-disk fallback units.
+/// </summary>
+/// <param name="Type">The DIB device type byte.</param>
+/// <param name="Id">The DIB identifier string.</param>
+public readonly record struct HardDiskDibIdentity(byte Type, string Id);
+
+/// <summary>
 /// Implements ProDOS and SmartPort block-device command handling for mounted units.
 /// </summary>
 public sealed class BlockDeviceRuntime
@@ -77,6 +84,7 @@ public sealed class BlockDeviceRuntime
     private readonly byte[] zeroBlock = new byte[BlockSize];
     private readonly BlockTimingOptions timing;
     private readonly ILogger logger;
+    private readonly HardDiskDibIdentity hardDiskIdentity;
     private int unitCount;
     private bool busy;
     private int slot;
@@ -87,11 +95,24 @@ public sealed class BlockDeviceRuntime
     /// <param name="timing">The deterministic timing options.</param>
     /// <param name="logger">The logger.</param>
     public BlockDeviceRuntime(BlockTimingOptions timing, ILogger logger)
+        : this(timing, new HardDiskDibIdentity(DibTypeHardDisk, "SMARTPORT"), logger)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
+    /// </summary>
+    /// <param name="timing">The deterministic timing options.</param>
+    /// <param name="hardDiskIdentity">The fallback hard-disk DIB identity.</param>
+    /// <param name="logger">The logger.</param>
+    public BlockDeviceRuntime(BlockTimingOptions timing, HardDiskDibIdentity hardDiskIdentity, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
+        ValidateHardDiskIdentity(hardDiskIdentity, nameof(hardDiskIdentity));
 
         this.timing = timing;
+        this.hardDiskIdentity = hardDiskIdentity;
         this.logger = logger.ForContext<BlockDeviceRuntime>();
     }
 
@@ -711,6 +732,40 @@ public sealed class BlockDeviceRuntime
         }
     }
 
+    private static void ValidateHardDiskIdentity(HardDiskDibIdentity identity, string paramName)
+    {
+        string id = identity.Id;
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            throw new ArgumentException("Hard-disk DIB identity string is required.", paramName);
+        }
+
+        if (id.Length > DibIdLength)
+        {
+            throw new ArgumentException(
+                $"Hard-disk DIB identity must fit the {DibIdLength}-byte DIB ID field.",
+                paramName);
+        }
+
+        if (!IsPrintableAscii(id))
+        {
+            throw new ArgumentException("Hard-disk DIB identity must be printable ASCII.", paramName);
+        }
+    }
+
+    private static bool IsPrintableAscii(string value)
+    {
+        foreach (char character in value)
+        {
+            if (character is < (char)0x20 or > (char)0x7E)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static void SetResult(ICpu cpu, byte resultCode)
     {
         cpu.Registers.A.SetByte(resultCode);
@@ -751,7 +806,7 @@ public sealed class BlockDeviceRuntime
         }
     }
 
-    private static (byte Type, string Id) GetDibIdentity(VolumeKind kind)
+    private (byte Type, string Id) GetDibIdentity(VolumeKind kind)
     {
         return kind switch
         {
@@ -759,7 +814,7 @@ public sealed class BlockDeviceRuntime
             VolumeKind.Floppy35 => (DibTypeFloppy35, "UNIDISK"),
             VolumeKind.Floppy525 => (DibTypeFloppy525, "FLOPPY525"),
             VolumeKind.Network => (DibTypeHardDisk, "WORKSTATION"),
-            _ => (DibTypeHardDisk, "SMARTPORT"),
+            _ => (hardDiskIdentity.Type, hardDiskIdentity.Id),
         };
     }
 
@@ -1175,11 +1230,12 @@ public sealed class BlockDeviceRuntime
 
         cpu.Write8(bufferAddress, statusByte);
         WriteBlockCount(cpu, (ushort)(bufferAddress + 1), blockCount, extendedLayout);
-        cpu.Write8((ushort)(bufferAddress + idLengthOffset), (byte)dib.Id.Length);
+        int idLength = Math.Min(dib.Id.Length, DibIdLength);
+        cpu.Write8((ushort)(bufferAddress + idLengthOffset), (byte)idLength);
 
         for (int index = 0; index < DibIdLength; index++)
         {
-            byte value = index < dib.Id.Length ? (byte)dib.Id[index] : (byte)' ';
+            byte value = index < idLength ? (byte)dib.Id[index] : (byte)' ';
             cpu.Write8((ushort)(bufferAddress + idStringOffset + index), value);
         }
 

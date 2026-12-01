@@ -300,6 +300,14 @@ public static class DeviceFactoryRegistry
             return;
         }
 
+        if (deviceType == typeof(ScsiCard))
+        {
+            slotCardFactories[typeId] = (_, cardConfig) => ScsiCard.FromProfileConfig(
+                cardConfig,
+                ResolveLogger(typeof(ScsiCard)));
+            return;
+        }
+
         slotCardFactories[typeId] = (_, _) => (ISlotCard)InvokeConstructor(constructor, deviceType);
     }
 

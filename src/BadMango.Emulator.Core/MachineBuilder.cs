@@ -1190,10 +1190,7 @@ public sealed partial class MachineBuilder
                     continue;
                 }
 
-                if (pendingMount.CardType.Equals("smartport", StringComparison.OrdinalIgnoreCase))
-                {
-                    ApplySmartPortMounts(slotManager, pathResolver, profileDiskImageFactory, pendingMount, openedImages);
-                }
+                ApplyProfileStorageMounts(slotManager, pathResolver, profileDiskImageFactory, pendingMount, openedImages);
             }
         }
         catch
@@ -1288,7 +1285,7 @@ public sealed partial class MachineBuilder
         }
     }
 
-    private static void ApplySmartPortMounts(
+    private static void ApplyProfileStorageMounts(
         ISlotManager slotManager,
         ProfilePathResolver pathResolver,
         DiskImageFactory profileDiskImageFactory,
@@ -1309,6 +1306,13 @@ public sealed partial class MachineBuilder
 
         foreach (DriveDeclaration drive in pendingMount.Drives)
         {
+            if (pendingMount.CardType.Equals("scsi", StringComparison.OrdinalIgnoreCase)
+                && drive.Kind == VolumeKind.Network)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} unit {drive.Unit} mount failed: kind 'network' is not supported on scsi cards.");
+            }
+
             if (drive.Backing == VolumeBacking.Ram || drive.Kind == VolumeKind.Ram)
             {
                 var (ramMedia, resolvedImagePath) = BuildRamMedia(pathResolver, pendingMount.Slot, drive);
@@ -1374,7 +1378,7 @@ public sealed partial class MachineBuilder
             {
                 open.Dispose();
                 throw new InvalidOperationException(
-                    $"Slot {pendingMount.Slot} unit {drive.Unit} image '{imagePath}' has no block-media view required by smartport.");
+                    $"Slot {pendingMount.Slot} unit {drive.Unit} image '{imagePath}' has no block-media view required by {pendingMount.CardType}.");
             }
 
             try
