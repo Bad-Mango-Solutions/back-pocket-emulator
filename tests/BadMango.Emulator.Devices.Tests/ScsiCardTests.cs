@@ -56,9 +56,10 @@ public sealed class ScsiCardTests
             Assert.Multiple(() =>
             {
                 Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer + 4), Is.EqualTo(4));
                 Assert.That(cpu.Read8(BlockBuffer + 21), Is.EqualTo(0x07));
                 Assert.That(cpu.Read8(BlockBuffer + 22), Is.EqualTo(0xE0));
-                Assert.That(ReadAscii(cpu, BlockBuffer + 5, 4), Is.EqualTo("SCSI"));
+                Assert.That(ReadAscii(cpu, (ushort)(BlockBuffer + 5), 16), Is.EqualTo("SCSI".PadRight(16)));
             });
 
             PlantStandardStatus(cpu, unit: 2, buffer: BlockBuffer, statusCode: 0x03);
@@ -66,9 +67,10 @@ public sealed class ScsiCardTests
             Assert.Multiple(() =>
             {
                 Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer + 4), Is.EqualTo(3));
                 Assert.That(cpu.Read8(BlockBuffer + 21), Is.EqualTo(0x00));
                 Assert.That(cpu.Read8(BlockBuffer + 22), Is.EqualTo(0xE0));
-                Assert.That(ReadAscii(cpu, BlockBuffer + 5, 3), Is.EqualTo("RAM"));
+                Assert.That(ReadAscii(cpu, (ushort)(BlockBuffer + 5), 16), Is.EqualTo("RAM".PadRight(16)));
                 Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(0x1F));
                 Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
             });
@@ -116,6 +118,83 @@ public sealed class ScsiCardTests
             {
                 Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
                 Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.EqualTo(pattern));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies ProDOS and extended SmartPort calls copy a 512-byte block into auxiliary memory when aux write is enabled, and leave main memory unchanged.
+    /// </summary>
+    [Test]
+    public void ProdosAndExtendedSmartPort_AuxWriteBuffer_LeavesMainBankUnchanged()
+    {
+        const ushort auxBuffer = 0x4000;
+        const ushort mainBuffer = 0x2000;
+        const byte mainSentinel = 0xA5;
+        const byte diskFill = 0x3C;
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: diskFill, blocks: 4);
+            using IMachine machine = Build(
+                root,
+                logger: null,
+                auxiliaryMemory: true,
+                Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            Extended80ColumnDevice? auxDevice = machine.GetComponent<Extended80ColumnDevice>();
+            IMainMemoryProvider? mainMemory = machine.GetComponent<IMainMemoryProvider>();
+            Assert.That(auxDevice, Is.Not.Null);
+            Assert.That(mainMemory, Is.Not.Null);
+            Extended80ColumnDevice aux = auxDevice!;
+            IMainMemoryProvider main = mainMemory!;
+
+            FillGuest(cpu, auxBuffer, 512, mainSentinel);
+            byte[] pattern = Enumerable.Range(0, 512).Select(index => (byte)(index ^ 0x5C)).ToArray();
+            for (int index = 0; index < pattern.Length; index++)
+            {
+                cpu.Write8((ushort)(mainBuffer + index), pattern[index]);
+            }
+
+            // Plant while RAMWRT is off so the program and parameter list stay in main memory.
+            // RAMRD stays off, so instruction fetches keep reading that main copy.
+            PlantProdosRead(cpu, slot: 7, buffer: auxBuffer, block: 0);
+            cpu.Write8(0xC005, 0x00);
+            Assert.That(aux.IsRamWrtEnabled, Is.True);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(ReadDirect(aux.ReadAuxRam, auxBuffer, 512), Is.All.EqualTo(diskFill));
+                Assert.That(ReadDirect(main.ReadMainRam, auxBuffer, 512), Is.All.EqualTo(mainSentinel));
+            });
+
+            cpu.Write8(0xC004, 0x00);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedWrite);
+            WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: mainBuffer, block: 1);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+
+            for (int index = 0; index < 512; index++)
+            {
+                aux.WriteAuxRam((ushort)(auxBuffer + index), 0x00);
+            }
+
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+            WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: auxBuffer, block: 1);
+            cpu.Write8(0xC005, 0x00);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(ReadDirect(aux.ReadAuxRam, auxBuffer, 512), Is.EqualTo(pattern));
+                Assert.That(ReadDirect(main.ReadMainRam, auxBuffer, 512), Is.All.EqualTo(mainSentinel));
+                Assert.That(ReadDirect(main.ReadMainRam, mainBuffer, 512), Is.EqualTo(pattern));
             });
         }
         finally
@@ -277,6 +356,17 @@ public sealed class ScsiCardTests
         return new string(chars);
     }
 
+    private static byte[] ReadDirect(Func<ushort, byte> read, ushort address, int length)
+    {
+        var bytes = new byte[length];
+        for (int index = 0; index < length; index++)
+        {
+            bytes[index] = read((ushort)(address + index));
+        }
+
+        return bytes;
+    }
+
     private static void Power(IMachine machine)
     {
         if (machine.State == MachineState.Off)
@@ -286,9 +376,12 @@ public sealed class ScsiCardTests
     }
 
     private static IMachine Build(string? directory, params SlotCardProfile[] cards)
-        => Build(directory, logger: null, cards);
+        => Build(directory, logger: null, auxiliaryMemory: false, cards);
 
     private static IMachine Build(string? directory, ILogger? logger, params SlotCardProfile[] cards)
+        => Build(directory, logger, auxiliaryMemory: false, cards);
+
+    private static IMachine Build(string? directory, ILogger? logger, bool auxiliaryMemory, params SlotCardProfile[] cards)
     {
         MachineBuilder builder = new MachineBuilder()
             .WithCpuFactory(context => new Cpu65C02(context))
@@ -302,10 +395,10 @@ public sealed class ScsiCardTests
                 (_, cardConfig) => ScsiCard.FromProfileConfig(cardConfig, logger));
         }
 
-        return builder.FromProfile(Profile(cards), Resolver(directory)).Build();
+        return builder.FromProfile(Profile(cards, auxiliaryMemory), Resolver(directory)).Build();
     }
 
-    private static MachineProfile Profile(params SlotCardProfile[] cards)
+    private static MachineProfile Profile(SlotCardProfile[] cards, bool auxiliaryMemory = false)
         => new()
         {
             Name = "scsi-card",
@@ -354,6 +447,16 @@ public sealed class ScsiCardTests
             },
             Devices = new DevicesProfile
             {
+                Motherboard = auxiliaryMemory
+                    ? new List<MotherboardDeviceEntry>
+                    {
+                        new MotherboardDeviceEntry
+                        {
+                            Type = "extended80column",
+                            Name = "Extended 80-Column Card",
+                        },
+                    }
+                    : null,
                 Slots = new SlotSystemProfile { Enabled = true, Cards = [.. cards] },
             },
         };
