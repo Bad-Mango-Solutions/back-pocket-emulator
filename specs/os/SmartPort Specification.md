@@ -339,7 +339,8 @@ Device type is returned in the DIB (STATUS code $03):
 | Type | Subtype | Device                                   |
 |------|---------|------------------------------------------|
 | $00  | $00     | Memory expansion (RAM disk)              |
-| $01  | $C0     | 3.5" floppy disk (800K, removable)       |
+| $01  | $C0     | 3.5" floppy disk (400K, 720K, 800K, or 1.44MB, removable) |
+| $0A  | $C0     | 5.25" block-mode floppy (`FLOPPY525`, removable; not Disk II) |
 | $02  | $00     | ProFile hard disk                        |
 | $02  | $01     | Generic hard disk                        |
 | $03  | $xx     | Generic SCSI device                      |
