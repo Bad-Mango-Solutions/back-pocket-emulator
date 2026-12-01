@@ -35,6 +35,8 @@ public sealed class DiskCopy42Image : IBlockMedia
     private const ushort Magic = 0x0100;
     private const int TagBytesPerBlock = 12;
 
+    private static readonly string[] ContainerExtensionValues = [".dc42", ".image", ".img"];
+
     private readonly IStorageBackend backing;
     private readonly BlockImageMedia blocks;
     private readonly byte[] header;
@@ -92,6 +94,65 @@ public sealed class DiskCopy42Image : IBlockMedia
 
     /// <inheritdoc />
     public bool IsReadOnly => blocks.IsReadOnly;
+
+    /// <summary>
+    /// Returns the DiskCopy container extensions joined for error text: <c>.dc42 / .image / .img</c>.
+    /// </summary>
+    /// <returns>The extension list. <c>.img</c> is included because new files use the Mac DiskCopy convention.</returns>
+    public static string ContainerExtensionList()
+        => string.Join(" / ", ContainerExtensionValues);
+
+    /// <summary>
+    /// Returns whether <paramref name="extension"/> is a DiskCopy container extension.
+    /// </summary>
+    /// <param name="extension">An extension such as <c>.img</c>, with or without the leading dot.</param>
+    /// <returns><see langword="true"/> for <c>.dc42</c>, <c>.image</c>, and <c>.img</c>.</returns>
+    public static bool IsContainerExtension(string? extension)
+    {
+        if (string.IsNullOrEmpty(extension))
+        {
+            return false;
+        }
+
+        string normalized = extension[0] == '.' ? extension : "." + extension;
+        for (int index = 0; index < ContainerExtensionValues.Length; index++)
+        {
+            if (normalized.Equals(ContainerExtensionValues[index], StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="path"/> uses a DiskCopy container extension.
+    /// </summary>
+    /// <param name="path">A file path. <see langword="null"/> and extensionless paths return <see langword="false"/>.</param>
+    /// <returns><see langword="true"/> when <see cref="IsContainerExtension"/> matches <see cref="Path.GetExtension(string)"/>.</returns>
+    public static bool HasContainerExtension(string? path)
+        => IsContainerExtension(Path.GetExtension(path ?? string.Empty));
+
+    /// <summary>
+    /// Converts a DiskCopy tag size into an array length after checking it against the bytes still in the file.
+    /// </summary>
+    /// <param name="tagSize">The header's tag size, in bytes.</param>
+    /// <param name="remainingBytes">The bytes left after the 84-byte header and the sector payload.</param>
+    /// <returns>The tag size as an <see cref="int"/>.</returns>
+    /// <exception cref="InvalidDataException">
+    /// <paramref name="tagSize"/> does not equal <paramref name="remainingBytes"/>, or it does not fit in an array.
+    /// </exception>
+    public static int CheckedTagLength(uint tagSize, long remainingBytes)
+    {
+        if (remainingBytes < 0 || remainingBytes > int.MaxValue || tagSize != (ulong)remainingBytes)
+        {
+            throw new InvalidDataException(
+                $"DiskCopy 4.2 tag size {tagSize} does not match the {remainingBytes} bytes remaining after the header and sector data.");
+        }
+
+        return checked((int)tagSize);
+    }
 
     /// <summary>
     /// Returns whether <paramref name="header"/> and <paramref name="fileLength"/> describe a DiskCopy 4.2 image.

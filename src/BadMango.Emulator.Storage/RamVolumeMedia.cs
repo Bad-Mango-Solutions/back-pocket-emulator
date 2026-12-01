@@ -31,7 +31,7 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
     private const uint TwoImgLockedFlag = 0x8000_0000;
     private const string NewTwoImgCreator = "BMSL";
     private const string ContainerMessage =
-        "must be a headerless block image (.po or .hdv), a format-1 2IMG (.2mg / .2img), or a DiskCopy 4.2 image (.dc42 / .image / .img).";
+        "must be a headerless block image (.po or .hdv), a format-1 2IMG (.2mg / .2img), or a DiskCopy 4.2 image (.dc42 / .image / .img). A .img file is DiskCopy 4.2 when its header validates; otherwise it stays a raw image, and a 143360- or 147456-byte .img is a 5.25\" sector image.";
 
     private readonly RamStorageBackend backend;
     private readonly BlockImageMedia blockMedia;
@@ -39,6 +39,7 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
     private readonly string? sourceTwoImgPath;
     private readonly TwoImgSnapshot? twoImg;
     private readonly string? sourceDiskCopyPath;
+    private readonly string? sourceHeaderlessPath;
     private readonly byte[]? diskCopyHeader;
     private readonly byte[]? diskCopyTags;
 
@@ -63,7 +64,8 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
         TwoImgSnapshot? twoImg,
         string? sourceDiskCopyPath = null,
         byte[]? diskCopyHeader = null,
-        byte[]? diskCopyTags = null)
+        byte[]? diskCopyTags = null,
+        string? sourceHeaderlessPath = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(blockCount);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(blockCount, MaxBlockCount);
@@ -75,6 +77,7 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
         this.sourceDiskCopyPath = sourceDiskCopyPath;
         this.diskCopyHeader = diskCopyHeader;
         this.diskCopyTags = diskCopyTags;
+        this.sourceHeaderlessPath = sourceHeaderlessPath;
     }
 
     /// <summary>
@@ -201,8 +204,36 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
     {
         uint dataSize = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(0x40, 4));
         uint tagSize = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(0x44, 4));
-        int blockCount = (int)(dataSize / BlockSizeBytes);
-        var tags = new byte[tagSize];
+        long payloadBudget = stream.Length - DiskCopy42Image.HeaderLength;
+        if (payloadBudget < dataSize)
+        {
+            throw InvalidImage(imagePath, "has a DiskCopy 4.2 data size past the end of the file.");
+        }
+
+        long remaining = payloadBudget - dataSize;
+        int tagLength;
+        try
+        {
+            tagLength = DiskCopy42Image.CheckedTagLength(tagSize, remaining);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw InvalidImage(imagePath, ex.Message);
+        }
+
+        if (dataSize % BlockSizeBytes != 0)
+        {
+            throw InvalidImage(imagePath, "has a DiskCopy 4.2 data size that is not a multiple of 512.");
+        }
+
+        long blocks = (long)dataSize / BlockSizeBytes;
+        if (blocks is < 1 or > MaxBlockCount)
+        {
+            throw InvalidImage(imagePath, $"block count {blocks} is out of range (1..{MaxBlockCount}).");
+        }
+
+        int blockCount = checked((int)blocks);
+        var tags = new byte[tagLength];
         stream.Position = DiskCopy42Image.HeaderLength;
         var media = new RamVolumeMedia(
             blockCount,
@@ -264,7 +295,13 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
             throw InvalidImage(imagePath, $"block count {blockCount} is out of range (1..{MaxBlockCount}).");
         }
 
-        var media = new RamVolumeMedia((int)blockCount, writeProtected, savePath);
+        var media = new RamVolumeMedia(
+            (int)blockCount,
+            writeProtected,
+            savePath,
+            sourceTwoImgPath: null,
+            twoImg: null,
+            sourceHeaderlessPath: Path.GetFullPath(imagePath));
         try
         {
             media.LoadBlocks(stream);
@@ -599,24 +636,39 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
     }
 
     private bool ShouldWriteTwoImg(string destinationPath)
-        => IsTwoImgExtension(destinationPath)
-            || (twoImg is not null && sourceTwoImgPath is not null && SamePath(destinationPath, sourceTwoImgPath));
+        => !IsSameOpenedHeaderless(destinationPath)
+            && !IsSameOpenedDiskCopy(destinationPath)
+            && (IsTwoImgExtension(destinationPath)
+                || (twoImg is not null && sourceTwoImgPath is not null && SamePath(destinationPath, sourceTwoImgPath)));
 
     private bool ShouldWriteDiskCopy(string destinationPath)
-        => IsDiskCopyExtension(destinationPath)
-            || (diskCopyHeader is not null && sourceDiskCopyPath is not null && SamePath(destinationPath, sourceDiskCopyPath));
+    {
+        if (IsSameOpenedHeaderless(destinationPath) || IsSameOpenedTwoImg(destinationPath))
+        {
+            return false;
+        }
+
+        if (IsSameOpenedDiskCopy(destinationPath))
+        {
+            return true;
+        }
+
+        return DiskCopy42Image.HasContainerExtension(destinationPath);
+    }
 
     private bool PreserveDiskCopyHeader(string destinationPath)
         => diskCopyHeader is not null
             && sourceDiskCopyPath is not null
             && SamePath(destinationPath, sourceDiskCopyPath);
 
-    private bool IsDiskCopyExtension(string path)
-    {
-        string extension = Path.GetExtension(path);
-        return extension.Equals(".dc42", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".image", StringComparison.OrdinalIgnoreCase);
-    }
+    private bool IsSameOpenedDiskCopy(string destinationPath)
+        => sourceDiskCopyPath is not null && SamePath(destinationPath, sourceDiskCopyPath);
+
+    private bool IsSameOpenedHeaderless(string destinationPath)
+        => sourceHeaderlessPath is not null && SamePath(destinationPath, sourceHeaderlessPath);
+
+    private bool IsSameOpenedTwoImg(string destinationPath)
+        => sourceTwoImgPath is not null && twoImg is not null && SamePath(destinationPath, sourceTwoImgPath);
 
     private void WritePreservedTwoImg(Stream stream, TwoImgSnapshot snapshot)
     {

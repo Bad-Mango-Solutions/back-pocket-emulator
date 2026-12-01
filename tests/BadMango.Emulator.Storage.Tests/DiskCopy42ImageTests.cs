@@ -12,6 +12,22 @@ using BadMango.Emulator.Storage.Formats;
 [TestFixture]
 public class DiskCopy42ImageTests
 {
+    /// <summary>Tag size must match the bytes left in the file and fit in an array.</summary>
+    [Test]
+    public void CheckedTagLength_RejectsAMismatchAndConvertsWhenItFits()
+    {
+        Assert.That(DiskCopy42Image.CheckedTagLength(24, 24), Is.EqualTo(24));
+        var mismatch = Assert.Throws<InvalidDataException>(() => DiskCopy42Image.CheckedTagLength(24, 12));
+        var tooBig = Assert.Throws<InvalidDataException>(() => DiskCopy42Image.CheckedTagLength(uint.MaxValue, uint.MaxValue));
+        var negative = Assert.Throws<InvalidDataException>(() => DiskCopy42Image.CheckedTagLength(0, -1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(mismatch!.Message, Does.Contain("24").And.Contain("12"));
+            Assert.That(tooBig!.Message, Does.Contain(uint.MaxValue.ToString()));
+            Assert.That(negative!.Message, Does.Contain("-1"));
+        });
+    }
+
     /// <summary>The checksum adds each big-endian word and then rotates right one bit.</summary>
     [Test]
     public void Checksum_AddsWordThenRotatesRight()
@@ -98,6 +114,44 @@ public class DiskCopy42ImageTests
             {
                 using DiskImageOpenResult open = new DiskImageFactory().Open(tagPath);
             });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A <c>.img</c> is DiskCopy 4.2 when the header validates, a 5.25" sector image at 140K or 147K, and raw otherwise.
+    /// </summary>
+    [Test]
+    public void Open_Img_FollowsHeaderOrSectorLength()
+    {
+        string root = CreateRoot();
+        try
+        {
+            string diskCopy = Path.Join(root, "copy.img");
+            File.WriteAllBytes(diskCopy, DiskCopy42Image.Compose(new byte[512], "IMG"));
+            using (DiskImageOpenResult open = new DiskImageFactory().Open(diskCopy))
+            {
+                Assert.That(open.Format, Is.EqualTo(DiskImageFormat.DiskCopy42));
+            }
+
+            string sector = Path.Join(root, "sector.img");
+            File.WriteAllBytes(sector, new byte[35 * 16 * 256]);
+            using (DiskImageOpenResult open = new DiskImageFactory().Open(sector))
+            {
+                Assert.That(open, Is.InstanceOf<Image525AndBlockResult>());
+                Assert.That(((Image525AndBlockResult)open).TrackMedia.Geometry.TrackCount, Is.EqualTo(35));
+            }
+
+            string raw = Path.Join(root, "raw.img");
+            File.WriteAllBytes(raw, new byte[2048]);
+            using (DiskImageOpenResult open = new DiskImageFactory().Open(raw))
+            {
+                Assert.That(open.Format, Is.EqualTo(DiskImageFormat.HdvBlockImage));
+                Assert.That(((ImageBlockResult)open).Media.BlockCount, Is.EqualTo(4));
+            }
         }
         finally
         {
