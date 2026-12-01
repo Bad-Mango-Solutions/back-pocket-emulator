@@ -35,7 +35,10 @@ public sealed class SmartPortCardTests
     private const ushort Program = 0x0300;
     private const ushort BlockBuffer = 0x2000;
     private const ushort ParameterList = 0x0400;
+    private const ushort BootEntry = 0x0801;
+    private const ushort BootMarkerAddress = 0x0240;
     private const byte StpOpcode = 0xDB;
+    private static readonly int[] Floppy35BootBlockCounts = BlockDriveMediaSizes.Floppy35.ToArray();
 
     /// <summary>
     /// Verifies a slot-7 profile mount reports hard-disk media, the block count, and the resolved path.
@@ -1963,6 +1966,151 @@ public sealed class SmartPortCardTests
         }
     }
 
+    /// <summary>
+    /// Boots the clean-room slot firmware from <c>$C500</c> on a removable Floppy35 unit whose media is present at build time.
+    /// </summary>
+    /// <param name="blockCount">Floppy35 block count from <see cref="BlockDriveMediaSizes.Floppy35"/>.</param>
+    [TestCaseSource(nameof(Floppy35BootBlockCounts))]
+    public void Floppy35SyntheticBoot_MediaAtBuild_Enters0801WithSlotXAndStops(int blockCount)
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0xA6;
+            WriteSyntheticBootBlockImage(root, "floppy.hdv", blockCount, marker);
+            using IMachine machine = Build(root, Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy35", "image": "floppy.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            bool reachedBootEntry = RunBootToEntry(machine, slot: 5);
+            Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0x50));
+
+            RunUntilHalt(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Halted, Is.True);
+                Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
+                Assert.That(cpu.GetPC(), Is.EqualTo((uint)(BootEntry + 6)));
+                Assert.That(cpu.Read8(BootMarkerAddress), Is.EqualTo(marker));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Boots the clean-room slot firmware from <c>$C500</c> after mounting media into an initially empty Floppy35 unit.
+    /// </summary>
+    /// <param name="blockCount">Floppy35 block count from <see cref="BlockDriveMediaSizes.Floppy35"/>.</param>
+    [TestCaseSource(nameof(Floppy35BootBlockCounts))]
+    public void Floppy35SyntheticBoot_InsertThenBoot_Enters0801WithSlotXAndStops(int blockCount)
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0xB4;
+            string imagePath = WriteSyntheticBootBlockImage(root, "floppy.hdv", blockCount, marker);
+            using DiskImageOpenResult opened = new DiskImageFactory().Open(imagePath);
+            using IMachine machine = Build(root, Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
+            var block = (ImageBlockResult)opened;
+            CardIn(machine, 5).Mount(0, block.Media, imagePath, removable: true);
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            bool reachedBootEntry = RunBootToEntry(machine, slot: 5);
+            Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0x50));
+
+            RunUntilHalt(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Halted, Is.True);
+                Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
+                Assert.That(cpu.GetPC(), Is.EqualTo((uint)(BootEntry + 6)));
+                Assert.That(cpu.Read8(BootMarkerAddress), Is.EqualTo(marker));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies an empty Floppy35 bay halts at the slot stub failure <c>STP</c> and does not jump to <c>$0801</c>.
+    /// </summary>
+    [Test]
+    public void Floppy35SyntheticBoot_EmptyUnit_HaltsAtFailureStp()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = Build(root, Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            cpu.Poke8(BootMarkerAddress, 0x00);
+
+            bool reachedBootEntry = RunBootToEntry(machine, slot: 5);
+            RunUntilHalt(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(reachedBootEntry, Is.False);
+                Assert.That(cpu.Halted, Is.True);
+                Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
+                Assert.That(cpu.GetPC(), Is.EqualTo(0xC531u));
+                Assert.That(cpu.Read8(BootMarkerAddress), Is.EqualTo(0x00));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Opt-in smoke test for user-supplied ROM and ProDOS 3.5 image; CI skips when either path is absent.
+    /// </summary>
+    [Test]
+    [Explicit("Requires user-supplied Apple ROM and ProDOS image paths.")]
+    public void Floppy35SyntheticBoot_OptIn_UserSuppliedProDosImage()
+    {
+        string romPath = Environment.GetEnvironmentVariable("BMS_APPLE_ROM_PATH")
+            ?? Path.GetFullPath(Path.Join(TestContext.CurrentContext.WorkDirectory, "roms", "apple2e.rom"));
+        string imagePath = Environment.GetEnvironmentVariable("BMS_PRODOS_35_IMAGE_PATH")
+            ?? Path.GetFullPath(Path.Join(TestContext.CurrentContext.WorkDirectory, "disks", "prodos-800k.po"));
+
+        if (!File.Exists(romPath))
+        {
+            Assert.Ignore($"Missing user-supplied ROM path: {romPath}");
+        }
+
+        if (!File.Exists(imagePath))
+        {
+            Assert.Ignore($"Missing user-supplied ProDOS image path: {imagePath}");
+        }
+
+        string root = CreateTempRoot();
+        try
+        {
+            string mountedPath = Path.Join(root, Path.GetFileName(imagePath));
+            File.Copy(imagePath, mountedPath);
+            using IMachine machine = Build(root, Card(5, $$"""{ "drives": [ { "unit": 1, "kind": "floppy35", "image": "{{Path.GetFileName(mountedPath)}}" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            bool reachedBootEntry = RunBootToEntry(machine, slot: 5);
+            Assert.That(reachedBootEntry, Is.True);
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0x50));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>A DOS-order 140K image mounted on Floppy525 is read and written through the skewed block view.</summary>
     [Test]
     public void Floppy525_DosOrder140K_ReadWriteUsesSectorSkew()
@@ -2087,6 +2235,40 @@ public sealed class SmartPortCardTests
         machine.Cpu.SetPC(Program);
         machine.Step();
         return machine.Step();
+    }
+
+    private static bool RunBootToEntry(IMachine machine, int slot)
+    {
+        ICpu cpu = machine.Cpu;
+        cpu.SetPC((ushort)(0xC000 | (slot << 8)));
+        for (int step = 0; step < 4096; step++)
+        {
+            if (cpu.GetPC() == BootEntry)
+            {
+                return true;
+            }
+
+            if (cpu.Halted)
+            {
+                return false;
+            }
+
+            machine.Step();
+        }
+
+        Assert.Fail("Boot did not reach $0801 or halt within 4096 steps.");
+        return false;
+    }
+
+    private static void RunUntilHalt(IMachine machine)
+    {
+        ICpu cpu = machine.Cpu;
+        for (int step = 0; step < 4096 && !cpu.Halted; step++)
+        {
+            machine.Step();
+        }
+
+        Assert.That(cpu.Halted, Is.True, "Expected CPU to halt.");
     }
 
     private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer, ushort block = 0)
@@ -2584,6 +2766,20 @@ public sealed class SmartPortCardTests
         Array.Fill(data, fill);
         string path = Path.Join(root, name);
         File.WriteAllBytes(path, data);
+        return path;
+    }
+
+    private static string WriteSyntheticBootBlockImage(string root, string name, int blockCount, byte marker)
+    {
+        var image = new byte[blockCount * 512];
+        image[1] = 0xA9;
+        image[2] = marker;
+        image[3] = 0x8D;
+        image[4] = (byte)(BootMarkerAddress & 0xFF);
+        image[5] = (byte)(BootMarkerAddress >> 8);
+        image[6] = StpOpcode;
+        string path = Path.Join(root, name);
+        File.WriteAllBytes(path, image);
         return path;
     }
 
