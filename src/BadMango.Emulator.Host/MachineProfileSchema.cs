@@ -46,6 +46,9 @@ internal static class MachineProfileSchema
         "required",
         "propertyNames",
         "additionalProperties",
+        "if",
+        "then",
+        "else",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     private static readonly Lazy<JsonObject> Schema = new(Load);
@@ -168,6 +171,9 @@ internal static class MachineProfileSchema
                 case "propertyNames" when property.Value is JsonObject nameSchema:
                     CheckSchema(nameSchema, path + ".propertyNames");
                     break;
+                case "if" or "then" or "else" when property.Value is JsonObject branchSchema:
+                    CheckSchema(branchSchema, path + "." + property.Key);
+                    break;
             }
         }
     }
@@ -267,6 +273,9 @@ internal static class MachineProfileSchema
             }
         }
 
+        // A failed if selects else. Those condition errors are not document errors.
+        ApplyConditional(root, schema, instance, path, errors);
+
         if (instance is not JsonObject document)
         {
             return;
@@ -319,6 +328,30 @@ internal static class MachineProfileSchema
                 errors.Add($"{Extend(path, property.Key)} is not a property of the schema");
             }
         }
+    }
+
+    private static void ApplyConditional(
+        JsonObject root,
+        JsonObject schema,
+        JsonNode? instance,
+        string path,
+        List<string> errors)
+    {
+        if (schema.TryGetPropertyValue("if", out JsonNode? ifNode) && ifNode is JsonObject ifSchema)
+        {
+            string branchName = MatchesSchema(root, ifSchema, instance, path) ? "then" : "else";
+            if (schema.TryGetPropertyValue(branchName, out JsonNode? branchNode) && branchNode is JsonObject branchSchema)
+            {
+                Evaluate(root, branchSchema, instance, path, errors);
+            }
+        }
+    }
+
+    private static bool MatchesSchema(JsonObject root, JsonObject schema, JsonNode? instance, string path)
+    {
+        List<string> conditionErrors = [];
+        Evaluate(root, schema, instance, path, conditionErrors);
+        return conditionErrors.Count == 0;
     }
 
     private static bool TypeMatches(JsonObject schema, JsonNode? instance)

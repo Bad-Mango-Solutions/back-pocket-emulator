@@ -51,6 +51,12 @@ public class MachineProfileSchemaTests
         {
             Assert.That(() => MachineProfileSchema.Validate(BootProfile.Document), Throws.Nothing);
             Assert.That(() => MachineProfileSchema.Validate(SampleProfile()), Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(SampleProfile().Replace(
+                    "\"timing\": \"instant\"",
+                    "\"drives\": [{\"unit\": 1}]",
+                    StringComparison.Ordinal)),
+                Throws.Nothing);
         });
     }
 
@@ -72,8 +78,42 @@ public class MachineProfileSchemaTests
                 "\"drives\": [{\"unit\": 1, \"type\": \"floppy35\"}]",
                 StringComparison.Ordinal),
             "$.devices.slots.cards[0].config.drives[0].type");
+        AssertInvalid(
+            SampleProfile().Replace(
+                "\"type\": \"disk-ii-compatible\", \"config\": { \"timing\": \"instant\" }",
+                "\"type\": \"smartport\", \"config\": { \"drives\": [{\"unit\": 1, \"type\": \"floppy35\"}] }",
+                StringComparison.Ordinal),
+            "$.devices.slots.cards[0].config.drives[0].type");
         AssertInvalid(SampleProfile().Replace("\"addressSpace\": 16", "\"addressSpace\": 4", StringComparison.Ordinal), "$.addressSpace");
         AssertInvalid(SampleProfile().Replace("\"start\": \"0x0000\"", "\"start\": \"main\"", StringComparison.Ordinal), "$.memory.regions[0].start");
+    }
+
+    /// <summary>
+    /// A Disk II drive cannot declare block-storage keys such as <c>blocks</c>.
+    /// </summary>
+    [Test]
+    public void DiskIiDrive_WithBlocks_IsInvalid()
+    {
+        AssertInvalid(
+            SampleProfile().Replace(
+                "\"timing\": \"instant\"",
+                "\"drives\": [{\"unit\": 1, \"blocks\": 280}]",
+                StringComparison.Ordinal),
+            "$.devices.slots.cards[0].config.drives[0].blocks");
+    }
+
+    /// <summary>
+    /// A block-storage drive may declare <c>blocks</c>.
+    /// </summary>
+    [Test]
+    public void BlockDrive_WithBlocks_IsValid()
+    {
+        string json = SampleProfile().Replace(
+            "\"type\": \"disk-ii-compatible\", \"config\": { \"timing\": \"instant\" }",
+            "\"type\": \"smartport\", \"config\": { \"drives\": [{\"unit\": 1, \"blocks\": 8192}] }",
+            StringComparison.Ordinal);
+
+        Assert.That(() => MachineProfileSchema.Validate(json), Throws.Nothing);
     }
 
     private static void AssertInvalid(string json, string location)
