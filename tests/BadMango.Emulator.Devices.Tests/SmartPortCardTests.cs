@@ -4,7 +4,9 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Buffers.Binary;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 
 using BadMango.Emulator.Bus.Interfaces;
@@ -15,6 +17,7 @@ using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Core.Interfaces.Signaling;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Storage;
+using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
 using BadMango.Unit.Components;
@@ -1079,34 +1082,201 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
-    /// Verifies RAM load images reject container formats and accept headerless 140K .po images.
+    /// Verifies RAM load images reject non-block containers and accept a headerless 140K .po.
     /// </summary>
     [Test]
-    public void FromProfile_RamImage_RejectsContainerFormats()
+    public void FromProfile_RamImage_RejectsNonBlockContainers()
     {
         string root = CreateTempRoot();
         try
         {
-            string twoImg = Path.Join(root, "ram.2mg");
-            File.WriteAllBytes(twoImg, [0x32, 0x49, 0x4D, 0x47, 0x00, 0x00, 0x00, 0x00]);
-            AssertBuildNamesSlot(
-                7,
-                """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.2mg" } ] }""",
-                "headerless 512-byte block image",
-                root);
-
             string nib = Path.Join(root, "ram.nib");
             File.WriteAllBytes(nib, new byte[455 * 512]);
             AssertBuildNamesSlot(
                 7,
                 """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.nib" } ] }""",
-                "headerless 512-byte block image",
+                "format-1 2IMG",
+                root);
+
+            byte[] woz = new byte[512];
+            "WOZ1"u8.CopyTo(woz);
+            File.WriteAllBytes(Path.Join(root, "woz.po"), woz);
+            AssertBuildNamesSlot(
+                7,
+                """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "woz.po" } ] }""",
+                "format-1 2IMG",
                 root);
 
             string po = Path.Join(root, "ram.po");
             File.WriteAllBytes(po, new byte[280 * 512]);
             using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.po" } ] }"""));
             Assert.That(CardIn(machine, 7).GetUnit(0).BlockCount, Is.EqualTo(280));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a format-1 2IMG mounts by magic and a ProDOS read returns its blocks.
+    /// </summary>
+    [Test]
+    public void FromProfile_RamImage_TwoImgFormat1_LoadsBlocks()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            byte[] payload = new byte[1024];
+            Array.Fill<byte>(payload, 0x41, 0, 512);
+            Array.Fill<byte>(payload, 0x42, 512, 512);
+            byte[] image = BuildTwoImg(payload, format: 1, blockCount: 2, dataOffset: 64, dataLength: 1024);
+            foreach (string name in new[] { "ram.2mg", "ram.2img", "ram.vol" })
+            {
+                File.WriteAllBytes(Path.Join(root, name), image);
+                string config = $$"""{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "{{name}}" } ] }""";
+                using IMachine machine = Build(root, Card(7, config));
+                Assert.That(CardIn(machine, 7).GetUnit(0).BlockCount, Is.EqualTo(2));
+                Power(machine);
+                ICpu cpu = machine.Cpu;
+                FillGuest(cpu, BlockBuffer, 512, 0x00);
+                PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer, block: 0);
+                RunPlantedCall(machine);
+                Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0x41));
+                FillGuest(cpu, BlockBuffer, 512, 0x00);
+                PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+                RunPlantedCall(machine);
+                Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.All.EqualTo(0x42));
+                var media = (RamVolumeMedia)CardIn(machine, 7).GetMedia(0)!;
+                Assert.That(media.Creator, Is.EqualTo("Zing"));
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a locked 2IMG and a profile write-protect both reject guest writes, and flush still saves.
+    /// </summary>
+    [Test]
+    public void FromProfile_RamImage_TwoImgLockedFlag_WriteProtectsUnit()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            byte[] payload = Enumerable.Repeat((byte)0x3C, 512).ToArray();
+            AssertWriteProtectedTwoImgStillFlushes(root, payload, flags: 0x80000000, writeProtect: false, "locked.2mg", "locked-save.po");
+            AssertWriteProtectedTwoImgStillFlushes(root, payload, flags: 0, writeProtect: true, "open.2mg", "profile-save.po");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a guest write flushed to a .2mg save keeps the 2IMG header and both optional chunks.
+    /// </summary>
+    [Test]
+    public void Flush_TwoImg_PreservesCommentAndCreatorChunksByteForByte()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            byte[] payload = new byte[1024];
+            Array.Fill<byte>(payload, 0x11, 0, 512);
+            Array.Fill<byte>(payload, 0x22, 512, 512);
+            byte[] comment = "Hello RAM"u8.ToArray();
+            byte[] creatorData = [0xDE, 0xAD, 0xBE, 0xEF, 0x01];
+            byte[] reserved = [0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+            const uint flags = 0x0000015A;
+            byte[] image = BuildTwoImg(
+                payload,
+                format: 1,
+                blockCount: 2,
+                dataOffset: 64,
+                dataLength: 1024,
+                flags: flags,
+                comment: comment,
+                creatorData: creatorData,
+                reserved: reserved,
+                gapAfterData: 4);
+            image.AsSpan(1088, 4).Fill(0xA5);
+            File.WriteAllBytes(Path.Join(root, "source.2mg"), image);
+
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "source.2mg", "saveImage": "saved.2mg" } ] }"""));
+            Power(machine);
+            var media = (RamVolumeMedia)CardIn(machine, 7).GetMedia(0)!;
+            Assert.Multiple(() =>
+            {
+                Assert.That(media.Creator, Is.EqualTo("Zing"));
+                Assert.That(media.Comment, Is.EqualTo("Hello RAM"));
+                Assert.That(media.CreatorData.ToArray(), Is.EqualTo(creatorData));
+            });
+
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 512, 0x5A);
+            PlantProdosWrite(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+            CardIn(machine, 7).Flush(0);
+
+            byte[] saved = File.ReadAllBytes(Path.Join(root, "saved.2mg"));
+            byte[] expected = (byte[])image.Clone();
+            expected.AsSpan(64 + 512, 512).Fill(0x5A);
+            TwoImgHeader header = TwoImgHeader.Parse(saved.AsSpan(0, 64));
+            Assert.Multiple(() =>
+            {
+                Assert.That(saved, Is.EqualTo(expected));
+                Assert.That(header.Creator, Is.EqualTo("Zing"));
+                Assert.That(header.Version, Is.EqualTo(1));
+                Assert.That(header.Flags, Is.EqualTo(flags));
+                Assert.That(saved.AsSpan(0x30, 16).ToArray(), Is.EqualTo(reserved));
+                Assert.That(header.CommentOffset, Is.EqualTo(1092));
+                Assert.That(header.CommentLength, Is.EqualTo(comment.Length));
+                Assert.That(saved.AsSpan(header.CommentOffset, header.CommentLength).ToArray(), Is.EqualTo(comment));
+                Assert.That(header.CreatorDataLength, Is.EqualTo(creatorData.Length));
+                Assert.That(saved.AsSpan(header.CreatorDataOffset, header.CreatorDataLength).ToArray(), Is.EqualTo(creatorData));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies bad 2IMG magic, format, and geometry fail the build and name the slot and unit.
+    /// </summary>
+    [Test]
+    public void FromProfile_RamImage_TwoImg_RejectsBadMagicFormatAndInconsistentGeometry()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            byte[] payload = new byte[512];
+            AssertRamBuildFails(root, "format0.2mg", BuildTwoImg(payload, format: 0, blockCount: 1, dataOffset: 64, dataLength: 512), "format 0");
+            AssertRamBuildFails(root, "format2.2mg", BuildTwoImg(payload, format: 2, blockCount: 1, dataOffset: 64, dataLength: 512), "format 2");
+            AssertRamBuildFails(root, "badmagic.2mg", new byte[1024], "magic");
+            AssertRamBuildFails(
+                root,
+                "length.2mg",
+                BuildTwoImg(payload, format: 1, blockCount: 2, dataOffset: 64, dataLength: 512),
+                "data length");
+            AssertRamBuildFails(
+                root,
+                "pastend.2mg",
+                BuildTwoImg(payload, format: 1, blockCount: 2, dataOffset: 64, dataLength: 1024),
+                "end of the file");
+            AssertRamBuildFails(
+                root,
+                "offset.2mg",
+                BuildTwoImg(payload, format: 1, blockCount: 1, dataOffset: 32, dataLength: 512),
+                "header length");
         }
         finally
         {
@@ -1408,6 +1578,9 @@ public sealed class SmartPortCardTests
                 Assert.That(written.Take(512), Is.All.EqualTo(0x00));
                 Assert.That(written.Skip(512), Is.All.EqualTo(0xA7));
             });
+
+            AssertTwoImgSaveReplaces(root, "ram.2mg");
+            AssertTwoImgSaveReplaces(root, "ram.2img");
         }
         finally
         {
@@ -2017,6 +2190,159 @@ public sealed class SmartPortCardTests
             Blocks: null,
             Removable: removable,
             WriteProtect: false);
+
+    private static void AssertWriteProtectedTwoImgStillFlushes(
+        string root,
+        byte[] payload,
+        uint flags,
+        bool writeProtect,
+        string imageName,
+        string saveName)
+    {
+        byte[] image = BuildTwoImg(payload, format: 1, blockCount: 1, dataOffset: 64, dataLength: payload.Length, flags: flags);
+        File.WriteAllBytes(Path.Join(root, imageName), image);
+        string protectField = writeProtect ? ", \"writeProtect\": true" : string.Empty;
+        string config = $$"""{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "{{imageName}}", "saveImage": "{{saveName}}"{{protectField}} } ] }""";
+        using IMachine machine = Build(root, Card(7, config));
+        Power(machine);
+        ICpu cpu = machine.Cpu;
+        FillGuest(cpu, BlockBuffer, 512, 0x7E);
+        PlantProdosWrite(cpu, slot: 7, buffer: BlockBuffer, block: 0);
+        RunPlantedCall(machine);
+        Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.WriteProtected));
+
+        FillGuest(cpu, BlockBuffer, 512, 0x00);
+        PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer, block: 0);
+        RunPlantedCall(machine);
+        Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.EqualTo(payload));
+        Assert.That(File.ReadAllBytes(Path.Join(root, imageName)), Is.EqualTo(image));
+
+        CardIn(machine, 7).Flush(0);
+        Assert.That(File.ReadAllBytes(Path.Join(root, saveName)), Is.EqualTo(payload));
+    }
+
+    private static void AssertTwoImgSaveReplaces(string root, string saveName)
+    {
+        string savePath = Path.Join(root, saveName);
+        File.WriteAllBytes(savePath, [0x01, 0x02, 0x03, 0x04]);
+        string config = $$"""{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 2, "saveImage": "{{saveName}}" } ] }""";
+        using IMachine machine = Build(root, Card(7, config));
+        Power(machine);
+        ICpu cpu = machine.Cpu;
+        FillGuest(cpu, BlockBuffer, 512, 0xA7);
+        PlantProdosWrite(cpu, slot: 7, buffer: BlockBuffer, block: 1);
+        RunPlantedCall(machine);
+        CardIn(machine, 7).Flush(0);
+
+        byte[] written = File.ReadAllBytes(savePath);
+        TwoImgHeader header = TwoImgHeader.Parse(written.AsSpan(0, 64));
+        Assert.Multiple(() =>
+        {
+            Assert.That(header.Format, Is.EqualTo(1));
+            Assert.That(header.Version, Is.EqualTo(1));
+            Assert.That(header.Creator, Is.EqualTo("BMSL"));
+            Assert.That(header.BlockCount, Is.EqualTo(2));
+            Assert.That(header.DataOffset, Is.EqualTo(64));
+            Assert.That(header.DataLength, Is.EqualTo(1024));
+            Assert.That(header.IsWriteProtected, Is.False);
+            Assert.That(written.AsSpan(64, 512).ToArray(), Is.All.EqualTo(0x00));
+            Assert.That(written.AsSpan(64 + 512, 512).ToArray(), Is.All.EqualTo(0xA7));
+        });
+    }
+
+    private static void AssertRamBuildFails(string root, string fileName, byte[] contents, string excerpt)
+    {
+        File.WriteAllBytes(Path.Join(root, fileName), contents);
+        string config = $$"""{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "{{fileName}}" } ] }""";
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
+            Builder().FromProfile(Profile(Card(7, config)), Resolver(root)).Build())!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.Message, Does.Contain("Slot 7"));
+            Assert.That(ex.Message, Does.Contain("unit 1"));
+            Assert.That(ex.Message, Does.Contain(excerpt).IgnoreCase);
+        });
+    }
+
+    private static byte[] BuildTwoImg(
+        byte[] payload,
+        int format,
+        uint blockCount,
+        int dataOffset,
+        int dataLength,
+        ushort version = 1,
+        int headerLength = 64,
+        uint flags = 0,
+        string creator = "Zing",
+        byte[]? comment = null,
+        byte[]? creatorData = null,
+        byte[]? reserved = null,
+        int gapAfterData = 0)
+    {
+        comment ??= [];
+        creatorData ??= [];
+        int payloadEnd = dataOffset + payload.Length;
+        int cursor = payloadEnd + Math.Max(gapAfterData, 0);
+        int commentOffset = 0;
+        int creatorOffset = 0;
+        if (comment.Length > 0)
+        {
+            commentOffset = cursor;
+            cursor += comment.Length;
+        }
+
+        if (creatorData.Length > 0)
+        {
+            creatorOffset = cursor;
+            cursor += creatorData.Length;
+        }
+
+        int size = Math.Max(headerLength, Math.Max(cursor, 64));
+        if (dataOffset >= 64 && payloadEnd > size)
+        {
+            size = payloadEnd;
+        }
+
+        var image = new byte[size];
+        image[0] = (byte)'2';
+        image[1] = (byte)'I';
+        image[2] = (byte)'M';
+        image[3] = (byte)'G';
+        byte[] creatorBytes = Encoding.ASCII.GetBytes(creator);
+        creatorBytes.AsSpan(0, Math.Min(4, creatorBytes.Length)).CopyTo(image.AsSpan(4));
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(8), (ushort)headerLength);
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(0x0A), version);
+        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(0x0C), format);
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(0x10), flags);
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(0x14), blockCount);
+        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(0x18), dataOffset);
+        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(0x1C), dataLength);
+        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(0x20), commentOffset);
+        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(0x24), comment.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(0x28), creatorOffset);
+        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(0x2C), creatorData.Length);
+        if (reserved is { Length: > 0 })
+        {
+            reserved.AsSpan(0, Math.Min(16, reserved.Length)).CopyTo(image.AsSpan(0x30));
+        }
+
+        if (payload.Length > 0 && dataOffset >= 64 && dataOffset + payload.Length <= image.Length)
+        {
+            payload.CopyTo(image.AsSpan(dataOffset));
+        }
+
+        if (comment.Length > 0)
+        {
+            comment.CopyTo(image.AsSpan(commentOffset));
+        }
+
+        if (creatorData.Length > 0)
+        {
+            creatorData.CopyTo(image.AsSpan(creatorOffset));
+        }
+
+        return image;
+    }
 
     private static string CreateTempRoot()
     {

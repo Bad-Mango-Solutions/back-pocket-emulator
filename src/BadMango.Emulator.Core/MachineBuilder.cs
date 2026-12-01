@@ -46,7 +46,6 @@ using Interfaces;
 public sealed partial class MachineBuilder
 {
     private const long DefaultProfileCpuClockHz = 1_000_000;
-    private const int BlockSize = 512;
     private const int MaxBlockCount = 65535;
 
     private readonly List<object> components = [];
@@ -1413,13 +1412,32 @@ public sealed partial class MachineBuilder
         if (!string.IsNullOrWhiteSpace(drive.Image))
         {
             string resolvedImagePath = ResolveRamImagePath(pathResolver, slot, drive);
-            int imageBlockCount = ValidateRamImageGeometry(resolvedImagePath, slot, drive, drive.Image!);
-            ValidateBlockDeclaration(slot, drive, imageBlockCount);
-            var media = new RamVolumeMedia(imageBlockCount, drive.WriteProtect, resolvedSavePath);
-            using (var stream = new FileStream(resolvedImagePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            if (!File.Exists(resolvedImagePath))
             {
-                stream.Position = 0;
-                media.Load(stream);
+                throw new InvalidOperationException(
+                    $"Slot {slot} unit {drive.Unit} image '{drive.Image}' was not found at '{resolvedImagePath}'.");
+            }
+
+            RamVolumeMedia media;
+            try
+            {
+                media = RamVolumeMedia.Load(resolvedImagePath, drive.WriteProtect, resolvedSavePath);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {slot} unit {drive.Unit} image '{drive.Image}' failed to open: {ex.Message}",
+                    ex);
+            }
+
+            try
+            {
+                ValidateBlockDeclaration(slot, drive, media.BlockCount);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException)
+            {
+                media.Dispose();
+                throw;
             }
 
             return (media, resolvedImagePath);
@@ -1448,35 +1466,6 @@ public sealed partial class MachineBuilder
             throw new InvalidOperationException(
                 $"Slot {slot} unit {drive.Unit} mount failed: image block count {actualBlockCount.Value} does not match blocks {drive.Blocks.Value}.");
         }
-    }
-
-    private static int ValidateRamImageGeometry(string resolvedImagePath, int slot, DriveDeclaration drive, string sourceImagePath)
-    {
-        if (!File.Exists(resolvedImagePath))
-        {
-            throw new InvalidOperationException(
-                $"Slot {slot} unit {drive.Unit} image '{sourceImagePath}' was not found at '{resolvedImagePath}'.");
-        }
-
-        RejectUnsupportedRamImageExtension(slot, drive.Unit, sourceImagePath, "image");
-        using var stream = new FileStream(resolvedImagePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        RejectUnsupportedRamImageMagic(slot, drive.Unit, sourceImagePath, stream);
-
-        long length = stream.Length;
-        if (length <= 0 || (length % BlockSize) != 0)
-        {
-            throw new InvalidOperationException(
-                $"Slot {slot} unit {drive.Unit} image '{sourceImagePath}' must be a positive multiple of {BlockSize} bytes.");
-        }
-
-        long blockCount = length / BlockSize;
-        if (blockCount is < 1 or > MaxBlockCount)
-        {
-            throw new InvalidOperationException(
-                $"Slot {slot} unit {drive.Unit} image '{sourceImagePath}' block count {blockCount} is out of range (1..{MaxBlockCount}).");
-        }
-
-        return (int)blockCount;
     }
 
     private static string ResolveRamImagePath(ProfilePathResolver pathResolver, int slot, DriveDeclaration drive)
@@ -1523,25 +1512,6 @@ public sealed partial class MachineBuilder
         }
     }
 
-    private static void RejectUnsupportedRamImageMagic(int slot, int unit, string sourcePath, FileStream stream)
-    {
-        Span<byte> header = stackalloc byte[4];
-        int read = stream.Read(header);
-        stream.Position = 0;
-        if (read < 4)
-        {
-            return;
-        }
-
-        if ((header[0], header[1], header[2], header[3]) is (0x32, 0x49, 0x4D, 0x47)
-            or (0x57, 0x4F, 0x5A, 0x31)
-            or (0x57, 0x4F, 0x5A, 0x32))
-        {
-            throw new InvalidOperationException(
-                $"Slot {slot} unit {unit} image '{sourcePath}' must be a headerless 512-byte block image (.po or .hdv).");
-        }
-    }
-
     private static void RejectUnsupportedRamImageExtension(int slot, int unit, string path, string fieldName)
     {
         string extension = Path.GetExtension(path);
@@ -1549,12 +1519,10 @@ public sealed partial class MachineBuilder
             || extension.Equals(".woz", StringComparison.OrdinalIgnoreCase)
             || extension.Equals(".d13", StringComparison.OrdinalIgnoreCase)
             || extension.Equals(".do", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".dsk", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".2mg", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".2img", StringComparison.OrdinalIgnoreCase))
+            || extension.Equals(".dsk", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
-                $"Slot {slot} unit {unit} {fieldName} '{path}' must be a headerless 512-byte block image (.po or .hdv).");
+                $"Slot {slot} unit {unit} {fieldName} '{path}' must be a headerless block image (.po or .hdv) or a format-1 2IMG (.2mg / .2img).");
         }
     }
 

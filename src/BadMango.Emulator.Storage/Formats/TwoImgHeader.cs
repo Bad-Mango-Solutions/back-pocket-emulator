@@ -11,18 +11,30 @@ using System.Text;
 /// Parsed 2MG / 2IMG container header (PRD §6.1, format support FR-S5).
 /// </summary>
 /// <param name="Creator">Four-character creator code (e.g. <c>"!nfc"</c>, <c>"BMSL"</c>).</param>
-/// <param name="HeaderLength">Header length in bytes (always 64 for v1).</param>
+/// <param name="HeaderLength">Header length in bytes. Format-1 RAM loads require at least 64.</param>
 /// <param name="Format">Payload encoding: 0 = DOS 3.3 sector order, 1 = ProDOS sector order, 2 = nibble.</param>
 /// <param name="Flags">Image flag bits; bit 31 (mask <c>0x80000000</c>) signals write-protect; bits 0–7 hold the DOS volume number when bit 8 is set.</param>
 /// <param name="DataOffset">Byte offset within the file at which the payload begins.</param>
 /// <param name="DataLength">Length of the payload in bytes.</param>
+/// <param name="Version">Format version from offset <c>$0A</c>. Version 1 is the only version RAM volumes accept.</param>
+/// <param name="BlockCount">Number of 512-byte blocks from offset <c>$14</c>. Meaningful for format 1.</param>
+/// <param name="CommentOffset">Byte offset of the comment chunk, or 0 when <paramref name="CommentLength"/> is 0.</param>
+/// <param name="CommentLength">Length of the comment chunk in bytes, or 0 when there is no comment.</param>
+/// <param name="CreatorDataOffset">Byte offset of the creator-data chunk, or 0 when <paramref name="CreatorDataLength"/> is 0.</param>
+/// <param name="CreatorDataLength">Length of the creator-data chunk in bytes, or 0 when there is none.</param>
 public readonly record struct TwoImgHeader(
     string Creator,
     int HeaderLength,
     int Format,
     uint Flags,
     int DataOffset,
-    int DataLength)
+    int DataLength,
+    int Version,
+    long BlockCount,
+    int CommentOffset,
+    int CommentLength,
+    int CreatorDataOffset,
+    int CreatorDataLength)
 {
     /// <summary>
     /// Magic four-byte signature at file offset 0 (<c>"2IMG"</c>).
@@ -67,11 +79,29 @@ public readonly record struct TwoImgHeader(
 
         var creator = Encoding.ASCII.GetString(buffer.Slice(4, 4));
         var headerLength = BinaryPrimitives.ReadUInt16LittleEndian(buffer.Slice(8, 2));
+        var version = BinaryPrimitives.ReadUInt16LittleEndian(buffer.Slice(0x0A, 2));
         var format = BinaryPrimitives.ReadInt32LittleEndian(buffer.Slice(0x0C, 4));
         var flags = BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(0x10, 4));
+        var blockCount = BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(0x14, 4));
         var dataOffset = BinaryPrimitives.ReadInt32LittleEndian(buffer.Slice(0x18, 4));
         var dataLength = BinaryPrimitives.ReadInt32LittleEndian(buffer.Slice(0x1C, 4));
+        var commentOffset = BinaryPrimitives.ReadInt32LittleEndian(buffer.Slice(0x20, 4));
+        var commentLength = BinaryPrimitives.ReadInt32LittleEndian(buffer.Slice(0x24, 4));
+        var creatorDataOffset = BinaryPrimitives.ReadInt32LittleEndian(buffer.Slice(0x28, 4));
+        var creatorDataLength = BinaryPrimitives.ReadInt32LittleEndian(buffer.Slice(0x2C, 4));
 
-        return new TwoImgHeader(creator, headerLength, format, flags, dataOffset, dataLength);
+        return new TwoImgHeader(
+            creator,
+            headerLength,
+            format,
+            flags,
+            dataOffset,
+            dataLength,
+            version,
+            blockCount,
+            commentOffset,
+            commentLength,
+            creatorDataOffset,
+            creatorDataLength);
     }
 }
