@@ -21,6 +21,28 @@ public static class SlotCardDriveParser
         "workstation",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
+    private static readonly FrozenSet<string> BlockDriveKeys = new[]
+    {
+        "unit",
+        "kind",
+        "backing",
+        "image",
+        "saveImage",
+        "blocks",
+        "removable",
+        "writeProtect",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string> DiskIiDriveKeys = new[]
+    {
+        "unit",
+        "kind",
+        "backing",
+        "image",
+        "removable",
+        "writeProtect",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
     /// <summary>
     /// Parses <c>config.drives[]</c> for known storage card types.
     /// </summary>
@@ -59,6 +81,7 @@ public static class SlotCardDriveParser
         foreach (JsonElement entry in drives.EnumerateArray())
         {
             JsonElement drive = RequireDriveObject(entry, card);
+            ValidateDriveKeys(drive, card, DiskIiDriveKeys);
             int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: 2);
             EnsureUniqueUnit(units, unit, card);
 
@@ -116,6 +139,7 @@ public static class SlotCardDriveParser
         foreach (JsonElement entry in drives.EnumerateArray())
         {
             JsonElement drive = RequireDriveObject(entry, card);
+            ValidateDriveKeys(drive, card, BlockDriveKeys);
             int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: 8);
             EnsureUniqueUnit(units, unit, card);
 
@@ -221,6 +245,32 @@ public static class SlotCardDriveParser
         }
 
         return entry;
+    }
+
+    private static void ValidateDriveKeys(JsonElement drive, SlotCardProfile card, FrozenSet<string> allowedKeys)
+    {
+        foreach (JsonProperty property in drive.EnumerateObject())
+        {
+            if (allowedKeys.Contains(property.Name))
+            {
+                continue;
+            }
+
+            int? unit = null;
+            if (drive.TryGetProperty("unit", out JsonElement unitValue)
+                && unitValue.ValueKind == JsonValueKind.Number
+                && unitValue.TryGetInt32(out int parsedUnit))
+            {
+                unit = parsedUnit;
+            }
+
+            string unitDescription = unit.HasValue ? $"unit {unit.Value}" : "unit";
+            string hint = string.Equals(property.Name, "type", StringComparison.Ordinal)
+                ? " Did you mean 'kind'?"
+                : string.Empty;
+            throw new InvalidOperationException(
+                $"Slot {card.Slot} ({card.Type}) drive {unitDescription}: unknown key '{property.Name}'.{hint}");
+        }
     }
 
     private static int ReadRequiredUnit(JsonElement drive, SlotCardProfile card, int minUnit, int maxUnit)

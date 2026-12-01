@@ -66,6 +66,12 @@ public class MachineProfileSchemaTests
         AssertInvalid(
             SampleProfile().Replace("\"callLog\": \"off\"", "\"callLog\": \"off\", \"extra\": true", StringComparison.Ordinal),
             "$.guestOs.extra");
+        AssertInvalid(
+            SampleProfile().Replace(
+                "\"timing\": \"instant\"",
+                "\"drives\": [{\"unit\": 1, \"type\": \"floppy35\"}]",
+                StringComparison.Ordinal),
+            "$.devices.slots.cards[0].config.drives[0].type");
         AssertInvalid(SampleProfile().Replace("\"addressSpace\": 16", "\"addressSpace\": 4", StringComparison.Ordinal), "$.addressSpace");
         AssertInvalid(SampleProfile().Replace("\"start\": \"0x0000\"", "\"start\": \"main\"", StringComparison.Ordinal), "$.memory.regions[0].start");
     }
