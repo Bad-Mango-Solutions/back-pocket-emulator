@@ -1450,34 +1450,45 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
     private void RollbackMounted(int slot, int drive, DiskImageOpenResult open, Func<bool> tryEject, ObjectDisposedException? disposed)
     {
         bool dropped;
+        Exception? ejectFailure = null;
         try
         {
             dropped = tryEject();
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            logger.Error(
-                ex,
-                "Rollback unmount of slot {Slot} drive {Drive} failed. The image remains mounted and will not be disposed.",
-                slot,
-                drive);
             dropped = false;
+            ejectFailure = ex;
         }
 
-        if (!dropped)
+        if (dropped)
         {
-            logger.Error(
-                "Rollback unmount of slot {Slot} drive {Drive} failed because pending writes could not be flushed. The image remains mounted and will not be disposed.",
-                slot,
-                drive);
+            open.Dispose();
             throw new InvalidOperationException(
-                "Mount tracking is unavailable because the debug context has been disposed, and rolling back the mount failed. The image remains mounted.",
+                "Mount tracking is unavailable because the debug context has been disposed.",
                 disposed);
         }
 
-        open.Dispose();
+        if (ejectFailure is not null)
+        {
+            logger.Error(
+                ejectFailure,
+                "Rollback unmount of slot {Slot} drive {Drive} failed with {ExceptionType}: {ExceptionMessage}. The image remains mounted and will not be disposed.",
+                slot,
+                drive,
+                ejectFailure.GetType().Name,
+                ejectFailure.Message);
+            throw new InvalidOperationException(
+                $"Mount tracking is unavailable because the debug context has been disposed, and rolling back the mount failed with {ejectFailure.GetType().Name}: {ejectFailure.Message}. The image remains mounted.",
+                ejectFailure);
+        }
+
+        logger.Error(
+            "Rollback unmount of slot {Slot} drive {Drive} returned false. The image remains mounted and will not be disposed.",
+            slot,
+            drive);
         throw new InvalidOperationException(
-            "Mount tracking is unavailable because the debug context has been disposed.",
+            "Mount tracking is unavailable because the debug context has been disposed, and rolling back the mount returned false. The image remains mounted.",
             disposed);
     }
 
