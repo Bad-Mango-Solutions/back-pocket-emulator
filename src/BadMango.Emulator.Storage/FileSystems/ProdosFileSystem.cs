@@ -59,7 +59,7 @@ public sealed class ProdosFileSystem : IAppleFileSystem
     /// <param name="blocks">Block view of the volume. Not owned and not disposed.</param>
     /// <param name="logger">Logger for open, unsupported storage, and corrupt structure. Not used per block.</param>
     /// <exception cref="ArgumentNullException">If <paramref name="blocks"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException">If the image is not a ProDOS volume directory.</exception>
+    /// <exception cref="ArgumentException">If the image is not a ProDOS volume directory. A header whose <c>total_blocks</c> exceeds the media names that count.</exception>
     public ProdosFileSystem(IBlockReader blocks, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(blocks);
@@ -82,7 +82,11 @@ public sealed class ProdosFileSystem : IAppleFileSystem
         this.blocks.ReadBlock(ProdosLayout.VolumeKeyBlock, this.blockBuffer);
         if (!ProdosLayout.IsVolumeDirectoryKeyBlock(this.blockBuffer, this.blocks.BlockCount))
         {
-            throw new ArgumentException("Block 2 is not a ProDOS volume directory key block.", nameof(blocks));
+            throw new ArgumentException(
+                ProdosLayout.TryGetOversizedVolumeHeaderTotalBlocks(this.blockBuffer, this.blocks.BlockCount, out int headerTotal)
+                    ? $"Block 2 volume header total_blocks {headerTotal} exceeds media size {this.blocks.BlockCount}."
+                    : "Block 2 is not a ProDOS volume directory key block.",
+                nameof(blocks));
         }
 
         var header = this.blockBuffer.AsSpan(ProdosLayout.Directory.FirstEntryOffset, ProdosLayout.Entry.Length);

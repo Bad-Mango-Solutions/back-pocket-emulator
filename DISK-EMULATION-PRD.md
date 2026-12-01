@@ -383,6 +383,8 @@ The published ProDOS block-device identification bytes MUST appear, because they
 | `$03` | `$00` | Operand of `LDY #$00` |
 | `$05` | `$03` | Operand of `LDX #$03` |
 | `$07` | `$00` | Operand of `CMP #$00` |
+| `$FC` | `$00` | ProDOS total_blocks low byte (`$0000` means read count via STATUS) |
+| `$FD` | `$00` | ProDOS total_blocks high byte (`$0000` means read count via STATUS) |
 | `$FF` | `$80` | ProDOS entry is `$Cn00 + $80` = `$Cn80` |
 | `$FE` | status | ProDOS device status byte. Not part of the four-byte scan. Layout and values are below. |
 
@@ -714,7 +716,7 @@ Synthetic means the bytes are produced in the test process. No test adds a file 
 
 | Test | Asserts |
 |---|---|
-| Firmware generator | Appendix B bytes for slot 7, one unit, not removable: ID bytes, `$CnFF = $80`, `$CnFE = $0F`, both `STP` sentinels, the `LDX #$70` before `JMP $0801`, and the patched slot page `$C7` in the `JSR` and the boot unit `$70`. Repeat for slot 5 (`$C5`, unit `$50`, `LDX #$50`). A one-unit 3.5" image differs at `$CnFE` (`$8F`). |
+| Firmware generator | Appendix B bytes for slot 7, one unit, not removable: ID bytes, `$CnFC/$CnFD = $0000`, `$CnFF = $80`, `$CnFE = $0F`, both `STP` sentinels, the `LDX #$70` before `JMP $0801`, and the patched slot page `$C7` in the `JSR` and the boot unit `$70`. Repeat for slot 5 (`$C5`, unit `$50`, `LDX #$50`). A one-unit 3.5" image differs at `$CnFE` (`$8F`). |
 | ProDOS read / write / status | Fake CPU and bus, or a real machine. Command in `$42`, buffer in `$44`, block in `$46`. A and carry. Status sets X and Y. Bad unit, offline, write-protect, and out-of-range block. |
 | Banking | Buffer at `$0800` (main), buffer in auxiliary memory with aux write enabled, buffer at `$D000` with language-card RAM write enabled. The other bank is unchanged. |
 | Disk switched | Replace a mounted volume. The next call returns `$2E` and does not deliver data. The call after that does. |
@@ -753,7 +755,7 @@ That file remains the command and error-code reference. Where it disagrees with 
 - §6 listed `$21` for bad unit and `$30` for block out of range. Runtime and tests use `$11` for bad unit and `$2D` for bad block; `$21` is bad control code and `$30`–`$3F` are device-specific.
 - §11.1's `IPeripheral` is not our slot interface. Cards implement `ISlotCard`.
 - §4.2 now states that extended READ and WRITE use 4-byte block numbers and that extended pointers are longwords (low, high, bank, top). The earlier "3-byte block addresses" wording was wrong.
-- §11.2 now lists the published slot bytes: `$CnFB = $80` (Figure 7-1 SmartPort ID type: extended set, SCSI and RAM-card bits clear), `$CnFC = $EA` (NOP fill, not an entry offset), `$CnFE` as the unit/removable status byte, and `$CnFF = $80`. The earlier `$CnFB = $00` and `$CnFC` entry-offset wording was wrong.
+- §11.2 now lists the published slot bytes: `$CnFB = $80` (Figure 7-1 SmartPort ID type: extended set, SCSI and RAM-card bits clear), `$CnFC/$CnFD = $0000` (always; callers query STATUS for the block count, ProDOS 8 Technical Reference §6.3.1, matching Apple's SmartPort controllers), `$CnFE` as the unit/removable status byte, and `$CnFF = $80`. The earlier `$CnFB = $00` and `$CnFC` entry-offset wording was wrong.
 
 ### 22.2 The May 2026 draft of this PRD
 
@@ -837,7 +839,7 @@ Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 
 ## Appendix B. Clean-room slot ROM
 
-`BlockFirmwareImage.Create(slot, unitCount, anyRemovable)` emits this image. `page` is `$C0 | slot` (`$C7` for slot 7). `unit` is `slot << 4` (drive 1, bit 7 clear, `$70` for slot 7). The listing is the one-unit non-removable card, so `$CnFE` is `$0F`. Bytes the table does not name are `$EA`: `$31`–`$7F`, `$81`–`$82`, `$84`–`$FA`, and `$FC`–`$FD`. The generator is the source of truth; a test locks slot 7 and slot 5.
+`BlockFirmwareImage.Create(slot, unitCount, anyRemovable)` emits this image. `page` is `$C0 | slot` (`$C7` for slot 7). `unit` is `slot << 4` (drive 1, bit 7 clear, `$70` for slot 7). The listing is the one-unit non-removable card, so `$CnFE` is `$0F`. Bytes the table does not name are `$EA`: `$31`–`$7F`, `$81`–`$82`, and `$84`–`$FA`. `$FC/$FD` are explicitly `$0000` so ProDOS asks STATUS for size. The generator is the source of truth; a test locks slot 7 and slot 5.
 
 | Offset | Bytes | Instruction | Why |
 |---|---|---|---|
@@ -866,6 +868,8 @@ Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 | `$80` | `DB` | `STP` | ProDOS entry. Not fetched when the trap handles. |
 | `$83` | `DB` | `STP` | SmartPort entry. |
 | `$FB` | `80` | | SmartPort ID type byte (Figure 7-1): extended bit set, SCSI and RAM-card bits clear. |
+| `$FC` | `00` | | ProDOS total_blocks low byte. `$0000` means call STATUS for the size. |
+| `$FD` | `00` | | ProDOS total_blocks high byte. `$0000` means call STATUS for the size. |
 | `$FE` | `0F` | | One unit, not removable. §13.1. A one-unit 3.5" card is `$8F`. |
 | `$FF` | `80` | | Entry offset |
 

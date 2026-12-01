@@ -169,7 +169,7 @@ public sealed class IoTools
             return this.Fail("disk_list_files", slotError!);
         }
 
-        if (!this.files.TryList(this.context, allowed, slotDrive, path, out DiskCatalogPayload? catalog, out string? error) || catalog is null)
+        if (!this.files.TryList(this.context, allowed, slotDrive, path, verbose: false, out DiskCatalogPayload? catalog, out string? error) || catalog is null)
         {
             return this.Fail("disk_list_files", error ?? "Cannot read the file system.");
         }
@@ -215,7 +215,7 @@ public sealed class IoTools
 
         try
         {
-            if (!this.files.TryRead(this.context, allowed, slotDrive, filename, raw, out DiskVolumeFile? file, out string? error) || file is null)
+            if (!this.files.TryRead(this.context, allowed, slotDrive, filename, raw, verbose: false, out DiskVolumeFile? file, out string? error) || file is null)
             {
                 return this.Fail("disk_read_file", error ?? "Cannot read the file system.");
             }

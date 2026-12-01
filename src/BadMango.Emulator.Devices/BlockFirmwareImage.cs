@@ -108,9 +108,14 @@ public static class BlockFirmwareImage
 
         // $FB and $FE-$FF: published SmartPort ID type, status, and entry offset.
         // $FB uses Figure 7-1: bit 7 set for extended calls, SCSI and RAM-card bits clear.
+        // ProDOS 8 Technical Reference §6.3.1: $CnFC/$CnFD are the total block count.
+        // These bytes are always $0000, so callers must query STATUS for the block count.
+        // That matches Apple's SmartPort controllers.
         // $FE encodes the unit count and removable bits; $FF is the ProDOS entry offset ($80).
         int volumeCountMinusOne = Math.Min(unitCount, 4) - 1;
         image[0xFB] = 0x80;
+        image[0xFC] = 0x00;
+        image[0xFD] = 0x00;
         image[0xFE] = (byte)(0x0F | (volumeCountMinusOne << 4) | (anyRemovable ? 0x80 : 0));
         image[0xFF] = 0x80;
         return image;

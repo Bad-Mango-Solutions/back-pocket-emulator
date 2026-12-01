@@ -694,7 +694,7 @@ public sealed class SmartPortController : IPeripheral
 
 ### 11.2 Slot ROM Identification
 
-`BlockFirmwareImage.Create` publishes these identification bytes. Values below are the one-unit, non-removable image. `$CnFE` bit 7 is set when any unit is removable (`$8F` for one removable unit), and bits 5–4 hold the volume count minus one.
+`BlockFirmwareImage.Create` publishes these identification bytes. Values below are the one-unit, non-removable image. `$CnFE` bit 7 is set when any unit is removable (`$8F` for one removable unit), and bits 5–4 hold the volume count minus one. `$CnFC`/`$CnFD` are always `$0000`. ProDOS 8 Technical Reference §6.3.1 defines that value as "query STATUS for the block count," matching Apple's SmartPort controllers.
 
 ```
 $Cn01 = $20     (SmartPort ID byte)
@@ -704,7 +704,8 @@ $Cn07 = $00     (ProDOS block-device signature)
 $Cn80 = $DB     (STP; ProDOS entry, replaced by the slot trap)
 $Cn83 = $DB     (STP; SmartPort entry, three bytes after the ProDOS entry)
 $CnFB = $80     (SmartPort ID type, Figure 7-1: extended set, SCSI and RAM-card bits clear)
-$CnFC = $EA     (unused NOP fill, not an entry offset)
+$CnFC = $00     (total block count low byte; $0000 means query STATUS)
+$CnFD = $00     (total block count high byte; $0000 means query STATUS)
 $CnFE = $0F     (unit count and removable status: one unit, not removable)
 $CnFF = $80     (ProDOS entry offset; the entry is $Cn00 + $CnFF)
 ```

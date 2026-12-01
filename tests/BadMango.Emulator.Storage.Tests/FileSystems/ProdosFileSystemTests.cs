@@ -679,6 +679,33 @@ public class ProdosFileSystemTests
     }
 
     /// <summary>
+    /// A volume-header total_blocks value larger than the media size is rejected with a specific probe message.
+    /// </summary>
+    [Test]
+    public void Probe_WhenHeaderTotalBlocksExceedsMedia_ReturnsSpecificReason()
+    {
+        var fixture = ProdosFixture.CreateBlank(blockCount: 1600, volumeName: "BLANK");
+        var image = fixture.Image.ToArray();
+        int totalBlocksOffset = (ProdosLayout.VolumeKeyBlock * ProdosLayout.BlockSize)
+            + ProdosLayout.Directory.FirstEntryOffset
+            + ProdosLayout.VolumeHeader.TotalBlocksOffset;
+        image[totalBlocksOffset] = 0xEA;
+        image[totalBlocksOffset + 1] = 0xEA;
+        var probe = new ProdosFileSystemProbe(Log());
+
+        var rejected = probe.TryOpen(new FileSystemSource(new MemoryBlockReader(image, fixture.BlockCount, ProdosLayout.BlockSize), null));
+        var accepted = probe.TryOpen(new FileSystemSource(fixture.CreateBlockReader(), null));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rejected.Recognized, Is.False);
+            Assert.That(rejected.Reason, Is.EqualTo("Block 2 volume header total_blocks 60138 exceeds media size 1600."));
+            Assert.That(accepted.Recognized, Is.True);
+            Assert.That(accepted.FileSystem, Is.Not.Null);
+        });
+    }
+
+    /// <summary>
     /// A block read that throws is not turned into a rejection.
     /// </summary>
     [Test]
@@ -704,6 +731,25 @@ public class ProdosFileSystemTests
         Assert.Throws<ArgumentException>(() => new ProdosFileSystem(new MemoryBlockReader(new byte[256], 1, 256), logger));
         Assert.Throws<ArgumentNullException>(() => new ProdosFileSystem(null!, logger));
         Assert.Throws<ArgumentNullException>(() => new ProdosFileSystem(blocks, null!));
+    }
+
+    /// <summary>
+    /// Opening a volume with an oversized header total_blocks reports that mismatch.
+    /// </summary>
+    [Test]
+    public void Constructor_WhenHeaderTotalBlocksExceedsMedia_ThrowsSpecificMessage()
+    {
+        var fixture = ProdosFixture.CreateBlank(blockCount: 1600, volumeName: "BLANK");
+        var image = fixture.Image.ToArray();
+        int totalBlocksOffset = (ProdosLayout.VolumeKeyBlock * ProdosLayout.BlockSize)
+            + ProdosLayout.Directory.FirstEntryOffset
+            + ProdosLayout.VolumeHeader.TotalBlocksOffset;
+        image[totalBlocksOffset] = 0xEA;
+        image[totalBlocksOffset + 1] = 0xEA;
+
+        var error = Assert.Throws<ArgumentException>(() => Open(image, fixture.BlockCount));
+
+        Assert.That(error!.Message, Does.Contain("Block 2 volume header total_blocks 60138 exceeds media size 1600."));
     }
 
     /// <summary>

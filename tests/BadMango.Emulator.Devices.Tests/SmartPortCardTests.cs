@@ -190,6 +190,76 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
+    /// Verifies ProDOS STATUS via <c>JSR $Cn80</c> overwrites preloaded X/Y with each Floppy35 media size.
+    /// </summary>
+    /// <param name="blockCount">Floppy35 block count from <see cref="BlockDriveMediaSizes.Floppy35"/>.</param>
+    [TestCaseSource(nameof(Floppy35BootBlockCounts))]
+    public void ProdosStatusJsr_Floppy35_ReturnsBlockCountInXY(int blockCount)
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "floppy.hdv", fill: 0x3A, blocks: blockCount);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy35", "image": "floppy.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            cpu.Registers.X.SetByte(0xEA);
+            cpu.Registers.Y.SetByte(0xEA);
+            PlantProdosStatus(cpu, slot: 7, buffer: BlockBuffer);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(blockCount & 0xFF));
+                Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo((blockCount >> 8) & 0xFF));
+                Assert.That(cpu.Read8(0xC7FC), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(0xC7FD), Is.EqualTo(0x00));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies ProDOS STATUS via <c>JSR $Cn80</c> overwrites preloaded X/Y with the hard-disk media size.
+    /// </summary>
+    [Test]
+    public void ProdosStatusJsr_HardDisk_ReturnsBlockCountInXY()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const int blockCount = 65535;
+            WriteSparseHdv(root, "hard.hdv", blockCount, (0, 0x4C));
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "hard.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            cpu.Registers.X.SetByte(0xEA);
+            cpu.Registers.Y.SetByte(0xEA);
+            PlantProdosStatus(cpu, slot: 7, buffer: BlockBuffer);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Registers.P.IsCarrySet(), Is.False);
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0xFF));
+                Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0xFF));
+                Assert.That(cpu.Read8(0xC7FC), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(0xC7FD), Is.EqualTo(0x00));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies STATUS code $03 reports Floppy35 DIB identity for empty and mounted media, and STATUS $00 on empty remains offline.
     /// </summary>
     [Test]
@@ -2252,6 +2322,8 @@ public sealed class SmartPortCardTests
             Assert.That(cpu.Read8(0xC705), Is.EqualTo(0x03));
             Assert.That(cpu.Read8(0xC707), Is.EqualTo(0x00));
             Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
+            Assert.That(cpu.Read8(0xC7FC), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8(0xC7FD), Is.EqualTo(0x00));
             Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
             Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(status));
             Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
@@ -2352,6 +2424,19 @@ public sealed class SmartPortCardTests
         cpu.Poke8(0x45, (byte)(buffer >> 8));
         cpu.Poke8(0x46, (byte)(block & 0xFF));
         cpu.Poke8(0x47, (byte)(block >> 8));
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x80);
+        cpu.Poke8(Program + 2, (byte)(0xC0 | slot));
+    }
+
+    private static void PlantProdosStatus(ICpu cpu, int slot, ushort buffer)
+    {
+        cpu.Poke8(0x42, SmartPortCommand.Status);
+        cpu.Poke8(0x43, (byte)(slot << 4));
+        cpu.Poke8(0x44, (byte)buffer);
+        cpu.Poke8(0x45, (byte)(buffer >> 8));
+        cpu.Poke8(0x46, 0);
+        cpu.Poke8(0x47, 0);
         cpu.Poke8(Program, 0x20);
         cpu.Poke8(Program + 1, 0x80);
         cpu.Poke8(Program + 2, (byte)(0xC0 | slot));

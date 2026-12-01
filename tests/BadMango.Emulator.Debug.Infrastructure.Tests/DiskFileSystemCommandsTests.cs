@@ -221,8 +221,52 @@ public sealed class DiskFileSystemCommandsTests
             Assert.That(info.Success, Is.True, info.Message);
             Assert.That(document.RootElement.GetProperty("schema").GetString(), Is.EqualTo("emudbg/v1"));
             Assert.That(listed.Success, Is.False);
-            Assert.That(listed.Message, Does.Contain("was recognized"));
-            Assert.That(listed.Message, Does.Contain("Pascal rejected"));
+            Assert.That(listed.Message, Is.EqualTo("No DOS 3.3, ProDOS, or Pascal volume was recognized."));
+        });
+    }
+
+    /// <summary>
+    /// <c>disk cat</c> and <c>disk read</c> keep probe reasons behind <c>--verbose</c>.
+    /// </summary>
+    [Test]
+    public void UnrecognizedImage_VerboseListsProbeReasons_ForCatAndRead()
+    {
+        var fixture = ProdosFixture.CreateBlank(blockCount: 1600, volumeName: "BLANK");
+        var image = fixture.Image.ToArray();
+        int totalBlocksOffset = (ProdosLayout.VolumeKeyBlock * ProdosLayout.BlockSize)
+            + ProdosLayout.Directory.FirstEntryOffset
+            + ProdosLayout.VolumeHeader.TotalBlocksOffset;
+        image[totalBlocksOffset] = 0xEA;
+        image[totalBlocksOffset + 1] = 0xEA;
+        var path = this.Write(image, "oversize.hdv");
+        const string summary = "No DOS 3.3, ProDOS, or Pascal volume was recognized.";
+        const string oversized = "Prodos rejected (Block 2 volume header total_blocks 60138 exceeds media size 1600.).";
+        var disk = new DiskCommand();
+
+        var cat = disk.Execute(this.context, ["cat", "--image", path]);
+        var readResult = disk.Execute(this.context, ["read", "--image", path, "HELLO"]);
+        var catVerbose = disk.Execute(this.context, ["catalog", "--verbose", "--image", path]);
+        var readVerbose = disk.Execute(this.context, ["read", "--image", path, "HELLO", "--Verbose"]);
+        var infoVerbose = this.fsInfo.Execute(this.context, ["--image", path, "--verbose"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(cat.Success, Is.False);
+            Assert.That(cat.Message, Is.EqualTo(summary));
+            Assert.That(readResult.Success, Is.False);
+            Assert.That(readResult.Message, Is.EqualTo(summary));
+            Assert.That(catVerbose.Success, Is.False);
+            Assert.That(catVerbose.Message, Does.Contain(summary));
+            Assert.That(catVerbose.Message, Does.Contain(oversized));
+            Assert.That(catVerbose.Message, Does.Contain("Dos33 rejected"));
+            Assert.That(catVerbose.Message, Does.Contain("Pascal rejected"));
+            Assert.That(readVerbose.Message, Is.EqualTo(catVerbose.Message));
+            Assert.That(infoVerbose.Success, Is.False);
+            Assert.That(infoVerbose.Message, Does.Contain("disk fsinfo accepts only"));
+            Assert.That(this.catalog.Usage, Does.Contain("--verbose"));
+            Assert.That(this.read.Usage, Does.Contain("--verbose"));
+            Assert.That(this.catalog.Options.Select(option => option.Name), Does.Contain("--verbose"));
+            Assert.That(this.read.Options.Select(option => option.Name), Does.Contain("--verbose"));
         });
     }
 

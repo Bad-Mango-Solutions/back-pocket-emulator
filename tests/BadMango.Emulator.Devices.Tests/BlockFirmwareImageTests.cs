@@ -26,6 +26,8 @@ public class BlockFirmwareImageTests
             Assert.That(image[0x05], Is.EqualTo(0x03));
             Assert.That(image[0x07], Is.EqualTo(0x00));
             Assert.That(image[0xFB], Is.EqualTo(0x80));
+            Assert.That(image[0xFC], Is.EqualTo(0x00));
+            Assert.That(image[0xFD], Is.EqualTo(0x00));
             Assert.That(image[0xFF], Is.EqualTo(0x80));
             Assert.That(image[0xFE], Is.EqualTo(0x0F));
             Assert.That(image[0x30], Is.EqualTo(0xDB));
@@ -55,6 +57,8 @@ public class BlockFirmwareImageTests
             Assert.That(image[0x28], Is.EqualTo(0xC5));
             Assert.That(image[0x2C], Is.EqualTo(0x50));
             Assert.That(image[0xFB], Is.EqualTo(0x80));
+            Assert.That(image[0xFC], Is.EqualTo(0x00));
+            Assert.That(image[0xFD], Is.EqualTo(0x00));
             Assert.That(image[0xFF], Is.EqualTo(0x80));
             Assert.That(image[0xFE], Is.EqualTo(0x0F));
         });
@@ -72,7 +76,8 @@ public class BlockFirmwareImageTests
         {
             Assert.That(image[0xFB], Is.EqualTo(0x80));
             Assert.That(image[0xFE], Is.EqualTo(0x8F));
-            Assert.That(image[0xFC], Is.EqualTo(0xEA));
+            Assert.That(image[0xFC], Is.EqualTo(0x00));
+            Assert.That(image[0xFD], Is.EqualTo(0x00));
             Assert.That(image[0xFF], Is.EqualTo(0x80));
         });
     }
@@ -93,7 +98,8 @@ public class BlockFirmwareImageTests
             Assert.That(slot7Fixed[0xFB], Is.EqualTo(0x80));
             Assert.That(slot7Fixed[0xFE], Is.EqualTo(0x1F));
             Assert.That(slot7Fixed[0xFF], Is.EqualTo(0x80));
-            Assert.That(slot7Fixed[0xFC], Is.EqualTo(0xEA));
+            Assert.That(slot7Fixed[0xFC], Is.EqualTo(0x00));
+            Assert.That(slot7Fixed[0xFD], Is.EqualTo(0x00));
             Assert.That(slot7Removable[0xFB], Is.EqualTo(0x80));
             Assert.That(slot7Removable[0xFE], Is.EqualTo(0xAF));
             Assert.That(slot5Fixed[0xFB], Is.EqualTo(0x80));

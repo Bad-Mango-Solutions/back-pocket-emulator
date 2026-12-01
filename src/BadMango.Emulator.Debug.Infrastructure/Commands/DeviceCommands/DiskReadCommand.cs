@@ -48,7 +48,7 @@ public sealed class DiskReadCommand : CommandHandlerBase, ICommandHelp
     public override IReadOnlyList<string> Aliases { get; } = ["diskread"];
 
     /// <inheritdoc/>
-    public override string Usage => "disk-read <slot:drive> <file> [--hex] [--raw|--logical] [--to <name>] [--json]";
+    public override string Usage => "disk-read <slot:drive> <file> [--hex] [--raw|--logical] [--to <name>] [--json] [--verbose]";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -60,6 +60,7 @@ public sealed class DiskReadCommand : CommandHandlerBase, ICommandHelp
         "--raw keeps the on-disk bytes, including that header, last-sector padding, and " +
         "sparse holes as zeros. ProDOS and Pascal logical reads match raw reads. --hex prints a hex dump. " +
         "--to writes the selected view under the configured output root and refuses any other host path. " +
+        "An unrecognized volume prints one line. --verbose appends each probe's reason. " +
         "JSON is an emudbg/v1 envelope. This command does not read machine memory.";
 
     /// <inheritdoc/>
@@ -71,6 +72,7 @@ public sealed class DiskReadCommand : CommandHandlerBase, ICommandHelp
         new("--logical", null, "flag", "Print the logical view. DOS text stops at the first $00. This is the default.", "logical"),
         new("--to", null, "path", "Write the selected view under the configured output root.", null),
         new("--json", null, "flag", "Emit an emudbg/v1 JSON envelope.", null),
+        new("--verbose", null, "flag", "When the volume is unrecognized, append each probe's reason.", null),
     ];
 
     /// <inheritdoc/>
@@ -78,6 +80,7 @@ public sealed class DiskReadCommand : CommandHandlerBase, ICommandHelp
     [
         "disk read 6:1 HELLO",
         "disk read --image game.dsk NOTE --hex --raw",
+        "disk read --image blank.hdv HELLO --verbose",
         "disk read 6:1 CODE --to code.bin",
         "disk-read --image volume.po SUB/NOTE",
     ];
@@ -107,7 +110,7 @@ public sealed class DiskReadCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error(error ?? "--to is outside the output root.");
         }
 
-        if (!this.files.TryRead(context, request.Image, request.SlotDrive, request.Path!, request.Raw, out DiskVolumeFile? file, out error) || file is null)
+        if (!this.files.TryRead(context, request.Image, request.SlotDrive, request.Path!, request.Raw, request.Verbose, out DiskVolumeFile? file, out error) || file is null)
         {
             return CommandResult.Error(error ?? "Cannot read the file system.");
         }
