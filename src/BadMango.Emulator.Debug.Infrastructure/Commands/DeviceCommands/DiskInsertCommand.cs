@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
 using BadMango.Emulator.Devices;
+using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
 
@@ -172,7 +173,6 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error($"Cannot open '{path}': {ex.Message}");
         }
 
-        bool mounted = false;
         if (diskController is not null)
         {
             I525Media? media = open switch
@@ -192,7 +192,6 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
             try
             {
                 diskController.Mount(driveIndex, media, path);
-                mounted = true;
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
@@ -233,11 +232,12 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
                     $"Image '{path}' has no block view (format: {open.Format}); cannot mount on slot {slot} drive {drive} ({unit.Kind}).");
             }
 
-            if (media.BlockCount != 1600)
+            if (BlockDriveMediaSizes.HasCompatibilityList(unit.Kind.ToString())
+                && !BlockDriveMediaSizes.IsAllowed(unit.Kind.ToString(), media.BlockCount))
             {
                 open.Dispose();
                 return CommandResult.Error(
-                    $"Mount rejected for slot {slot} drive {drive} ({unit.Kind}): expected block count 1600, got {media.BlockCount}.");
+                    "Mount rejected: " + BlockDriveMediaSizes.FormatMountRejection(slot, drive, unit.Kind.ToString(), media.BlockCount));
             }
 
             if (unit.HasMedia)
@@ -257,7 +257,6 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
             try
             {
                 blockController.Mount(driveIndex, media, path, unit.Removable);
-                mounted = true;
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
@@ -283,7 +282,7 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
                 {
                     diskController.Eject(driveIndex);
                 }
-                else if (mounted)
+                else
                 {
                     blockController!.Eject(driveIndex, EjectKind.Force);
                 }
@@ -312,7 +311,7 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
                 {
                     diskController.Eject(driveIndex);
                 }
-                else if (mounted)
+                else
                 {
                     blockController!.Eject(driveIndex, EjectKind.Force);
                 }

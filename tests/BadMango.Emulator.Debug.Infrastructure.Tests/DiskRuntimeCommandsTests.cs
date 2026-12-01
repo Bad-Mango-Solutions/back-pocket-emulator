@@ -711,7 +711,7 @@ public sealed class DiskRuntimeCommandsTests
         var result = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
 
         Assert.That(result.Success, Is.False);
-        Assert.That(result.Message, Does.Contain("expected block count 1600").And.Contain("280"));
+        Assert.That(result.Message, Does.Contain("not an allowed size").And.Contain("280").And.Contain("1600"));
     }
 
     /// <summary><c>disk insert</c> over mounted SmartPort media rejects on flush failure and leaves existing media.</summary>
@@ -1435,7 +1435,7 @@ public sealed class DiskRuntimeCommandsTests
 
     private string WriteBlankBlockImage(string ext, int blocks)
     {
-        var path = Path.Combine(this.tempRoot, $"img-{Guid.NewGuid():N}{ext}");
+        var path = Path.Join(this.tempRoot, $"img-{Guid.NewGuid():N}{ext}");
         File.WriteAllBytes(path, new byte[blocks * 512]);
         return path;
     }

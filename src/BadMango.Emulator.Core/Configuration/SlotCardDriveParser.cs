@@ -7,6 +7,8 @@ namespace BadMango.Emulator.Core.Configuration;
 using System.Collections.Frozen;
 using System.Text.Json;
 
+using BadMango.Emulator.Storage;
+
 /// <summary>
 /// Parses storage-card drive declarations from a slot card configuration object.
 /// </summary>
@@ -121,23 +123,26 @@ public static class SlotCardDriveParser
             bool removable = ReadOptionalBoolean(
                 drive,
                 "removable",
-                defaultValue: explicitKind == VolumeKind.Floppy35,
+                defaultValue: explicitKind is VolumeKind.Floppy35 or VolumeKind.Floppy525,
                 card,
                 unit);
             VolumeBacking backing = ReadOptionalBackingOrInfer(drive, defaultValue: VolumeBacking.Image, explicitKind, card, unit);
             VolumeKind kind = explicitKind ?? InferKind(backing, removable);
             int? blocks = ReadOptionalInt(drive, "blocks", card, unit);
 
-            if (kind == VolumeKind.Floppy35 && !removable)
+            if (kind is VolumeKind.Floppy35 or VolumeKind.Floppy525 && !removable)
             {
+                string kindName = kind == VolumeKind.Floppy525 ? "floppy525" : "floppy35";
                 throw new InvalidOperationException(
-                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy35' requires removable true.");
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind '{kindName}' cannot set removable false. {kindName} units are removable.");
             }
 
-            if (kind == VolumeKind.Floppy35 && blocks.HasValue && blocks.Value != 1600)
+            if (blocks.HasValue
+                && BlockDriveMediaSizes.HasCompatibilityList(kind.ToString())
+                && !BlockDriveMediaSizes.IsAllowed(kind.ToString(), blocks.Value))
             {
                 throw new InvalidOperationException(
-                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy35' requires blocks 1600; got {blocks.Value}.");
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: {BlockDriveMediaSizes.FormatMiss(kind.ToString(), blocks.Value)}");
             }
 
             if (backing == VolumeBacking.Ram && kind != VolumeKind.Ram)

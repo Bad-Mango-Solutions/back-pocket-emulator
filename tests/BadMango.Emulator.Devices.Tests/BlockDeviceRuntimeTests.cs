@@ -1533,16 +1533,16 @@ public sealed class BlockDeviceRuntimeTests
                 Throws.TypeOf<ArgumentException>().With.Message.Contains("must be removable"));
             Assert.That(
                 () => runtime.AddUnit(
-                    new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, 800, true, false),
+                    new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, 2048, true, false),
                     media: null,
                     imagePath: null),
-                Throws.TypeOf<ArgumentException>().With.Message.Contains("1600").And.Message.Contains("800"));
+                Throws.TypeOf<ArgumentException>().With.Message.Contains("not an allowed size").And.Message.Contains("2048").And.Message.Contains("1600"));
             Assert.That(
                 () => runtime.AddUnit(
                     new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
-                    new StubBlockMedia(blockSize: 512, blockCount: 800),
+                    new StubBlockMedia(blockSize: 512, blockCount: 280),
                     imagePath: null),
-                Throws.TypeOf<ArgumentException>().With.Message.Contains("expected 1600").And.Message.Contains("800"));
+                Throws.TypeOf<ArgumentException>().With.Message.Contains("not an allowed size").And.Message.Contains("280").And.Message.Contains("800"));
         });
     }
 
@@ -1717,7 +1717,8 @@ public sealed class BlockDeviceRuntimeTests
             Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 256, blockCount: 4), null, true));
             Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 512, blockCount: 0), null, true));
             Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 512, blockCount: 65536), null, true));
-            Assert.Throws<ArgumentException>(() => runtime.Mount(1, new StubBlockMedia(blockSize: 512, blockCount: 800), null, true));
+            Assert.Throws<ArgumentException>(() => runtime.Mount(1, new StubBlockMedia(blockSize: 512, blockCount: 2048), null, true));
+            Assert.DoesNotThrow(() => runtime.Mount(1, new StubBlockMedia(blockSize: 512, blockCount: 800), null, true));
         });
     }
 
