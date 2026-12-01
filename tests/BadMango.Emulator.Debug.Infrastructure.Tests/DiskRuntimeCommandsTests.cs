@@ -700,6 +700,48 @@ public sealed class DiskRuntimeCommandsTests
         Assert.That(result.Message, Does.Contain("not removable").And.Contain("HardDisk"));
     }
 
+    /// <summary>
+    /// <c>disk drives</c> and <see cref="IMachineIoSession"/> include SCSI controllers, and non-removable insert/flush behavior works.
+    /// </summary>
+    [Test]
+    public void DiskCommandsAndSession_IncludeScsiControllerAndDrive()
+    {
+        string savePath = Path.Join(this.tempRoot, "scsi-ram.po");
+        using var card = new ScsiCard(this.logger);
+        var media = new RamVolumeMedia(blockCount: 2, writeProtected: false, savePath);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.HardDisk, VolumeBacking.Image, null, null, null, false, false),
+            new RamVolumeMedia(2, writeProtected: false, null),
+            "/tmp/fixed.hdv");
+        card.AddUnit(
+            new DriveDeclaration(2, VolumeKind.Ram, VolumeBacking.Ram, null, savePath, 2, false, false),
+            media,
+            imagePath: null);
+        media.WriteBlock(1, Enumerable.Repeat((byte)0x3E, 512).ToArray());
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var session = new MachineDebugSession(this.debugContext, this.logger);
+        DiskControllerSnapshot controller = session.ListDisks().Single(row => row.Slot == 5);
+        Assert.Multiple(() =>
+        {
+            Assert.That(controller.Name, Is.EqualTo("SCSI"));
+            Assert.That(controller.Drives[0].Kind, Is.EqualTo("hardDisk"));
+            Assert.That(controller.Drives[0].BlockCount, Is.EqualTo(2));
+        });
+
+        string path = this.WriteBlankBlockImage(".hdv", 2);
+        CommandResult insert = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
+        Assert.That(insert.Success, Is.False);
+        Assert.That(insert.Message, Does.Contain("not removable").And.Contain("HardDisk"));
+
+        CommandResult flush = new DiskFlushCommand().Execute(this.debugContext, ["5:2"]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(flush.Success, Is.True, flush.Message);
+            Assert.That(File.ReadAllBytes(savePath).Skip(512), Is.All.EqualTo(0x3E));
+        });
+    }
+
     /// <summary><c>disk insert</c> rejects block-count mismatches for Floppy35 units.</summary>
     [Test]
     public void DiskInsert_SmartPortFloppy35WrongBlockCount_ReturnsError()

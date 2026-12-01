@@ -1,0 +1,407 @@
+// <copyright file="ScsiCardTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Devices.Tests;
+
+using System.Linq;
+using System.Text.Json;
+
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core;
+using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Storage;
+
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
+
+/// <summary>
+/// Machine-level tests for <see cref="ScsiCard"/>.
+/// </summary>
+[TestFixture]
+public sealed class ScsiCardTests
+{
+    private const ushort Program = 0x0300;
+    private const ushort BlockBuffer = 0x2000;
+    private const ushort ParameterList = 0x0400;
+
+    /// <summary>
+    /// Verifies STATUS code $03 reports SCSI for hard disk units and keeps RAM identity for RAM units.
+    /// </summary>
+    [Test]
+    public void ScsiStatus03_HardDiskIsScsiAndRamStaysRam()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x2C, blocks: 2);
+            using IMachine machine = Build(
+                root,
+                Card(7, """
+                {
+                  "drives": [
+                    { "unit": 1, "image": "disk.hdv" },
+                    { "unit": 2, "kind": "ram", "backing": "ram", "blocks": 2 }
+                  ]
+                }
+                """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x03);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer + 21), Is.EqualTo(0x07));
+                Assert.That(cpu.Read8(BlockBuffer + 22), Is.EqualTo(0xE0));
+                Assert.That(ReadAscii(cpu, BlockBuffer + 5, 4), Is.EqualTo("SCSI"));
+            });
+
+            PlantStandardStatus(cpu, unit: 2, buffer: BlockBuffer, statusCode: 0x03);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer + 21), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(BlockBuffer + 22), Is.EqualTo(0xE0));
+                Assert.That(ReadAscii(cpu, BlockBuffer + 5, 3), Is.EqualTo("RAM"));
+                Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(0x1F));
+                Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies ProDOS and SmartPort extended calls move 512-byte blocks through the CPU path.
+    /// </summary>
+    [Test]
+    public void ProdosAndSmartPortExtended_CanReadAndWriteBlock()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 4);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer, block: 0);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x11));
+
+            byte[] pattern = Enumerable.Range(0, 512).Select(index => (byte)(index ^ 0x5C)).ToArray();
+            for (int index = 0; index < pattern.Length; index++)
+            {
+                cpu.Poke8((ushort)(BlockBuffer + index), pattern[index]);
+            }
+
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedWrite);
+            WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+
+            FillGuest(cpu, BlockBuffer, 512, 0x00);
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
+            WriteExtendedDataList(cpu, count: 3, unit: 1, buffer: BlockBuffer, block: 1);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(ReadGuest(cpu, BlockBuffer, 512), Is.EqualTo(pattern));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies one-unit non-removable SCSI firmware status bytes.
+    /// </summary>
+    [Test]
+    public void ScsiFirmware_OneFixedUnit_HasExpectedStatusBytes()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x55, blocks: 2);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "image": "disk.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(0x0F));
+                Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies firmware-only I/O page behavior and one-shot logging.
+    /// </summary>
+    [Test]
+    public void IoPage_ReadsZeroIgnoresWritesAndLogsOnce()
+    {
+        var sink = new LogSink();
+        using Logger logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = Build(
+                root,
+                logger,
+                Card(7, """{ "drives": [ { "unit": 1, "removable": true } ] }"""));
+            ICpu cpu = machine.Cpu;
+            for (ushort address = 0xC0F0; address <= 0xC0FF; address++)
+            {
+                Assert.That(cpu.Read8(address), Is.EqualTo(0x00));
+            }
+
+            for (ushort address = 0xC0F0; address <= 0xC0FF; address++)
+            {
+                cpu.Write8(address, 0xA5);
+                Assert.That(cpu.Read8(address), Is.EqualTo(0x00));
+            }
+
+            string[] firmwareLines = sink.Information.Where(line => line.Contains("firmware-only", StringComparison.Ordinal)).ToArray();
+            Assert.That(firmwareLines, Has.Length.EqualTo(1));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void RunPlantedCall(IMachine machine)
+    {
+        machine.Cpu.SetPC(Program);
+        machine.Step();
+        machine.Step();
+    }
+
+    private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer, ushort block)
+    {
+        cpu.Poke8(0x42, SmartPortCommand.Read);
+        cpu.Poke8(0x43, (byte)(slot << 4));
+        cpu.Poke8(0x44, (byte)buffer);
+        cpu.Poke8(0x45, (byte)(buffer >> 8));
+        cpu.Poke8(0x46, (byte)(block & 0xFF));
+        cpu.Poke8(0x47, (byte)(block >> 8));
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x80);
+        cpu.Poke8(Program + 2, (byte)(0xC0 | slot));
+    }
+
+    private static void PlantExtendedInline(ICpu cpu, byte command)
+    {
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x83);
+        cpu.Poke8(Program + 2, 0xC7);
+        cpu.Poke8(Program + 3, command);
+        cpu.Poke8(Program + 4, (byte)(ParameterList & 0xFF));
+        cpu.Poke8(Program + 5, (byte)(ParameterList >> 8));
+        cpu.Poke8(Program + 6, 0);
+        cpu.Poke8(Program + 7, 0);
+    }
+
+    private static void PlantStandardStatus(ICpu cpu, byte unit, ushort buffer, byte statusCode)
+    {
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x83);
+        cpu.Poke8(Program + 2, 0xC7);
+        cpu.Poke8(Program + 3, SmartPortCommand.Status);
+        cpu.Poke8(Program + 4, (byte)(ParameterList & 0xFF));
+        cpu.Poke8(Program + 5, (byte)(ParameterList >> 8));
+        cpu.Poke8(ParameterList, 3);
+        cpu.Poke8(ParameterList + 1, unit);
+        cpu.Poke8(ParameterList + 2, (byte)buffer);
+        cpu.Poke8(ParameterList + 3, (byte)(buffer >> 8));
+        cpu.Poke8(ParameterList + 4, statusCode);
+    }
+
+    private static void WriteExtendedDataList(ICpu cpu, byte count, byte unit, ushort buffer, uint block)
+    {
+        cpu.Poke8(ParameterList, count);
+        cpu.Poke8(ParameterList + 1, unit);
+        cpu.Poke8(ParameterList + 2, (byte)buffer);
+        cpu.Poke8(ParameterList + 3, (byte)(buffer >> 8));
+        cpu.Poke8(ParameterList + 4, 0x00);
+        cpu.Poke8(ParameterList + 5, 0x00);
+        cpu.Poke8(ParameterList + 6, (byte)block);
+        cpu.Poke8(ParameterList + 7, (byte)(block >> 8));
+        cpu.Poke8(ParameterList + 8, (byte)(block >> 16));
+        cpu.Poke8(ParameterList + 9, (byte)(block >> 24));
+    }
+
+    private static void FillGuest(ICpu cpu, ushort address, int length, byte value)
+    {
+        for (int index = 0; index < length; index++)
+        {
+            cpu.Poke8((ushort)(address + index), value);
+        }
+    }
+
+    private static byte[] ReadGuest(ICpu cpu, ushort address, int length)
+    {
+        var bytes = new byte[length];
+        for (int index = 0; index < length; index++)
+        {
+            bytes[index] = cpu.Read8((ushort)(address + index));
+        }
+
+        return bytes;
+    }
+
+    private static string ReadAscii(ICpu cpu, ushort address, int length)
+    {
+        var chars = new char[length];
+        for (int index = 0; index < length; index++)
+        {
+            chars[index] = (char)cpu.Read8((ushort)(address + index));
+        }
+
+        return new string(chars);
+    }
+
+    private static void Power(IMachine machine)
+    {
+        if (machine.State == MachineState.Off)
+        {
+            machine.PowerOnAsync().GetAwaiter().GetResult();
+        }
+    }
+
+    private static IMachine Build(string? directory, params SlotCardProfile[] cards)
+        => Build(directory, logger: null, cards);
+
+    private static IMachine Build(string? directory, ILogger? logger, params SlotCardProfile[] cards)
+    {
+        MachineBuilder builder = new MachineBuilder()
+            .WithCpuFactory(context => new Cpu65C02(context))
+            .RegisterCompositeIOHandler()
+            .RegisterStandardDeviceFactories();
+
+        if (logger is not null)
+        {
+            builder.RegisterSlotCardFactory(
+                "scsi",
+                (_, cardConfig) => ScsiCard.FromProfileConfig(cardConfig, logger));
+        }
+
+        return builder.FromProfile(Profile(cards), Resolver(directory)).Build();
+    }
+
+    private static MachineProfile Profile(params SlotCardProfile[] cards)
+        => new()
+        {
+            Name = "scsi-card",
+            DisplayName = "SCSI card",
+            Cpu = new CpuProfileSection { Type = "65C02", ClockSpeed = 1_000_000 },
+            AddressSpace = 16,
+            Memory = new MemoryProfileSection
+            {
+                Physical =
+                [
+                    new PhysicalMemoryProfile { Name = "main-ram", Size = "0xC000", Fill = "0x00" },
+                    new PhysicalMemoryProfile { Name = "high-ram", Size = "0x3000", Fill = "0x00" },
+                ],
+                Regions =
+                [
+                    new MemoryRegionProfile
+                    {
+                        Name = "main-ram",
+                        Type = "ram",
+                        Start = "0x0000",
+                        Size = "0xC000",
+                        Permissions = "rwx",
+                        Source = "main-ram",
+                        SourceOffset = "0x0000",
+                    },
+                    new MemoryRegionProfile
+                    {
+                        Name = "io",
+                        Type = "composite",
+                        Start = "0xC000",
+                        Size = "0x1000",
+                        Permissions = "rwx",
+                        Handler = "composite-io",
+                    },
+                    new MemoryRegionProfile
+                    {
+                        Name = "high-ram",
+                        Type = "ram",
+                        Start = "0xD000",
+                        Size = "0x3000",
+                        Permissions = "rwx",
+                        Source = "high-ram",
+                        SourceOffset = "0x0000",
+                    },
+                ],
+            },
+            Devices = new DevicesProfile
+            {
+                Slots = new SlotSystemProfile { Enabled = true, Cards = [.. cards] },
+            },
+        };
+
+    private static ProfilePathResolver? Resolver(string? directory)
+        => directory is null ? null : new ProfilePathResolver(null, Path.Join(directory, "profile.json"));
+
+    private static SlotCardProfile Card(int slot, string configJson)
+    {
+        using JsonDocument document = JsonDocument.Parse(configJson);
+        return new SlotCardProfile
+        {
+            Slot = slot,
+            Type = "scsi",
+            Config = document.RootElement.Clone(),
+        };
+    }
+
+    private static string WriteHdv(string root, string name, byte fill, int blocks)
+    {
+        string path = Path.Join(root, name);
+        var data = new byte[blocks * 512];
+        for (int index = 0; index < data.Length; index++)
+        {
+            data[index] = fill;
+        }
+
+        File.WriteAllBytes(path, data);
+        return path;
+    }
+
+    private static string CreateTempRoot()
+    {
+        string root = Path.Join(Path.GetTempPath(), "bms-scsi-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        return root;
+    }
+
+    private sealed class LogSink : ILogEventSink
+    {
+        public List<string> Information { get; } = [];
+
+        public void Emit(LogEvent logEvent)
+        {
+            if (logEvent.Level == LogEventLevel.Information)
+            {
+                Information.Add(logEvent.RenderMessage());
+            }
+        }
+    }
+}

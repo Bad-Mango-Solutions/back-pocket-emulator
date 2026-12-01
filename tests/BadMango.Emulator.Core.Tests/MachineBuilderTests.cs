@@ -1197,6 +1197,119 @@ public class MachineBuilderTests
     }
 
     /// <summary>
+    /// Verifies scsi drive declarations are applied as AddUnit calls, including empty bays.
+    /// </summary>
+    [Test]
+    public void FromProfile_ScsiDrives_AreAppliedBeforeBuildReturns()
+    {
+        string tempRoot = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            string imageName = "disk.hdv";
+            string imagePath = Path.Join(tempRoot, imageName);
+            File.WriteAllBytes(imagePath, new byte[1024]);
+            var mockCpu = CreateMockCpu();
+            var profile = CreateProfileWithSlotCard(
+                7,
+                "scsi",
+                $$"""
+                {
+                  "drives": [
+                    { "unit": 1, "image": "{{imageName}}" },
+                    { "unit": 2, "removable": true }
+                  ]
+                }
+                """);
+            var card = new RecordingBlockControllerSlotCard();
+            using var machine = new MachineBuilder()
+                .WithCpuFactory(_ => mockCpu.Object)
+                .AddComponent(new SlotManager(new IOPageDispatcher()))
+                .RegisterSlotCardFactory("scsi", (_, _) => card)
+                .FromProfile(profile, new ProfilePathResolver(null, Path.Join(tempRoot, "profile.json")))
+                .Build();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.AddUnitCalls.Count, Is.EqualTo(2));
+                Assert.That(card.AddUnitCalls[0].Declaration.Unit, Is.EqualTo(1));
+                Assert.That(card.AddUnitCalls[0].ImagePath, Is.EqualTo(imagePath));
+                Assert.That(card.AddUnitCalls[0].Media, Is.Not.Null);
+                Assert.That(card.AddUnitCalls[1].Declaration.Unit, Is.EqualTo(2));
+                Assert.That(card.AddUnitCalls[1].Declaration.Removable, Is.True);
+                Assert.That(card.AddUnitCalls[1].Media, Is.Null);
+            });
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a missing image on a scsi profile mount names slot and unit.
+    /// </summary>
+    [Test]
+    public void FromProfile_ScsiMissingImage_NamesSlotAndUnit()
+    {
+        string tempRoot = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var mockCpu = CreateMockCpu();
+            var profile = CreateProfileWithSlotCard(
+                7,
+                "scsi",
+                """
+                {
+                  "drives": [
+                    { "unit": 1, "image": "missing.hdv" }
+                  ]
+                }
+                """);
+            var builder = new MachineBuilder()
+                .WithCpuFactory(_ => mockCpu.Object)
+                .AddComponent(new SlotManager(new IOPageDispatcher()))
+                .RegisterSlotCardFactory("scsi", (_, _) => new RecordingBlockControllerSlotCard())
+                .FromProfile(profile, new ProfilePathResolver(null, Path.Join(tempRoot, "profile.json")));
+
+            var ex = Assert.Throws<InvalidOperationException>(() => builder.Build());
+            Assert.That(ex!.Message, Does.Contain("Slot 7 unit 1").And.Contain("missing.hdv").And.Contain("not found"));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies scsi rejects network units during profile mount application.
+    /// </summary>
+    [Test]
+    public void FromProfile_ScsiNetworkKind_ThrowsWithSlotAndUnit()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            7,
+            "scsi",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "network" }
+              ]
+            }
+            """);
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object)
+            .AddComponent(new SlotManager(new IOPageDispatcher()))
+            .RegisterSlotCardFactory("scsi", (_, _) => new RecordingBlockControllerSlotCard())
+            .FromProfile(profile);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.Build());
+        Assert.That(ex!.Message, Does.Contain("Slot 7 unit 1").And.Contain("network").And.Contain("scsi"));
+    }
+
+    /// <summary>
     /// Verifies smartport rejects non-removable image-backed units that omit an image path.
     /// </summary>
     [Test]

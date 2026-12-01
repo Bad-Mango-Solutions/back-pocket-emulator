@@ -552,6 +552,38 @@ public sealed class BlockDeviceRuntimeTests
     }
 
     /// <summary>
+    /// Verifies hard-disk fallback DIB identity can be supplied by the hosting card.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_StatusCode03_CustomHardDiskIdentity_ReturnsCustomDib()
+    {
+        var cpu = new FakeCpu();
+        var runtime = new BlockDeviceRuntime(
+            new BlockTimingOptions(),
+            new HardDiskDibIdentity(0x07, "SCSI"),
+            Generator.Log().Object);
+        runtime.AddUnit(CreateDeclaration(unit: 1, kind: VolumeKind.HardDisk), new FakeBlockMedia(blockCount: 32), "/tmp/scsi.po");
+
+        PrepareSmartPortCall(cpu, command: 0x00, parameterListAddress: 0x3000);
+        cpu.Write8(0x3000, 3);
+        cpu.Write8(0x3001, 1);
+        cpu.Write8(0x3002, 0x00);
+        cpu.Write8(0x3003, 0x40);
+        cpu.Write8(0x3004, 0x03);
+
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+
+        AssertSuccess(cpu);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Read8(0x4015), Is.EqualTo(0x07));
+            Assert.That(cpu.Read8(0x4016), Is.EqualTo(0xE0));
+            Assert.That(cpu.Read8(0x4004), Is.EqualTo(4));
+            Assert.That(ReadAscii(cpu, 0x4005, 4), Is.EqualTo("SCSI"));
+        });
+    }
+
+    /// <summary>
     /// Verifies STATUS code $03 returns DIB data for an empty removable unit.
     /// </summary>
     [Test]

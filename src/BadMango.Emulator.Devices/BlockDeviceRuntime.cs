@@ -20,6 +20,13 @@ using Serilog;
 using Serilog.Events;
 
 /// <summary>
+/// Describes the DIB identity used for hard-disk fallback units.
+/// </summary>
+/// <param name="Type">The DIB device type byte.</param>
+/// <param name="Id">The DIB identifier string.</param>
+public readonly record struct HardDiskDibIdentity(byte Type, string Id);
+
+/// <summary>
 /// Implements ProDOS and SmartPort block-device command handling for mounted units.
 /// </summary>
 public sealed class BlockDeviceRuntime
@@ -77,6 +84,7 @@ public sealed class BlockDeviceRuntime
     private readonly byte[] zeroBlock = new byte[BlockSize];
     private readonly BlockTimingOptions timing;
     private readonly ILogger logger;
+    private readonly HardDiskDibIdentity hardDiskIdentity;
     private int unitCount;
     private bool busy;
     private int slot;
@@ -87,11 +95,27 @@ public sealed class BlockDeviceRuntime
     /// <param name="timing">The deterministic timing options.</param>
     /// <param name="logger">The logger.</param>
     public BlockDeviceRuntime(BlockTimingOptions timing, ILogger logger)
+        : this(timing, new HardDiskDibIdentity(DibTypeHardDisk, "SMARTPORT"), logger)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
+    /// </summary>
+    /// <param name="timing">The deterministic timing options.</param>
+    /// <param name="hardDiskIdentity">The fallback hard-disk DIB identity.</param>
+    /// <param name="logger">The logger.</param>
+    public BlockDeviceRuntime(BlockTimingOptions timing, HardDiskDibIdentity hardDiskIdentity, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
+        if (string.IsNullOrWhiteSpace(hardDiskIdentity.Id))
+        {
+            throw new ArgumentException("Hard-disk DIB identity string is required.", nameof(hardDiskIdentity));
+        }
 
         this.timing = timing;
+        this.hardDiskIdentity = hardDiskIdentity;
         this.logger = logger.ForContext<BlockDeviceRuntime>();
     }
 
@@ -751,7 +775,7 @@ public sealed class BlockDeviceRuntime
         }
     }
 
-    private static (byte Type, string Id) GetDibIdentity(VolumeKind kind)
+    private (byte Type, string Id) GetDibIdentity(VolumeKind kind)
     {
         return kind switch
         {
@@ -759,7 +783,7 @@ public sealed class BlockDeviceRuntime
             VolumeKind.Floppy35 => (DibTypeFloppy35, "UNIDISK"),
             VolumeKind.Floppy525 => (DibTypeFloppy525, "FLOPPY525"),
             VolumeKind.Network => (DibTypeHardDisk, "WORKSTATION"),
-            _ => (DibTypeHardDisk, "SMARTPORT"),
+            _ => (hardDiskIdentity.Type, hardDiskIdentity.Id),
         };
     }
 
