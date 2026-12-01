@@ -20,7 +20,7 @@ using BadMango.Emulator.Storage.Media;
 /// <list type="bullet">
 /// <item><description><c>.dsk</c> — sector image; ordering sniffed per §10 decision 5. Accepts both the standard 35-track and the occasional 36-track (extra outer cylinder) payload.</description></item>
 /// <item><description><c>.do</c> — DOS 3.3 sector image (35- or 36-track).</description></item>
-/// <item><description><c>.po</c> — ProDOS sector image (35- or 36-track).</description></item>
+/// <item><description><c>.po</c> — ProDOS sector image (35- or 36-track), or a headerless ProDOS-order block image when the payload is a non-5.25" whole-block size.</description></item>
 /// <item><description><c>.2mg</c>/<c>.2img</c> — 2MG-wrapped DOS / ProDOS / nibble payload.</description></item>
 /// <item><description><c>.nib</c> — raw nibble image.</description></item>
 /// <item><description><c>.hdv</c> — raw 512-byte block image (hard disk).</description></item>
@@ -37,6 +37,7 @@ public class DiskImageFactory
     private const int FivePointTwoFiveExtraTrackBytes = ExtraTrackCount * TrackBytes;   // 147456
     private const int D13StandardBytes = 35 * 13 * GcrEncoder.BytesPerSector; // 116480
     private const int NibStandardBytes = 35 * GcrEncoder.StandardTrackLength; // 232960
+    private const int MaxHeaderlessBlocks = 65535;
 
     /// <summary>
     /// Opens the supplied image file.
@@ -64,7 +65,7 @@ public class DiskImageFactory
             ".nib" => this.OpenNib(path, forceReadOnly),
             ".hdv" => this.OpenHdv(path, forceReadOnly),
             ".do" => this.OpenSectorImage(path, SectorOrder.Dos33, sniffed: false, DiskImageFormat.Dos33SectorImage, forceReadOnly),
-            ".po" => this.OpenSectorImage(path, SectorOrder.ProDos, sniffed: false, DiskImageFormat.ProDosSectorImage, forceReadOnly),
+            ".po" => this.OpenPo(path, forceReadOnly),
             ".dsk" => this.OpenDsk(path, forceReadOnly),
             ".2mg" or ".2img" => this.OpenTwoImg(path, forceReadOnly),
             _ => this.OpenByMagic(path, forceReadOnly),
@@ -166,17 +167,23 @@ public class DiskImageFactory
         // size and the occasional 36-track payload (an extra outer cylinder, used
         // by a handful of period images and copy-protection schemes).
         var fileLength = new FileInfo(path).Length;
+        if (!IsFivePointTwoFiveLength(fileLength))
+        {
+            if (TryGetHeaderlessBlockCount(fileLength, out _))
+            {
+                return this.OpenHeaderlessBlockImage(path, forceReadOnly, ".dsk");
+            }
+
+            throw new InvalidDataException(
+                $"5.25\" .dsk must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes, or a headerless block image in 1..{MaxHeaderlessBlocks} blocks; '{path}' is {fileLength}.");
+        }
+
         var previewLength = fileLength switch
         {
             FivePointTwoFiveStandardBytes => FivePointTwoFiveStandardBytes,
             FivePointTwoFiveExtraTrackBytes => FivePointTwoFiveExtraTrackBytes,
-            _ => -1,
+            _ => 0,
         };
-        if (previewLength < 0)
-        {
-            throw new InvalidDataException(
-                $"5.25\" .dsk must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes; '{path}' is {fileLength}.");
-        }
 
         var preview = PeekFirstBytes(path, previewLength);
         if (preview.Length != previewLength)
@@ -187,6 +194,23 @@ public class DiskImageFactory
         var order = DskOrderSniffer.Sniff(preview, out var sniffed);
         var format = order == SectorOrder.ProDos ? DiskImageFormat.ProDosSectorImage : DiskImageFormat.Dos33SectorImage;
         return this.OpenSectorImage(path, order, sniffed, format, forceReadOnly);
+    }
+
+    private DiskImageOpenResult OpenPo(string path, bool forceReadOnly)
+    {
+        var fileLength = new FileInfo(path).Length;
+        if (IsFivePointTwoFiveLength(fileLength))
+        {
+            return this.OpenSectorImage(path, SectorOrder.ProDos, sniffed: false, DiskImageFormat.ProDosSectorImage, forceReadOnly);
+        }
+
+        if (TryGetHeaderlessBlockCount(fileLength, out _))
+        {
+            return this.OpenHeaderlessBlockImage(path, forceReadOnly, ".po");
+        }
+
+        throw new InvalidDataException(
+            $"5.25\" .po must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes, or a headerless block image in 1..{MaxHeaderlessBlocks} blocks; '{path}' is {fileLength}.");
     }
 
     private DiskImageOpenResult OpenNib(string path, bool forceReadOnly)
@@ -219,6 +243,43 @@ public class DiskImageFactory
         var result = new ImageBlockResult(media, DiskImageFormat.HdvBlockImage, path, media.IsReadOnly);
         result.AttachBackend(backend);
         return result;
+    }
+
+    private DiskImageOpenResult OpenHeaderlessBlockImage(string path, bool forceReadOnly, string extension)
+    {
+        var backend = this.OpenBackend(path, forceReadOnly);
+        if (!TryGetHeaderlessBlockCount(backend.Length, out int blockCount))
+        {
+            backend.Dispose();
+            throw new InvalidDataException(
+                $"{extension} block image length must be a positive multiple of 512 in 1..{MaxHeaderlessBlocks} blocks; '{path}' is {backend.Length} bytes.");
+        }
+
+        var media = new BlockImageMedia(backend, blockCount, blockSize: 512, backingOffset: 0, writeProtected: forceReadOnly);
+        var result = new ImageBlockResult(media, DiskImageFormat.HdvBlockImage, path, media.IsReadOnly);
+        result.AttachBackend(backend);
+        return result;
+    }
+
+    private bool IsFivePointTwoFiveLength(long length)
+        => length == FivePointTwoFiveStandardBytes || length == FivePointTwoFiveExtraTrackBytes;
+
+    private bool TryGetHeaderlessBlockCount(long length, out int blockCount)
+    {
+        blockCount = 0;
+        if (length <= 0 || length % 512 != 0)
+        {
+            return false;
+        }
+
+        var blocks = length / 512;
+        if (blocks is < 1 or > MaxHeaderlessBlocks)
+        {
+            return false;
+        }
+
+        blockCount = (int)blocks;
+        return true;
     }
 
     private DiskImageOpenResult OpenTwoImg(string path, bool forceReadOnly)

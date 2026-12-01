@@ -12,11 +12,9 @@ using BadMango.Emulator.Storage.Media;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Implements <c>disk eject &lt;slot&gt;:&lt;drive&gt;</c>. Forwards to
-/// <see cref="IDiskController.Eject"/>, which flushes any dirty state first and rejects
-/// the eject if the flush fails (PRD FR-R2). When the controller returns
-/// <see langword="false"/> the command surfaces a clear error rather than reporting
-/// success.
+/// Implements <c>disk eject &lt;slot&gt;:&lt;drive&gt;</c>. Disk II drives use
+/// <see cref="IDiskController.Eject"/>. SmartPort block units use
+/// <see cref="IBlockDeviceController.Eject"/> with <see cref="EjectKind.Soft"/>.
 /// </para>
 /// </remarks>
 [DeviceDebugCommand]
@@ -62,7 +60,7 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
         "deferred to the next scheduler turn (PRD FR-R1).";
 
     /// <inheritdoc/>
-    public IReadOnlyList<string> SeeAlso { get; } = ["disk", "disk-drives", "disk-insert", "disk-flush"];
+    public IReadOnlyList<string> SeeAlso { get; } = ["disk", "disk-drives", "disk-insert", "disk-force-eject", "disk-flush"];
 
     /// <inheritdoc/>
     public override CommandResult Execute(ICommandContext context, string[] args)
@@ -85,15 +83,37 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error(managerError!);
         }
 
-        if (!DiskRuntimeHelpers.TryGetController(slotManager!, slot, drive, out var controller, out var driveIndex, out var ctlError))
+        if (!DiskRuntimeHelpers.TryGetDiskOrBlockController(
+                slotManager!,
+                slot,
+                drive,
+                out var diskController,
+                out var blockController,
+                out var driveIndex,
+                out var ctlError))
         {
             return CommandResult.Error(ctlError!);
         }
 
+        if (diskController is not null)
+        {
+            return EjectDiskController(context, slot, drive, driveIndex, diskController);
+        }
+
+        return EjectBlockController(context, slot, drive, driveIndex, blockController!, kind: EjectKind.Soft);
+    }
+
+    private static CommandResult EjectDiskController(
+        ICommandContext context,
+        int slot,
+        int drive,
+        int driveIndex,
+        IDiskController controller)
+    {
         bool ejected;
         try
         {
-            ejected = controller!.Eject(driveIndex);
+            ejected = controller.Eject(driveIndex);
         }
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
         {
@@ -104,12 +124,81 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
         {
             // Eject returns false when the drive was empty OR when the flush failed and
             // the eject was rejected per FR-R2. Distinguish via the snapshot.
-            var snapshot = controller.GetDriveSnapshot(driveIndex);
+            DriveSnapshot snapshot = controller.GetDriveSnapshot(driveIndex);
             return snapshot.HasMedia
                 ? CommandResult.Error($"Eject of slot {slot} drive {drive} rejected: flush failed (image remains mounted).")
                 : CommandResult.Error($"Slot {slot} drive {drive} is already empty.");
         }
 
+        ReleaseTrackedMount(context, slot, driveIndex);
+        context.Output.WriteLine($"Ejected slot {slot} drive {drive}.");
+        return CommandResult.Ok();
+    }
+
+    private static CommandResult EjectBlockController(
+        ICommandContext context,
+        int slot,
+        int drive,
+        int driveIndex,
+        IBlockDeviceController blockController,
+        EjectKind kind)
+    {
+        BlockUnitSnapshot before;
+        try
+        {
+            before = blockController.GetUnit(driveIndex);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return CommandResult.Error($"Drive {drive} is not configured for slot {slot}.");
+        }
+
+        if (!before.Removable)
+        {
+            return CommandResult.Error($"Slot {slot} drive {drive} is not removable (kind: {before.Kind}).");
+        }
+
+        if (!before.HasMedia)
+        {
+            return CommandResult.Error($"Slot {slot} drive {drive} is already empty.");
+        }
+
+        bool ejected;
+        try
+        {
+            ejected = blockController.Eject(driveIndex, kind);
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
+        {
+            return CommandResult.Error($"Eject failed for slot {slot} drive {drive}: {ex.Message}");
+        }
+
+        if (!ejected)
+        {
+            if (kind == EjectKind.Force)
+            {
+                return CommandResult.Error($"Force-eject of slot {slot} drive {drive} was rejected.");
+            }
+
+            try
+            {
+                blockController.Flush(driveIndex);
+                return CommandResult.Error($"Eject of slot {slot} drive {drive} rejected: unit is busy (image remains mounted).");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return CommandResult.Error($"Eject of slot {slot} drive {drive} rejected: flush failed (image remains mounted): {ex.Message}");
+            }
+        }
+
+        ReleaseTrackedMount(context, slot, driveIndex);
+        string verb = kind == EjectKind.Force ? "Force-ejected" : "Ejected";
+        context.Output.WriteLine($"{verb} slot {slot} drive {drive}.");
+        return CommandResult.Ok();
+    }
+
+    private static void ReleaseTrackedMount(ICommandContext context, int slot, int driveIndex)
+    {
         // Release any DiskImageOpenResult the runtime insert path tracked for this drive
         // so the underlying file handle is closed instead of leaking until process exit.
         // Safe no-op if the medium was mounted by some other path (e.g. a profile load).
@@ -130,8 +219,5 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
                 // reclaimed by the registry's own Dispose path. Don't fail the command.
             }
         }
-
-        context.Output.WriteLine($"Ejected slot {slot} drive {drive}.");
-        return CommandResult.Ok();
     }
 }

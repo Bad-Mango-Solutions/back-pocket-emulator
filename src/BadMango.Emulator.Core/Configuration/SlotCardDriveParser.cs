@@ -117,10 +117,28 @@ public static class SlotCardDriveParser
             int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: 8);
             EnsureUniqueUnit(units, unit, card);
 
-            bool removable = ReadOptionalBoolean(drive, "removable", defaultValue: false, card, unit);
             VolumeKind? explicitKind = TryReadOptionalKind(drive, card, unit);
+            bool removable = ReadOptionalBoolean(
+                drive,
+                "removable",
+                defaultValue: explicitKind == VolumeKind.Floppy35,
+                card,
+                unit);
             VolumeBacking backing = ReadOptionalBackingOrInfer(drive, defaultValue: VolumeBacking.Image, explicitKind, card, unit);
             VolumeKind kind = explicitKind ?? InferKind(backing, removable);
+            int? blocks = ReadOptionalInt(drive, "blocks", card, unit);
+
+            if (kind == VolumeKind.Floppy35 && !removable)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy35' requires removable true.");
+            }
+
+            if (kind == VolumeKind.Floppy35 && blocks.HasValue && blocks.Value != 1600)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy35' requires blocks 1600; got {blocks.Value}.");
+            }
 
             if (backing == VolumeBacking.Ram && kind != VolumeKind.Ram)
             {
@@ -140,7 +158,7 @@ public static class SlotCardDriveParser
                 Backing: backing,
                 Image: ReadOptionalString(drive, "image", card, unit),
                 SaveImage: ReadOptionalString(drive, "saveImage", card, unit),
-                Blocks: ReadOptionalInt(drive, "blocks", card, unit),
+                Blocks: blocks,
                 Removable: removable,
                 WriteProtect: ReadOptionalBoolean(drive, "writeProtect", defaultValue: false, card, unit)));
         }

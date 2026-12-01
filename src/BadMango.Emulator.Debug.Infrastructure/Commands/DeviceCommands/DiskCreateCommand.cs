@@ -470,11 +470,6 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
 
                 break;
             case ContainerKind.Po:
-                if (!is525)
-                {
-                    return ".po images must be 5.25\" sized (use --size 5.25).";
-                }
-
                 if (format == FormatKind.Dos33)
                 {
                     return ".po is ProDOS-ordered; --format dos33 is not supported on .po (use .do or .2mg).";

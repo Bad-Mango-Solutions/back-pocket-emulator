@@ -24,6 +24,7 @@ using Serilog.Events;
 public sealed class BlockDeviceRuntime
 {
     private const int BlockSize = 512;
+    private const int Floppy35BlockCount = 1600;
     private const int MaxBlockCount = 65535;
     private const byte ProdosCommandAddress = 0x42;
     private const byte ProdosUnitAddress = 0x43;
@@ -176,7 +177,8 @@ public sealed class BlockDeviceRuntime
         ValidateUnitRange(declaration.Unit);
         ValidateDeclarationKind(declaration.Kind);
         ValidateDeclarationBacking(declaration);
-        ValidateMedia(media, declaration.Unit);
+        ValidateFloppy35Declaration(declaration);
+        ValidateMedia(media, declaration.Unit, declaration.Kind);
         ValidateRamDeclaration(declaration, media);
 
         int unitIndex = declaration.Unit - 1;
@@ -524,12 +526,13 @@ public sealed class BlockDeviceRuntime
                 $"Unit index must be in the range 0..{MaxUnits - 1}.");
         }
 
-        if (units[unitIndex] is null)
+        UnitState? configuredUnit = units[unitIndex];
+        if (configuredUnit is null)
         {
             throw new ArgumentException($"Unit index {unitIndex} is not configured.", nameof(unitIndex));
         }
 
-        ValidateMedia(media, unitIndex + 1);
+        ValidateMedia(media, unitIndex + 1, configuredUnit.Declaration.Kind);
     }
 
     private static void ClearUnit(UnitState unit)
@@ -658,7 +661,27 @@ public sealed class BlockDeviceRuntime
         }
     }
 
-    private static void ValidateMedia(IBlockMedia? media, int unit)
+    private static void ValidateFloppy35Declaration(DriveDeclaration declaration)
+    {
+        if (declaration.Kind != VolumeKind.Floppy35)
+        {
+            return;
+        }
+
+        if (!declaration.Removable)
+        {
+            throw new ArgumentException("Floppy35 volumes must be removable.", nameof(declaration));
+        }
+
+        if (declaration.Blocks.HasValue && declaration.Blocks.Value != Floppy35BlockCount)
+        {
+            throw new ArgumentException(
+                $"Floppy35 volumes require {Floppy35BlockCount} blocks; declaration specified {declaration.Blocks.Value}.",
+                nameof(declaration));
+        }
+    }
+
+    private static void ValidateMedia(IBlockMedia? media, int unit, VolumeKind kind)
     {
         if (media is null)
         {
@@ -673,6 +696,13 @@ public sealed class BlockDeviceRuntime
         if (media.BlockCount is < 1 or > MaxBlockCount)
         {
             throw new ArgumentException($"Unit {unit} has block count {media.BlockCount}, expected 1..{MaxBlockCount}.", nameof(media));
+        }
+
+        if (kind == VolumeKind.Floppy35 && media.BlockCount != Floppy35BlockCount)
+        {
+            throw new ArgumentException(
+                $"Unit {unit} has block count {media.BlockCount}, expected {Floppy35BlockCount} for Floppy35 media.",
+                nameof(media));
         }
     }
 

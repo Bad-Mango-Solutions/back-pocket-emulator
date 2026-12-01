@@ -9,14 +9,14 @@ using BadMango.Emulator.Devices;
 
 /// <summary>
 /// Top-level <c>disk</c> command that delegates to the offline (<c>create</c>, <c>info</c>),
-/// runtime (<c>drives</c>, <c>insert</c>, <c>eject</c>, <c>flush</c>, <c>dump-track</c>,
+/// runtime (<c>drives</c>, <c>insert</c>, <c>eject</c>, <c>force-eject</c>, <c>flush</c>, <c>dump-track</c>,
 /// <c>read-sector</c>), and file-system (<c>fsinfo</c>, <c>cat</c>, <c>read</c>) subcommand handlers.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Each subcommand is also auto-registered as a standalone command handler
 /// (<c>disk-create</c>, <c>disk-info</c>, <c>disk-drives</c>, <c>disk-insert</c>,
-/// <c>disk-eject</c>, <c>disk-flush</c>, <c>disk-dump-track</c>, <c>disk-read-sector</c>,
+/// <c>disk-eject</c>, <c>disk-force-eject</c>, <c>disk-flush</c>, <c>disk-dump-track</c>, <c>disk-read-sector</c>,
 /// <c>disk-fsinfo</c>, <c>disk-cat</c>, <c>disk-read</c>)
 /// by the <c>DeviceDebugCommandsModule</c>. This parent exists so that the documented
 /// <c>disk &lt;subcommand&gt; ...</c> CLI syntax works out of the box.
@@ -26,7 +26,7 @@ using BadMango.Emulator.Devices;
 /// <para>
 /// <c>create</c> and <c>info</c> do not require a running machine and resolve only the
 /// <see cref="Storage.Formats.DiskImageFactory"/> and <see cref="IDebugPathResolver"/>
-/// from the supplied context. <c>drives</c>, <c>insert</c>, <c>eject</c>, <c>flush</c>,
+/// from the supplied context. <c>drives</c>, <c>insert</c>, <c>eject</c>, <c>force-eject</c>, <c>flush</c>,
 /// <c>dump-track</c>, and <c>read-sector</c> operate on the live
 /// <see cref="Bus.Interfaces.ISlotManager"/> exposed via
 /// <see cref="IDebugContext.Machine"/> and therefore require a running machine.
@@ -40,6 +40,7 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
     private readonly DiskDrivesCommand drivesCommand;
     private readonly DiskInsertCommand insertCommand = new();
     private readonly DiskEjectCommand ejectCommand = new();
+    private readonly DiskForceEjectCommand forceEjectCommand = new();
     private readonly DiskFlushCommand flushCommand = new();
     private readonly DiskDumpTrackCommand dumpTrackCommand = new();
     private readonly DiskReadSectorCommand readSectorCommand = new();
@@ -58,13 +59,13 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
     /// </summary>
     /// <param name="session">The session used by <c>disk drives</c>, or <see langword="null"/> to open one from the command context.</param>
     public DiskCommand(IMachineIoSession? session)
-        : base("disk", "Author, inspect, mount, and read disk images (create / info / drives / insert / eject / flush / dump-track / read-sector / fsinfo / cat / read)")
+        : base("disk", "Author, inspect, mount, and read disk images (create / info / drives / insert / eject / force-eject / flush / dump-track / read-sector / fsinfo / cat / read)")
     {
         this.drivesCommand = new DiskDrivesCommand(session);
     }
 
     /// <inheritdoc/>
-    public override string Usage => "disk <create|info|drives|insert|eject|flush|dump-track|read-sector|fsinfo|cat|read> [args]";
+    public override string Usage => "disk <create|info|drives|insert|eject|force-eject|flush|dump-track|read-sector|fsinfo|cat|read> [args]";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -76,7 +77,7 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
         "path. Use 'disk create' to write a new fixture image, 'disk info' to report the " +
         "format/geometry/container metadata of an existing image without mounting it, " +
         "'disk drives' to print every installed controller and per-drive mount state, " +
-        "'disk insert' / 'disk eject' / 'disk flush' to swap removable media at runtime, " +
+        "'disk insert' / 'disk eject' / 'disk force-eject' / 'disk flush' to swap removable media at runtime, " +
         "and 'disk dump-track' / 'disk read-sector' to inspect the raw nibble stream and " +
         "decoded sector contents of a mounted drive for diagnostic purposes. " +
         "'disk fsinfo', 'disk cat' (alias 'disk catalog'), and 'disk read' list and read " +
@@ -98,6 +99,7 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
         "disk insert 6:1 game.dsk",
         "disk insert 6:2 library://disks/utilities.dsk --write-protect",
         "disk eject 6:1",
+        "disk force-eject 5:1",
         "disk flush 6:2",
         "disk dump-track 6:1 --track 0",
         "disk read-sector 6:1 0 0",
@@ -116,11 +118,11 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
         "are read-only. 'disk fsinfo' and 'disk cat' are read-only. 'disk read' is read-only " +
         "except for --to, which writes inside the configured output root. " +
         "'disk insert' opens an image and mounts it on the targeted controller. " +
-        "'disk eject' and 'disk flush' write any dirty cached tracks back to the underlying file.";
+        "'disk eject', 'disk force-eject', and 'disk flush' write any dirty cached tracks back to the underlying file.";
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } =
-        ["disk-create", "disk-info", "disk-drives", "disk-insert", "disk-eject", "disk-flush", "disk-dump-track", "disk-read-sector", "disk-fsinfo", "disk-cat", "disk-read"];
+        ["disk-create", "disk-info", "disk-drives", "disk-insert", "disk-eject", "disk-force-eject", "disk-flush", "disk-dump-track", "disk-read-sector", "disk-fsinfo", "disk-cat", "disk-read"];
 
     /// <inheritdoc/>
     public override CommandResult Execute(ICommandContext context, string[] args)
@@ -145,6 +147,7 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
             "drives" => this.drivesCommand.Execute(context, subArgs),
             "insert" => this.insertCommand.Execute(context, subArgs),
             "eject" => this.ejectCommand.Execute(context, subArgs),
+            "force-eject" or "forceeject" => this.forceEjectCommand.Execute(context, subArgs),
             "flush" => this.flushCommand.Execute(context, subArgs),
             "dump-track" or "dumptrack" => this.dumpTrackCommand.Execute(context, subArgs),
             "read-sector" or "readsector" => this.readSectorCommand.Execute(context, subArgs),
@@ -153,7 +156,7 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
             "read" => ExecuteRegistered(context, "disk-read", subArgs),
             _ => CommandResult.Error(
                 $"Unknown 'disk' subcommand: '{subcommand}'. " +
-                "Use 'create', 'info', 'drives', 'insert', 'eject', 'flush', 'dump-track', 'read-sector', 'fsinfo', 'cat', or 'read'."),
+                "Use 'create', 'info', 'drives', 'insert', 'eject', 'force-eject', 'flush', 'dump-track', 'read-sector', 'fsinfo', 'cat', or 'read'."),
         };
     }
 

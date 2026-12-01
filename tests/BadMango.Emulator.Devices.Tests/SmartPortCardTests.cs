@@ -134,6 +134,7 @@ public sealed class SmartPortCardTests
             WriteHdv(root, "one.hdv", fill: 0x11);
             WriteHdv(root, "two.hdv", fill: 0x22);
             AssertSlot7Rom(root, """{ "drives": [ { "unit": 1, "image": "one.hdv" } ] }""", 0x0F);
+            AssertSlot7Rom(root, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }""", 0x8F);
             AssertSlot7Rom(
                 root,
                 """
@@ -152,6 +153,91 @@ public sealed class SmartPortCardTests
                 ] }
                 """,
                 0x9F);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies STATUS code $03 reports Floppy35 DIB identity for empty and mounted media, and STATUS $00 on empty remains offline.
+    /// </summary>
+    [Test]
+    public void SmartPortJsr_Floppy35Status03_ReportsUnidiskForEmptyAndMounted()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "floppy.hdv", fill: 0x3A, blocks: 1600);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            FillGuest(cpu, BlockBuffer, 8, 0xEE);
+            PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x00);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Offline));
+                Assert.That(ReadGuest(cpu, BlockBuffer, 8), Is.All.EqualTo(0xEE));
+            });
+
+            PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x03);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer + 21), Is.EqualTo(0x01));
+                Assert.That(cpu.Read8(BlockBuffer + 22), Is.EqualTo(0xC0));
+                Assert.That(ReadAscii(cpu, BlockBuffer + 5, 7), Is.EqualTo("UNIDISK"));
+            });
+
+            CardIn(machine, 7).Mount(0, new RamBlockMedia(blockCount: 1600, fill: 0x3A), Path.Join(root, "floppy.hdv"), removable: true);
+            PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x03);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer + 1), Is.EqualTo(0x40));
+                Assert.That(cpu.Read8(BlockBuffer + 2), Is.EqualTo(0x06));
+                Assert.That(cpu.Read8(BlockBuffer + 21), Is.EqualTo(0x01));
+                Assert.That(cpu.Read8(BlockBuffer + 22), Is.EqualTo(0xC0));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies guest CONTROL $04 soft-ejects an idle 1600-block Floppy35 unit and STATUS $00 then reports offline.
+    /// </summary>
+    [Test]
+    public void SmartPortJsrExtended_Floppy35Control04_EjectsAndStatusTurnsOffline()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "floppy.hdv", fill: 0x4C, blocks: 1600);
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy35", "image": "floppy.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            PlantExtendedInline(cpu, SmartPortCommand.ExtendedControl);
+            WriteExtendedControlList(cpu, unit: 1, controlCode: 0x04);
+            RunPlantedCall(machine);
+            AssertExtendedResult(cpu, SmartPortError.Ok);
+
+            FillGuest(cpu, BlockBuffer, 4, 0xCC);
+            PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x00);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Offline));
+                Assert.That(ReadGuest(cpu, BlockBuffer, 4), Is.All.EqualTo(0xCC));
+            });
         }
         finally
         {
@@ -344,7 +430,7 @@ public sealed class SmartPortCardTests
         try
         {
             WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 2);
-            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "removable": true, "image": "disk.hdv" } ] }"""));
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "harddisk", "removable": true, "image": "disk.hdv" } ] }"""));
             Power(machine);
             ICpu cpu = machine.Cpu;
             CardIn(machine, 7).Mount(0, new RamBlockMedia(blockCount: 2, fill: 0x64), Path.Join(root, "next.hdv"), removable: true);
@@ -584,7 +670,7 @@ public sealed class SmartPortCardTests
                 Card(7, """
                 { "drives": [
                     { "unit": 1, "image": "fixed.hdv" },
-                    { "unit": 2, "removable": true, "image": "removable.hdv" }
+                    { "unit": 2, "kind": "harddisk", "removable": true, "image": "removable.hdv" }
                 ] }
                 """)))
             {
@@ -693,7 +779,7 @@ public sealed class SmartPortCardTests
         try
         {
             WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 2);
-            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "removable": true, "image": "disk.hdv" } ] }"""));
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "harddisk", "removable": true, "image": "disk.hdv" } ] }"""));
             Power(machine);
             ICpu cpu = machine.Cpu;
             CardIn(machine, 7).Mount(0, new RamBlockMedia(blockCount: 2, fill: 0x77), Path.Join(root, "replacement.hdv"), removable: true);
@@ -1395,7 +1481,7 @@ public sealed class SmartPortCardTests
         {
             using IMachine machine = Build(
                 root,
-                Card(7, """{ "drives": [ { "unit": 1, "removable": true }, { "unit": 2, "removable": true } ] }"""));
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "harddisk", "removable": true }, { "unit": 2, "kind": "harddisk", "removable": true } ] }"""));
             Power(machine);
             SmartPortCard card = CardIn(machine, 7);
             var kept = new RamBlockMedia(blockCount: 2);
@@ -1446,7 +1532,7 @@ public sealed class SmartPortCardTests
         string root = CreateTempRoot();
         try
         {
-            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "removable": true } ] }"""));
+            using IMachine machine = Build(root, Card(7, """{ "drives": [ { "unit": 1, "kind": "harddisk", "removable": true } ] }"""));
             ICpu cpu = machine.Cpu;
             Assert.That(cpu.Read8(0xC7FE) & 0x80, Is.EqualTo(0x80));
 

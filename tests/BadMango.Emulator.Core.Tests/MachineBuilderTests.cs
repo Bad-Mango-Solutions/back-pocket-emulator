@@ -1229,6 +1229,134 @@ public class MachineBuilderTests
     }
 
     /// <summary>
+    /// Verifies an explicit Floppy35 declaration defaults removable=true when omitted and allows an empty bay.
+    /// </summary>
+    [Test]
+    public void FromProfile_SmartPortFloppy35WithoutRemovable_BuildsAsRemovableEmptyUnit()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            7,
+            "smartport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "floppy35" }
+              ]
+            }
+            """);
+        var card = new RecordingBlockControllerSlotCard();
+
+        using IMachine machine = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object)
+            .AddComponent(new SlotManager(new IOPageDispatcher()))
+            .RegisterSlotCardFactory("smartport", (_, _) => card)
+            .FromProfile(profile)
+            .Build();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.AddUnitCalls.Count, Is.EqualTo(1));
+            Assert.That(card.AddUnitCalls[0].Declaration.Kind, Is.EqualTo(VolumeKind.Floppy35));
+            Assert.That(card.AddUnitCalls[0].Declaration.Removable, Is.True);
+            Assert.That(card.AddUnitCalls[0].Media, Is.Null);
+        });
+    }
+
+    /// <summary>
+    /// Verifies an explicit Floppy35 declaration rejects removable=false.
+    /// </summary>
+    [Test]
+    public void FromProfile_SmartPortFloppy35WithRemovableFalse_Throws()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            7,
+            "smartport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "floppy35", "removable": false }
+              ]
+            }
+            """);
+        var builder = new MachineBuilder().WithCpuFactory(_ => mockCpu.Object);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.FromProfile(profile));
+        Assert.That(ex!.Message, Does.Contain("floppy35").And.Contain("removable"));
+    }
+
+    /// <summary>
+    /// Verifies Floppy35 block declarations require exactly 1600 blocks.
+    /// </summary>
+    [Test]
+    public void FromProfile_SmartPortFloppy35WithWrongBlocks_Throws()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            7,
+            "smartport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "floppy35", "blocks": 800 }
+              ]
+            }
+            """);
+        var builder = new MachineBuilder().WithCpuFactory(_ => mockCpu.Object);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.FromProfile(profile));
+        Assert.That(ex!.Message, Does.Contain("blocks 1600").And.Contain("800"));
+    }
+
+    /// <summary>
+    /// Verifies Floppy35 image-backed declarations reject non-1600-block media during build.
+    /// </summary>
+    [Test]
+    public void FromProfile_SmartPortFloppy35ImageWrongBlockCount_Throws()
+    {
+        string tempRoot = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(tempRoot);
+        string imagePath = Path.Join(tempRoot, "wrong-size.hdv");
+        File.WriteAllBytes(imagePath, new byte[2 * 512]);
+
+        try
+        {
+            var mockCpu = CreateMockCpu();
+            var profile = CreateProfileWithSlotCard(
+                7,
+                "smartport",
+                """
+                {
+                  "drives": [
+                    { "unit": 1, "kind": "floppy35", "image": "wrong-size.hdv" }
+                  ]
+                }
+                """);
+            var builder = new MachineBuilder()
+                .WithCpuFactory(_ => mockCpu.Object)
+                .AddComponent(new SlotManager(new IOPageDispatcher()))
+                .RegisterSlotCardFactory(
+                    "smartport",
+                    (_, _) =>
+                    {
+                        var logger = new Moq.Mock<Serilog.ILogger>(Moq.MockBehavior.Strict);
+                        logger.Setup(log => log.ForContext<SmartPortCard>()).Returns(logger.Object);
+                        logger.Setup(log => log.ForContext<BlockDeviceRuntime>()).Returns(logger.Object);
+                        return new SmartPortCard(logger.Object);
+                    })
+                .FromProfile(profile, new ProfilePathResolver(null, Path.Join(tempRoot, "profile.json")));
+
+            var ex = Assert.Throws<InvalidOperationException>(() => builder.Build());
+            Assert.That(ex!.Message, Does.Contain("Slot 7 unit 1").And.Contain("expected 1600").And.Contain("2"));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies smartport factory timing errors include slot context.
     /// </summary>
     [Test]

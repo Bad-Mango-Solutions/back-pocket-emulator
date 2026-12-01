@@ -862,6 +862,23 @@ public sealed class DiskCommandsTests
     }
 
     /// <summary>
+    /// <c>disk create</c> allows <c>.po</c> 800K images and they round-trip as block media.
+    /// </summary>
+    [Test]
+    public void DiskCreate_PoSize800K_ProducesHeaderlessBlockImage()
+    {
+        var path = this.TempPath(".po");
+        var result = new DiskCreateCommand().Execute(
+            this.debugContext,
+            [path, "--size", "800K", "--format", "prodos", "--volume-name", "BLANK35"]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        var open = new DiskImageFactory().Open(path, forceReadOnly: true);
+        Assert.That(open, Is.InstanceOf<ImageBlockResult>());
+        Assert.That(((ImageBlockResult)open).Media.BlockCount, Is.EqualTo(1600));
+    }
+
+    /// <summary>
     /// <c>--size NM</c> (1..32 megabytes, case-insensitive) selects an N-megabyte ProDOS
     /// volume. <c>32M</c> remains clamped at the ProDOS maximum of 65535 blocks.
     /// </summary>

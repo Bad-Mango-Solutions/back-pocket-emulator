@@ -78,6 +78,54 @@ public class DiskImageFactoryTests
     }
 
     /// <summary>
+    /// A non-5.25-sized <c>.po</c> opens as a headerless block image.
+    /// </summary>
+    [Test]
+    public void Open_PoFile_EightHundredK_ProducesBlockView()
+    {
+        var payload = new byte[1600 * 512];
+        var path = this.Temp(payload, ".po");
+
+        var factory = new DiskImageFactory();
+        var result = factory.Open(path);
+
+        Assert.That(result, Is.InstanceOf<ImageBlockResult>());
+        Assert.That(((ImageBlockResult)result).Media.BlockCount, Is.EqualTo(1600));
+    }
+
+    /// <summary>
+    /// A non-5.25-sized <c>.dsk</c> opens as a headerless block image.
+    /// </summary>
+    [Test]
+    public void Open_DskFile_EightHundredK_ProducesBlockView()
+    {
+        var payload = new byte[1600 * 512];
+        var path = this.Temp(payload, ".dsk");
+
+        var factory = new DiskImageFactory();
+        var result = factory.Open(path);
+
+        Assert.That(result, Is.InstanceOf<ImageBlockResult>());
+        Assert.That(((ImageBlockResult)result).Media.BlockCount, Is.EqualTo(1600));
+    }
+
+    /// <summary>
+    /// A non-5.25-sized <c>.po</c> with another legal block count still opens as block media.
+    /// </summary>
+    [Test]
+    public void Open_PoFile_TwoThousandFortyEightBlocks_ProducesBlockView()
+    {
+        var payload = new byte[2048 * 512];
+        var path = this.Temp(payload, ".po");
+
+        var factory = new DiskImageFactory();
+        var result = factory.Open(path);
+
+        Assert.That(result, Is.InstanceOf<ImageBlockResult>());
+        Assert.That(((ImageBlockResult)result).Media.BlockCount, Is.EqualTo(2048));
+    }
+
+    /// <summary>
     /// A <c>.dsk</c> with a DOS 3.3 VTOC sniffs as <see cref="SectorOrder.Dos33"/>.
     /// </summary>
     [Test]

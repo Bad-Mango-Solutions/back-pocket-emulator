@@ -8,13 +8,14 @@ using System.Globalization;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
 
 /// <summary>
 /// Helpers shared by the runtime <c>disk</c> subcommands
 /// (<see cref="DiskDrivesCommand"/>, <see cref="DiskInsertCommand"/>,
-/// <see cref="DiskEjectCommand"/>, <see cref="DiskFlushCommand"/>)
+/// <see cref="DiskEjectCommand"/>, <see cref="DiskForceEjectCommand"/>, <see cref="DiskFlushCommand"/>)
 /// and by <see cref="BadMango.Emulator.Debug.Infrastructure.Commands.SlotCommand"/> for slot-manager lookup.
 /// </summary>
 /// <remarks>
@@ -156,6 +157,78 @@ internal static class DiskRuntimeHelpers
 
         controller = disk;
         return true;
+    }
+
+    /// <summary>
+    /// Resolves either a 5.25" <see cref="IDiskController"/> or a block
+    /// <see cref="IBlockDeviceController"/> in <paramref name="slot"/> and validates
+    /// that <paramref name="driveOneBased"/> targets an available drive or unit.
+    /// </summary>
+    /// <param name="slotManager">The active slot manager.</param>
+    /// <param name="slot">1-based slot number.</param>
+    /// <param name="driveOneBased">1-based drive number.</param>
+    /// <param name="diskController">When successful and the slot is a 5.25" controller, the resolved disk controller.</param>
+    /// <param name="blockController">When successful and the slot is a block controller, the resolved block controller.</param>
+    /// <param name="driveIndex">When successful, the corresponding 0-based drive or unit index.</param>
+    /// <param name="error">When unsuccessful, a clear error message.</param>
+    /// <returns><see langword="true"/> when both the controller and drive index are valid.</returns>
+    public static bool TryGetDiskOrBlockController(
+        ISlotManager slotManager,
+        int slot,
+        int driveOneBased,
+        out IDiskController? diskController,
+        out IBlockDeviceController? blockController,
+        out int driveIndex,
+        out string? error)
+    {
+        diskController = null;
+        blockController = null;
+        driveIndex = driveOneBased - 1;
+        error = null;
+
+        var card = slotManager.GetCard(slot);
+        if (card is null)
+        {
+            error = $"Slot {slot} is empty.";
+            return false;
+        }
+
+        if (card is IDiskController disk)
+        {
+            if (driveOneBased < 1 || driveOneBased > disk.DriveCount)
+            {
+                error = $"Drive must be in 1..{disk.DriveCount} for slot {slot}; got {driveOneBased}.";
+                return false;
+            }
+
+            diskController = disk;
+            return true;
+        }
+
+        if (card is IBlockDeviceController block)
+        {
+            if (driveOneBased < 1)
+            {
+                error = $"Drive must be a positive integer; got {driveOneBased}.";
+                return false;
+            }
+
+            try
+            {
+                _ = block.GetUnit(driveIndex);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                error = $"Drive {driveOneBased} is not configured for slot {slot}.";
+                return false;
+            }
+
+            blockController = block;
+            return true;
+        }
+
+        error = $"Slot {slot} ({card.Name}) is not a disk controller.";
+        return false;
     }
 
     /// <summary>

@@ -16,7 +16,8 @@ using BadMango.Emulator.Storage.Media;
 /// Implements <c>disk insert &lt;slot&gt;:&lt;drive&gt; &lt;path&gt; [--write-protect]</c>.
 /// Resolves the image path through <see cref="IDebugPathResolver"/> (FR-DC0), opens it
 /// through the same <see cref="DiskImageFactory"/> that runtime controllers use, and
-/// invokes <see cref="IDiskController.Mount"/>.
+/// mounts the image through either <see cref="IDiskController"/> or
+/// <see cref="IBlockDeviceController"/>.
 /// </para>
 /// <para>
 /// Fails with a clear error when the targeted slot is empty or holds a non-disk card,
@@ -124,7 +125,14 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error(managerError!);
         }
 
-        if (!DiskRuntimeHelpers.TryGetController(slotManager!, slot, drive, out var controller, out var driveIndex, out var ctlError))
+        if (!DiskRuntimeHelpers.TryGetDiskOrBlockController(
+                slotManager!,
+                slot,
+                drive,
+                out var diskController,
+                out var blockController,
+                out var driveIndex,
+                out var ctlError))
         {
             return CommandResult.Error(ctlError!);
         }
@@ -164,30 +172,98 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error($"Cannot open '{path}': {ex.Message}");
         }
 
-        I525Media? media = open switch
+        bool mounted = false;
+        if (diskController is not null)
         {
-            Image525AndBlockResult both => both.TrackMedia,
-            Image525Result trackOnly => trackOnly.Media,
-            _ => null,
-        };
+            I525Media? media = open switch
+            {
+                Image525AndBlockResult both => both.TrackMedia,
+                Image525Result trackOnly => trackOnly.Media,
+                _ => null,
+            };
 
-        if (media is null)
-        {
-            // The DiskImageOpenResult owns the file handle; release it before bailing out
-            // so we don't leak a backend on a rejected mount.
-            open.Dispose();
-            return CommandResult.Error(
-                $"Image '{path}' has no 5.25\" track view (format: {open.Format}); cannot mount on slot {slot} ({controller!.GetType().Name}).");
-        }
+            if (media is null)
+            {
+                open.Dispose();
+                return CommandResult.Error(
+                    $"Image '{path}' has no 5.25\" track view (format: {open.Format}); cannot mount on slot {slot} ({diskController.GetType().Name}).");
+            }
 
-        try
-        {
-            controller!.Mount(driveIndex, media, path);
+            try
+            {
+                diskController.Mount(driveIndex, media, path);
+                mounted = true;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                open.Dispose();
+                return CommandResult.Error($"Mount rejected: {ex.Message}");
+            }
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        else
         {
-            open.Dispose();
-            return CommandResult.Error($"Mount rejected: {ex.Message}");
+            BlockUnitSnapshot unit;
+            try
+            {
+                unit = blockController!.GetUnit(driveIndex);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                open.Dispose();
+                return CommandResult.Error($"Drive {drive} is not configured for slot {slot}.");
+            }
+
+            if (!unit.Removable)
+            {
+                open.Dispose();
+                return CommandResult.Error(
+                    $"Slot {slot} drive {drive} is not removable (kind: {unit.Kind}).");
+            }
+
+            IBlockMedia? media = open switch
+            {
+                Image525AndBlockResult both => both.BlockMedia,
+                ImageBlockResult block => block.Media,
+                _ => null,
+            };
+            if (media is null)
+            {
+                open.Dispose();
+                return CommandResult.Error(
+                    $"Image '{path}' has no block view (format: {open.Format}); cannot mount on slot {slot} drive {drive} ({unit.Kind}).");
+            }
+
+            if (media.BlockCount != 1600)
+            {
+                open.Dispose();
+                return CommandResult.Error(
+                    $"Mount rejected for slot {slot} drive {drive} ({unit.Kind}): expected block count 1600, got {media.BlockCount}.");
+            }
+
+            if (unit.HasMedia)
+            {
+                try
+                {
+                    blockController.Flush(driveIndex);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    open.Dispose();
+                    return CommandResult.Error(
+                        $"Insert rejected for slot {slot} drive {drive}: flush failed ({ex.Message}); existing image remains mounted.");
+                }
+            }
+
+            try
+            {
+                blockController.Mount(driveIndex, media, path, unit.Removable);
+                mounted = true;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                open.Dispose();
+                return CommandResult.Error($"Mount rejected: {ex.Message}");
+            }
         }
 
         // The mounted media references the file backend that 'open' owns; disposing
@@ -203,7 +279,14 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
             // don't leave a dangling reference on the controller.
             try
             {
-                controller.Eject(driveIndex);
+                if (diskController is not null)
+                {
+                    diskController.Eject(driveIndex);
+                }
+                else if (mounted)
+                {
+                    blockController!.Eject(driveIndex, EjectKind.Force);
+                }
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
@@ -225,7 +308,14 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
             // way as the explicit IsDisposed branch.
             try
             {
-                controller.Eject(driveIndex);
+                if (diskController is not null)
+                {
+                    diskController.Eject(driveIndex);
+                }
+                else if (mounted)
+                {
+                    blockController!.Eject(driveIndex, EjectKind.Force);
+                }
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {

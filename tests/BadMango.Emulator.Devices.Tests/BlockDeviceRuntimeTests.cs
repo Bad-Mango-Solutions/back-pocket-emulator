@@ -1062,7 +1062,7 @@ public sealed class BlockDeviceRuntimeTests
         fixedMedia.SetBlock(0, fixedPattern);
         removableMedia.SetBlock(0, removablePattern);
         runtime.AddUnit(CreateDeclaration(unit: 1), fixedMedia, "/tmp/control-fixed.po");
-        runtime.AddUnit(CreateDeclaration(unit: 2, kind: VolumeKind.Floppy35, removable: true), removableMedia, "/tmp/control-removable.po");
+        runtime.AddUnit(CreateDeclaration(unit: 2, kind: VolumeKind.HardDisk, removable: true), removableMedia, "/tmp/control-removable.hdv");
 
         PrepareSmartPortCall(cpu, SmartPortCommand.Control, list);
         WriteControlParameters(cpu, list, unit: 1, controlCode: 0x00);
@@ -1180,20 +1180,20 @@ public sealed class BlockDeviceRuntimeTests
     [Test]
     public void HandleSmartPort_StatusCode03_ReturnsDibForRamNetworkAndFloppy()
     {
-        (VolumeKind Kind, bool Removable, byte Type, byte Subtype, string Id)[] cases =
+        (VolumeKind Kind, bool Removable, int BlockCount, byte Type, byte Subtype, string Id)[] cases =
         [
-            (VolumeKind.Ram, false, 0x00, 0xE0, "RAM"),
-            (VolumeKind.Network, false, 0x02, 0xE0, "WORKSTATION"),
-            (VolumeKind.Floppy35, true, 0x01, 0xC0, "UNIDISK"),
+            (VolumeKind.Ram, false, 32, 0x00, 0xE0, "RAM"),
+            (VolumeKind.Network, false, 32, 0x02, 0xE0, "WORKSTATION"),
+            (VolumeKind.Floppy35, true, 1600, 0x01, 0xC0, "UNIDISK"),
         ];
 
-        foreach ((VolumeKind kind, bool removable, byte type, byte subtype, string id) in cases)
+        foreach ((VolumeKind kind, bool removable, int blockCount, byte type, byte subtype, string id) in cases)
         {
             var cpu = new FakeCpu();
             var runtime = CreateRuntime();
             runtime.AddUnit(
                 CreateDeclaration(unit: 1, kind: kind, removable: removable),
-                new FakeBlockMedia(blockCount: 32),
+                new FakeBlockMedia(blockCount: blockCount),
                 "/tmp/dib.po");
             PrepareSmartPortStatusCall(cpu, SmartPortCommand.Status, parameterListAddress: 0x3000, statusCode: 0x03);
             runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
@@ -1202,8 +1202,8 @@ public sealed class BlockDeviceRuntimeTests
             Assert.Multiple(() =>
             {
                 Assert.That(cpu.Read8(0x4000), Is.EqualTo(0xF8), id);
-                Assert.That(cpu.Read8(0x4001), Is.EqualTo(32), id);
-                Assert.That(cpu.Read8(0x4002), Is.EqualTo(0), id);
+                Assert.That(cpu.Read8(0x4001), Is.EqualTo((byte)(blockCount & 0xFF)), id);
+                Assert.That(cpu.Read8(0x4002), Is.EqualTo((byte)((blockCount >> 8) & 0xFF)), id);
                 Assert.That(cpu.Read8(0x4003), Is.EqualTo(0), id);
                 Assert.That(cpu.Read8(0x4004), Is.EqualTo((byte)id.Length), id);
                 Assert.That(ReadAscii(cpu, 0x4005, id.Length), Is.EqualTo(id));
@@ -1525,6 +1525,24 @@ public sealed class BlockDeviceRuntimeTests
                     new StubBlockMedia(blockSize: 512, blockCount: 2),
                     imagePath: null),
                 Throws.TypeOf<ArgumentException>().With.Message.Contains("requires RAM backing"));
+            Assert.That(
+                () => runtime.AddUnit(
+                    new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, false, false),
+                    media: null,
+                    imagePath: null),
+                Throws.TypeOf<ArgumentException>().With.Message.Contains("must be removable"));
+            Assert.That(
+                () => runtime.AddUnit(
+                    new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, 800, true, false),
+                    media: null,
+                    imagePath: null),
+                Throws.TypeOf<ArgumentException>().With.Message.Contains("1600").And.Message.Contains("800"));
+            Assert.That(
+                () => runtime.AddUnit(
+                    new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+                    new StubBlockMedia(blockSize: 512, blockCount: 800),
+                    imagePath: null),
+                Throws.TypeOf<ArgumentException>().With.Message.Contains("expected 1600").And.Message.Contains("800"));
         });
     }
 
@@ -1692,12 +1710,14 @@ public sealed class BlockDeviceRuntimeTests
     {
         var runtime = CreateRuntime();
         runtime.AddUnit(CreateDeclaration(unit: 1), media: null, imagePath: null);
+        runtime.AddUnit(CreateDeclaration(unit: 2, kind: VolumeKind.Floppy35, removable: true), media: null, imagePath: null);
 
         Assert.Multiple(() =>
         {
             Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 256, blockCount: 4), null, true));
             Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 512, blockCount: 0), null, true));
             Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 512, blockCount: 65536), null, true));
+            Assert.Throws<ArgumentException>(() => runtime.Mount(1, new StubBlockMedia(blockSize: 512, blockCount: 800), null, true));
         });
     }
 
