@@ -317,9 +317,11 @@ public sealed class BlockDeviceRuntime
                 continue;
             }
 
+            IBlockMedia media = unit.Media;
             try
             {
-                unit.Media.Flush();
+                using var disposable = media as IDisposable;
+                media.Flush();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -327,11 +329,6 @@ public sealed class BlockDeviceRuntime
             }
             finally
             {
-                if (unit.Media is IDisposable disposable)
-                {
-                    disposable.Dispose();
-                }
-
                 unit.Media = null;
                 unit.ImagePath = null;
             }
