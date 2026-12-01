@@ -52,6 +52,121 @@
             "description": "Hexadecimal value (e.g., '0x1000', '0xC000')",
             "pattern": "^0x[0-9A-Fa-f]+$"
         },
+        "diskIiDriveDeclaration": {
+            "type": "object",
+            "description": "Disk II drive declaration",
+            "required": ["unit"],
+            "properties": {
+                "unit": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": ["floppy525", "floppy35", "harddisk", "ram", "network"]
+                },
+                "backing": {
+                    "type": "string",
+                    "enum": ["image", "ram"]
+                },
+                "image": {
+                    "type": ["string", "null"]
+                },
+                "removable": {
+                    "type": "boolean"
+                },
+                "writeProtect": {
+                    "type": "boolean"
+                }
+            },
+            "additionalProperties": false
+        },
+        "blockDriveDeclaration": {
+            "type": "object",
+            "description": "Block-storage drive declaration",
+            "required": ["unit"],
+            "properties": {
+                "unit": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": ["floppy525", "floppy35", "harddisk", "ram", "network"]
+                },
+                "backing": {
+                    "type": "string",
+                    "enum": ["image", "ram"]
+                },
+                "image": {
+                    "type": ["string", "null"]
+                },
+                "saveImage": {
+                    "type": ["string", "null"]
+                },
+                "blocks": {
+                    "type": ["integer", "null"]
+                },
+                "removable": {
+                    "type": "boolean"
+                },
+                "writeProtect": {
+                    "type": "boolean"
+                }
+            },
+            "additionalProperties": false
+        },
+        "storageCardDriveRules": {
+            "description": "Storage-card drive declarations (keys/values depend on card type)",
+            "if": {
+                "required": ["type"],
+                "properties": {
+                    "type": {
+                        "enum": ["disk-ii-compatible"]
+                    }
+                }
+            },
+            "then": {
+                "properties": {
+                    "config": {
+                        "properties": {
+                            "drives": {
+                                "type": "array",
+                                "description": "Storage-card drive declarations (keys/values depend on card type)",
+                                "items": {
+                                    "$ref": "#/$defs/diskIiDriveDeclaration"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "else": {
+                "if": {
+                    "required": ["type"],
+                    "properties": {
+                        "type": {
+                            "enum": ["smartport", "scsi", "workstation"]
+                        }
+                    }
+                },
+                "then": {
+                    "properties": {
+                        "config": {
+                            "properties": {
+                                "drives": {
+                                    "type": "array",
+                                    "description": "Storage-card drive declarations (keys/values depend on card type)",
+                                    "items": {
+                                        "$ref": "#/$defs/blockDriveDeclaration"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "cpuSection": {
             "type": "object",
             "description": "CPU configuration",
@@ -468,6 +583,7 @@
             }
         },
         "slotSetCard": {
+            "$ref": "#/$defs/storageCardDriveRules",
             "type": "object",
             "description": "A slot override entry used by a named slot set",
             "required": ["slot"],
@@ -494,6 +610,7 @@
             }
         },
         "slotCard": {
+            "$ref": "#/$defs/storageCardDriveRules",
             "type": "object",
             "description": "A card installed in an expansion slot",
             "required": ["slot", "type"],

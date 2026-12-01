@@ -1056,6 +1056,208 @@ public class MachineBuilderTests
         Assert.That(ex!.Message, Does.Contain("drives"));
     }
 
+    /// <summary>Verifies that the slot-card-like <c>type</c> key is rejected on block drives with a kind hint.</summary>
+    [Test]
+    public void FromProfile_BlockDriveTypeKey_ThrowsWithKindHint()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            5,
+            "smartport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "type": "floppy35" }
+              ]
+            }
+            """);
+
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.FromProfile(profile));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain("Slot 5"));
+            Assert.That(ex.Message, Does.Contain("smartport"));
+            Assert.That(ex.Message, Does.Contain("unit 1"));
+            Assert.That(ex.Message, Does.Contain("unknown key 'type'"));
+            Assert.That(ex.Message, Does.Contain("Did you mean 'kind'?"));
+        });
+    }
+
+    /// <summary>Verifies that arbitrary unknown block-drive keys are rejected at parse time.</summary>
+    [Test]
+    public void FromProfile_BlockDriveArbitraryUnknownKey_Throws()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            5,
+            "scsi",
+            """
+            {
+              "drives": [
+                { "unit": 2, "mystery": true }
+              ]
+            }
+            """);
+
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.FromProfile(profile));
+
+        Assert.That(ex!.Message, Does.Contain("Slot 5 (scsi) drive unit 2: unknown key 'mystery'."));
+    }
+
+    /// <summary>Verifies every currently valid block-drive key parses successfully.</summary>
+    [Test]
+    public void SlotCardDriveParser_BlockAllValidKeys_Parses()
+    {
+        var profile = CreateProfileWithSlotCard(
+            5,
+            "workstation",
+            """
+            {
+              "drives": [
+                {
+                  "unit": 1,
+                  "kind": "harddisk",
+                  "backing": "image",
+                  "image": null,
+                  "saveImage": null,
+                  "blocks": 8192,
+                  "removable": false,
+                  "writeProtect": true
+                }
+              ]
+            }
+            """);
+
+        IReadOnlyList<DriveDeclaration> declarations =
+            SlotCardDriveParser.Parse(profile.Devices!.Slots!.Cards![0]);
+
+        Assert.That(declarations, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(declarations[0].Unit, Is.EqualTo(1));
+            Assert.That(declarations[0].Kind, Is.EqualTo(VolumeKind.HardDisk));
+            Assert.That(declarations[0].Backing, Is.EqualTo(VolumeBacking.Image));
+            Assert.That(declarations[0].Blocks, Is.EqualTo(8192));
+            Assert.That(declarations[0].Removable, Is.False);
+            Assert.That(declarations[0].WriteProtect, Is.True);
+        });
+    }
+
+    /// <summary>Verifies every key read by the Disk II parser parses successfully.</summary>
+    [Test]
+    public void SlotCardDriveParser_DiskIiAllValidKeys_Parses()
+    {
+        var profile = CreateProfileWithSlotCard(
+            6,
+            "disk-ii-compatible",
+            """
+            {
+              "drives": [
+                {
+                  "unit": 1,
+                  "kind": "floppy525",
+                  "backing": "image",
+                  "image": null,
+                  "removable": true,
+                  "writeProtect": true
+                }
+              ]
+            }
+            """);
+
+        IReadOnlyList<DriveDeclaration> declarations =
+            SlotCardDriveParser.Parse(profile.Devices!.Slots!.Cards![0]);
+
+        Assert.That(declarations, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(declarations[0].Unit, Is.EqualTo(1));
+            Assert.That(declarations[0].Kind, Is.EqualTo(VolumeKind.Floppy525));
+            Assert.That(declarations[0].Backing, Is.EqualTo(VolumeBacking.Image));
+            Assert.That(declarations[0].Removable, Is.True);
+            Assert.That(declarations[0].WriteProtect, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// Verifies that a Disk II drive rejects unknown keys, including <c>type</c> with a kind hint.
+    /// </summary>
+    [Test]
+    public void FromProfile_DiskIiDriveUnknownKeys_ThrowsWithSlotCardUnitAndKey()
+    {
+        var mockCpu = CreateMockCpu();
+        var typeProfile = CreateProfileWithSlotCard(
+            6,
+            "disk-ii-compatible",
+            """
+            {
+              "drives": [
+                { "unit": 1, "type": "floppy525" }
+              ]
+            }
+            """);
+        var arbitraryProfile = CreateProfileWithSlotCard(
+            6,
+            "disk-ii-compatible",
+            """
+            {
+              "drives": [
+                { "unit": 2, "mystery": true }
+              ]
+            }
+            """);
+
+        var typeError = Assert.Throws<InvalidOperationException>(
+            () => new MachineBuilder().WithCpuFactory(_ => mockCpu.Object).FromProfile(typeProfile));
+        var arbitraryError = Assert.Throws<InvalidOperationException>(
+            () => new MachineBuilder().WithCpuFactory(_ => mockCpu.Object).FromProfile(arbitraryProfile));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                typeError!.Message,
+                Is.EqualTo("Slot 6 (disk-ii-compatible) drive unit 1: unknown key 'type'. Did you mean 'kind'?"));
+            Assert.That(
+                arbitraryError!.Message,
+                Is.EqualTo("Slot 6 (disk-ii-compatible) drive unit 2: unknown key 'mystery'."));
+        });
+    }
+
+    /// <summary>
+    /// Verifies that a workstation card drive rejects the slot-card-like <c>type</c> key.
+    /// </summary>
+    [Test]
+    public void FromProfile_WorkstationDriveTypeKey_ThrowsWithKindHint()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            5,
+            "workstation",
+            """
+            {
+              "drives": [
+                { "unit": 1, "type": "harddisk" }
+              ]
+            }
+            """);
+
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.FromProfile(profile));
+
+        Assert.That(
+            ex!.Message,
+            Is.EqualTo("Slot 5 (workstation) drive unit 1: unknown key 'type'. Did you mean 'kind'?"));
+    }
+
     /// <summary>
     /// Verifies that missing profile images fail machine build.
     /// </summary>
