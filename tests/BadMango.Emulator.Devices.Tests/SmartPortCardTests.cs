@@ -15,6 +15,9 @@ using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Core.Interfaces.Signaling;
+using BadMango.Emulator.Debug.Abstractions;
+using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.Formats;
@@ -38,6 +41,29 @@ public sealed class SmartPortCardTests
     private const ushort BootEntry = 0x0801;
     private const ushort BootMarkerAddress = 0x0240;
     private const byte StpOpcode = 0xDB;
+
+    /// <summary>Offset of the clean-room stub's boot-failure <c>STP</c>. The PC after that instruction is one byte later.</summary>
+    private const int BootFailureStpOffset = 0x30;
+
+    /// <summary>Motherboard window at <c>$D000-$FFFF</c>.</summary>
+    private const int SystemRomLength = 0x3000;
+
+    /// <summary>Byte offset of <c>$D000</c> inside a <c>$C000-$FFFF</c> system ROM image.</summary>
+    private const int SystemRomBankOffset = 0x1000;
+
+    /// <summary>Largest single system-ROM file accepted by the opt-in boot (64KB).</summary>
+    private const int SystemRomFileLimit = 0x10000;
+
+    /// <summary>Applesoft half of the profile system ROM, <c>$D000-$F7FF</c>.</summary>
+    private const int ProfileSystemRomLength = 0x2800;
+
+    /// <summary>Monitor half of the profile system ROM, <c>$F800-$FFFF</c>.</summary>
+    private const int ProfileMonitorRomLength = 0x0800;
+
+    private const string ProfileSystemRomUri = "library://roms/a2-enh-system.rom";
+    private const string ProfileMonitorRomUri = "library://roms/a2-enh-monitor.rom";
+    private const string SingleSystemRomUri = "library://roms/apple2e.rom";
+    private const string ProdosImageUri = "library://disks/prodos-800k.po";
     private static readonly int[] Floppy35BootBlockCounts = BlockDriveMediaSizes.Floppy35.ToArray();
 
     /// <summary>
@@ -1977,14 +2003,15 @@ public sealed class SmartPortCardTests
         try
         {
             const byte marker = 0xA6;
+            const int slot = 5;
             WriteSyntheticBootBlockImage(root, "floppy.hdv", blockCount, marker);
-            using IMachine machine = Build(root, Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy35", "image": "floppy.hdv" } ] }"""));
+            using IMachine machine = Build(root, Card(slot, """{ "drives": [ { "unit": 1, "kind": "floppy35", "image": "floppy.hdv" } ] }"""));
             Power(machine);
             ICpu cpu = machine.Cpu;
 
-            bool reachedBootEntry = RunBootToEntry(machine, slot: 5);
+            bool reachedBootEntry = RunBootToEntry(machine, slot);
             Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
-            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0x50));
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
 
             RunUntilHalt(machine);
             Assert.Multiple(() =>
@@ -2002,7 +2029,7 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
-    /// Boots the clean-room slot firmware from <c>$C500</c> after mounting media into an initially empty Floppy35 unit.
+    /// Boots the clean-room slot firmware from <c>$C500</c> after <see cref="IMachineIoSession.MountDisk"/> fills an empty Floppy35 unit.
     /// </summary>
     /// <param name="blockCount">Floppy35 block count from <see cref="BlockDriveMediaSizes.Floppy35"/>.</param>
     [TestCaseSource(nameof(Floppy35BootBlockCounts))]
@@ -2012,17 +2039,29 @@ public sealed class SmartPortCardTests
         try
         {
             const byte marker = 0xB4;
+            const int slot = 5;
             string imagePath = WriteSyntheticBootBlockImage(root, "floppy.hdv", blockCount, marker);
-            using DiskImageOpenResult opened = new DiskImageFactory().Open(imagePath);
-            using IMachine machine = Build(root, Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
-            var block = (ImageBlockResult)opened;
-            CardIn(machine, 5).Mount(0, block.Media, imagePath, removable: true);
+
+            // The context owns the image handle. Declare it first so the machine disposes while the file is still open.
+            using DebugContext context = CreateDiskSession();
+            using IMachine machine = Build(root, Card(slot, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
+            context.AttachMachine(machine);
+            IMachineIoSession session = new MachineDebugSession(context);
+            session.MountDisk(slot, drive: 1, imagePath);
+            BlockUnitSnapshot mounted = CardIn(machine, slot).GetUnit(0);
+            Assert.Multiple(() =>
+            {
+                Assert.That(mounted.HasMedia, Is.True);
+                Assert.That(mounted.BlockCount, Is.EqualTo(blockCount));
+                Assert.That(mounted.ImagePath, Is.EqualTo(Path.GetFullPath(imagePath)));
+            });
+
             Power(machine);
             ICpu cpu = machine.Cpu;
 
-            bool reachedBootEntry = RunBootToEntry(machine, slot: 5);
+            bool reachedBootEntry = RunBootToEntry(machine, slot);
             Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
-            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0x50));
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
 
             RunUntilHalt(machine);
             Assert.Multiple(() =>
@@ -2040,7 +2079,7 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
-    /// Verifies an empty Floppy35 bay halts at the slot stub failure <c>STP</c> and does not jump to <c>$0801</c>.
+    /// Verifies an empty Floppy35 bay halts at the slot stub failure <c>STP</c> (<c>$Cn30</c>; PC <c>$Cn31</c>) and does not jump to <c>$0801</c>.
     /// </summary>
     [Test]
     public void Floppy35SyntheticBoot_EmptyUnit_HaltsAtFailureStp()
@@ -2048,12 +2087,13 @@ public sealed class SmartPortCardTests
         string root = CreateTempRoot();
         try
         {
-            using IMachine machine = Build(root, Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
+            const int slot = 5;
+            using IMachine machine = Build(root, Card(slot, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
             Power(machine);
             ICpu cpu = machine.Cpu;
             cpu.Poke8(BootMarkerAddress, 0x00);
 
-            bool reachedBootEntry = RunBootToEntry(machine, slot: 5);
+            bool reachedBootEntry = RunBootToEntry(machine, slot);
             RunUntilHalt(machine);
 
             Assert.Multiple(() =>
@@ -2061,7 +2101,8 @@ public sealed class SmartPortCardTests
                 Assert.That(reachedBootEntry, Is.False);
                 Assert.That(cpu.Halted, Is.True);
                 Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
-                Assert.That(cpu.GetPC(), Is.EqualTo(0xC531u));
+                Assert.That(cpu.GetPC(), Is.EqualTo(PcAfterBootFailureStp(slot)));
+                Assert.That(cpu.Read8((uint)(0xC000 | (slot << 8) | BootFailureStpOffset)), Is.EqualTo(StpOpcode));
                 Assert.That(cpu.Read8(BootMarkerAddress), Is.EqualTo(0x00));
             });
         }
@@ -2072,38 +2113,57 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
-    /// Opt-in smoke test for user-supplied ROM and ProDOS 3.5 image; CI skips when either path is absent.
+    /// Opt-in boot of a user-supplied ProDOS image on a machine whose <c>$D000</c> window is that user's system ROM.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="ExplicitAttribute"/> keeps this test out of CI. A missing ROM or image is
+    /// <see cref="Assume"/> (Inconclusive): the files are preconditions, not a failed boot.
+    /// </para>
+    /// <para>
+    /// Set <c>BMS_APPLE_ROM_PATH</c> to one system ROM (absolute path or <c>library://roms/...</c>).
+    /// When that variable is unset, the test loads <c>library://roms/a2-enh-system.rom</c> and
+    /// <c>library://roms/a2-enh-monitor.rom</c> from <c>~/.backpocket</c>, the same pair as
+    /// <c>pocket2e-a2-enh</c>. If that pair is absent it uses <c>library://roms/apple2e.rom</c>.
+    /// A file of 16384 bytes or more is a <c>$C000</c> image; the motherboard window is the
+    /// <c>$D000-$FFFF</c> slice. <c>BMS_PRODOS_35_IMAGE_PATH</c> overrides
+    /// <c>library://disks/prodos-800k.po</c>. The card is entered at <c>$C500</c>.
+    /// </para>
+    /// </remarks>
     [Test]
-    [Explicit("Requires user-supplied Apple ROM and ProDOS image paths.")]
+    [Explicit("Requires a user-supplied system ROM and ProDOS image. CI does not run this test.")]
     public void Floppy35SyntheticBoot_OptIn_UserSuppliedProDosImage()
     {
-        string romPath = Environment.GetEnvironmentVariable("BMS_APPLE_ROM_PATH")
-            ?? Path.GetFullPath(Path.Join(TestContext.CurrentContext.WorkDirectory, "roms", "apple2e.rom"));
-        string imagePath = Environment.GetEnvironmentVariable("BMS_PRODOS_35_IMAGE_PATH")
-            ?? Path.GetFullPath(Path.Join(TestContext.CurrentContext.WorkDirectory, "disks", "prodos-800k.po"));
-
-        if (!File.Exists(romPath))
-        {
-            Assert.Ignore($"Missing user-supplied ROM path: {romPath}");
-        }
-
-        if (!File.Exists(imagePath))
-        {
-            Assert.Ignore($"Missing user-supplied ProDOS image path: {imagePath}");
-        }
+        const int slot = 5;
+        byte[] systemRom = LoadUserSystemRom(Environment.GetEnvironmentVariable("BMS_APPLE_ROM_PATH"));
+        string imagePath = ResolveUserPath(Environment.GetEnvironmentVariable("BMS_PRODOS_35_IMAGE_PATH"), ProdosImageUri);
+        Assume.That(File.Exists(imagePath), $"Missing user-supplied ProDOS image path: {imagePath}");
+        byte[] block = ReadFirstBlock(imagePath);
 
         string root = CreateTempRoot();
         try
         {
-            string mountedPath = Path.Join(root, Path.GetFileName(imagePath));
+            const string mountedName = "prodos.po";
+            string mountedPath = Path.Join(root, mountedName);
             File.Copy(imagePath, mountedPath);
-            using IMachine machine = Build(root, Card(5, $$"""{ "drives": [ { "unit": 1, "kind": "floppy35", "image": "{{Path.GetFileName(mountedPath)}}" } ] }"""));
+            string stagedRom = Path.Join(root, "system-rom.bin");
+            File.WriteAllBytes(stagedRom, systemRom);
+            using IMachine machine = BuildWithSystemRom(
+                root,
+                stagedRom,
+                Card(slot, $$"""{ "drives": [ { "unit": 1, "kind": "floppy35", "image": "{{mountedName}}" } ] }"""));
             Power(machine);
             ICpu cpu = machine.Cpu;
-            bool reachedBootEntry = RunBootToEntry(machine, slot: 5);
-            Assert.That(reachedBootEntry, Is.True);
-            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0x50));
+            AssertBusBytes(cpu, 0xD000, systemRom);
+
+            bool reachedBootEntry = RunBootToEntry(machine, slot);
+            Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.GetPC(), Is.EqualTo((uint)BootEntry));
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
+                AssertBusBytes(cpu, BootEntry - 1, block);
+            });
         }
         finally
         {
@@ -2751,6 +2811,209 @@ public sealed class SmartPortCardTests
         }
 
         return image;
+    }
+
+    /// <summary>PC after the boot-failure <c>STP</c> at <c>$Cn30</c>.</summary>
+    /// <param name="slot">The card slot, 1 through 7.</param>
+    /// <returns>The address of the byte after that <c>STP</c>.</returns>
+    private static uint PcAfterBootFailureStp(int slot)
+        => (uint)((0xC000 | (slot << 8)) + BootFailureStpOffset + 1);
+
+    private static DebugContext CreateDiskSession()
+    {
+        var context = new DebugContext(new CommandDispatcher(), TextWriter.Null, TextWriter.Null);
+        context.AttachDiskImageFactory(new DiskImageFactory());
+        context.AttachPathResolver(new DebugPathResolver());
+        return context;
+    }
+
+    private static string UserLibraryRoot()
+        => Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".backpocket");
+
+    private static string ResolveUserPath(string? overridePath, string libraryUri)
+    {
+        string source = string.IsNullOrWhiteSpace(overridePath) ? libraryUri : overridePath;
+        return new ProfilePathResolver(UserLibraryRoot()).Resolve(source);
+    }
+
+    private static byte[] LoadUserSystemRom(string? overridePath)
+    {
+        if (!string.IsNullOrWhiteSpace(overridePath))
+        {
+            string path = ResolveUserPath(overridePath, SingleSystemRomUri);
+            return SystemRomWindow(ReadBoundedRom(path, SystemRomLength), path);
+        }
+
+        string systemPath = ResolveUserPath(null, ProfileSystemRomUri);
+        string monitorPath = ResolveUserPath(null, ProfileMonitorRomUri);
+        if (File.Exists(systemPath) && File.Exists(monitorPath))
+        {
+            return ConcatProfileRoms(systemPath, monitorPath);
+        }
+
+        string singlePath = ResolveUserPath(null, SingleSystemRomUri);
+        if (File.Exists(singlePath))
+        {
+            return SystemRomWindow(ReadBoundedRom(singlePath, SystemRomLength), singlePath);
+        }
+
+        string missing = MissingRomPaths(systemPath, monitorPath, singlePath);
+        Assume.That(File.Exists(singlePath), $"Missing user-supplied ROM path: {missing}");
+        return [];
+    }
+
+    private static string MissingRomPaths(string systemPath, string monitorPath, string singlePath)
+    {
+        if (File.Exists(systemPath))
+        {
+            return $"{monitorPath} (or {singlePath})";
+        }
+
+        if (File.Exists(monitorPath))
+        {
+            return $"{systemPath} (or {singlePath})";
+        }
+
+        return $"{systemPath} and {monitorPath} (or {singlePath})";
+    }
+
+    private static byte[] ConcatProfileRoms(string systemPath, string monitorPath)
+    {
+        byte[] system = ReadBoundedRom(systemPath, ProfileSystemRomLength);
+        byte[] monitor = ReadBoundedRom(monitorPath, ProfileMonitorRomLength);
+        var window = new byte[SystemRomLength];
+        system.AsSpan(0, ProfileSystemRomLength).CopyTo(window);
+        monitor.AsSpan(0, ProfileMonitorRomLength).CopyTo(window.AsSpan(ProfileSystemRomLength));
+        return window;
+    }
+
+    private static byte[] ReadBoundedRom(string path, int minimum)
+    {
+        var info = new FileInfo(path);
+        Assume.That(info.Exists, $"Missing user-supplied ROM path: {path}");
+        Assume.That(
+            info.Length >= minimum && info.Length <= SystemRomFileLimit,
+            $"User-supplied ROM '{path}' is {info.Length} bytes; expected {minimum}-{SystemRomFileLimit}.");
+        return File.ReadAllBytes(path);
+    }
+
+    private static byte[] SystemRomWindow(byte[] rom, string path)
+    {
+        bool direct = rom.Length == SystemRomLength;
+        int bankedMinimum = SystemRomBankOffset + SystemRomLength;
+        bool banked = rom.Length >= bankedMinimum && rom.Length <= SystemRomFileLimit;
+        Assume.That(
+            direct || banked,
+            $"User-supplied ROM '{path}' is {rom.Length} bytes; expected {SystemRomLength} ($D000-$FFFF) or {bankedMinimum}-{SystemRomFileLimit} (a $C000 image; the $D000 window is loaded).");
+        if (direct)
+        {
+            return rom;
+        }
+
+        var window = new byte[SystemRomLength];
+        rom.AsSpan(SystemRomBankOffset, SystemRomLength).CopyTo(window);
+        return window;
+    }
+
+    private static byte[] ReadFirstBlock(string path)
+    {
+        using DiskImageOpenResult opened = new DiskImageFactory().Open(path, forceReadOnly: true);
+        IBlockMedia? media = opened switch
+        {
+            Image525AndBlockResult both => both.BlockMedia,
+            ImageBlockResult blocks => blocks.Media,
+            _ => null,
+        };
+        Assume.That(media, Is.Not.Null, $"User-supplied ProDOS image has no block view: {path}");
+        var block = new byte[BlockDriveMediaSizes.BlockSize];
+        media!.ReadBlock(0, block);
+        return block;
+    }
+
+    private static void AssertBusBytes(ICpu cpu, int address, ReadOnlySpan<byte> expected)
+    {
+        int mismatch = -1;
+        for (int index = 0; index < expected.Length; index++)
+        {
+            if (cpu.Read8((uint)(address + index)) != expected[index])
+            {
+                mismatch = index;
+                break;
+            }
+        }
+
+        string message = mismatch < 0
+            ? string.Empty
+            : $"Bus byte ${address + mismatch:X4} is ${cpu.Read8((uint)(address + mismatch)):X2}; expected ${expected[mismatch]:X2}.";
+        Assert.That(mismatch, Is.EqualTo(-1), message);
+    }
+
+    private static IMachine BuildWithSystemRom(string directory, string systemRomPath, params SlotCardProfile[] cards)
+    {
+        string romSize = $"0x{SystemRomLength:X}";
+        MachineProfile profile = Profile(cards);
+        profile.Memory.RomImages =
+        [
+            new RomImageProfile
+            {
+                Name = "system-rom",
+                Source = systemRomPath,
+                Size = romSize,
+                Required = true,
+            },
+        ];
+        profile.Memory.Physical =
+        [
+            new PhysicalMemoryProfile { Name = "main-ram", Size = "0xC000", Fill = "0x00" },
+            new PhysicalMemoryProfile
+            {
+                Name = "system-rom-12k",
+                Size = romSize,
+                Sources =
+                [
+                    new PhysicalMemorySourceProfile
+                    {
+                        Type = "rom-image",
+                        Name = "motherboard",
+                        RomImage = "system-rom",
+                        Offset = "0x0000",
+                    },
+                ],
+            },
+        ];
+        profile.Memory.Regions =
+        [
+            new MemoryRegionProfile
+            {
+                Name = "main-ram",
+                Type = "ram",
+                Start = "0x0000",
+                Size = "0xC000",
+                Permissions = "rwx",
+                Source = "main-ram",
+                SourceOffset = "0x0000",
+            },
+            new MemoryRegionProfile
+            {
+                Name = "io",
+                Type = "composite",
+                Start = "0xC000",
+                Size = "0x1000",
+                Permissions = "rwx",
+                Handler = "composite-io",
+            },
+            new MemoryRegionProfile
+            {
+                Name = "system-rom",
+                Type = "rom",
+                Start = "0xD000",
+                Size = romSize,
+                Permissions = "rx",
+                Source = "system-rom-12k",
+                SourceOffset = "0x0000",
+            },
+        ];
+        return Builder().FromProfile(profile, Resolver(directory)).Build();
     }
 
     private static string CreateTempRoot()
