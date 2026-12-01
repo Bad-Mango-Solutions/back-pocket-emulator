@@ -1187,6 +1187,78 @@ public class MachineBuilderTests
     }
 
     /// <summary>
+    /// Verifies that a Disk II drive rejects unknown keys, including <c>type</c> with a kind hint.
+    /// </summary>
+    [Test]
+    public void FromProfile_DiskIiDriveUnknownKeys_ThrowsWithSlotCardUnitAndKey()
+    {
+        var mockCpu = CreateMockCpu();
+        var typeProfile = CreateProfileWithSlotCard(
+            6,
+            "disk-ii-compatible",
+            """
+            {
+              "drives": [
+                { "unit": 1, "type": "floppy525" }
+              ]
+            }
+            """);
+        var arbitraryProfile = CreateProfileWithSlotCard(
+            6,
+            "disk-ii-compatible",
+            """
+            {
+              "drives": [
+                { "unit": 2, "mystery": true }
+              ]
+            }
+            """);
+
+        var typeError = Assert.Throws<InvalidOperationException>(
+            () => new MachineBuilder().WithCpuFactory(_ => mockCpu.Object).FromProfile(typeProfile));
+        var arbitraryError = Assert.Throws<InvalidOperationException>(
+            () => new MachineBuilder().WithCpuFactory(_ => mockCpu.Object).FromProfile(arbitraryProfile));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                typeError!.Message,
+                Is.EqualTo("Slot 6 (disk-ii-compatible) drive unit 1: unknown key 'type'. Did you mean 'kind'?"));
+            Assert.That(
+                arbitraryError!.Message,
+                Is.EqualTo("Slot 6 (disk-ii-compatible) drive unit 2: unknown key 'mystery'."));
+        });
+    }
+
+    /// <summary>
+    /// Verifies that a workstation card drive rejects the slot-card-like <c>type</c> key.
+    /// </summary>
+    [Test]
+    public void FromProfile_WorkstationDriveTypeKey_ThrowsWithKindHint()
+    {
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            5,
+            "workstation",
+            """
+            {
+              "drives": [
+                { "unit": 1, "type": "harddisk" }
+              ]
+            }
+            """);
+
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => builder.FromProfile(profile));
+
+        Assert.That(
+            ex!.Message,
+            Is.EqualTo("Slot 5 (workstation) drive unit 1: unknown key 'type'. Did you mean 'kind'?"));
+    }
+
+    /// <summary>
     /// Verifies that missing profile images fail machine build.
     /// </summary>
     [Test]

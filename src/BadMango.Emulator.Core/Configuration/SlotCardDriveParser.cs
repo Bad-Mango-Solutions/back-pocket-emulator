@@ -81,8 +81,8 @@ public static class SlotCardDriveParser
         foreach (JsonElement entry in drives.EnumerateArray())
         {
             JsonElement drive = RequireDriveObject(entry, card);
-            ValidateDriveKeys(drive, card, DiskIiDriveKeys);
             int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: 2);
+            ValidateDriveKeys(drive, card, unit, DiskIiDriveKeys);
             EnsureUniqueUnit(units, unit, card);
 
             bool removable = ReadOptionalBoolean(drive, "removable", defaultValue: true, card, unit);
@@ -139,8 +139,8 @@ public static class SlotCardDriveParser
         foreach (JsonElement entry in drives.EnumerateArray())
         {
             JsonElement drive = RequireDriveObject(entry, card);
-            ValidateDriveKeys(drive, card, BlockDriveKeys);
             int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: 8);
+            ValidateDriveKeys(drive, card, unit, BlockDriveKeys);
             EnsureUniqueUnit(units, unit, card);
 
             VolumeKind? explicitKind = TryReadOptionalKind(drive, card, unit);
@@ -247,7 +247,7 @@ public static class SlotCardDriveParser
         return entry;
     }
 
-    private static void ValidateDriveKeys(JsonElement drive, SlotCardProfile card, FrozenSet<string> allowedKeys)
+    private static void ValidateDriveKeys(JsonElement drive, SlotCardProfile card, int unit, FrozenSet<string> allowedKeys)
     {
         foreach (JsonProperty property in drive.EnumerateObject())
         {
@@ -256,20 +256,11 @@ public static class SlotCardDriveParser
                 continue;
             }
 
-            int? unit = null;
-            if (drive.TryGetProperty("unit", out JsonElement unitValue)
-                && unitValue.ValueKind == JsonValueKind.Number
-                && unitValue.TryGetInt32(out int parsedUnit))
-            {
-                unit = parsedUnit;
-            }
-
-            string unitDescription = unit.HasValue ? $"unit {unit.Value}" : "unit";
             string hint = string.Equals(property.Name, "type", StringComparison.Ordinal)
                 ? " Did you mean 'kind'?"
                 : string.Empty;
             throw new InvalidOperationException(
-                $"Slot {card.Slot} ({card.Type}) drive {unitDescription}: unknown key '{property.Name}'.{hint}");
+                $"Slot {card.Slot} ({card.Type}) drive unit {unit}: unknown key '{property.Name}'.{hint}");
         }
     }
 

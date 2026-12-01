@@ -48,6 +48,37 @@ public sealed class ShippedProfileLoadTests
     }
 
     /// <summary>
+    /// Verifies that every shipped profile loads and its slot-card drives parse.
+    /// </summary>
+    [Test]
+    public void ShippedProfiles_LoadAndParseDriveEntries()
+    {
+        string profilesDirectory = Path.Join(LocateRepositoryRoot(), "profiles");
+        string[] profilePaths = Directory.EnumerateFiles(profilesDirectory, "*.json")
+            .OrderBy(static filePath => filePath, StringComparer.Ordinal)
+            .ToArray();
+        Assert.That(profilePaths, Is.Not.Empty);
+
+        var loader = new MachineProfileLoader(profilesDirectory);
+        Assert.Multiple(() =>
+        {
+            foreach (string profilePath in profilePaths)
+            {
+                string fileName = Path.GetFileName(profilePath);
+                MachineProfile profile = loader.LoadProfileFromFile(profilePath);
+                List<SlotCardProfile> cards = profile.Devices?.Slots?.Cards ?? [];
+                foreach (SlotCardProfile card in cards)
+                {
+                    Assert.That(
+                        () => SlotCardDriveParser.Parse(card),
+                        Throws.Nothing,
+                        $"{fileName} slot {card.Slot} ({card.Type})");
+                }
+            }
+        });
+    }
+
+    /// <summary>
     /// Verifies that <c>internalC3Rom</c> and <c>internalCxRom</c> are the composite handler's
     /// initial state, including after power-on when the extended 80-column card is present.
     /// </summary>
