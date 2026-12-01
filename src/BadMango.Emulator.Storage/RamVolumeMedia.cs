@@ -31,13 +31,16 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
     private const uint TwoImgLockedFlag = 0x8000_0000;
     private const string NewTwoImgCreator = "BMSL";
     private const string ContainerMessage =
-        "must be a headerless block image (.po or .hdv) or a format-1 2IMG (.2mg / .2img).";
+        "must be a headerless block image (.po or .hdv), a format-1 2IMG (.2mg / .2img), or a DiskCopy 4.2 image (.dc42 / .image / .img).";
 
     private readonly RamStorageBackend backend;
     private readonly BlockImageMedia blockMedia;
     private readonly string? saveImagePath;
     private readonly string? sourceTwoImgPath;
     private readonly TwoImgSnapshot? twoImg;
+    private readonly string? sourceDiskCopyPath;
+    private readonly byte[]? diskCopyHeader;
+    private readonly byte[]? diskCopyTags;
 
     private bool disposed;
 
@@ -57,7 +60,10 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
         bool writeProtected,
         string? saveImagePath,
         string? sourceTwoImgPath,
-        TwoImgSnapshot? twoImg)
+        TwoImgSnapshot? twoImg,
+        string? sourceDiskCopyPath = null,
+        byte[]? diskCopyHeader = null,
+        byte[]? diskCopyTags = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(blockCount);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(blockCount, MaxBlockCount);
@@ -66,6 +72,9 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
         this.saveImagePath = string.IsNullOrWhiteSpace(saveImagePath) ? null : saveImagePath;
         this.sourceTwoImgPath = sourceTwoImgPath;
         this.twoImg = twoImg;
+        this.sourceDiskCopyPath = sourceDiskCopyPath;
+        this.diskCopyHeader = diskCopyHeader;
+        this.diskCopyTags = diskCopyTags;
     }
 
     /// <summary>
@@ -134,6 +143,17 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
             throw InvalidImage(imagePath, ContainerMessage);
         }
 
+        if (stream.Length >= DiskCopy42Image.HeaderLength)
+        {
+            var header = new byte[DiskCopy42Image.HeaderLength];
+            FillExactly(stream, header);
+            stream.Position = 0;
+            if (DiskCopy42Image.TryMatch(header, stream.Length))
+            {
+                return LoadDiskCopy(stream, imagePath, writeProtected, savePath, header);
+            }
+        }
+
         return LoadHeaderless(stream, imagePath, writeProtected, savePath);
     }
 
@@ -175,6 +195,59 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
         disposed = true;
         backend.Dispose();
         GC.SuppressFinalize(this);
+    }
+
+    private static RamVolumeMedia LoadDiskCopy(Stream stream, string imagePath, bool writeProtected, string? savePath, byte[] header)
+    {
+        uint dataSize = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(0x40, 4));
+        uint tagSize = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(0x44, 4));
+        int blockCount = (int)(dataSize / BlockSizeBytes);
+        var tags = new byte[tagSize];
+        stream.Position = DiskCopy42Image.HeaderLength;
+        var media = new RamVolumeMedia(
+            blockCount,
+            writeProtected,
+            savePath,
+            sourceTwoImgPath: null,
+            twoImg: null,
+            sourceDiskCopyPath: Path.GetFullPath(imagePath),
+            diskCopyHeader: header,
+            diskCopyTags: tags);
+        try
+        {
+            media.LoadBlocks(stream);
+            if (tags.Length > 0)
+            {
+                FillExactly(stream, tags);
+            }
+
+            uint sum = 0;
+            var buffer = new byte[BlockSizeBytes];
+            for (int block = 0; block < media.BlockCount; block++)
+            {
+                media.ReadBlock(block, buffer);
+                sum = DiskCopy42Image.ContinueChecksum(sum, buffer);
+            }
+
+            uint storedData = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(0x48, 4));
+            uint storedTags = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(0x4C, 4));
+            if (sum != storedData)
+            {
+                throw new InvalidDataException($"'{imagePath}' DiskCopy 4.2 data checksum does not match.");
+            }
+
+            if (DiskCopy42Image.TagChecksum(tags) != storedTags)
+            {
+                throw new InvalidDataException($"'{imagePath}' DiskCopy 4.2 tag checksum does not match.");
+            }
+
+            return media;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or EndOfStreamException)
+        {
+            media.Dispose();
+            throw;
+        }
     }
 
     private static RamVolumeMedia LoadHeaderless(Stream stream, string imagePath, bool writeProtected, string? savePath)
@@ -436,6 +509,50 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
         }
     }
 
+    private void WriteDiskCopy(Stream stream, bool preserve)
+    {
+        Span<byte> header = stackalloc byte[DiskCopy42Image.HeaderLength];
+        if (preserve && diskCopyHeader is not null)
+        {
+            diskCopyHeader.CopyTo(header);
+        }
+        else
+        {
+            DiskCopy42Image.WriteHeader(
+                header,
+                "RAM",
+                (uint)(BlockCount * BlockSizeBytes),
+                tagSize: 0,
+                DiskCopy42Image.EncodingForBlocks(BlockCount),
+                DiskCopy42Image.FormatByteForBlocks(BlockCount),
+                dataChecksum: 0,
+                tagChecksum: 0);
+        }
+
+        stream.Write(header);
+        uint dataChecksum = 0;
+        var buffer = new byte[BlockSizeBytes];
+        for (int block = 0; block < BlockCount; block++)
+        {
+            ReadBlock(block, buffer);
+            stream.Write(buffer);
+            dataChecksum = DiskCopy42Image.ContinueChecksum(dataChecksum, buffer);
+        }
+
+        uint tagChecksum = 0;
+        if (preserve && diskCopyTags is { Length: > 0 })
+        {
+            stream.Write(diskCopyTags);
+            tagChecksum = DiskCopy42Image.TagChecksum(diskCopyTags);
+        }
+
+        stream.Position = 0x48;
+        Span<byte> checksums = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt32BigEndian(checksums, dataChecksum);
+        BinaryPrimitives.WriteUInt32BigEndian(checksums[4..], tagChecksum);
+        stream.Write(checksums);
+    }
+
     private void PersistSaveImage(string destinationPath)
     {
         string? destinationDirectory = Path.GetDirectoryName(destinationPath);
@@ -448,6 +565,7 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
         string fileName = Path.GetFileName(destinationPath);
         string tempPath = Path.Join(stagingDirectory, $".{fileName}.{Guid.NewGuid():N}.tmp");
         bool writeTwoImg = ShouldWriteTwoImg(destinationPath);
+        bool writeDiskCopy = !writeTwoImg && ShouldWriteDiskCopy(destinationPath);
 
         try
         {
@@ -460,6 +578,10 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
                 else if (writeTwoImg)
                 {
                     WriteNewTwoImg(stream);
+                }
+                else if (writeDiskCopy)
+                {
+                    WriteDiskCopy(stream, PreserveDiskCopyHeader(destinationPath));
                 }
                 else
                 {
@@ -479,6 +601,22 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
     private bool ShouldWriteTwoImg(string destinationPath)
         => IsTwoImgExtension(destinationPath)
             || (twoImg is not null && sourceTwoImgPath is not null && SamePath(destinationPath, sourceTwoImgPath));
+
+    private bool ShouldWriteDiskCopy(string destinationPath)
+        => IsDiskCopyExtension(destinationPath)
+            || (diskCopyHeader is not null && sourceDiskCopyPath is not null && SamePath(destinationPath, sourceDiskCopyPath));
+
+    private bool PreserveDiskCopyHeader(string destinationPath)
+        => diskCopyHeader is not null
+            && sourceDiskCopyPath is not null
+            && SamePath(destinationPath, sourceDiskCopyPath);
+
+    private bool IsDiskCopyExtension(string path)
+    {
+        string extension = Path.GetExtension(path);
+        return extension.Equals(".dc42", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".image", StringComparison.OrdinalIgnoreCase);
+    }
 
     private void WritePreservedTwoImg(Stream stream, TwoImgSnapshot snapshot)
     {

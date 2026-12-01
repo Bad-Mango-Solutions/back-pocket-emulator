@@ -24,6 +24,7 @@ using BadMango.Emulator.Storage.Media;
 /// <item><description><c>.2mg</c>/<c>.2img</c> — 2MG-wrapped DOS / ProDOS / nibble payload.</description></item>
 /// <item><description><c>.nib</c> — raw nibble image.</description></item>
 /// <item><description><c>.hdv</c> — raw 512-byte block image (hard disk).</description></item>
+/// <item><description><c>.dc42</c> / <c>.image</c> / <c>.img</c> — DiskCopy 4.2 when the 84-byte header matches; otherwise a headerless block image.</description></item>
 /// <item><description><c>.d13</c> — recognised and refused with a clear error.</description></item>
 /// <item><description><c>.woz</c> — out of scope here (PRD row 14).</description></item>
 /// </list>
@@ -68,6 +69,7 @@ public class DiskImageFactory
             ".po" => this.OpenPo(path, forceReadOnly),
             ".dsk" => this.OpenDsk(path, forceReadOnly),
             ".2mg" or ".2img" => this.OpenTwoImg(path, forceReadOnly),
+            ".dc42" or ".image" or ".img" => this.OpenDiskCopyOrHeaderless(path, forceReadOnly),
             _ => this.OpenByMagic(path, forceReadOnly),
         };
     }
@@ -112,8 +114,13 @@ public class DiskImageFactory
             return this.OpenTwoImg(path, forceReadOnly);
         }
 
-        // Sniff by length as a last resort.
         var length = new FileInfo(path).Length;
+        if (this.TryOpenDiskCopy(path, length, forceReadOnly, out DiskImageOpenResult? diskCopy))
+        {
+            return diskCopy!;
+        }
+
+        // Sniff by length as a last resort.
         if (length == FivePointTwoFiveStandardBytes || length == FivePointTwoFiveExtraTrackBytes)
         {
             return this.OpenDsk(path, forceReadOnly);
@@ -169,6 +176,11 @@ public class DiskImageFactory
         var fileLength = new FileInfo(path).Length;
         if (!IsFivePointTwoFiveLength(fileLength))
         {
+            if (this.TryOpenDiskCopy(path, fileLength, forceReadOnly, out DiskImageOpenResult? diskCopy))
+            {
+                return diskCopy!;
+            }
+
             if (TryGetHeaderlessBlockCount(fileLength, out _))
             {
                 return this.OpenHeaderlessBlockImage(path, forceReadOnly, ".dsk");
@@ -202,6 +214,11 @@ public class DiskImageFactory
         if (IsFivePointTwoFiveLength(fileLength))
         {
             return this.OpenSectorImage(path, SectorOrder.ProDos, sniffed: false, DiskImageFormat.ProDosSectorImage, forceReadOnly);
+        }
+
+        if (this.TryOpenDiskCopy(path, fileLength, forceReadOnly, out DiskImageOpenResult? diskCopy))
+        {
+            return diskCopy!;
         }
 
         if (TryGetHeaderlessBlockCount(fileLength, out _))
@@ -263,6 +280,58 @@ public class DiskImageFactory
 
     private bool IsFivePointTwoFiveLength(long length)
         => length == FivePointTwoFiveStandardBytes || length == FivePointTwoFiveExtraTrackBytes;
+
+    private DiskImageOpenResult OpenDiskCopyOrHeaderless(string path, bool forceReadOnly)
+    {
+        long length = new FileInfo(path).Length;
+        if (this.TryOpenDiskCopy(path, length, forceReadOnly, out DiskImageOpenResult? diskCopy))
+        {
+            return diskCopy!;
+        }
+
+        if (TryGetHeaderlessBlockCount(length, out _))
+        {
+            return this.OpenHeaderlessBlockImage(path, forceReadOnly, Path.GetExtension(path));
+        }
+
+        throw new InvalidDataException(
+            $"'{path}' is not a DiskCopy 4.2 image and is not a headerless block image in 1..{MaxHeaderlessBlocks} blocks ({length} bytes).");
+    }
+
+    private bool TryOpenDiskCopy(string path, long length, bool forceReadOnly, out DiskImageOpenResult? result)
+    {
+        result = null;
+        if (IsFivePointTwoFiveLength(length) || length < DiskCopy42Image.HeaderLength)
+        {
+            return false;
+        }
+
+        var head = PeekFirstBytes(path, DiskCopy42Image.HeaderLength);
+        if (!DiskCopy42Image.TryMatch(head, length))
+        {
+            return false;
+        }
+
+        result = this.OpenDiskCopy(path, forceReadOnly);
+        return true;
+    }
+
+    private DiskImageOpenResult OpenDiskCopy(string path, bool forceReadOnly)
+    {
+        var backend = this.OpenBackend(path, forceReadOnly);
+        try
+        {
+            var media = DiskCopy42Image.Open(backend, path, forceReadOnly);
+            var result = new ImageBlockResult(media, DiskImageFormat.DiskCopy42, path, media.IsReadOnly);
+            result.AttachBackend(backend);
+            return result;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            backend.Dispose();
+            throw;
+        }
+    }
 
     private bool TryGetHeaderlessBlockCount(long length, out int blockCount)
     {

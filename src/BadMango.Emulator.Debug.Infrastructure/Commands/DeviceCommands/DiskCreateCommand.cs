@@ -8,6 +8,7 @@ using System.Buffers.Binary;
 using System.Globalization;
 
 using BadMango.Emulator.Devices;
+using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.FileSystems;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Gcr;
@@ -68,6 +69,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         Po,
         TwoImg,
         Hdv,
+        DiskCopy42,
     }
 
     private enum FormatKind
@@ -82,7 +84,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public override string Usage =>
-        "disk-create <path> [--size 5.25|140K|3.5|800K|1M..32M|<blocks>] [--format raw|dos33|prodos] " +
+        "disk-create <path> [--size 5.25|140K|400K|720K|3.5|800K|1.44MB|1M..32M|<blocks>] [--format raw|dos33|prodos] " +
         "[--bootable <bootimage>] [--volume-name <name>] [--volume-number <n>] [--only-uppercase]";
 
     /// <inheritdoc/>
@@ -109,7 +111,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
             "--size",
             null,
             "5.25|140K|3.5|800K|1M..32M|<blocks>",
-            "Image geometry (case-insensitive). '5.25' or '140K' = 280 blocks (140K), '3.5' or '800K' = 1600 blocks (800K), '1M'..'32M' selects an N-megabyte ProDOS volume (capped at 65535 blocks). Defaults to 5.25 for sector containers and 32M for .hdv.",
+            "Image geometry (case-insensitive). '5.25' or '140K' = 280 blocks, '400K' = 800 blocks, '720K' = 1440 blocks, '3.5' or '800K' = 1600 blocks, '1.44MB' = 2880 blocks, '1M'..'32M' selects an N-megabyte ProDOS volume (capped at 65535 blocks). Defaults to 5.25 for sector containers, 800K for DiskCopy 4.2, and 32M for .hdv.",
             null),
         new CommandOption(
             "--format",
@@ -262,7 +264,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         var container = ContainerFromExtension(ext);
         if (container == ContainerKind.Unsupported)
         {
-            return CommandResult.Error($"Unsupported extension '{ext}'. Use .dsk / .do / .po / .2mg / .2img / .hdv.");
+            return CommandResult.Error($"Unsupported extension '{ext}'. Use .dsk / .do / .po / .2mg / .2img / .hdv / .dc42 / .image.");
         }
 
         var formatResult = ParseFormat(formatArg);
@@ -392,6 +394,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         ".po" => ContainerKind.Po,
         ".2mg" or ".2img" => ContainerKind.TwoImg,
         ".hdv" => ContainerKind.Hdv,
+        ".dc42" or ".image" => ContainerKind.DiskCopy42,
         _ => ContainerKind.Unsupported,
     };
 
@@ -411,6 +414,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
             ContainerKind.DskAmbiguous or ContainerKind.Do or ContainerKind.Po => "5.25",
             ContainerKind.TwoImg => "5.25",
             ContainerKind.Hdv => "32M",
+            ContainerKind.DiskCopy42 => "800K",
             _ => "5.25",
         };
 
@@ -423,6 +427,13 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
             case "3.5":
             case "800k":
                 return (null, ThreePointFiveBlocks, null);
+            case "400k":
+                return (null, 800, null);
+            case "720k":
+                return (null, 1440, null);
+            case "1.44mb":
+            case "1440k":
+                return (null, 2880, null);
         }
 
         // Megabyte aliases: 1M..32M (case-insensitive). Each megabyte is 2048 512-byte blocks.
@@ -448,7 +459,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
             return (null, blocks, null);
         }
 
-        return (null, 0, $"--size must be one of '5.25'/'140K', '3.5'/'800K', '1M'..'32M' (case-insensitive) or a block count in 1..{ThirtyTwoMBlocks}; got '{sizeArg}'.");
+        return (null, 0, $"--size must be one of '5.25'/'140K', '400K', '720K', '3.5'/'800K', '1.44MB', '1M'..'32M' (case-insensitive) or a block count in 1..{ThirtyTwoMBlocks}; got '{sizeArg}'.");
     }
 
     private static string? ValidateCompatibility(ContainerKind container, FormatKind format, DiskGeometry? geom, int blockCount)
@@ -492,6 +503,18 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
                 if (format == FormatKind.Dos33)
                 {
                     return ".hdv is a block image; --format dos33 is not supported on .hdv.";
+                }
+
+                break;
+            case ContainerKind.DiskCopy42:
+                if (format == FormatKind.Dos33)
+                {
+                    return "DiskCopy 4.2 is a block image; --format dos33 is not supported (use prodos or raw).";
+                }
+
+                if (!BlockDriveMediaSizes.IsAllowed("floppy35", blockCount))
+                {
+                    return "DiskCopy 4.2 " + BlockDriveMediaSizes.FormatMiss("floppy35", blockCount);
                 }
 
                 break;
@@ -592,6 +615,11 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         if (container == ContainerKind.TwoImg)
         {
             return WrapTwoImg(payload, format, sectorOrder, volumeNumber);
+        }
+
+        if (container == ContainerKind.DiskCopy42)
+        {
+            return DiskCopy42Image.Compose(payload, string.IsNullOrWhiteSpace(volumeName) ? "Untitled" : volumeName);
         }
 
         return payload;
@@ -972,6 +1000,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
             ContainerKind.Po => "po",
             ContainerKind.TwoImg => "2mg",
             ContainerKind.Hdv => "hdv",
+            ContainerKind.DiskCopy42 => "DiskCopy 4.2",
             _ => "?",
         };
         return $"container={ext}, format={format.ToString().ToLowerInvariant()}, blocks={blockCount}";

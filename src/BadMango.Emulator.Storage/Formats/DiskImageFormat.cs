@@ -33,6 +33,9 @@ public enum DiskImageFormat
     /// <summary>Raw 512-byte-block hard-disk image (<c>.hdv</c>).</summary>
     HdvBlockImage,
 
+    /// <summary>DiskCopy 4.2 block image (84-byte header, 512-byte blocks, optional tags).</summary>
+    DiskCopy42,
+
     /// <summary>13-sector 5.25" image (<c>.d13</c>) — recognised but not supported.</summary>
     D13Unsupported,
 }

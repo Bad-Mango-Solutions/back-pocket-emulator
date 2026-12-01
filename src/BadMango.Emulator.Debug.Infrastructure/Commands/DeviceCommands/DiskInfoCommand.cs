@@ -232,6 +232,17 @@ public sealed class DiskInfoCommand : CommandHandlerBase, ICommandHelp
                         var volumeName = TryReadProDosVolumeName(blockOnly.Media, open.Format, context.Error);
                         output.WriteLine($"  Media kind:       {DescribeBlockMediaKind(blockOnly.Media.BlockCount)}");
                         output.WriteLine($"  Block count:      {blockOnly.Media.BlockCount} ({blockOnly.Media.BlockSize}-byte blocks)");
+                        if (blockOnly.Media is DiskCopy42Image diskCopy)
+                        {
+                            output.WriteLine("  Container:        DiskCopy 4.2");
+                            output.WriteLine($"  DiskCopy name:    {diskCopy.Name}");
+                            output.WriteLine(string.Format(
+                                CultureInfo.InvariantCulture,
+                                "  DiskCopy encoding: {0} ({1})",
+                                diskCopy.EncodingByte,
+                                diskCopy.EncodingDescription));
+                        }
+
                         if (volumeName is not null)
                         {
                             output.WriteLine($"  Volume name:      {volumeName}");

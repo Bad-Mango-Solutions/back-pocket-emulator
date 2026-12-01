@@ -879,6 +879,42 @@ public sealed class DiskCommandsTests
     }
 
     /// <summary>
+    /// <c>disk create foo.dc42 --size 800K --format prodos</c> round-trips and <c>disk info</c> names DiskCopy 4.2.
+    /// </summary>
+    [Test]
+    public void DiskCreate_Dc42Size800K_RoundTripsAndInfoNamesDiskCopy()
+    {
+        var path = this.TempPath(".dc42");
+        var create = new DiskCreateCommand().Execute(
+            this.debugContext,
+            [path, "--size", "800K", "--format", "prodos", "--volume-name", "DC42VOL"]);
+        Assert.That(create.Success, Is.True, create.Message);
+
+        using var open = new DiskImageFactory().Open(path);
+        var media = (DiskCopy42Image)((ImageBlockResult)open).Media;
+        Assert.Multiple(() =>
+        {
+            Assert.That(open.Format, Is.EqualTo(DiskImageFormat.DiskCopy42));
+            Assert.That(media.BlockCount, Is.EqualTo(1600));
+            Assert.That(media.EncodingByte, Is.EqualTo(1));
+            Assert.That(media.FormatByte, Is.EqualTo(0x24));
+            Assert.That(media.Name, Is.EqualTo("DC42VOL"));
+        });
+
+        this.outputWriter.GetStringBuilder().Clear();
+        var info = new DiskInfoCommand().Execute(this.debugContext, [path]);
+        Assert.That(info.Success, Is.True, info.Message);
+        string output = this.outputWriter.ToString();
+        Assert.Multiple(() =>
+        {
+            Assert.That(output, Does.Contain("DiskCopy 4.2"));
+            Assert.That(output, Does.Contain("DC42VOL"));
+            Assert.That(output, Does.Contain("800K GCR"));
+            Assert.That(output, Does.Contain("Block count:      1600"));
+        });
+    }
+
+    /// <summary>
     /// <c>--size NM</c> (1..32 megabytes, case-insensitive) selects an N-megabyte ProDOS
     /// volume. <c>32M</c> remains clamped at the ProDOS maximum of 65535 blocks.
     /// </summary>

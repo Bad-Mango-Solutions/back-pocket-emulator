@@ -299,6 +299,62 @@ public sealed class RamVolumeMediaTests
         }
     }
 
+    /// <summary>A DiskCopy 4.2 source loads its blocks, and saving the same path keeps the header and tags.</summary>
+    [Test]
+    public void LoadAndFlush_DiskCopy42_PreservesHeaderAndTags()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string path = Path.Join(root, "ram.dc42");
+            var data = new byte[1024];
+            data[0] = 0x3C;
+            var tags = new byte[24];
+            tags[0] = 0xAB;
+            tags[12] = 0xCD;
+            var file = new byte[DiskCopy42Image.HeaderLength + data.Length + tags.Length];
+            DiskCopy42Image.WriteHeader(
+                file,
+                "RAMVOL",
+                (uint)data.Length,
+                (uint)tags.Length,
+                encoding: 1,
+                formatByte: 0x24,
+                DiskCopy42Image.Checksum(data),
+                DiskCopy42Image.TagChecksum(tags));
+            data.CopyTo(file.AsSpan(DiskCopy42Image.HeaderLength));
+            tags.CopyTo(file.AsSpan(DiskCopy42Image.HeaderLength + data.Length));
+            File.WriteAllBytes(path, file);
+
+            using (var media = RamVolumeMedia.Load(path, writeProtected: false, path))
+            {
+                var first = new byte[512];
+                media.ReadBlock(0, first);
+                Assert.That(first[0], Is.EqualTo(0x3C));
+                first[0] = 0x44;
+                media.WriteBlock(0, first);
+                media.Flush();
+            }
+
+            byte[] saved = File.ReadAllBytes(path);
+            Assert.Multiple(() =>
+            {
+                Assert.That(saved.AsSpan(0, 0x48).ToArray(), Is.EqualTo(file.AsSpan(0, 0x48).ToArray()));
+                Assert.That(saved.AsSpan(0x50, 4).ToArray(), Is.EqualTo(file.AsSpan(0x50, 4).ToArray()));
+                Assert.That(saved[DiskCopy42Image.HeaderLength], Is.EqualTo(0x44));
+                Assert.That(saved.AsSpan(DiskCopy42Image.HeaderLength + data.Length).ToArray(), Is.EqualTo(tags));
+            });
+            using var reopened = RamVolumeMedia.Load(path, writeProtected: true, savePath: null);
+            var check = new byte[512];
+            reopened.ReadBlock(0, check);
+            Assert.That(check[0], Is.EqualTo(0x44));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void AssertNewTwoImg(string root, string name, bool writeProtected, bool locked)
     {
         string path = Path.Join(root, name);
