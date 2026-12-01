@@ -2143,7 +2143,7 @@ public sealed class SmartPortCardTests
         string root = CreateTempRoot();
         try
         {
-            const string mountedName = "prodos.po";
+            string mountedName = $"prodos{Path.GetExtension(imagePath)}";
             string mountedPath = Path.Join(root, mountedName);
             File.Copy(imagePath, mountedPath);
             string stagedRom = Path.Join(root, "system-rom.bin");
