@@ -284,6 +284,11 @@ public class DiskImageFactory
     private DiskImageOpenResult OpenDiskCopyOrHeaderless(string path, bool forceReadOnly)
     {
         long length = new FileInfo(path).Length;
+        if (IsFivePointTwoFiveLength(length))
+        {
+            return this.OpenDsk(path, forceReadOnly);
+        }
+
         if (this.TryOpenDiskCopy(path, length, forceReadOnly, out DiskImageOpenResult? diskCopy))
         {
             return diskCopy!;
