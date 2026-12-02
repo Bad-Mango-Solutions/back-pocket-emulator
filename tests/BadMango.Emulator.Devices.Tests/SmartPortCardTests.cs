@@ -42,8 +42,8 @@ public sealed class SmartPortCardTests
     private const ushort BootMarkerAddress = 0x0240;
     private const byte StpOpcode = 0xDB;
 
-    /// <summary>Offset of the clean-room stub's boot-failure <c>STP</c>. The PC after that instruction is one byte later.</summary>
-    private const int BootFailureStpOffset = 0x30;
+    /// <summary>Offset of the clean-room stub's non-scan boot-failure <c>STP</c>. The PC after that instruction is one byte later.</summary>
+    private const int BootFailureStpOffset = 0x3E;
 
     /// <summary>Motherboard window at <c>$D000-$FFFF</c>.</summary>
     private const int SystemRomLength = 0x3000;

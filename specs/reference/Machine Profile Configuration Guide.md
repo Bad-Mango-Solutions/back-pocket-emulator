@@ -476,6 +476,8 @@ The `boot` section controls startup behavior.
 ```json
 "boot": {
     "autoStart": false,
+    "skipEmptyDrives": true,
+    "order": ["6", "5:1", "7"],
     "autoVideoWindowOpen": true,
     "powerOnMemory": {
         "pattern": "apple-iie",
@@ -487,10 +489,14 @@ The `boot` section controls startup behavior.
 | Field | Description |
 |-------|-------------|
 | `autoStart` | Start emulation automatically when profile loads (default: `false`; omitted means stay powered off) |
+| `skipEmptyDrives` | Skip empty scan-initiated boot targets (`true` by default, including when `boot` is omitted) |
+| `order` | Optional scan-initiated custom boot order. Each target is `<slot>` or `<slot>:<unit>`. |
 | `autoVideoWindowOpen` | Open the video display window automatically |
 | `startupSlot` | Accepted by the schema and not applied. Guest ROM autostart owns the boot slot |
 | `powerOnMemory.pattern` | Power-on RAM pattern: `zero`, `apple-iie`, `alternating-00-ff`, or `random` |
 | `powerOnMemory.seed` | (Optional) Deterministic seed; omitted uses a host-clock seed for each power-on |
+
+With no custom `order`, scan-initiated boot prefers present media in this machine-wide order: 5.25" floppy, then 3.5" floppy, then fixed units (hard disk, RAM, network). A custom `order` is tried first, then that default precedence.
 
 ---
 
@@ -652,6 +658,7 @@ This example shows a complete profile based on `pocket2e-lite.json` with the Ext
 
     "boot": {
         "autoStart": false,
+        "skipEmptyDrives": true,
         "autoVideoWindowOpen": true
     }
 }

@@ -392,7 +392,9 @@ The published ProDOS block-device identification bytes MUST appear, because they
 
 The ProDOS entry is `$Cn80`. The SmartPort entry is `$Cn83` (ProDOS entry + 3). Both bytes are `STP` (`$DB`). If the trap is missing or `TrapCategory.SlotFirmware` is disabled, fetching that byte halts the CPU with `HaltState.Stp`. The handlers are registered with `ITrapRegistry.RegisterSlotDependent(address, slot, name, TrapCategory.SlotFirmware, handler)` (card scope) for `TrapOperation.Call`. Registration happens when the card is installed, on the machine's registry, never on a static registry.
 
-`$Cn00` through `$Cn30` is ordinary 6502 that we wrote to satisfy the ID bytes and to boot. Appendix B is the listing. It sets the zero page, `JSR`s `$Cn80`, and on carry clear loads X with `slot << 4` and `JMP`s `$0801`. On carry set it executes `STP`.
+`$Cn00` through `$Cn30` is ordinary 6502 that we wrote to satisfy the ID bytes and to boot. Appendix B is the listing. It sets the zero page, `JSR`s `$Cn80`, and on carry clear loads X with `slot << 4` and `JMP`s `$0801`. On carry set it compares `$00/$01` to this slot's `$Cn00`: when they still match, it gives up with `JMP $FABA` so monitor scan continues; otherwise (`PR#n`, `IN#n`, direct `JMP $Cn00`) it executes `STP`.
+
+Scan-initiated boot policy is enforced by a monitor-ROM trap at `SLOOP` (`$FABA`) and never by patching ROM bytes. Default behavior is to skip empty boot targets and pick present media in this order: 5.25" floppy, then 3.5" floppy, then fixed units (hard disk, RAM, network). A profile `boot.order` list is tried first, then that default precedence.
 
 The boot stub reads block 0 of unit 1 (drive 1 of this slot) to `$0800`. That is the ProDOS boot convention: the first byte of the block lands at `$0800` and execution starts at `$0801`. ProDOS boot blocks read X to learn which slot they were booted from, so the `LDX` is the instruction immediately before the `JMP`, after the `JSR` has returned. The earlier `LDX #$03` only plants the ID byte at `$05`.
 
@@ -839,7 +841,7 @@ Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 
 ## Appendix B. Clean-room slot ROM
 
-`BlockFirmwareImage.Create(slot, unitCount, anyRemovable)` emits this image. `page` is `$C0 | slot` (`$C7` for slot 7). `unit` is `slot << 4` (drive 1, bit 7 clear, `$70` for slot 7). The listing is the one-unit non-removable card, so `$CnFE` is `$0F`. Bytes the table does not name are `$EA`: `$31`–`$7F`, `$81`–`$82`, and `$84`–`$FA`. `$FC/$FD` are explicitly `$0000` so ProDOS asks STATUS for size. The generator is the source of truth; a test locks slot 7 and slot 5.
+`BlockFirmwareImage.Create(slot, unitCount, anyRemovable)` emits this image. `page` is `$C0 | slot` (`$C7` for slot 7). `unit` is `slot << 4` (drive 1, bit 7 clear, `$70` for slot 7). The listing is the one-unit non-removable card, so `$CnFE` is `$0F`. Bytes the table does not name are `$EA`: `$3F`–`$7F`, `$81`–`$82`, and `$84`–`$FA`. `$FC/$FD` are explicitly `$0000` so ProDOS asks STATUS for size. The generator is the source of truth; a test locks slot 7 and slot 5.
 
 | Offset | Bytes | Instruction | Why |
 |---|---|---|---|
@@ -864,7 +866,13 @@ Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 | `$29` | `B0 05` | `BCS $30` | Carry set skips the `LDX` and the `JMP`. |
 | `$2B` | `A2 unit` | `LDX #unit` | `unit` is `slot << 4` (`$70` in slot 7). ProDOS boot blocks read X for the boot slot. |
 | `$2D` | `4C 01 08` | `JMP $0801` | |
-| `$30` | `DB` | `STP` | Carry set: halt |
+| `$30` | `A5 01` | `LDA $01` | Boot-failure path starts: test scan pointer high byte. |
+| `$32` | `C9 page` | `CMP #page` | Must match this slot's `$Cn` page for scan-initiated entry. |
+| `$34` | `D0 08` | `BNE $3E` | High byte differs: not scan-initiated; fall through to halt. |
+| `$36` | `A5 00` | `LDA $00` | Test scan pointer low byte. |
+| `$38` | `D0 04` | `BNE $3E` | Low byte differs: not scan-initiated; halt. |
+| `$3A` | `4C BA FA` | `JMP $FABA` | Still at `$Cn00`: give up and continue monitor scan. |
+| `$3E` | `DB` | `STP` | Not scan-initiated: halt. |
 | `$80` | `DB` | `STP` | ProDOS entry. Not fetched when the trap handles. |
 | `$83` | `DB` | `STP` | SmartPort entry. |
 | `$FB` | `80` | | SmartPort ID type byte (Figure 7-1): extended bit set, SCSI and RAM-card bits clear. |
