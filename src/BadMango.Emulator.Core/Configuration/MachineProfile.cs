@@ -114,7 +114,7 @@ public sealed class MachineProfile
     /// Gets or sets the boot configuration.
     /// </summary>
     /// <remarks>
-    /// Controls auto-start behavior and startup slot selection.
+    /// Controls auto-start behavior, power-on memory, and scan-initiated boot policy.
     /// </remarks>
     [JsonPropertyName("boot")]
     public BootProfile? Boot { get; set; }

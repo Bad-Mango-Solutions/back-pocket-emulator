@@ -80,6 +80,12 @@ public class MachineProfileSchemaTests
             "$.devices.slots.cards[0].config.drives[0].type");
         AssertInvalid(
             SampleProfile().Replace(
+                "\"startupSlot\": 6",
+                "\"startupSlot\": 6, \"order\": [\"0\"]",
+                StringComparison.Ordinal),
+            "$.boot.order[0]");
+        AssertInvalid(
+            SampleProfile().Replace(
                 "\"type\": \"disk-ii-compatible\", \"config\": { \"timing\": \"instant\" }",
                 "\"type\": \"smartport\", \"config\": { \"drives\": [{\"unit\": 1, \"type\": \"floppy35\"}] }",
                 StringComparison.Ordinal),

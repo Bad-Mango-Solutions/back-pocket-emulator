@@ -373,6 +373,8 @@ public class MachineProfileSerializerTests
         // Assert
         Assert.That(deserialized.Boot, Is.Not.Null);
         Assert.That(deserialized.Boot!.AutoStart, Is.True);
+        Assert.That(deserialized.Boot.SkipEmptyDrives, Is.True);
+        Assert.That(deserialized.Boot.Order, Is.EquivalentTo(new[] { "6", "5:1" }));
     }
 
     /// <summary>
@@ -406,7 +408,41 @@ public class MachineProfileSerializerTests
 
         Assert.That(deserialized.Boot, Is.Not.Null);
         Assert.That(deserialized.Boot!.AutoStart, Is.False);
+        Assert.That(deserialized.Boot.SkipEmptyDrives, Is.True);
         Assert.That(deserialized.Boot.AutoVideoWindowOpen, Is.True);
+    }
+
+    /// <summary>
+    /// Tests boot.scan defaults skip-empty to true when omitted from the boot section.
+    /// </summary>
+    [Test]
+    public void Deserialize_ProfileWithBootButWithoutSkipEmptyDrives_DefaultsSkipEmptyToTrue()
+    {
+        const string json = """
+            {
+              "name": "boot-without-skip-empty",
+              "cpu": { "type": "65C02" },
+              "memory": {
+                "regions": [
+                  {
+                    "name": "main-ram",
+                    "type": "ram",
+                    "start": "0x0000",
+                    "size": "0x10000",
+                    "permissions": "rwx"
+                  }
+                ]
+              },
+              "boot": {
+                "autoStart": false
+              }
+            }
+            """;
+
+        var deserialized = serializer.Deserialize(json);
+
+        Assert.That(deserialized.Boot, Is.Not.Null);
+        Assert.That(deserialized.Boot!.SkipEmptyDrives, Is.True);
     }
 
     /// <summary>
@@ -751,6 +787,8 @@ public class MachineProfileSerializerTests
         profile.Boot = new()
         {
             AutoStart = true,
+            SkipEmptyDrives = true,
+            Order = ["6", "5:1"],
         };
         return profile;
     }

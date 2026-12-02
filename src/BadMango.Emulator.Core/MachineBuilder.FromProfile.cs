@@ -126,6 +126,8 @@ public sealed partial class MachineBuilder
             if (slotProfile.Enabled)
             {
                 var (cards, runtimeState) = ResolveEffectiveSlotCards(slotProfile);
+                var bootScanOrder = ValidateAndParseBootOrder(profile.Boot, cards);
+                AddComponent(new ProfileBootScanOptions(profile.Boot?.SkipEmptyDrives ?? true, bootScanOrder));
                 if (runtimeState is not null)
                 {
                     AddComponent(runtimeState);
@@ -136,13 +138,99 @@ public sealed partial class MachineBuilder
                     ConfigureSlotCard(cardEntry, romImages);
                 }
             }
+            else
+            {
+                var bootScanOrder = ValidateAndParseBootOrder(profile.Boot, []);
+                AddComponent(new ProfileBootScanOptions(profile.Boot?.SkipEmptyDrives ?? true, bootScanOrder));
+            }
         }
+        else
+        {
+            var bootScanOrder = ValidateAndParseBootOrder(profile.Boot, []);
+            AddComponent(new ProfileBootScanOptions(profile.Boot?.SkipEmptyDrives ?? true, bootScanOrder));
+        }
+
+        AddComponentFactory<BootScanTrapController>(machine =>
+            machine.GetComponent<BootScanTrapController>() is null ? new BootScanTrapController() : null);
 
 #if DEBUG
         ValidateProfileHardResetCoverage();
 #endif
 
         return this;
+    }
+
+    private static IReadOnlyList<BootScanTarget> ValidateAndParseBootOrder(
+        BootProfile? boot,
+        IReadOnlyList<SlotCardProfile> cards)
+    {
+        if (boot?.Order is not { Count: > 0 } orderTokens)
+        {
+            return [];
+        }
+
+        var cardsBySlot = cards.ToDictionary(static card => card.Slot);
+        var order = new List<BootScanTarget>(orderTokens.Count);
+        foreach (string token in orderTokens)
+        {
+            if (!BootScanTarget.TryParse(token, out BootScanTarget target, out string? error))
+            {
+                throw new InvalidOperationException(error);
+            }
+
+            if (!cardsBySlot.TryGetValue(target.Slot, out SlotCardProfile? card))
+            {
+                throw new InvalidOperationException($"boot.order target '{token}' references slot {target.Slot}, but no card is configured in that slot.");
+            }
+
+            ValidateBootOrderTarget(token, card, target);
+            order.Add(target);
+        }
+
+        return order;
+    }
+
+    private static void ValidateBootOrderTarget(string token, SlotCardProfile card, BootScanTarget target)
+    {
+        if (!target.Unit.HasValue)
+        {
+            return;
+        }
+
+        int unit = target.Unit.Value;
+        if (string.Equals(card.Type, "disk-ii-compatible", StringComparison.OrdinalIgnoreCase))
+        {
+            if (unit != 1)
+            {
+                throw new InvalidOperationException(
+                    $"boot.order target '{token}' is invalid: disk-ii-compatible scan boot supports only drive 1.");
+            }
+
+            return;
+        }
+
+        if (string.Equals(card.Type, "smartport", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(card.Type, "scsi", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(card.Type, "workstation", StringComparison.OrdinalIgnoreCase))
+        {
+            if (unit is < 1 or > 2)
+            {
+                throw new InvalidOperationException(
+                    $"boot.order target '{token}' is invalid: {card.Type} scan boot supports only unit 1 or 2.");
+            }
+
+            IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
+            if (declarations.Count != 0 && declarations.All(drive => drive.Unit != unit))
+            {
+                throw new InvalidOperationException(
+                    $"boot.order target '{token}' is invalid: unit {unit} is not configured in slot {card.Slot}.");
+            }
+
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"boot.order target '{token}' is invalid: slot {card.Slot} card type '{card.Type}' does not support selecting a boot unit.");
     }
 
     private static (IReadOnlyList<SlotCardProfile> Cards, SlotSetRuntimeState? RuntimeState) ResolveEffectiveSlotCards(

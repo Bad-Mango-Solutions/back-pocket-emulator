@@ -34,6 +34,25 @@ public sealed class BootProfile
     public bool AutoStart { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether scan-initiated boot should skip slots whose boot targets are empty.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <see langword="true"/> when omitted.
+    /// </remarks>
+    [JsonPropertyName("skipEmptyDrives")]
+    public bool SkipEmptyDrives { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets an optional scan-initiated custom boot order.
+    /// </summary>
+    /// <remarks>
+    /// Each token is <c>&lt;slot&gt;</c> or <c>&lt;slot&gt;:&lt;unit&gt;</c>, for example
+    /// <c>6</c> or <c>5:1</c>. Omitted or empty keeps the default machine-wide precedence.
+    /// </remarks>
+    [JsonPropertyName("order")]
+    public List<string>? Order { get; set; }
+
+    /// <summary>
     /// Gets or sets the slot to boot from.
     /// </summary>
     /// <remarks>
