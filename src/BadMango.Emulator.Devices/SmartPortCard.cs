@@ -96,6 +96,9 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     public int UnitCount => runtime.UnitCount;
 
     /// <inheritdoc />
+    public int HighestConfiguredUnit => runtime.HighestConfiguredUnit;
+
+    /// <inheritdoc />
     public bool ExposesSmartPort => true;
 
     /// <inheritdoc />
@@ -177,6 +180,22 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
         BlockUnitSnapshot unit = GetUnit(unitIndex);
         return new BlockBootUnit(unit.HasMedia, unit.Kind);
     }
+
+    /// <inheritdoc />
+    public bool TryGetBootUnit(int unit, out BlockBootUnit bootUnit)
+    {
+        if (!runtime.TryGetUnit(unit, out BlockUnitSnapshot snapshot))
+        {
+            bootUnit = default;
+            return false;
+        }
+
+        bootUnit = new BlockBootUnit(snapshot.HasMedia, snapshot.Kind);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public void SetPendingBootUnit(int unit) => runtime.SetPendingBootUnit(unit);
 
     /// <inheritdoc />
     public IBlockMedia? GetMedia(int unitIndex) => runtime.GetMedia(unitIndex);

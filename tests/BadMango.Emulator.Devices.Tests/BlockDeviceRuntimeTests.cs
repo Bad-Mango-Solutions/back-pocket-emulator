@@ -263,6 +263,10 @@ public sealed class BlockDeviceRuntimeTests
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
         AssertFailure(cpu, SmartPortError.BadUnit);
 
+        SetProdosCommand(cpu, command: SmartPortCommand.Status, unitByte: 0x20, bufferAddress: 0x0800, block: 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertFailure(cpu, SmartPortError.BadUnit);
+
         SetProdosCommand(cpu, command: SmartPortCommand.Status, unitByte: 0x70, bufferAddress: 0x0800, block: 0);
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
         AssertSuccess(cpu);
@@ -270,6 +274,180 @@ public sealed class BlockDeviceRuntimeTests
         SetProdosCommand(cpu, command: SmartPortCommand.Status, unitByte: 0xF0, bufferAddress: 0x0800, block: 0);
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
         AssertSuccess(cpu);
+    }
+
+    /// <summary>
+    /// Verifies slot-5 ProDOS $20/$A0 unit bytes map to units 3 and 4.
+    /// </summary>
+    [Test]
+    public void HandleProdos_Slot5MirrorMapsUnits3And4()
+    {
+        var runtime = CreateRuntime();
+        runtime.Slot = 5;
+        var unitThree = new FakeBlockMedia(blockCount: 4);
+        var unitFour = new FakeBlockMedia(blockCount: 4);
+        unitThree.SetBlock(0, CreatePattern(0x33));
+        unitFour.SetBlock(0, CreatePattern(0x44));
+        runtime.AddUnit(CreateDeclaration(unit: 3), unitThree, "/tmp/unit3.po");
+        runtime.AddUnit(CreateDeclaration(unit: 4), unitFour, "/tmp/unit4.po");
+
+        var statusThree = new FakeCpu();
+        SetProdosCommand(statusThree, SmartPortCommand.Status, 0x20, 0x0800, 0);
+        runtime.HandleProdos(statusThree, CreateBus(), CreateContext());
+        AssertSuccess(statusThree);
+        Assert.Multiple(() =>
+        {
+            Assert.That(statusThree.Registers.X.GetByte(), Is.EqualTo(4));
+            Assert.That(statusThree.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
+
+        var readFour = new FakeCpu();
+        SetProdosCommand(readFour, SmartPortCommand.Read, 0xA0, 0x0800, 0);
+        runtime.HandleProdos(readFour, CreateBus(), CreateContext());
+        AssertSuccess(readFour);
+        Assert.That(readFour.GetMainSlice(0x0800, 512), Is.EqualTo(CreatePattern(0x44)));
+
+        byte[] writePattern = CreatePattern(0x55);
+        var writeThree = new FakeCpu();
+        writeThree.SetMainSlice(0x0800, writePattern);
+        SetProdosCommand(writeThree, SmartPortCommand.Write, 0x20, 0x0800, 0);
+        runtime.HandleProdos(writeThree, CreateBus(), CreateContext());
+        AssertSuccess(writeThree);
+        Assert.Multiple(() =>
+        {
+            Assert.That(unitThree.GetBlock(0), Is.EqualTo(writePattern));
+            Assert.That(unitFour.GetBlock(0), Is.EqualTo(CreatePattern(0x44)));
+        });
+    }
+
+    /// <summary>
+    /// Verifies the firmware pending-unit seam reads block 0 from unit 3 when $43 is the card's own unit-1 byte.
+    /// </summary>
+    [Test]
+    public void HandleProdos_PendingUnit3_ReadsBlockZero()
+    {
+        var runtime = CreateRuntime();
+        runtime.Slot = 5;
+        var unitOne = new FakeBlockMedia(blockCount: 4);
+        var unitThree = new FakeBlockMedia(blockCount: 4);
+        byte[] unitOneBlock = CreatePattern(0x11);
+        byte[] unitThreeBlock = CreatePattern(0x73);
+        unitOne.SetBlock(0, unitOneBlock);
+        unitThree.SetBlock(0, unitThreeBlock);
+        runtime.AddUnit(CreateDeclaration(unit: 1), unitOne, "/tmp/unit1.po");
+        runtime.AddUnit(CreateDeclaration(unit: 3), unitThree, "/tmp/unit3.po");
+        runtime.SetPendingBootUnit(3);
+
+        var cpu = new FakeCpu();
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0x50, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitThreeBlock));
+
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0x50, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitOneBlock));
+    }
+
+    /// <summary>
+    /// Verifies a slot-5 card rejects every unit byte that is not its own slot or the slot-2 mirror.
+    /// </summary>
+    [Test]
+    public void HandleProdos_Slot5_RejectsForeignBytesAndDoesNotMapSlot4ToUnits5And6()
+    {
+        var runtime = CreateRuntime();
+        runtime.Slot = 5;
+        var unitFive = new FakeBlockMedia(blockCount: 4);
+        byte[] unitFiveBlock = CreatePattern(0x55);
+        unitFive.SetBlock(0, unitFiveBlock);
+        var unitSix = new FakeBlockMedia(blockCount: 4);
+        unitSix.SetBlock(0, CreatePattern(0x66));
+        runtime.AddUnit(CreateDeclaration(unit: 5), unitFive, "/tmp/unit5.po");
+        runtime.AddUnit(CreateDeclaration(unit: 6), unitSix, "/tmp/unit6.po");
+
+        foreach (byte unitByte in new byte[] { 0x40, 0xC0, 0x10, 0x30, 0x60, 0x70, 0x21 })
+        {
+            var cpu = new FakeCpu();
+            cpu.FillMain(0x0800, 512, 0xEE);
+            SetProdosCommand(cpu, SmartPortCommand.Read, unitByte, 0x0800, 0);
+            runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+            AssertFailure(cpu, SmartPortError.BadUnit);
+            Assert.That(cpu.GetMainSlice(0x0800, 512), Is.All.EqualTo(0xEE), $"${unitByte:X2}");
+        }
+
+        var smartPort = new FakeCpu();
+        const ushort list = 0x3000;
+        PrepareSmartPortCall(smartPort, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(smartPort, list, unit: 5, buffer: 0x2000, block: 0);
+        runtime.HandleSmartPort(smartPort, CreateBus(), CreateContext());
+        AssertSuccess(smartPort);
+        Assert.That(smartPort.GetMainSlice(0x2000, 512), Is.EqualTo(unitFiveBlock));
+    }
+
+    /// <summary>
+    /// Verifies slots other than 5 still reject the slot-2 mirror bytes.
+    /// </summary>
+    /// <param name="slot">The card slot under test.</param>
+    [TestCase(1)]
+    [TestCase(4)]
+    [TestCase(6)]
+    [TestCase(7)]
+    public void HandleProdos_NonSlot5_RejectsSlot2MirrorBytes(int slot)
+    {
+        var runtime = CreateRuntime();
+        runtime.Slot = slot;
+        var unitThree = new FakeBlockMedia(blockCount: 4);
+        unitThree.SetBlock(0, CreatePattern(0x33));
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/unit1.po");
+        runtime.AddUnit(CreateDeclaration(unit: 3), unitThree, "/tmp/unit3.po");
+        runtime.AddUnit(CreateDeclaration(unit: 4), new FakeBlockMedia(blockCount: 4), "/tmp/unit4.po");
+
+        foreach (byte unitByte in new byte[] { 0x20, 0xA0 })
+        {
+            var cpu = new FakeCpu();
+            cpu.FillMain(0x0800, 512, 0xEE);
+            SetProdosCommand(cpu, SmartPortCommand.Read, unitByte, 0x0800, 0);
+            runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+            AssertFailure(cpu, SmartPortError.BadUnit);
+            Assert.That(cpu.GetMainSlice(0x0800, 512), Is.All.EqualTo(0xEE), $"slot {slot} ${unitByte:X2}");
+        }
+    }
+
+    /// <summary>
+    /// Verifies a missing slot-5 mirror unit returns NoDevice rather than BadUnit.
+    /// </summary>
+    [Test]
+    public void HandleProdos_Slot5MirrorMissingUnit3_ReturnsNoDevice()
+    {
+        var runtime = CreateRuntime();
+        runtime.Slot = 5;
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/unit1.po");
+        runtime.AddUnit(CreateDeclaration(unit: 2), new FakeBlockMedia(blockCount: 4), "/tmp/unit2.po");
+        runtime.AddUnit(CreateDeclaration(unit: 4), new FakeBlockMedia(blockCount: 4), "/tmp/unit4.po");
+        var cpu = new FakeCpu();
+
+        SetProdosCommand(cpu, SmartPortCommand.Status, 0x20, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertFailure(cpu, SmartPortError.NoDevice);
+    }
+
+    /// <summary>
+    /// Verifies an unconfigured slot-5 mirror unit returns NoDevice.
+    /// </summary>
+    [Test]
+    public void HandleProdos_Slot5MirrorUnconfiguredUnitReturnsNoDevice()
+    {
+        var runtime = CreateRuntime();
+        runtime.Slot = 5;
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/unit1.po");
+        runtime.AddUnit(CreateDeclaration(unit: 2), new FakeBlockMedia(blockCount: 4), "/tmp/unit2.po");
+        runtime.AddUnit(CreateDeclaration(unit: 3), new FakeBlockMedia(blockCount: 4), "/tmp/unit3.po");
+        var cpu = new FakeCpu();
+
+        SetProdosCommand(cpu, SmartPortCommand.Status, 0xA0, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertFailure(cpu, SmartPortError.NoDevice);
     }
 
     /// <summary>
@@ -1351,6 +1529,26 @@ public sealed class BlockDeviceRuntimeTests
         WriteCountedUnit(cpu, list, count: 3, unit: 1);
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
         AssertFailure(cpu, SmartPortError.BadParamCount);
+    }
+
+    /// <summary>
+    /// Verifies STATUS unit 0 reports the highest configured sparse unit.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_StatusUnitZeroReportsHighestSparseUnit()
+    {
+        const ushort list = 0x3000;
+        const ushort buffer = 0x4000;
+        var cpu = new FakeCpu();
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/unit1.po");
+        runtime.AddUnit(CreateDeclaration(unit: 6), new FakeBlockMedia(blockCount: 4), "/tmp/unit6.po");
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
+        WriteStatusParameters(cpu, list, unit: 0, buffer, statusCode: 0x00);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.Read8(buffer), Is.EqualTo(6));
     }
 
     /// <summary>

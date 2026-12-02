@@ -252,7 +252,17 @@ public sealed class MachineIoSessionDiskTests
         string full = Path.GetFullPath(path);
         foreach (string fd in Directory.EnumerateFiles(FdDirectory))
         {
-            FileSystemInfo? link = File.ResolveLinkTarget(fd, returnFinalTarget: false);
+            FileSystemInfo? link;
+            try
+            {
+                link = File.ResolveLinkTarget(fd, returnFinalTarget: false);
+            }
+            catch (IOException)
+            {
+                // A descriptor can disappear between the directory listing and the resolve.
+                continue;
+            }
+
             if (link is not null && string.Equals(link.FullName, full, StringComparison.Ordinal))
             {
                 return true;

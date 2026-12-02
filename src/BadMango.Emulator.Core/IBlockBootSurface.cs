@@ -20,9 +20,28 @@ public interface IBlockBootSurface
     int UnitCount { get; }
 
     /// <summary>
+    /// Gets the highest 1-based configured unit.
+    /// </summary>
+    int HighestConfiguredUnit { get; }
+
+    /// <summary>
     /// Reads one unit for scan-initiated boot.
     /// </summary>
     /// <param name="unitIndex">The zero-based unit index.</param>
     /// <returns>The unit's media presence and kind.</returns>
     BlockBootUnit GetBootUnit(int unitIndex);
+
+    /// <summary>
+    /// Attempts to read media information by 1-based unit number.
+    /// </summary>
+    /// <param name="unit">The 1-based unit number.</param>
+    /// <param name="bootUnit">The unit media information when configured.</param>
+    /// <returns><see langword="true"/> when the unit is configured.</returns>
+    bool TryGetBootUnit(int unit, out BlockBootUnit bootUnit);
+
+    /// <summary>
+    /// Sets a pending one-shot unit for firmware block-zero boot.
+    /// </summary>
+    /// <param name="unit">The 1-based unit number.</param>
+    void SetPendingBootUnit(int unit);
 }

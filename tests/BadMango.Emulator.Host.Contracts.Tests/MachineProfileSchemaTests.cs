@@ -59,6 +59,12 @@ public class MachineProfileSchemaTests
                 Throws.Nothing);
             Assert.That(
                 () => MachineProfileSchema.Validate(SampleProfile().Replace(
+                    "\"startupSlot\": 6",
+                    "\"startupSlot\": 6, \"bootOrder\": [\"5:3\", \"5:8\"]",
+                    StringComparison.Ordinal)),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(SampleProfile().Replace(
                     "\"timing\": \"instant\"",
                     "\"drives\": [{\"unit\": 1}]",
                     StringComparison.Ordinal)),
@@ -88,6 +94,18 @@ public class MachineProfileSchemaTests
             SampleProfile().Replace(
                 "\"startupSlot\": 6",
                 "\"startupSlot\": 6, \"bootOrder\": [\"0\"]",
+                StringComparison.Ordinal),
+            "$.boot.bootOrder[0]");
+        AssertInvalid(
+            SampleProfile().Replace(
+                "\"startupSlot\": 6",
+                "\"startupSlot\": 6, \"bootOrder\": [\"5:9\"]",
+                StringComparison.Ordinal),
+            "$.boot.bootOrder[0]");
+        AssertInvalid(
+            SampleProfile().Replace(
+                "\"startupSlot\": 6",
+                "\"startupSlot\": 6, \"bootOrder\": [\"5:0\"]",
                 StringComparison.Ordinal),
             "$.boot.bootOrder[0]");
         AssertInvalid(

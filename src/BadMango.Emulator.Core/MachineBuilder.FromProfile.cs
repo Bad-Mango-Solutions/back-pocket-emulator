@@ -210,10 +210,10 @@ public sealed partial class MachineBuilder
             || string.Equals(card.Type, "scsi", StringComparison.OrdinalIgnoreCase)
             || string.Equals(card.Type, "workstation", StringComparison.OrdinalIgnoreCase))
         {
-            if (unit is < 1 or > 2)
+            if (unit is < 1 or > 8)
             {
                 throw new InvalidOperationException(
-                    $"boot.bootOrder target '{token}' is invalid: {card.Type} scan boot supports only unit 1 or 2.");
+                    $"boot.bootOrder target '{token}' is invalid: {card.Type} scan boot supports only units 1 through 8.");
             }
 
             IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);

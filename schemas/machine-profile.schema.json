@@ -663,10 +663,10 @@
                 },
                 "bootOrder": {
                     "type": "array",
-                    "description": "Optional scan-initiated boot order. Each target is '<slot>' or '<slot>:<unit>'. Replaces slot order and removableMediaPrecedence. After the list is exhausted, remaining slots are scanned using the other two settings. Disk II accepts drive 1 only.",
+                    "description": "Optional scan-initiated boot order. Each target is '<slot>' or '<slot>:<unit>'. Replaces slot order and removableMediaPrecedence. Block cards accept configured units 1 through 8; Disk II accepts drive 1 only.",
                     "items": {
                         "type": "string",
-                        "pattern": "^[1-7](:[1-9][0-9]*)?$"
+                        "pattern": "^[1-7](:([1-8]))?$"
                     }
                 },
                 "powerOnMemory": {
