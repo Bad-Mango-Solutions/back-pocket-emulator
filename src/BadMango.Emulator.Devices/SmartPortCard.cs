@@ -198,6 +198,9 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     public void SetPendingBootUnit(int unit) => runtime.SetPendingBootUnit(unit);
 
     /// <inheritdoc />
+    public void ClearPendingBootUnit() => runtime.ClearPendingBootUnit();
+
+    /// <inheritdoc />
     public IBlockMedia? GetMedia(int unitIndex) => runtime.GetMedia(unitIndex);
 
     /// <inheritdoc />
@@ -212,18 +215,21 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     public void Reset()
     {
         runtime.ClearBusyFlag();
+        runtime.ClearPendingBootUnit();
     }
 
     /// <inheritdoc />
     public void OnResetAsserted(Cycle cycle)
     {
         runtime.ClearBusyFlag();
+        runtime.ClearPendingBootUnit();
     }
 
     /// <inheritdoc />
     public void OnResetReleased(Cycle cycle)
     {
         runtime.ClearBusyFlag();
+        runtime.ClearPendingBootUnit();
     }
 
     /// <inheritdoc />

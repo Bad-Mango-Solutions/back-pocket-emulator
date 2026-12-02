@@ -321,6 +321,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback
         this.consumedSlotLevel.Clear();
         this.attemptedTargets.Clear();
         this.pendingUnitBySlot.Clear();
+        this.ClearBlockUnitOverrides();
         if (consumeOverride && this.pendingOverride is not null)
         {
             this.activeOverride = this.pendingOverride;
@@ -336,6 +337,22 @@ public sealed class BootScanTrapController : IMachineBuiltCallback
         this.skipEmptyDrives
         || this.removableMediaPrecedence
         || (this.activeOverride?.Count ?? 0) > 0;
+
+    private void ClearBlockUnitOverrides()
+    {
+        if (this.slots is null)
+        {
+            return;
+        }
+
+        for (int slot = PeripheralSlots.Minimum; slot <= PeripheralSlots.Maximum; slot++)
+        {
+            if (this.slots.GetCard(slot) is IBlockBootSurface blockSurface)
+            {
+                blockSurface.ClearPendingBootUnit();
+            }
+        }
+    }
 
     private bool PreviewDrivesPolicy(int customCount) =>
         this.skipEmptyDrives || this.removableMediaPrecedence || customCount > 0;
@@ -567,6 +584,11 @@ public sealed class BootScanTrapController : IMachineBuiltCallback
             _ = context;
             if (!this.pendingUnitBySlot.Remove(slot, out int unit))
             {
+                if (this.slots?.GetCard(slot) is IBlockBootSurface clearableBlockSurface)
+                {
+                    clearableBlockSurface.ClearPendingBootUnit();
+                }
+
                 return TrapResult.NotHandled;
             }
 

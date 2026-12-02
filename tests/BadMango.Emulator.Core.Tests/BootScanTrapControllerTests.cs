@@ -11,7 +11,10 @@ using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.Media;
+
+using Serilog;
 
 /// <summary>
 /// Coverage for scan-initiated boot policy at the monitor SLOOP trap.
@@ -478,6 +481,91 @@ public sealed class BootScanTrapControllerTests
 
             AssertPendingBlock(machine, card, unit: 3, signature: 0x33);
             Assert.That(card.PendingUnits, Is.EqualTo(new[] { 3 }));
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// A scan-initiated boot of unit 3 keeps logical unit 1 mapped to the booted volume for the next ProDOS read.
+    /// </summary>
+    [Test]
+    public void ScanBoot_RealSmartPort_Unit3SecondRead_UsesBootedVolume()
+    {
+        ScanBoot_RealSmartPort_SecondRead_UsesBootedVolume(bootUnit: 3, bootOrder: "5:3");
+    }
+
+    /// <summary>
+    /// A scan-initiated boot of unit 5 keeps logical unit 1 mapped to the booted volume for the next ProDOS read.
+    /// </summary>
+    [Test]
+    public void ScanBoot_RealSmartPort_Unit5SecondRead_UsesBootedVolume()
+    {
+        ScanBoot_RealSmartPort_SecondRead_UsesBootedVolume(bootUnit: 5, bootOrder: "5:5");
+    }
+
+    /// <summary>
+    /// Entering <c>$Cn14</c> with no pending unit clears stale block-unit override state.
+    /// </summary>
+    [Test]
+    public void BlockUnitTrap_NoPendingUnit_ClearsOverrideState()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            var card = new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5);
+            card.SetPendingBootUnit(3);
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: null,
+                (5, "smartport", card));
+
+            machine.Cpu.SetPC(0xC514);
+            machine.Step();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.PendingUnit, Is.EqualTo(0));
+                Assert.That(card.ClearPendingBootUnitCount, Is.GreaterThanOrEqualTo(1));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// Starting a new scan clears stale block-unit overrides before target selection.
+    /// </summary>
+    [Test]
+    public void ScanBegin_ClearsOverrideStateForBlockCards()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            var card = new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5);
+            card.SetPendingBootUnit(3);
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: ["6"],
+                (5, "smartport", card),
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: true, loop: true, MarkerSlot6)));
+
+            machine.Cpu.SetPC(0xFABA);
+            machine.Step();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.PendingUnit, Is.EqualTo(0));
+                Assert.That(card.ClearPendingBootUnitCount, Is.GreaterThanOrEqualTo(1));
+            });
         }
         finally
         {
@@ -968,6 +1056,156 @@ public sealed class BootScanTrapControllerTests
         });
     }
 
+    private static void ScanBoot_RealSmartPort_SecondRead_UsesBootedVolume(int bootUnit, string bootOrder)
+    {
+        string romPath = CreateRomImage();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        try
+        {
+            const int slot = 5;
+            const byte bootMarker = 0xB3;
+            const byte floppyMarker = 0xF1;
+            bool includeMirrorRead = bootUnit == 3;
+            using SmartPortCard card = CreateSmartPortScanCard(logger, bootUnit, bootMarker, floppyMarker, includeMirrorRead);
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: [bootOrder],
+                (slot, "smartport", card));
+
+            StepUntilStop(machine, 2048);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Halted, Is.True);
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(bootMarker));
+                if (includeMirrorRead)
+                {
+                    Assert.That(machine.Cpu.Peek8(TraceCountAddress), Is.EqualTo(floppyMarker));
+                }
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    private static SmartPortCard CreateSmartPortScanCard(ILogger logger, int bootUnit, byte bootMarker, byte floppyMarker, bool includeMirrorRead)
+    {
+        var card = new SmartPortCard(logger) { SlotNumber = 5 };
+        RamVolumeMedia unitOne = CreateBootMedia(blockCount: 800, blockTwoMarker: floppyMarker);
+        RamVolumeMedia bootMedia = CreateBootMedia(blockCount: 8, blockZero: CreateScanBootBlock(includeMirrorRead), blockTwoMarker: bootMarker);
+
+        card.AddUnit(CreateDeclaration(1, VolumeKind.Floppy35, removable: true), unitOne, imagePath: null);
+        card.AddUnit(CreateDeclaration(2, VolumeKind.Floppy35, removable: true), media: null, imagePath: null);
+        card.AddUnit(CreateDeclaration(bootUnit, VolumeKind.HardDisk, removable: false), bootMedia, imagePath: null);
+        return card;
+    }
+
+    private static RamVolumeMedia CreateBootMedia(int blockCount, byte[]? blockZero = null, byte? blockTwoMarker = null)
+    {
+        var media = new RamVolumeMedia(blockCount, writeProtected: false, saveImagePath: null);
+        if (blockZero is not null)
+        {
+            media.WriteBlock(0, blockZero);
+        }
+
+        if (blockTwoMarker.HasValue)
+        {
+            byte[] markerBlock = new byte[512];
+            markerBlock[0] = blockTwoMarker.Value;
+            media.WriteBlock(2, markerBlock);
+        }
+
+        return media;
+    }
+
+    private static DriveDeclaration CreateDeclaration(int unit, VolumeKind kind, bool removable)
+        => new(
+            Unit: unit,
+            Kind: kind,
+            Backing: VolumeBacking.Image,
+            Image: null,
+            SaveImage: null,
+            Blocks: null,
+            Removable: removable,
+            WriteProtect: false);
+
+    private static byte[] CreateScanBootBlock(bool includeMirrorRead)
+    {
+        byte[] block = new byte[512];
+        block[0x01] = 0x86; // STX $43
+        block[0x02] = 0x43;
+        block[0x03] = 0xA9; // LDA #$01
+        block[0x04] = 0x01;
+        block[0x05] = 0x85; // STA $42
+        block[0x06] = 0x42;
+        block[0x07] = 0xA9; // LDA #$00
+        block[0x08] = 0x00;
+        block[0x09] = 0x85; // STA $44
+        block[0x0A] = 0x44;
+        block[0x0B] = 0xA9; // LDA #$09
+        block[0x0C] = 0x09;
+        block[0x0D] = 0x85; // STA $45
+        block[0x0E] = 0x45;
+        block[0x0F] = 0xA9; // LDA #$02
+        block[0x10] = 0x02;
+        block[0x11] = 0x85; // STA $46
+        block[0x12] = 0x46;
+        block[0x13] = 0xA9; // LDA #$00
+        block[0x14] = 0x00;
+        block[0x15] = 0x85; // STA $47
+        block[0x16] = 0x47;
+        block[0x17] = 0x20; // JSR $C580
+        block[0x18] = 0x80;
+        block[0x19] = 0xC5;
+        block[0x1A] = 0xB0; // BCS fail
+        block[0x1B] = includeMirrorRead ? (byte)0x16 : (byte)0x09;
+        block[0x1C] = 0xAD; // LDA $0900
+        block[0x1D] = 0x00;
+        block[0x1E] = 0x09;
+        block[0x1F] = 0x8D; // STA $0240
+        block[0x20] = 0x40;
+        block[0x21] = 0x02;
+        if (!includeMirrorRead)
+        {
+            block[0x22] = 0xDB; // STP
+            block[0x23] = 0xA9; // LDA #$EE
+            block[0x24] = 0xEE;
+            block[0x25] = 0x8D; // STA $0240
+            block[0x26] = 0x40;
+            block[0x27] = 0x02;
+            block[0x28] = 0xDB; // STP
+            return block;
+        }
+
+        block[0x22] = 0xA9; // LDA #$20
+        block[0x23] = 0x20;
+        block[0x24] = 0x85; // STA $43
+        block[0x25] = 0x43;
+        block[0x26] = 0x20; // JSR $C580
+        block[0x27] = 0x80;
+        block[0x28] = 0xC5;
+        block[0x29] = 0xB0; // BCS $32
+        block[0x2A] = 0x07;
+        block[0x2B] = 0xAD; // LDA $0900
+        block[0x2C] = 0x00;
+        block[0x2D] = 0x09;
+        block[0x2E] = 0x8D; // STA $0241
+        block[0x2F] = 0x41;
+        block[0x30] = 0x02;
+        block[0x31] = 0xDB; // STP
+        block[0x32] = 0xA9; // LDA #$EE
+        block[0x33] = 0xEE;
+        block[0x34] = 0x8D; // STA $0240
+        block[0x35] = 0x40;
+        block[0x36] = 0x02;
+        block[0x37] = 0xDB; // STP
+        return block;
+    }
+
     private static BlockBootCard CreateBlockReadCard(
         IReadOnlyDictionary<int, (bool HasMedia, VolumeKind Kind)> units,
         IReadOnlyDictionary<int, byte> signatures,
@@ -1214,6 +1452,8 @@ public sealed class BootScanTrapControllerTests
 
         public int PendingUnit { get; private set; }
 
+        public int ClearPendingBootUnitCount { get; private set; }
+
         public IReadOnlyList<int> PendingUnits => this.pendingUnits;
 
         public BlockBootUnit GetBootUnit(int unitIndex)
@@ -1259,6 +1499,12 @@ public sealed class BootScanTrapControllerTests
         {
             this.PendingUnit = unit;
             this.pendingUnits.Add(unit);
+        }
+
+        public void ClearPendingBootUnit()
+        {
+            this.PendingUnit = 0;
+            this.ClearPendingBootUnitCount++;
         }
 
         public void Initialize(IEventContext context)

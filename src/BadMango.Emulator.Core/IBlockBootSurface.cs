@@ -44,4 +44,9 @@ public interface IBlockBootSurface
     /// </summary>
     /// <param name="unit">The 1-based unit number.</param>
     void SetPendingBootUnit(int unit);
+
+    /// <summary>
+    /// Clears any pending or active boot-unit override state.
+    /// </summary>
+    void ClearPendingBootUnit();
 }

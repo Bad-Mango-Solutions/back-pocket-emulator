@@ -89,6 +89,7 @@ public sealed class BlockDeviceRuntime
     private bool busy;
     private int slot;
     private int? pendingBootUnit;
+    private int? bootUnitSwap;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
@@ -197,6 +198,16 @@ public sealed class BlockDeviceRuntime
         ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(unit, MaxUnits);
         pendingBootUnit = unit;
+        bootUnitSwap = unit >= 3 ? unit : null;
+    }
+
+    /// <summary>
+    /// Clears pending boot-unit and active swap state.
+    /// </summary>
+    public void ClearPendingBootUnit()
+    {
+        pendingBootUnit = null;
+        bootUnitSwap = null;
     }
 
     /// <summary>
@@ -949,7 +960,7 @@ public sealed class BlockDeviceRuntime
             return false;
         }
 
-        unitState = TryGetConfiguredUnit(unitNumber);
+        unitState = TryGetConfiguredUnit(MapLogicalToPhysicalUnit(unitNumber));
         resultCode = unitState is null ? SmartPortError.NoDevice : SmartPortError.Ok;
         return unitState is not null;
     }
@@ -965,8 +976,25 @@ public sealed class BlockDeviceRuntime
             return false;
         }
 
-        unitState = units[unitNumber - 1];
+        int physicalUnit = MapLogicalToPhysicalUnit(unitNumber);
+        unitState = units[physicalUnit - 1];
         return true;
+    }
+
+    private int MapLogicalToPhysicalUnit(int logicalUnit)
+    {
+        if (!bootUnitSwap.HasValue)
+        {
+            return logicalUnit;
+        }
+
+        int swapUnit = bootUnitSwap.Value;
+        if (logicalUnit == 1)
+        {
+            return swapUnit;
+        }
+
+        return logicalUnit == swapUnit ? 1 : logicalUnit;
     }
 
     private byte ExecuteSmartPortStatus(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)

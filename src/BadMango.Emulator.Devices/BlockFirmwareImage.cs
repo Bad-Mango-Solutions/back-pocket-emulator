@@ -90,11 +90,11 @@ public static class BlockFirmwareImage
         image[0x28] = page;
 
         // $29-$2F: BCS $30 branches to the boot-failure path; success loads
-        // LDX #unit and JMP $0801.
+        // LDX $43 and JMP $0801.
         image[0x29] = 0xB0;
         image[0x2A] = 0x05;
-        image[0x2B] = 0xA2;
-        image[0x2C] = unit;
+        image[0x2B] = 0xA6;
+        image[0x2C] = 0x43;
         image[0x2D] = 0x4C;
         image[0x2E] = 0x01;
         image[0x2F] = 0x08;

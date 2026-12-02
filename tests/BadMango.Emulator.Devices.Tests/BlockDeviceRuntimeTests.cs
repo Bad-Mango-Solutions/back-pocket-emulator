@@ -321,10 +321,10 @@ public sealed class BlockDeviceRuntimeTests
     }
 
     /// <summary>
-    /// Verifies the firmware pending-unit seam reads block 0 from unit 3 when $43 is the card's own unit-1 byte.
+    /// Verifies a pending unit 3 swaps logical unit 1 with unit 3 until cleared.
     /// </summary>
     [Test]
-    public void HandleProdos_PendingUnit3_ReadsBlockZero()
+    public void HandleProdos_PendingUnit3_SwapsLogicalUnit1AndUnit3UntilCleared()
     {
         var runtime = CreateRuntime();
         runtime.Slot = 5;
@@ -344,6 +344,25 @@ public sealed class BlockDeviceRuntimeTests
         AssertSuccess(cpu);
         Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitThreeBlock));
 
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0x20, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitOneBlock));
+
+        const ushort list = 0x3000;
+        PrepareSmartPortCall(cpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(cpu, list, unit: 1, buffer: 0x2000, block: 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x2000, 512), Is.EqualTo(unitThreeBlock));
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(cpu, list, unit: 3, buffer: 0x2000, block: 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x2000, 512), Is.EqualTo(unitOneBlock));
+
+        runtime.ClearPendingBootUnit();
         SetProdosCommand(cpu, SmartPortCommand.Read, 0x50, 0x0800, 0);
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
         AssertSuccess(cpu);
