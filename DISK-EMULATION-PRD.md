@@ -394,7 +394,19 @@ The ProDOS entry is `$Cn80`. The SmartPort entry is `$Cn83` (ProDOS entry + 3). 
 
 `$Cn00` through `$Cn30` is ordinary 6502 that we wrote to satisfy the ID bytes and to boot. Appendix B is the listing. It sets the zero page, `JSR`s `$Cn80`, and on carry clear loads X with `slot << 4` and `JMP`s `$0801`. On carry set it compares `$00/$01` to this slot's `$Cn00`: when they still match, it gives up with `JMP $FABA` so monitor scan continues; otherwise (`PR#n`, `IN#n`, direct `JMP $Cn00`) it executes `STP`.
 
-Scan-initiated boot policy is enforced by a monitor-ROM trap at `SLOOP` (`$FABA`) and never by patching ROM bytes. Default behavior is to skip empty boot targets and pick present media in this order: 5.25" floppy, then 3.5" floppy, then fixed units (hard disk, RAM, network). A profile `boot.order` list is tried first, then that default precedence.
+Scan-initiated boot policy is enforced by a monitor-ROM trap at `SLOOP` (`$FABA`) and never by patching ROM bytes. The trap arms only when `$FABA` is `$A0` and `$FABC`..`$FABD` are `$C6 $01`. It runs only when that address is fetched, so the CPU hot loop is unchanged. A slot-firmware trap at `$Cn14` applies a pending block unit for a `slot:unit` target; that trap is not on the instruction hot path.
+
+The existing `boot` object has three independent scan settings:
+
+| Setting | Default | Effect |
+|---|---|---|
+| `skipEmptyDrives` | `true`, including when `boot` is omitted | Only this flag skips empty scan targets. `false` does not change order. |
+| `removableMediaPrecedence` | `false` | When `true`, inserted media boot machine-wide as 5.25", then 3.5", then hard disk, RAM, and network, regardless of slot. Within a class the higher slot is first. When `false`, the scan keeps slot order 7 down to 1. |
+| `bootOrder` | unset | Targets such as `["5:1", "6"]`. Replaces both slot order and `removableMediaPrecedence`. Empty entries are skipped only when `skipEmptyDrives` is true. |
+
+After `bootOrder` (or a one-shot `bootscan override`) is exhausted, the scan falls back to the remaining slots and still honors the other two settings. A unit-specific entry consumes that slot, so the fallback does not enter the card again. Disk II autostart boots drive 1, so `6:2` is rejected. Block scan boot accepts units 1 and 2, which is what the ProDOS unit byte can name. A future disk-port card that exposes both a Disk II tail and block units is handled by unioning those units; the slot is skipped only when every candidate is empty. That card is not implemented here.
+
+Defaults therefore match real hardware except that empty drives are skipped. `skipEmptyDrives: false` with the other settings left off leaves the monitor ROM's own scan in place, so an empty Disk II hangs in its boot ROM when it is the highest match. `PR#n`, `IN#n`, and a direct `JMP $Cn00` still enter the card. Redirects store the chosen slot in `$07F8` (MSLOT).
 
 The boot stub reads block 0 of unit 1 (drive 1 of this slot) to `$0800`. That is the ProDOS boot convention: the first byte of the block lands at `$0800` and execution starts at `$0801`. ProDOS boot blocks read X to learn which slot they were booted from, so the `LDX` is the instruction immediately before the `JMP`, after the `JSR` has returned. The earlier `LDX #$03` only plants the ID byte at `$05`.
 

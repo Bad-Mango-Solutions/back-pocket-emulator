@@ -172,6 +172,13 @@ public sealed class ScsiCard : ISlotCard, IBlockDeviceController, IFlushableStor
     public BlockUnitSnapshot GetUnit(int unitIndex) => runtime.GetUnit(unitIndex);
 
     /// <inheritdoc />
+    public BlockBootUnit GetBootUnit(int unitIndex)
+    {
+        BlockUnitSnapshot unit = GetUnit(unitIndex);
+        return new BlockBootUnit(unit.HasMedia, unit.Kind);
+    }
+
+    /// <inheritdoc />
     public IBlockMedia? GetMedia(int unitIndex) => runtime.GetMedia(unitIndex);
 
     /// <inheritdoc />

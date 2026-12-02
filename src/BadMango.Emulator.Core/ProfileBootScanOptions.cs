@@ -15,11 +15,18 @@ public sealed class ProfileBootScanOptions
     /// <param name="skipEmptyDrives">
     /// <see langword="true"/> when scan-initiated boot should skip empty targets.
     /// </param>
-    /// <param name="order">The optional custom boot order.</param>
-    public ProfileBootScanOptions(bool skipEmptyDrives, IReadOnlyList<BootScanTarget> order)
+    /// <param name="removableMediaPrecedence">
+    /// <see langword="true"/> when inserted removable media boot before fixed disks.
+    /// </param>
+    /// <param name="bootOrder">The optional custom boot order.</param>
+    public ProfileBootScanOptions(
+        bool skipEmptyDrives,
+        bool removableMediaPrecedence,
+        IReadOnlyList<BootScanTarget> bootOrder)
     {
         this.SkipEmptyDrives = skipEmptyDrives;
-        this.Order = order;
+        this.RemovableMediaPrecedence = removableMediaPrecedence;
+        this.BootOrder = bootOrder;
     }
 
     /// <summary>
@@ -28,7 +35,12 @@ public sealed class ProfileBootScanOptions
     public bool SkipEmptyDrives { get; }
 
     /// <summary>
+    /// Gets a value indicating whether inserted removable media boot before fixed disks.
+    /// </summary>
+    public bool RemovableMediaPrecedence { get; }
+
+    /// <summary>
     /// Gets the custom scan-initiated boot order.
     /// </summary>
-    public IReadOnlyList<BootScanTarget> Order { get; }
+    public IReadOnlyList<BootScanTarget> BootOrder { get; }
 }

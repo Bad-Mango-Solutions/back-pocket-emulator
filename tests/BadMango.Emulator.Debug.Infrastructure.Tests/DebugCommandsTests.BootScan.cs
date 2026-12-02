@@ -54,5 +54,8 @@ public partial class DebugCommandsTests
 
         Assert.That(result.Success, Is.True);
         Assert.That(result.Message, Does.Contain("Boot scan trap"));
+        Assert.That(result.Message, Does.Contain("skipEmptyDrives: on"));
+        Assert.That(result.Message, Does.Contain("removableMediaPrecedence: off"));
+        Assert.That(result.Message, Does.Contain("bootOrder: (none)"));
     }
 }

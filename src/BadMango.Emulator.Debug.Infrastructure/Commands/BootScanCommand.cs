@@ -30,10 +30,12 @@ public sealed class BootScanCommand : CommandHandlerBase, ICommandHelp
     /// <inheritdoc />
     public string DetailedDescription =>
         "Shows the scan-initiated boot policy driven by the monitor-ROM SLOOP trap. " +
-        "With no arguments, prints whether the trap is armed, skipEmptyDrives, the configured order, " +
-        "any pending one-shot override, and the effective preview order. " +
+        "With no arguments, prints whether the trap is armed, skipEmptyDrives, removableMediaPrecedence, " +
+        "bootOrder, any pending one-shot override, and the effective preview order. " +
+        "bootOrder and a one-shot override replace slot order and removable-media precedence for their entries; " +
+        "after that list is exhausted the scan falls back to the remaining slots and still honors the other two settings. " +
         "'bootscan override ...' sets a one-shot order consumed by the next scan-initiated boot. " +
-        "'bootscan clear' clears that pending override.";
+        "'bootscan clear' clears that pending override. Disk II scan boot is drive 1, so 6:2 is rejected.";
 
     /// <inheritdoc />
     public IReadOnlyList<CommandOption> Options { get; } = [];
@@ -101,12 +103,10 @@ public sealed class BootScanCommand : CommandHandlerBase, ICommandHelp
         var targets = new List<string>();
         foreach (string token in raw)
         {
-            foreach (string split in token.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            foreach (string part in token.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(static split => !string.IsNullOrWhiteSpace(split)))
             {
-                if (!string.IsNullOrWhiteSpace(split))
-                {
-                    targets.Add(split);
-                }
+                targets.Add(part);
             }
         }
 
@@ -115,21 +115,24 @@ public sealed class BootScanCommand : CommandHandlerBase, ICommandHelp
 
     private static string RenderStatus(BootScanTrapController policy)
     {
-        string configured = policy.ConfiguredOrder.Count == 0
+        string configured = policy.ConfiguredBootOrder.Count == 0
             ? "(none)"
-            : string.Join(", ", policy.ConfiguredOrder);
+            : string.Join(", ", policy.ConfiguredBootOrder);
         string pending = policy.PendingOverride.Count == 0
             ? "(none)"
             : string.Join(", ", policy.PendingOverride);
-        string effective = policy.EffectiveOrderPreview.Count == 0
-            ? "(none)"
-            : string.Join(", ", policy.EffectiveOrderPreview);
+        string effective = policy.UsesAuthenticSlotScan
+            ? "(authentic slot scan, slots 7 down to 1)"
+            : policy.EffectiveOrderPreview.Count == 0
+                ? "(none)"
+                : string.Join(", ", policy.EffectiveOrderPreview);
         return string.Format(
             CultureInfo.InvariantCulture,
-            "Boot scan trap: {0}{1}skipEmptyDrives: {2}{1}Configured order: {3}{1}Pending one-shot override: {4}{1}Effective order preview: {5}",
+            "Boot scan trap: {0}{1}skipEmptyDrives: {2}{1}removableMediaPrecedence: {3}{1}bootOrder: {4}{1}Pending one-shot override: {5}{1}Effective order preview: {6}",
             policy.IsArmed ? "armed" : "unarmed",
             Environment.NewLine,
             policy.SkipEmptyDrives ? "on" : "off",
+            policy.RemovableMediaPrecedence ? "on" : "off",
             configured,
             pending,
             effective);

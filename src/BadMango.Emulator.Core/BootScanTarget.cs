@@ -14,7 +14,7 @@ using System.Globalization;
 public readonly record struct BootScanTarget(int Slot, int? Unit)
 {
     /// <summary>
-    /// Parses one <c>boot.order</c> token.
+    /// Parses one <c>boot.bootOrder</c> token.
     /// </summary>
     /// <param name="token">The token to parse.</param>
     /// <param name="target">The parsed target when parsing succeeds.</param>

@@ -126,8 +126,7 @@ public sealed partial class MachineBuilder
             if (slotProfile.Enabled)
             {
                 var (cards, runtimeState) = ResolveEffectiveSlotCards(slotProfile);
-                var bootScanOrder = ValidateAndParseBootOrder(profile.Boot, cards);
-                AddComponent(new ProfileBootScanOptions(profile.Boot?.SkipEmptyDrives ?? true, bootScanOrder));
+                AddBootScanOptions(profile, cards);
                 if (runtimeState is not null)
                 {
                     AddComponent(runtimeState);
@@ -140,14 +139,12 @@ public sealed partial class MachineBuilder
             }
             else
             {
-                var bootScanOrder = ValidateAndParseBootOrder(profile.Boot, []);
-                AddComponent(new ProfileBootScanOptions(profile.Boot?.SkipEmptyDrives ?? true, bootScanOrder));
+                AddBootScanOptions(profile, []);
             }
         }
         else
         {
-            var bootScanOrder = ValidateAndParseBootOrder(profile.Boot, []);
-            AddComponent(new ProfileBootScanOptions(profile.Boot?.SkipEmptyDrives ?? true, bootScanOrder));
+            AddBootScanOptions(profile, []);
         }
 
         AddComponentFactory<BootScanTrapController>(machine =>
@@ -164,7 +161,7 @@ public sealed partial class MachineBuilder
         BootProfile? boot,
         IReadOnlyList<SlotCardProfile> cards)
     {
-        if (boot?.Order is not { Count: > 0 } orderTokens)
+        if (boot?.BootOrder is not { Count: > 0 } orderTokens)
         {
             return [];
         }
@@ -180,7 +177,7 @@ public sealed partial class MachineBuilder
 
             if (!cardsBySlot.TryGetValue(target.Slot, out SlotCardProfile? card))
             {
-                throw new InvalidOperationException($"boot.order target '{token}' references slot {target.Slot}, but no card is configured in that slot.");
+                throw new InvalidOperationException($"boot.bootOrder target '{token}' references slot {target.Slot}, but no card is configured in that slot.");
             }
 
             ValidateBootOrderTarget(token, card, target);
@@ -203,7 +200,7 @@ public sealed partial class MachineBuilder
             if (unit != 1)
             {
                 throw new InvalidOperationException(
-                    $"boot.order target '{token}' is invalid: disk-ii-compatible scan boot supports only drive 1.");
+                    $"boot.bootOrder target '{token}' is invalid: disk-ii-compatible scan boot supports only drive 1.");
             }
 
             return;
@@ -216,21 +213,21 @@ public sealed partial class MachineBuilder
             if (unit is < 1 or > 2)
             {
                 throw new InvalidOperationException(
-                    $"boot.order target '{token}' is invalid: {card.Type} scan boot supports only unit 1 or 2.");
+                    $"boot.bootOrder target '{token}' is invalid: {card.Type} scan boot supports only unit 1 or 2.");
             }
 
             IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
             if (declarations.Count != 0 && declarations.All(drive => drive.Unit != unit))
             {
                 throw new InvalidOperationException(
-                    $"boot.order target '{token}' is invalid: unit {unit} is not configured in slot {card.Slot}.");
+                    $"boot.bootOrder target '{token}' is invalid: unit {unit} is not configured in slot {card.Slot}.");
             }
 
             return;
         }
 
         throw new InvalidOperationException(
-            $"boot.order target '{token}' is invalid: slot {card.Slot} card type '{card.Type}' does not support selecting a boot unit.");
+            $"boot.bootOrder target '{token}' is invalid: slot {card.Slot} card type '{card.Type}' does not support selecting a boot unit.");
     }
 
     private static (IReadOnlyList<SlotCardProfile> Cards, SlotSetRuntimeState? RuntimeState) ResolveEffectiveSlotCards(
@@ -732,6 +729,14 @@ public sealed partial class MachineBuilder
         }
 
         loadMethod.Invoke(card, [romData]);
+    }
+
+    private void AddBootScanOptions(MachineProfile profile, IReadOnlyList<SlotCardProfile> cards)
+    {
+        AddComponent(new ProfileBootScanOptions(
+            profile.Boot?.SkipEmptyDrives ?? true,
+            profile.Boot?.RemovableMediaPrecedence ?? false,
+            ValidateAndParseBootOrder(profile.Boot, cards)));
     }
 
     private void CreatePhysicalMemory(

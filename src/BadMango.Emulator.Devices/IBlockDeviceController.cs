@@ -4,22 +4,22 @@
 
 namespace BadMango.Emulator.Devices;
 
+using BadMango.Emulator.Bus;
 using BadMango.Emulator.Storage.Media;
 
 /// <summary>
 /// Defines the controller seam shared by block-oriented storage cards.
 /// </summary>
-public interface IBlockDeviceController
+/// <remarks>
+/// <see cref="IBlockBootSurface"/> is the scan-initiated boot view. It lives in Core
+/// so the SLOOP trap can read units without a Devices reference.
+/// </remarks>
+public interface IBlockDeviceController : IBlockBootSurface
 {
     /// <summary>
     /// Gets the slot number occupied by this controller.
     /// </summary>
     int SlotNumber { get; }
-
-    /// <summary>
-    /// Gets the number of units exposed by this controller.
-    /// </summary>
-    int UnitCount { get; }
 
     /// <summary>
     /// Gets a value indicating whether this controller exposes the SmartPort entry.

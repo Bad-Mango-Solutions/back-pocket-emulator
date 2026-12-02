@@ -374,7 +374,8 @@ public class MachineProfileSerializerTests
         Assert.That(deserialized.Boot, Is.Not.Null);
         Assert.That(deserialized.Boot!.AutoStart, Is.True);
         Assert.That(deserialized.Boot.SkipEmptyDrives, Is.True);
-        Assert.That(deserialized.Boot.Order, Is.EquivalentTo(new[] { "6", "5:1" }));
+        Assert.That(deserialized.Boot.RemovableMediaPrecedence, Is.True);
+        Assert.That(deserialized.Boot.BootOrder, Is.EqualTo(new[] { "6", "5:1" }));
     }
 
     /// <summary>
@@ -409,6 +410,8 @@ public class MachineProfileSerializerTests
         Assert.That(deserialized.Boot, Is.Not.Null);
         Assert.That(deserialized.Boot!.AutoStart, Is.False);
         Assert.That(deserialized.Boot.SkipEmptyDrives, Is.True);
+        Assert.That(deserialized.Boot.RemovableMediaPrecedence, Is.False);
+        Assert.That(deserialized.Boot.BootOrder, Is.Null);
         Assert.That(deserialized.Boot.AutoVideoWindowOpen, Is.True);
     }
 
@@ -443,6 +446,8 @@ public class MachineProfileSerializerTests
 
         Assert.That(deserialized.Boot, Is.Not.Null);
         Assert.That(deserialized.Boot!.SkipEmptyDrives, Is.True);
+        Assert.That(deserialized.Boot.RemovableMediaPrecedence, Is.False);
+        Assert.That(deserialized.Boot.BootOrder, Is.Null);
     }
 
     /// <summary>
@@ -788,7 +793,8 @@ public class MachineProfileSerializerTests
         {
             AutoStart = true,
             SkipEmptyDrives = true,
-            Order = ["6", "5:1"],
+            RemovableMediaPrecedence = true,
+            BootOrder = ["6", "5:1"],
         };
         return profile;
     }

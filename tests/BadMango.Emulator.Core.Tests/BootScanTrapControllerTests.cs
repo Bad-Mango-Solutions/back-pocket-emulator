@@ -7,7 +7,6 @@ namespace BadMango.Emulator.Core.Tests;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
-using BadMango.Emulator.Devices;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Storage.Media;
 
@@ -20,12 +19,16 @@ public sealed class BootScanTrapControllerTests
     private const byte MarkerSlot5 = 0x51;
     private const byte MarkerSlot6 = 0x61;
     private const byte MarkerSlot7 = 0x71;
+    private const ushort MarkerAddress = 0x0240;
+    private const ushort TraceCountAddress = 0x0241;
+    private const ushort TraceBase = 0x0300;
+    private const ushort MsLotAddress = 0x07F8;
 
     /// <summary>
-    /// Default scan policy skips an empty Disk II slot and boots a block card.
+    /// Default policy is slot order with empty drives skipped: hard disk in slot 7 beats an empty Disk II in slot 6.
     /// </summary>
     [Test]
-    public void ScanBoot_DefaultSkipEmpty_BootsBlockCard()
+    public void ScanBoot_DefaultSlotOrder_EmptyDiskIIAndHardDiskInSlot7_BootsSlot7()
     {
         string romPath = CreateRomImage();
         try
@@ -33,16 +36,18 @@ public sealed class BootScanTrapControllerTests
             using IMachine machine = BuildMachine(
                 romPath,
                 skipEmptyDrives: true,
-                order: null,
-                (6, "disk-ii-compatible", new DiskBootCard(hasMedia: false, loop: true, MarkerSlot6)),
-                (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5)));
+                removableMediaPrecedence: false,
+                bootOrder: null,
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: false, loop: true, MarkerSlot6)),
+                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
 
             StepUntilStop(machine, 256);
 
             Assert.Multiple(() =>
             {
-                Assert.That(machine.Cpu.Peek8(0x0240), Is.EqualTo(MarkerSlot5));
-                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(0xC506u));
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot7));
+                Assert.That(machine.Cpu.Peek8(MsLotAddress), Is.EqualTo(7));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(7)));
             });
         }
         finally
@@ -52,10 +57,140 @@ public sealed class BootScanTrapControllerTests
     }
 
     /// <summary>
-    /// Turning skip-empty off leaves authentic behavior: scan does not advance to the block card.
+    /// Default policy skips an empty Disk II and boots a lower hard disk without hanging.
     /// </summary>
     [Test]
-    public void ScanBoot_SkipEmptyOff_StaysInDiskRom()
+    public void ScanBoot_DefaultSlotOrder_HardDiskInSlot5AndEmptyDiskII_BootsSlot5()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: null,
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: false, loop: true, MarkerSlot6)),
+                (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5)));
+
+            StepUntilStop(machine, 256);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot5));
+                Assert.That(machine.Cpu.Peek8(MsLotAddress), Is.EqualTo(5));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(5)));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// With precedence off, a higher hard disk boots before a lower floppy that has media.
+    /// </summary>
+    [Test]
+    public void ScanBoot_DefaultSlotOrder_HigherHardDiskBeatsLowerFloppy()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: null,
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: true, loop: false, MarkerSlot6)),
+                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
+
+            StepUntilStop(machine, 256);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot7));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(7)));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// Removable-media precedence lets a floppy in slot 6 boot before a hard disk in slot 7.
+    /// </summary>
+    [Test]
+    public void ScanBoot_RemovablePrecedence_FloppyInSlot6BeatsHardDiskInSlot7()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: true,
+                bootOrder: null,
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: true, loop: false, MarkerSlot6)),
+                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
+
+            StepUntilStop(machine, 256);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot6));
+                Assert.That(machine.Cpu.Peek8(MsLotAddress), Is.EqualTo(6));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(6)));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// Removable-media precedence tries 5.25", then 3.5", then a fixed disk.
+    /// </summary>
+    [Test]
+    public void ScanBoot_RemovablePrecedence_Prefers525Then35ThenFixed()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: true,
+                bootOrder: null,
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: true, loop: false, MarkerSlot6, giveUp: true)),
+                (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.Floppy35, MarkerSlot5, giveUp: true)),
+                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
+
+            StepUntilStop(machine, 256);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(TraceCountAddress), Is.EqualTo(2));
+                Assert.That(machine.Cpu.Peek8(TraceBase), Is.EqualTo(MarkerSlot6));
+                Assert.That(machine.Cpu.Peek8(TraceBase + 1), Is.EqualTo(MarkerSlot5));
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot7));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(7)));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// Turning skip-empty off leaves the monitor scan in place, so the highest empty Disk II hangs at <c>$C600</c>.
+    /// </summary>
+    [Test]
+    public void ScanBoot_SkipEmptyOff_EmptyDiskIIHangsInSlotRomWhenHighest()
     {
         string romPath = CreateRomImage();
         try
@@ -63,16 +198,18 @@ public sealed class BootScanTrapControllerTests
             using IMachine machine = BuildMachine(
                 romPath,
                 skipEmptyDrives: false,
-                order: null,
-                (6, "disk-ii-compatible", new DiskBootCard(hasMedia: false, loop: true, MarkerSlot6)),
+                removableMediaPrecedence: false,
+                bootOrder: null,
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: false, loop: true, MarkerSlot6)),
                 (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5)));
 
-            Step(machine, 32);
+            Step(machine, 64);
 
             Assert.Multiple(() =>
             {
-                Assert.That(machine.Cpu.Peek8(0x0240), Is.Not.EqualTo(MarkerSlot5));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(0xC600));
                 Assert.That(machine.Cpu.Halted, Is.False);
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.Not.EqualTo(MarkerSlot5));
             });
         }
         finally
@@ -82,7 +219,7 @@ public sealed class BootScanTrapControllerTests
     }
 
     /// <summary>
-    /// A custom order can boot slot 5 before slot 6.
+    /// A custom order boots slot 5 before slot 6.
     /// </summary>
     [Test]
     public void ScanBoot_CustomOrder_BootsConfiguredSlotFirst()
@@ -93,16 +230,18 @@ public sealed class BootScanTrapControllerTests
             using IMachine machine = BuildMachine(
                 romPath,
                 skipEmptyDrives: true,
-                order: ["5:1", "6"],
-                (6, "disk-ii-compatible", new DiskBootCard(hasMedia: true, loop: true, MarkerSlot6)),
+                removableMediaPrecedence: false,
+                bootOrder: ["5:1", "6"],
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: true, loop: true, MarkerSlot6)),
                 (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5)));
 
             StepUntilStop(machine, 256);
 
             Assert.Multiple(() =>
             {
-                Assert.That(machine.Cpu.Peek8(0x0240), Is.EqualTo(MarkerSlot5));
-                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(0xC506u));
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot5));
+                Assert.That(machine.Cpu.Peek8(MsLotAddress), Is.EqualTo(5));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(5)));
             });
         }
         finally
@@ -112,7 +251,228 @@ public sealed class BootScanTrapControllerTests
     }
 
     /// <summary>
-    /// Direct slot entry bypasses scan policy and does not invoke scan redirection.
+    /// <c>bootOrder</c> replaces removable-media precedence.
+    /// </summary>
+    [Test]
+    public void ScanBoot_BootOrder_OverridesRemovablePrecedence()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: true,
+                bootOrder: ["7"],
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: true, loop: false, MarkerSlot6)),
+                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
+
+            StepUntilStop(machine, 256);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot7));
+                Assert.That(machine.Cpu.Peek8(MsLotAddress), Is.EqualTo(7));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(7)));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// With skip-empty on, an empty <c>bootOrder</c> entry is not entered.
+    /// </summary>
+    [Test]
+    public void ScanBoot_BootOrder_SkipEmpty_SkipsEmptyListedEntry()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: ["6", "7"],
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: false, loop: true, MarkerSlot6)),
+                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
+
+            StepUntilStop(machine, 256);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot7));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(7)));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// With skip-empty off, <c>bootOrder</c> enters an empty Disk II instead of skipping it.
+    /// </summary>
+    [Test]
+    public void ScanBoot_BootOrder_SkipEmptyOff_EntersEmptyListedEntry()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: false,
+                removableMediaPrecedence: false,
+                bootOrder: ["6", "7"],
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: false, loop: true, MarkerSlot6)),
+                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
+
+            Step(machine, 64);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(0xC600));
+                Assert.That(machine.Cpu.Halted, Is.False);
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.Not.EqualTo(MarkerSlot7));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// After <c>bootOrder</c> is exhausted, remaining slots are scanned in slot order.
+    /// </summary>
+    [Test]
+    public void ScanBoot_BootOrder_AfterExhausted_FallsBackToSlotOrder()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: ["5"],
+                (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5, giveUp: true)),
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: true, loop: false, MarkerSlot6)),
+                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
+
+            StepUntilStop(machine, 256);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(TraceCountAddress), Is.EqualTo(1));
+                Assert.That(machine.Cpu.Peek8(TraceBase), Is.EqualTo(MarkerSlot5));
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot7));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(7)));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// After <c>bootOrder</c> is exhausted, removable-media precedence still orders the remaining slots.
+    /// </summary>
+    [Test]
+    public void ScanBoot_BootOrder_AfterExhausted_FallsBackToRemovablePrecedence()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: true,
+                bootOrder: ["5"],
+                (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5, giveUp: true)),
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: true, loop: false, MarkerSlot6)),
+                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
+
+            StepUntilStop(machine, 256);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(TraceCountAddress), Is.EqualTo(1));
+                Assert.That(machine.Cpu.Peek8(TraceBase), Is.EqualTo(MarkerSlot5));
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot6));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(6)));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// A unit-specific attempt consumes the slot, so the slot-level target is not entered again.
+    /// </summary>
+    [Test]
+    public void ScanBoot_UnitSpecificAttempt_DoesNotReenterSlotLevelTarget()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: ["5:2"],
+                (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5, giveUp: true)),
+                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
+
+            StepUntilStop(machine, 256);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(TraceCountAddress), Is.EqualTo(1), "Slot 5 must be entered once.");
+                Assert.That(machine.Cpu.Peek8(TraceBase), Is.EqualTo(MarkerSlot5));
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot7));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(7)));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// Disk II scan boot rejects drive 2.
+    /// </summary>
+    [Test]
+    public void BootOrder_DiskIIDrive2_IsRejected()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            InvalidOperationException? error = Assert.Throws<InvalidOperationException>(() =>
+                BuildMachine(
+                    romPath,
+                    skipEmptyDrives: true,
+                    removableMediaPrecedence: false,
+                    bootOrder: ["6:2"],
+                    (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: false, loop: true, MarkerSlot6))));
+
+            Assert.That(error!.Message, Does.Contain("drive 1"));
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// Direct slot entry bypasses scan policy and stays in the empty Disk II ROM.
     /// </summary>
     [Test]
     public void DirectSlotEntry_StillEntersDiskRom()
@@ -123,44 +483,18 @@ public sealed class BootScanTrapControllerTests
             using IMachine machine = BuildMachine(
                 romPath,
                 skipEmptyDrives: true,
-                order: null,
-                (6, "disk-ii-compatible", new DiskBootCard(hasMedia: false, loop: true, MarkerSlot6)),
+                removableMediaPrecedence: false,
+                bootOrder: null,
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: false, loop: true, MarkerSlot6)),
                 (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5)));
 
             machine.Cpu.SetPC(0xC600);
             Step(machine, 8);
 
-            Assert.That(machine.Cpu.Peek8(0x0240), Is.Not.EqualTo(MarkerSlot5));
-        }
-        finally
-        {
-            File.Delete(romPath);
-        }
-    }
-
-    /// <summary>
-    /// Default precedence is 5.25 then 3.5 then fixed units.
-    /// </summary>
-    [Test]
-    public void ScanBoot_DefaultPrecedence_PrefersFloppy525ThenFloppy35ThenFixed()
-    {
-        string romPath = CreateRomImage();
-        try
-        {
-            using IMachine machine = BuildMachine(
-                romPath,
-                skipEmptyDrives: true,
-                order: null,
-                (6, "disk-ii-compatible", new DiskBootCard(hasMedia: true, loop: false, MarkerSlot6)),
-                (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.Floppy35, MarkerSlot5)),
-                (7, "scsi", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot7)));
-
-            StepUntilStop(machine, 256);
-
             Assert.Multiple(() =>
             {
-                Assert.That(machine.Cpu.Peek8(0x0240), Is.EqualTo(MarkerSlot6));
-                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(0xC606u));
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(0xC600));
+                Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.Not.EqualTo(MarkerSlot5));
             });
         }
         finally
@@ -169,10 +503,16 @@ public sealed class BootScanTrapControllerTests
         }
     }
 
+    /// <summary>
+    /// PC after the slot ROM's STP. Implied mode has already fetched the opcode.
+    /// </summary>
+    private static ushort StoppedPc(int slot) => (ushort)(0xC000 | (slot << 8) | 0x06);
+
     private static IMachine BuildMachine(
         string romPath,
         bool skipEmptyDrives,
-        IReadOnlyList<string>? order,
+        bool removableMediaPrecedence,
+        IReadOnlyList<string>? bootOrder,
         params (int Slot, string Type, ISlotCard Card)[] cards)
     {
         var profile = new MachineProfile
@@ -270,7 +610,8 @@ public sealed class BootScanTrapControllerTests
             Boot = new BootProfile
             {
                 SkipEmptyDrives = skipEmptyDrives,
-                Order = order?.ToList(),
+                RemovableMediaPrecedence = removableMediaPrecedence,
+                BootOrder = bootOrder?.ToList(),
             },
         };
 
@@ -287,6 +628,7 @@ public sealed class BootScanTrapControllerTests
         builder.FromProfile(profile);
 
         IMachine machine = builder.Build();
+        machine.PowerOnMemoryPattern = new PowerOnMemoryPattern(PowerOnMemoryPatternKind.Zero, 0);
         machine.PowerOnAsync().GetAwaiter().GetResult();
         machine.Reset();
         return machine;
@@ -307,6 +649,35 @@ public sealed class BootScanTrapControllerTests
     private static void Write(byte[] rom, int offset, params byte[] bytes)
     {
         bytes.CopyTo(rom, offset);
+    }
+
+    private static void WriteStop(byte[] rom, byte marker)
+    {
+        rom[0x00] = 0xA9;
+        rom[0x01] = marker;
+        rom[0x02] = 0x8D;
+        rom[0x03] = 0x40;
+        rom[0x04] = 0x02;
+        rom[0x05] = 0xDB;
+    }
+
+    private static void WriteGiveUp(byte[] rom, byte marker)
+    {
+        // LDA #marker / LDX $0241 / STA $0300,X / INC $0241 / JMP $FABA
+        rom[0x00] = 0xA9;
+        rom[0x01] = marker;
+        rom[0x02] = 0xAE;
+        rom[0x03] = 0x41;
+        rom[0x04] = 0x02;
+        rom[0x05] = 0x9D;
+        rom[0x06] = 0x00;
+        rom[0x07] = 0x03;
+        rom[0x08] = 0xEE;
+        rom[0x09] = 0x41;
+        rom[0x0A] = 0x02;
+        rom[0x0B] = 0x4C;
+        rom[0x0C] = 0xBA;
+        rom[0x0D] = 0xFA;
     }
 
     private static void Step(IMachine machine, int count)
@@ -331,20 +702,22 @@ public sealed class BootScanTrapControllerTests
         Assert.Fail("Machine did not halt within the step budget.");
     }
 
-    private readonly record struct FakeBlockUnitSnapshot(bool HasMedia, VolumeKind Kind);
-
     private sealed class DiskBootCard : ISlotCard, IDiskController
     {
         private readonly bool hasMedia;
         private readonly bool loop;
         private readonly byte marker;
+        private readonly bool giveUp;
         private readonly byte[] rom = new byte[256];
 
-        public DiskBootCard(bool hasMedia, bool loop, byte marker)
+        public DiskBootCard(int slot, bool hasMedia, bool loop, byte marker, bool giveUp = false)
         {
             this.hasMedia = hasMedia;
             this.loop = loop;
             this.marker = marker;
+            this.giveUp = giveUp;
+            this.SlotNumber = slot;
+            this.WriteRom();
         }
 
         public string Name => "Disk II";
@@ -366,26 +739,7 @@ public sealed class BootScanTrapControllerTests
         public void Initialize(IEventContext context)
         {
             ArgumentNullException.ThrowIfNull(context);
-            byte page = (byte)(0xC0 | this.SlotNumber);
-            Array.Fill(this.rom, (byte)0xEA);
-            this.rom[0x01] = 0x20;
-            this.rom[0x03] = 0x00;
-            this.rom[0x05] = 0x03;
-            this.rom[0x07] = 0x3C;
-            if (this.loop)
-            {
-                this.rom[0x00] = 0x4C;
-                this.rom[0x01] = 0x00;
-                this.rom[0x02] = page;
-                return;
-            }
-
-            this.rom[0x00] = 0xA9;
-            this.rom[0x01] = this.marker;
-            this.rom[0x02] = 0x8D;
-            this.rom[0x03] = 0x40;
-            this.rom[0x04] = 0x02;
-            this.rom[0x05] = 0xDB;
+            this.WriteRom();
         }
 
         public void Reset()
@@ -455,28 +809,52 @@ public sealed class BootScanTrapControllerTests
             cacheFlushCount: 0,
             motorOffPending: false,
             drives: []);
+
+        private void WriteRom()
+        {
+            byte page = (byte)(0xC0 | this.SlotNumber);
+            Array.Fill(this.rom, (byte)0xEA);
+            this.rom[0x01] = 0x20;
+            this.rom[0x03] = 0x00;
+            this.rom[0x05] = 0x03;
+            this.rom[0x07] = 0x3C;
+            if (this.giveUp)
+            {
+                WriteGiveUp(this.rom, this.marker);
+                return;
+            }
+
+            if (this.loop)
+            {
+                this.rom[0x00] = 0x4C;
+                this.rom[0x01] = 0x00;
+                this.rom[0x02] = page;
+                return;
+            }
+
+            WriteStop(this.rom, this.marker);
+        }
     }
 
-    private sealed class BlockBootCard : ISlotCard
+    private sealed class BlockBootCard : ISlotCard, IBlockBootSurface
     {
         private readonly bool hasMedia;
         private readonly VolumeKind kind;
-        private readonly byte marker;
-        private readonly byte[] rom;
+        private readonly byte[] rom = new byte[256];
 
-        public BlockBootCard(bool hasMedia, VolumeKind kind, byte marker)
+        public BlockBootCard(bool hasMedia, VolumeKind kind, byte marker, bool giveUp = false)
         {
             this.hasMedia = hasMedia;
             this.kind = kind;
-            this.marker = marker;
-            this.rom = new byte[256];
             Array.Fill(this.rom, (byte)0xEA);
-            this.rom[0x00] = 0xA9;
-            this.rom[0x01] = marker;
-            this.rom[0x02] = 0x8D;
-            this.rom[0x03] = 0x40;
-            this.rom[0x04] = 0x02;
-            this.rom[0x05] = 0xDB;
+            if (giveUp)
+            {
+                WriteGiveUp(this.rom, marker);
+            }
+            else
+            {
+                WriteStop(this.rom, marker);
+            }
         }
 
         public string Name => "Block Card";
@@ -495,10 +873,10 @@ public sealed class BootScanTrapControllerTests
 
         public int UnitCount => 2;
 
-        public FakeBlockUnitSnapshot GetUnit(int unitIndex)
+        public BlockBootUnit GetBootUnit(int unitIndex)
         {
             _ = unitIndex;
-            return new FakeBlockUnitSnapshot(this.hasMedia, this.kind);
+            return new BlockBootUnit(this.hasMedia, this.kind);
         }
 
         public void Initialize(IEventContext context) => ArgumentNullException.ThrowIfNull(context);

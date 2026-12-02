@@ -477,7 +477,8 @@ The `boot` section controls startup behavior.
 "boot": {
     "autoStart": false,
     "skipEmptyDrives": true,
-    "order": ["6", "5:1", "7"],
+    "removableMediaPrecedence": false,
+    "bootOrder": ["6", "5:1", "7"],
     "autoVideoWindowOpen": true,
     "powerOnMemory": {
         "pattern": "apple-iie",
@@ -489,14 +490,15 @@ The `boot` section controls startup behavior.
 | Field | Description |
 |-------|-------------|
 | `autoStart` | Start emulation automatically when profile loads (default: `false`; omitted means stay powered off) |
-| `skipEmptyDrives` | Skip empty scan-initiated boot targets (`true` by default, including when `boot` is omitted) |
-| `order` | Optional scan-initiated custom boot order. Each target is `<slot>` or `<slot>:<unit>`. |
+| `skipEmptyDrives` | Skip empty scan-initiated boot targets. This is the only thing the flag does. Default `true`, including when `boot` is omitted |
+| `removableMediaPrecedence` | When `true`, inserted removable media boot before fixed disks machine-wide: 5.25", then 3.5", then hard disk, RAM, and network, regardless of slot. Within a class the higher slot is first. When `false` (the default), the scan keeps slot order 7 down to 1 |
+| `bootOrder` | Optional list of `<slot>` or `<slot>:<unit>` targets. Replaces both slot order and `removableMediaPrecedence`. Empty entries are skipped only when `skipEmptyDrives` is true. After the list is exhausted, remaining slots are scanned with the other two settings. A unit-specific entry consumes that slot |
 | `autoVideoWindowOpen` | Open the video display window automatically |
 | `startupSlot` | Accepted by the schema and not applied. Guest ROM autostart owns the boot slot |
 | `powerOnMemory.pattern` | Power-on RAM pattern: `zero`, `apple-iie`, `alternating-00-ff`, or `random` |
 | `powerOnMemory.seed` | (Optional) Deterministic seed; omitted uses a host-clock seed for each power-on |
 
-With no custom `order`, scan-initiated boot prefers present media in this machine-wide order: 5.25" floppy, then 3.5" floppy, then fixed units (hard disk, RAM, network). A custom `order` is tried first, then that default precedence.
+The three scan settings are independent. Defaults behave like real hardware except that empty drives are skipped. `skipEmptyDrives: false` with the other two left off leaves the monitor ROM's own slot scan in place, so an empty Disk II hangs in `$Cn00` when it is the highest match. Disk II autostart boots drive 1, so `6:2` is rejected. Block scan boot accepts units 1 and 2. `PR#n`, `IN#n`, and a direct `JMP $Cn00` still enter an empty card. The `bootscan` debugger command shows the effective order and can set a one-shot override for the next scan.
 
 ---
 

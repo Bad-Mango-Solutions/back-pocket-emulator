@@ -34,23 +34,46 @@ public sealed class BootProfile
     public bool AutoStart { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether scan-initiated boot should skip slots whose boot targets are empty.
+    /// Gets or sets a value indicating whether scan-initiated boot skips empty targets.
     /// </summary>
     /// <remarks>
-    /// Defaults to <see langword="true"/> when omitted.
+    /// Defaults to <see langword="true"/> when omitted, including when the whole
+    /// <c>boot</c> object is omitted. This flag only controls skipping. It does not
+    /// change slot order or removable-media precedence.
     /// </remarks>
     [JsonPropertyName("skipEmptyDrives")]
     public bool SkipEmptyDrives { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets an optional scan-initiated custom boot order.
+    /// Gets or sets a value indicating whether inserted removable media boot before fixed disks.
     /// </summary>
     /// <remarks>
-    /// Each token is <c>&lt;slot&gt;</c> or <c>&lt;slot&gt;:&lt;unit&gt;</c>, for example
-    /// <c>6</c> or <c>5:1</c>. Omitted or empty keeps the default machine-wide precedence.
+    /// Defaults to <see langword="false"/>. When <see langword="true"/>, scan-initiated boot
+    /// tries 5.25" media, then 3.5" media, then hard-disk and other fixed units, regardless
+    /// of slot. Within one class the higher slot is first. When <see langword="false"/>,
+    /// the scan keeps slot order 7 down to 1. <see cref="BootOrder"/> replaces both orders.
     /// </remarks>
-    [JsonPropertyName("order")]
-    public List<string>? Order { get; set; }
+    [JsonPropertyName("removableMediaPrecedence")]
+    public bool RemovableMediaPrecedence { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional scan-initiated boot order.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each token is <c>&lt;slot&gt;</c> or <c>&lt;slot&gt;:&lt;unit&gt;</c>, for example
+    /// <c>6</c> or <c>5:1</c>. When set, this list replaces slot order and
+    /// <see cref="RemovableMediaPrecedence"/>. After the list is exhausted, the scan
+    /// falls back to the remaining slots and honors the other two settings.
+    /// Empty entries are skipped only when <see cref="SkipEmptyDrives"/> is true.
+    /// </para>
+    /// <para>
+    /// Disk II autostart boots drive 1, so <c>6:2</c> is rejected. Block cards accept
+    /// units 1 and 2, which is what the ProDOS unit byte can name.
+    /// </para>
+    /// </remarks>
+    [JsonPropertyName("bootOrder")]
+    public List<string>? BootOrder { get; set; }
 
     /// <summary>
     /// Gets or sets the slot to boot from.

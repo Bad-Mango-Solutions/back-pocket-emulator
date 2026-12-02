@@ -38,7 +38,9 @@ emudbg --headless --max-cycles 100000 --exec "run-until --until-cycles=1000;exit
 
 `regs`, `mem`, `peek`, `dasm`, `step`, `run`, `run-until`, `bp`, `watch`, `reset`, `abort`, and `maptrace` call the process-wide `IDebugSession`. `disk drives`, `disk fsinfo`, `disk cat`, and `disk read` use the same envelope when `--json` is set or the process was started with `--json`. `run-until` accepts a PC (`$0801`), `bp`, `watch`, `mem <addr> <byte>`, and `--until-cycles=<n>`. A bad `run-until` argument is exit code 2.
 
-`bootscan` shows scan-initiated boot policy from the monitor-ROM `SLOOP` trap (`$FABA`): armed state, `skipEmptyDrives`, configured `boot.order`, any pending one-shot override, and the effective preview order. `bootscan override <targets...>` sets a one-shot host override for the next scan-initiated boot, and `bootscan clear` removes it. `boot.order` targets are `<slot>` or `<slot>:<unit>` (for example `6` or `5:1`).
+`bootscan` shows scan-initiated boot policy from the monitor-ROM `SLOOP` trap (`$FABA`): armed state, `skipEmptyDrives`, `removableMediaPrecedence`, configured `boot.bootOrder`, any pending one-shot override, and the effective preview order. `bootscan override <targets...>` sets a one-shot host override for the next scan-initiated boot, and `bootscan clear` removes it. Targets are `<slot>` or `<slot>:<unit>` (for example `6` or `5:1`). Disk II scan boot is drive 1, so `6:2` is rejected. Block units are 1 or 2.
+
+`skipEmptyDrives` defaults to on and only skips empty targets. `removableMediaPrecedence` defaults to off; when on, inserted media boot as 5.25", then 3.5", then fixed disks, regardless of slot. `bootOrder` and a one-shot override replace both of those orders. After that list is exhausted, the scan and the preview continue with the remaining slots, still honoring the other two settings. A unit-specific entry consumes its slot, so the preview does not list that slot again. With the defaults, the preview is slot 7 down to 1 with empty drives omitted. With skip-empty off and the other two settings unset, the preview says the monitor ROM scans slots 7 down to 1 itself.
 
 ## Disk files
 
