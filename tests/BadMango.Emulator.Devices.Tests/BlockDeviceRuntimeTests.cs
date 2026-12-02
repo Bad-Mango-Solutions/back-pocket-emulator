@@ -328,7 +328,7 @@ public sealed class BlockDeviceRuntimeTests
     {
         var runtime = CreateRuntime();
         runtime.Slot = 5;
-        var unitOne = new FakeBlockMedia(blockCount: 4);
+        var unitOne = new FakeBlockMedia(blockCount: 6);
         var unitThree = new FakeBlockMedia(blockCount: 4);
         byte[] unitOneBlock = CreatePattern(0x11);
         byte[] unitThreeBlock = CreatePattern(0x73);
@@ -361,6 +361,26 @@ public sealed class BlockDeviceRuntimeTests
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
         AssertSuccess(cpu);
         Assert.That(cpu.GetMainSlice(0x2000, 512), Is.EqualTo(unitOneBlock));
+
+        PrepareSmartPortStatusCall(cpu, SmartPortCommand.Status, parameterListAddress: list, statusCode: 0x00);
+        cpu.Write8((ushort)(list + 1), 1);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Read8(0x4001), Is.EqualTo(4));
+            Assert.That(cpu.Read8(0x4002), Is.EqualTo(0));
+        });
+
+        PrepareSmartPortStatusCall(cpu, SmartPortCommand.Status, parameterListAddress: list, statusCode: 0x00);
+        cpu.Write8((ushort)(list + 1), 3);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Read8(0x4001), Is.EqualTo(6));
+            Assert.That(cpu.Read8(0x4002), Is.EqualTo(0));
+        });
 
         runtime.ClearPendingBootUnit();
         SetProdosCommand(cpu, SmartPortCommand.Read, 0x50, 0x0800, 0);
