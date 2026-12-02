@@ -116,12 +116,14 @@ public sealed class SmartPortCardTests
             Assert.Multiple(() =>
             {
                 Assert.That(cpu.Read8(0xC50A), Is.EqualTo(0xC5));
-                Assert.That(cpu.Read8(0xC52C), Is.EqualTo(0x50));
+                Assert.That(cpu.Read8(0xC52B), Is.EqualTo(0xA6));
+                Assert.That(cpu.Read8(0xC52C), Is.EqualTo(0x43));
                 Assert.That(cpu.Read8(0xC580), Is.EqualTo(StpOpcode));
                 Assert.That(cpu.Read8(0xC583), Is.EqualTo(StpOpcode));
                 Assert.That(cpu.Read8(0xC5FB), Is.EqualTo(0x80));
                 Assert.That(cpu.Read8(0xC70A), Is.EqualTo(0xC7));
-                Assert.That(cpu.Read8(0xC72C), Is.EqualTo(0x70));
+                Assert.That(cpu.Read8(0xC72B), Is.EqualTo(0xA6));
+                Assert.That(cpu.Read8(0xC72C), Is.EqualTo(0x43));
                 Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
                 Assert.That(cpu.Read8(0xC783), Is.EqualTo(StpOpcode));
                 Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
@@ -2149,10 +2151,10 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
-    /// A pending boot unit makes the slot firmware read block 0 of that unit while <c>$43</c> stays the card's unit-1 byte.
+    /// A pending boot unit swaps logical unit 1 with unit 3 for both ProDOS and SmartPort reads.
     /// </summary>
     [Test]
-    public void FirmwareBoot_PendingUnit3_ReadsBlockZeroFromUnit3()
+    public void FirmwareBoot_PendingUnit3_KeepsBootVolumeOnLogicalUnit1AndSwapsUnit3()
     {
         string root = CreateTempRoot();
         try
@@ -2176,6 +2178,15 @@ public sealed class SmartPortCardTests
                 Assert.That(cpu.Read8(0x0043), Is.EqualTo((byte)(slot << 4)));
                 Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
             });
+
+            PlantProdosRead(cpu, slot: 5, buffer: BlockBuffer, block: 0);
+            RunPlantedCall(machine);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 1)[0], Is.EqualTo(0x33));
+
+            PlantProdosRead(cpu, slot: 5, buffer: BlockBuffer, block: 0);
+            cpu.Poke8(0x43, 0x20);
+            RunPlantedCall(machine);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 1)[0], Is.EqualTo(0x11));
         }
         finally
         {
@@ -2204,6 +2215,40 @@ public sealed class SmartPortCardTests
             bool reachedBootEntry = RunBootToEntry(machine, slot);
             Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
             Assert.That(cpu.Read8(0x0800), Is.EqualTo(0x11));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Machine reset clears an active pending-unit swap.
+    /// </summary>
+    [Test]
+    public void PendingUnitSwap_Reset_ClearsSwap()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const int slot = 5;
+            WriteMarkedBootImage(root, "unit1.hdv", 0x11);
+            WriteMarkedBootImage(root, "unit3.hdv", 0x33);
+            using IMachine machine = Build(
+                root,
+                Card(slot, """{ "drives": [ { "unit": 1, "image": "unit1.hdv" }, { "unit": 3, "image": "unit3.hdv" } ] }"""));
+            Power(machine);
+            SmartPortCard card = CardIn(machine, slot);
+            ICpu cpu = machine.Cpu;
+
+            card.SetPendingBootUnit(3);
+            Assert.That(RunBootToEntry(machine, slot), Is.True, "Boot did not reach $0801.");
+            Assert.That(cpu.Read8(0x0800), Is.EqualTo(0x33));
+
+            machine.Reset();
+            PlantProdosRead(cpu, slot: 5, buffer: BlockBuffer, block: 0);
+            RunPlantedCall(machine);
+            Assert.That(ReadGuest(cpu, BlockBuffer, 1)[0], Is.EqualTo(0x11));
         }
         finally
         {
@@ -2391,8 +2436,8 @@ public sealed class SmartPortCardTests
             Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(status));
             Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
             Assert.That(cpu.Read8(0xC783), Is.EqualTo(StpOpcode));
-            Assert.That(cpu.Read8(0xC72B), Is.EqualTo(0xA2));
-            Assert.That(cpu.Read8(0xC72C), Is.EqualTo(0x70));
+            Assert.That(cpu.Read8(0xC72B), Is.EqualTo(0xA6));
+            Assert.That(cpu.Read8(0xC72C), Is.EqualTo(0x43));
             Assert.That(cpu.Read8(0xC72D), Is.EqualTo(0x4C));
             Assert.That(cpu.Read8(0xC72E), Is.EqualTo(0x01));
             Assert.That(cpu.Read8(0xC72F), Is.EqualTo(0x08));

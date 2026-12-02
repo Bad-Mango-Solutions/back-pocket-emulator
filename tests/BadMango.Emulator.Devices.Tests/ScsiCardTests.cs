@@ -267,6 +267,84 @@ public sealed class ScsiCardTests
         }
     }
 
+    /// <summary>
+    /// A pending SCSI unit 3 swaps logical unit 1 with unit 3 on ProDOS and SmartPort, leaves unit 2 in place, and reset restores unit 1.
+    /// </summary>
+    [Test]
+    public void PendingUnitSwap_ProdosAndSmartPort_ResetClears()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const int slot = 7;
+            WriteHdv(root, "unit1.hdv", fill: 0x11, blocks: 4);
+            WriteHdv(root, "unit2.hdv", fill: 0x22, blocks: 6);
+            WriteHdv(root, "unit3.hdv", fill: 0x33, blocks: 8);
+            using IMachine machine = Build(
+                root,
+                Card(slot, """
+                {
+                  "drives": [
+                    { "unit": 1, "image": "unit1.hdv" },
+                    { "unit": 2, "image": "unit2.hdv" },
+                    { "unit": 3, "image": "unit3.hdv" }
+                  ]
+                }
+                """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            ScsiCard card = (ScsiCard)machine.GetComponent<ISlotManager>()!.GetCard(slot)!;
+            card.SetPendingBootUnit(3);
+
+            PlantProdosRead(cpu, slot, BlockBuffer, block: 0);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x33));
+
+            PlantProdosRead(cpu, slot, BlockBuffer, block: 0);
+            cpu.Poke8(0x43, 0xF0);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x22));
+
+            PlantProdosRead(cpu, slot, BlockBuffer, block: 0);
+            cpu.Poke8(0x43, 0x20);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.BadUnit));
+
+            PlantStandardRead(cpu, unit: 3, BlockBuffer, block: 0);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x11));
+
+            PlantStandardRead(cpu, unit: 2, BlockBuffer, block: 0);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x22));
+
+            PlantStandardStatus(cpu, unit: 0, buffer: BlockBuffer, statusCode: 0x00);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(3));
+            });
+
+            PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x00);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Read8((ushort)(BlockBuffer + 1)), Is.EqualTo(8));
+
+            PlantStandardStatus(cpu, unit: 3, buffer: BlockBuffer, statusCode: 0x00);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Read8((ushort)(BlockBuffer + 1)), Is.EqualTo(4));
+
+            machine.Reset();
+            PlantProdosRead(cpu, slot, BlockBuffer, block: 0);
+            RunPlantedCall(machine);
+            Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x11));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void RunPlantedCall(IMachine machine)
     {
         machine.Cpu.SetPC(Program);
@@ -297,6 +375,23 @@ public sealed class ScsiCardTests
         cpu.Poke8(Program + 5, (byte)(ParameterList >> 8));
         cpu.Poke8(Program + 6, 0);
         cpu.Poke8(Program + 7, 0);
+    }
+
+    private static void PlantStandardRead(ICpu cpu, byte unit, ushort buffer, ushort block)
+    {
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x83);
+        cpu.Poke8(Program + 2, 0xC7);
+        cpu.Poke8(Program + 3, SmartPortCommand.Read);
+        cpu.Poke8(Program + 4, (byte)(ParameterList & 0xFF));
+        cpu.Poke8(Program + 5, (byte)(ParameterList >> 8));
+        cpu.Poke8(ParameterList, 3);
+        cpu.Poke8(ParameterList + 1, unit);
+        cpu.Poke8(ParameterList + 2, (byte)buffer);
+        cpu.Poke8(ParameterList + 3, (byte)(buffer >> 8));
+        cpu.Poke8(ParameterList + 4, (byte)block);
+        cpu.Poke8(ParameterList + 5, (byte)(block >> 8));
+        cpu.Poke8(ParameterList + 6, 0);
     }
 
     private static void PlantStandardStatus(ICpu cpu, byte unit, ushort buffer, byte statusCode)

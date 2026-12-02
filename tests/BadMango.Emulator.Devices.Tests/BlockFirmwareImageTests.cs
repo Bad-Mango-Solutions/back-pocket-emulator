@@ -41,8 +41,8 @@ public class BlockFirmwareImageTests
             Assert.That(image[0x83], Is.EqualTo(0xDB));
             Assert.That(image[0x0A], Is.EqualTo(0xC7));
             Assert.That(image[0x28], Is.EqualTo(0xC7));
-            Assert.That(image[0x2B], Is.EqualTo(0xA2));
-            Assert.That(image[0x2C], Is.EqualTo(0x70));
+            Assert.That(image[0x2B], Is.EqualTo(0xA6));
+            Assert.That(image[0x2C], Is.EqualTo(0x43));
             Assert.That(image[0x2D], Is.EqualTo(0x4C));
             Assert.That(image[0x2E], Is.EqualTo(0x01));
             Assert.That(image[0x2F], Is.EqualTo(0x08));
@@ -61,7 +61,8 @@ public class BlockFirmwareImageTests
         {
             Assert.That(image[0x0A], Is.EqualTo(0xC5));
             Assert.That(image[0x28], Is.EqualTo(0xC5));
-            Assert.That(image[0x2C], Is.EqualTo(0x50));
+            Assert.That(image[0x2B], Is.EqualTo(0xA6));
+            Assert.That(image[0x2C], Is.EqualTo(0x43));
             Assert.That(image[0x33], Is.EqualTo(0xC5));
             Assert.That(image[0xFB], Is.EqualTo(0x80));
             Assert.That(image[0xFC], Is.EqualTo(0x00));
