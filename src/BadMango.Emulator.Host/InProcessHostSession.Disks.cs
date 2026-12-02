@@ -9,6 +9,7 @@ using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Host.Contracts;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
@@ -197,6 +198,13 @@ public sealed partial class InProcessHostSession
     private void EjectCore(MachineHandle handle, DriveId drive)
     {
         RejectFixedTarget(handle, drive);
+        if (handle.Machine.GetComponent<ISlotManager>()?.GetCard(drive.Slot) is IBlockDeviceController)
+        {
+            handle.Io.Session.EjectDisk(drive.Slot, drive.Drive);
+            handle.Io.ForgetPath(drive);
+            return;
+        }
+
         DiskDriveSnapshot snapshot = RequireRemovable(handle, drive);
         if (IsBusy(handle, drive.Slot, snapshot))
         {
@@ -629,6 +637,9 @@ public sealed partial class InProcessHostSession
             context.DetachSystem();
             context.AttachMachine(machine);
         }
+
+        internal bool ReleaseMounted(int slot, int driveIndex)
+            => context.MountedDisks.Release(slot, driveIndex);
     }
 
     private sealed class FixedVolume

@@ -90,16 +90,17 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("No machine I/O session is available.");
         }
 
+        DiskEjectReceipt receipt;
         try
         {
-            session.EjectDisk(slot, drive);
+            receipt = session.EjectDisk(slot, drive);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
         {
             return CommandResult.Error(ex.Message);
         }
 
-        context.Output.WriteLine($"Ejected slot {slot} drive {drive}.");
+        context.Output.WriteLine(receipt.RecoveryMessage ?? $"Ejected slot {slot} drive {drive}.");
         return CommandResult.Ok();
     }
 }

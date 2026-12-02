@@ -14,6 +14,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Host.Contracts;
 
 /// <summary>
@@ -469,6 +470,42 @@ public sealed partial class InProcessHostSession : IHostSession, IHostControl
     internal IMachine GetMachine(MachineId machineId)
     {
         return Find(machineId).Machine;
+    }
+
+    /// <summary>
+    /// Mounts through the session the host eject path uses. Tests build a stuck unit this way.
+    /// </summary>
+    /// <param name="machineId">The machine.</param>
+    /// <param name="slot">The slot number.</param>
+    /// <param name="drive">The 1-based drive number.</param>
+    /// <param name="path">The image path.</param>
+    internal void MountForTest(MachineId machineId, int slot, int drive, string path)
+    {
+        Find(machineId).Io.Session.MountDisk(slot, drive, path, writeProtect: false);
+    }
+
+    /// <summary>
+    /// Closes the tracked image file while leaving the unit's media in place.
+    /// Tests use it to reproduce a stuck closed backend.
+    /// </summary>
+    /// <param name="machineId">The machine.</param>
+    /// <param name="slot">The slot number.</param>
+    /// <param name="drive">The 1-based drive number.</param>
+    /// <returns><see langword="true"/> when a tracked image was released.</returns>
+    internal bool ReleaseMountedForTest(MachineId machineId, int slot, int drive)
+        => Find(machineId).Io.ReleaseMounted(slot, drive - 1);
+
+    /// <summary>
+    /// Reports whether a block unit still has media. Tests use it after a host eject.
+    /// </summary>
+    /// <param name="machineId">The machine.</param>
+    /// <param name="slot">The slot number.</param>
+    /// <param name="drive">The 1-based drive number.</param>
+    /// <returns><see langword="true"/> when the unit is mounted.</returns>
+    internal bool BlockDriveHasMedia(MachineId machineId, int slot, int drive)
+    {
+        ISlotCard? card = Find(machineId).Machine.GetComponent<ISlotManager>()?.GetCard(slot);
+        return card is IBlockDeviceController block && block.GetUnit(drive - 1).HasMedia;
     }
 
     /// <summary>

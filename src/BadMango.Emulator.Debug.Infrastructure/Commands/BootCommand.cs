@@ -364,7 +364,7 @@ public sealed class BootCommand : CommandHandlerBase, ICommandHelp
         // codeql[cs/catch-of-all-exceptions]
         catch (Exception ex)
         {
-            debugContext.Error.WriteLine($"Boot error: {ex}");
+            debugContext.Error.WriteLine($"Run error: {ex}");
         }
     }
 }

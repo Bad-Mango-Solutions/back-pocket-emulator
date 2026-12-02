@@ -334,11 +334,11 @@ public class InProcessHostMachineTests
     }
 
     /// <summary>
-    /// A posted failure faults the run task, the host reports Stopped, and the client gets that notice.
+    /// A posted host-request failure is isolated: the run loop keeps running and no run fault is surfaced.
     /// </summary>
     /// <returns>The test task.</returns>
     [Test]
-    public async Task RunLoopFault_ReportsStoppedAndRaisesANotice()
+    public async Task PostedRequestFault_IsolatedAndRunLoopKeepsRunning()
     {
         using InProcessHostSession session = Open();
         StateSink sink = new();
@@ -349,20 +349,15 @@ public class InProcessHostMachineTests
         _ = await WaitForAdvanceAsync(session, id, session.ReadSchedulerCycles(id));
 
         session.GetMachine(id).Post(() => throw new InvalidOperationException("injected fault"));
-        await WaitForStateAsync(session, id, HostRunState.Stopped);
+        _ = await WaitForAdvanceAsync(session, id, session.ReadSchedulerCycles(id));
 
         Assert.Multiple(() =>
         {
-            Assert.That(session.Control.GetMachineInfo(id).State, Is.EqualTo(HostRunState.Stopped));
-            Assert.That(session.ReadRunFault(id)!.Message, Does.Contain("injected fault"));
-            Assert.That(sink.States(), Does.Contain(HostRunState.Stopped));
-            Assert.That(session.LiveRunLoops, Is.Zero);
+            Assert.That(session.Control.GetMachineInfo(id).State, Is.EqualTo(HostRunState.Running));
+            Assert.That(session.ReadRunFault(id), Is.Null);
+            Assert.That(sink.States(), Does.Not.Contain(HostRunState.Stopped));
+            Assert.That(session.LiveRunLoops, Is.EqualTo(1));
         });
-
-        await session.Control.ResumeAsync(id);
-        HoldIrq(session, id);
-        Assert.That(session.Control.GetMachineInfo(id).State, Is.EqualTo(HostRunState.Running));
-        _ = await WaitForAdvanceAsync(session, id, session.ReadSchedulerCycles(id));
     }
 
     /// <summary>
