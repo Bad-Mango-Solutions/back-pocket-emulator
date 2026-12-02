@@ -127,6 +127,41 @@ public class InProcessHostDiskTests
         }
     }
 
+    /// <summary>
+    /// A stuck SmartPort unit whose file is already closed ejects through the host without an exception.
+    /// </summary>
+    /// <returns>The test task.</returns>
+    [Test]
+    public async Task EjectDiskAsync_StuckClosedBackend_SucceedsAndLeavesTheDriveEmpty()
+    {
+        string root = NewLibrary();
+        try
+        {
+            string image = Path.Join(root, "disks", "blank.po");
+            File.WriteAllBytes(image, new byte[800 * 512]);
+            using InProcessHostSession session = Open(root);
+            session.Control.UpsertProfile(new HostProfileDocument("smartport-host", "SmartPort host", SmartPortProfile()));
+            MachineId id = session.Control.CreateInstance(new HostInstanceSpec("Stuck", "smartport-host", StartPaused: true, CpuSummary: "65C02"));
+            await session.Control.PowerOnAsync(id);
+            session.MountForTest(id, 5, 1, "library://disks/blank.po");
+            Assert.That(session.BlockDriveHasMedia(id, 5, 1), Is.True);
+            Assert.That(session.ReleaseMountedForTest(id, 5, 1), Is.True);
+
+            await session.Control.EjectDiskAsync(id, new DriveId(5, 1));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(session.BlockDriveHasMedia(id, 5, 1), Is.False);
+                Assert.That(session.ReadRunFault(id), Is.Null);
+                Assert.That(session.Control.GetMachineInfo(id).State, Is.EqualTo(HostRunState.Paused));
+            });
+        }
+        finally
+        {
+            DeleteLibrary(root);
+        }
+    }
+
     private static string NewLibrary()
     {
         string root = Path.Join(Path.GetTempPath(), "bpe-host-" + Guid.NewGuid().ToString("N"));
@@ -300,5 +335,17 @@ public class InProcessHostDiskTests
                 "boot": { "startupSlot": 6 }
             }
             """;
+    }
+
+    private static string SmartPortProfile()
+    {
+        return DiskProfile()
+            .Replace("\"name\": \"disk-host\"", "\"name\": \"smartport-host\"", StringComparison.Ordinal)
+            .Replace("\"displayName\": \"Disk host\"", "\"displayName\": \"SmartPort host\"", StringComparison.Ordinal)
+            .Replace(
+                "{ \"slot\": 6, \"type\": \"disk-ii-compatible\" }",
+                "{ \"slot\": 5, \"type\": \"smartport\", \"config\": { \"drives\": [ { \"unit\": 1, \"kind\": \"floppy35\", \"backing\": \"image\", \"removable\": true } ] } }",
+                StringComparison.Ordinal)
+            .Replace("\"startupSlot\": 6", "\"startupSlot\": 5", StringComparison.Ordinal);
     }
 }

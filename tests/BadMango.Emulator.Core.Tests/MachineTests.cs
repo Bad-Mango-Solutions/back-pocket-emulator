@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Bus.Tests;
 
+using System.Collections.Concurrent;
+
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Cpu;
@@ -634,16 +636,36 @@ public class MachineTests
         Assert.That(SpinWait.SpinUntil(() => machine.State == MachineState.Running, 5000), Is.True, "Machine did not enter Running state");
 
         machine.Post(() => throw new InvalidOperationException("posted fault"));
-        await Task.Delay(50);
+        bool logged = SpinWait.SpinUntil(
+            () => sink.WarningMessages.Any(message => message.Contains("Posted host request failed", StringComparison.Ordinal)),
+            TimeSpan.FromSeconds(5));
 
         Assert.Multiple(() =>
         {
             Assert.That(machine.State, Is.EqualTo(MachineState.Running));
-            Assert.That(sink.WarningMessages, Has.Some.Contains("Posted host request failed"));
+            Assert.That(logged, Is.True, "The run loop did not log the posted host-request failure.");
         });
 
         machine.Stop();
         await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>
+    /// A fatal exception from a posted request still stops the run loop.
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation.</returns>
+    [Test]
+    public async Task RunLoop_WhenPostedRequestThrowsFatal_StopsTheRunLoop()
+    {
+        using var cpu = new GatedCpu();
+        var machine = CreateTestMachine(cpu.Mock);
+        var runTask = Task.Run(() => machine.RunAsync());
+        Assert.That(SpinWait.SpinUntil(() => machine.State == MachineState.Running, 5000), Is.True);
+
+        machine.Post(() => throw new OutOfMemoryException("posted fatal"));
+
+        _ = await Assert.ThrowsAsync<OutOfMemoryException>(async () => await runTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.That(machine.State, Is.EqualTo(MachineState.Stopped));
     }
 
     /// <summary>
@@ -1388,13 +1410,15 @@ public class MachineTests
 
     private sealed class RecordingLogSink : ILogEventSink
     {
-        public List<string> WarningMessages { get; } = [];
+        private readonly ConcurrentQueue<string> warningMessages = new();
+
+        public string[] WarningMessages => this.warningMessages.ToArray();
 
         public void Emit(LogEvent logEvent)
         {
             if (logEvent.Level == LogEventLevel.Warning)
             {
-                WarningMessages.Add(logEvent.RenderMessage());
+                this.warningMessages.Enqueue(logEvent.RenderMessage());
             }
         }
     }

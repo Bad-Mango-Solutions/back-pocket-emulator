@@ -8,7 +8,9 @@ using System.Text.Json;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Interfaces.Signaling;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
@@ -44,7 +46,7 @@ public sealed class DiskRuntimeCommandsTests
     [SetUp]
     public void SetUp()
     {
-        this.tempRoot = Path.Combine(Path.GetTempPath(), $"bms-disk-rt-{Guid.NewGuid():N}");
+        this.tempRoot = Path.Join(Path.GetTempPath(), $"bms-disk-rt-{Guid.NewGuid():N}");
         Directory.CreateDirectory(this.tempRoot);
 
         this.outputWriter = new StringWriter();
@@ -394,7 +396,7 @@ public sealed class DiskRuntimeCommandsTests
         this.slotManager.Setup(m => m.GetCard(7)).Returns(card.Object);
 
         // .hdv produces a pure ImageBlockResult (no I525Media view).
-        var path = Path.Combine(this.tempRoot, $"hdv-{Guid.NewGuid():N}.hdv");
+        var path = Path.Join(this.tempRoot, $"hdv-{Guid.NewGuid():N}.hdv");
         File.WriteAllBytes(path, new byte[1600 * 512]);
 
         var result = new DiskInsertCommand().Execute(this.debugContext, ["7:1", path]);
@@ -465,7 +467,7 @@ public sealed class DiskRuntimeCommandsTests
         var (card, _) = MakeMockController(slot: 6, driveCount: 2);
         this.slotManager.Setup(m => m.GetCard(6)).Returns(card.Object);
 
-        var path = Path.Combine(this.tempRoot, "no-such.dsk");
+        var path = Path.Join(this.tempRoot, "no-such.dsk");
         var result = new DiskInsertCommand().Execute(this.debugContext, ["6:1", path]);
 
         Assert.Multiple(() =>
@@ -900,17 +902,39 @@ public sealed class DiskRuntimeCommandsTests
     /// <summary>
     /// Running-machine insert-over keeps the previous backend alive until the queued mount callback swaps media.
     /// </summary>
-    [Test]
-    public void DiskInsert_RunningMachineInsertOver_DefersPriorBackendDisposeUntilQueuedMount()
+    /// <param name="smartPort"><see langword="true"/> for SmartPort; <see langword="false"/> for SCSI.</param>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void DiskInsert_RunningMachineInsertOver_DefersPriorBackendDisposeUntilQueuedMount(bool smartPort)
     {
         var (machineMock, queuedRequests, state) = this.AttachMachineWithQueuedPostBehavior();
-        using var card = new SmartPortCard(this.logger);
-        card.AddUnit(
-            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
-            media: null,
-            imagePath: null);
-        card.Initialize(machineMock.Object);
-        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+        ISlotCard slotCard;
+        IBlockDeviceController card;
+        if (smartPort)
+        {
+            var smartPortCard = new SmartPortCard(this.logger);
+            smartPortCard.AddUnit(
+                new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+                media: null,
+                imagePath: null);
+            smartPortCard.Initialize(machineMock.Object);
+            card = smartPortCard;
+            slotCard = smartPortCard;
+        }
+        else
+        {
+            var scsiCard = new ScsiCard(this.logger);
+            scsiCard.AddUnit(
+                new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+                media: null,
+                imagePath: null);
+            scsiCard.Initialize(machineMock.Object);
+            card = scsiCard;
+            slotCard = scsiCard;
+        }
+
+        using var cardScope = (IDisposable)slotCard;
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(slotCard);
 
         string first = this.WriteBlankBlockImage(".po", 1600);
         Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", first]).Success, Is.True);
@@ -946,6 +970,170 @@ public sealed class DiskRuntimeCommandsTests
         Assert.DoesNotThrow(() =>
         {
             using var _ = new FileStream(first, FileMode.Open, FileAccess.Read, FileShare.None);
+        });
+    }
+
+    /// <summary>
+    /// A running Disk II with a dirty track flushes that track before the registry closes the file,
+    /// and the release runs only after the deferred eject (including the motor-on one-cycle delay).
+    /// </summary>
+    [Test]
+    public void DiskEject_RunningMachineDiskII_FlushesDirtyTrackBeforeRegistryRelease()
+    {
+        const byte Marker = 0xD5;
+        var (controller, queued, state, scheduler) = this.AttachQueuingDiskII();
+        string path = this.WriteBlankNibbleImage();
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["6:1", path]).Success, Is.True);
+        DirtyDiskTrack(controller, Marker, motorOn: true);
+        Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.True);
+        Assert.That(ReadShared(path)[0], Is.EqualTo(0), "The dirty nibble is still only in the controller cache.");
+
+        state.Value = MachineState.Running;
+        var result = new DiskEjectCommand().Execute(this.debugContext, ["6:1"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(controller.GetDriveSnapshot(0).HasMedia, Is.True, "Deferred ApplyEject has not run.");
+            Assert.That(this.debugContext.MountedDisks.Count, Is.EqualTo(1));
+            Assert.That(queued, Has.Count.EqualTo(1));
+            Assert.That(ReadShared(path)[0], Is.EqualTo(Marker), "Probe flush must hit the file before the backend is disposed.");
+            Assert.That(ExclusiveOpenThrows(path), Is.True, "The registry must still hold the file.");
+        });
+
+        Assert.DoesNotThrow(() => queued[0]());
+        Assert.Multiple(() =>
+        {
+            Assert.That(controller.GetDriveSnapshot(0).HasMedia, Is.True, "Motor-on eject only schedules ApplyEject.");
+            Assert.That(this.debugContext.MountedDisks.Count, Is.EqualTo(1));
+        });
+
+        Assert.DoesNotThrow(() => scheduler.JumpToNextEventAndDispatch());
+        Assert.Multiple(() =>
+        {
+            Assert.That(controller.GetDriveSnapshot(0).HasMedia, Is.False);
+            Assert.That(this.debugContext.MountedDisks.Count, Is.Zero);
+            Assert.That(ReadShared(path)[0], Is.EqualTo(Marker));
+            Assert.That(ExclusiveOpenThrows(path), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Running-machine Disk II insert-over keeps the previous file open until the deferred swap drops it.
+    /// </summary>
+    [Test]
+    public void DiskInsert_RunningMachineDiskII_DefersPriorBackendDisposeUntilDeferredMount()
+    {
+        var (controller, queued, state, _) = this.AttachQueuingDiskII();
+        string first = this.WriteBlankNibbleImage();
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["6:1", first]).Success, Is.True);
+
+        state.Value = MachineState.Running;
+        string second = this.WriteBlankNibbleImage();
+        var replace = new DiskInsertCommand().Execute(this.debugContext, ["6:1", second]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(replace.Success, Is.True, replace.Message);
+            Assert.That(controller.GetDriveSnapshot(0).MountedImagePath, Is.EqualTo(first));
+            Assert.That(this.debugContext.MountedDisks.Count, Is.EqualTo(1));
+            Assert.That(queued, Has.Count.EqualTo(2), "Expected deferred eject of the old disk, then deferred mount.");
+            Assert.That(ExclusiveOpenThrows(first), Is.True);
+        });
+
+        Assert.DoesNotThrow(() =>
+        {
+            foreach (Action request in queued.ToArray())
+            {
+                request();
+            }
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(controller.GetDriveSnapshot(0).MountedImagePath, Is.EqualTo(second));
+            Assert.That(this.debugContext.MountedDisks.Count, Is.EqualTo(1));
+            Assert.That(ExclusiveOpenThrows(first), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// A stopped block card still flushes a dirty block to the image file before the eject releases it.
+    /// </summary>
+    /// <param name="smartPort"><see langword="true"/> for SmartPort; <see langword="false"/> for SCSI.</param>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void DiskEject_StoppedMachine_FlushesDirtyBlockToFile(bool smartPort)
+    {
+        ISlotCard slotCard;
+        IBlockDeviceController card;
+        if (smartPort)
+        {
+            var smartPortCard = new SmartPortCard(this.logger);
+            smartPortCard.AddUnit(
+                new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+                media: null,
+                imagePath: null);
+            card = smartPortCard;
+            slotCard = smartPortCard;
+        }
+        else
+        {
+            var scsiCard = new ScsiCard(this.logger);
+            scsiCard.AddUnit(
+                new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+                media: null,
+                imagePath: null);
+            card = scsiCard;
+            slotCard = scsiCard;
+        }
+
+        using var cardScope = (IDisposable)slotCard;
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(slotCard);
+        string path = this.WriteBlankBlockImage(".po", 800);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]).Success, Is.True);
+
+        byte[] block = new byte[512];
+        block[0] = 0xA5;
+        block[511] = 0x5A;
+        card.GetMedia(0)!.WriteBlock(0, block);
+
+        var result = new DiskEjectCommand().Execute(this.debugContext, ["5:1"]);
+        byte[] file = File.ReadAllBytes(path);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.GetUnit(0).HasMedia, Is.False);
+            Assert.That(this.debugContext.MountedDisks.Count, Is.Zero);
+            Assert.That(file[0], Is.EqualTo(0xA5));
+            Assert.That(file[511], Is.EqualTo(0x5A));
+        });
+    }
+
+    /// <summary>
+    /// A stopped Disk II eject flushes a dirty cached track into the nibble image before releasing the file.
+    /// </summary>
+    [Test]
+    public void DiskEject_StoppedMachineDiskII_FlushesDirtyTrackToFile()
+    {
+        const byte Marker = 0xD5;
+        var controller = new DiskIIController(this.logger, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(controller);
+        string path = this.WriteBlankNibbleImage();
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["6:1", path]).Success, Is.True);
+        DirtyDiskTrack(controller, Marker, motorOn: false);
+        Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.True);
+
+        var result = new DiskEjectCommand().Execute(this.debugContext, ["6:1"]);
+        byte[] file = File.ReadAllBytes(path);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(controller.GetDriveSnapshot(0).HasMedia, Is.False);
+            Assert.That(this.debugContext.MountedDisks.Count, Is.Zero);
+            Assert.That(file[0], Is.EqualTo(Marker));
+            Assert.That(ExclusiveOpenThrows(path), Is.False);
         });
     }
 
@@ -1901,6 +2089,95 @@ public sealed class DiskRuntimeCommandsTests
         var path = Path.Join(this.tempRoot, $"img-{Guid.NewGuid():N}{ext}");
         File.WriteAllBytes(path, new byte[blocks * 512]);
         return path;
+    }
+
+    private string WriteBlankNibbleImage()
+    {
+        var path = Path.Join(this.tempRoot, $"img-{Guid.NewGuid():N}.nib");
+        File.WriteAllBytes(path, new byte[35 * GcrEncoder.StandardTrackLength]);
+        return path;
+    }
+
+    private (DiskIIController Controller, List<Action> Queued, MutableMachineState State, Scheduler Scheduler) AttachQueuingDiskII()
+    {
+        var queued = new List<Action>();
+        var state = new MutableMachineState { Value = MachineState.Stopped };
+        var scheduler = new Scheduler();
+        var bus = new Mock<IMemoryBus>();
+        bus.Setup(memory => memory.Read8(It.IsAny<BusAccess>())).Returns((byte)0);
+        var machineMock = new Mock<IMachine>();
+        machineMock.SetupGet(attached => attached.State).Returns(() => state.Value);
+        machineMock.SetupGet(attached => attached.IsOnMachineThread).Returns(false);
+        machineMock.SetupGet(attached => attached.Scheduler).Returns(scheduler);
+        machineMock.SetupGet(attached => attached.Now).Returns(() => scheduler.Now);
+        machineMock.SetupGet(attached => attached.Bus).Returns(bus.Object);
+        machineMock.SetupGet(machine => machine.Signals).Returns(new Mock<ISignalBus>().Object);
+        machineMock.Setup(machine => machine.GetComponent<ISlotManager>()).Returns(this.slotManager.Object);
+        machineMock.Setup(machine => machine.Post(It.IsAny<Action>())).Callback<Action>(action =>
+        {
+            if (state.Value == MachineState.Running)
+            {
+                queued.Add(action);
+                return;
+            }
+
+            action();
+        });
+        scheduler.SetEventContext(machineMock.Object);
+
+        var controller = new DiskIIController(this.logger, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        controller.Initialize(machineMock.Object);
+        this.slotManager.Setup(manager => manager.GetCard(6)).Returns(controller);
+        this.debugContext.AttachMachine(machineMock.Object);
+        return (controller, queued, state, scheduler);
+    }
+
+    private void DirtyDiskTrack(DiskIIController controller, byte marker, bool motorOn)
+    {
+        var dispatcher = new IOPageDispatcher();
+        dispatcher.InstallSlotHandlers(6, controller.IOHandlers!);
+        var access = new BusAccess(
+            Address: 0xC0E0,
+            Value: 0,
+            WidthBits: 8,
+            Mode: BusAccessMode.Decomposed,
+            EmulationFlag: true,
+            Intent: AccessIntent.DataRead,
+            SourceId: 0,
+            Cycle: 0,
+            Flags: AccessFlags.None);
+        if (motorOn)
+        {
+            _ = dispatcher.Read(0xE9, in access);
+        }
+
+        _ = dispatcher.Read(0xEF, in access);
+        _ = dispatcher.Read(0xED, in access);
+        var write = access with { Intent = AccessIntent.DataWrite };
+        dispatcher.Write(0xED, marker, in write);
+        dispatcher.Write(0xEC, 0xAA, in write);
+    }
+
+    private byte[] ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes;
+    }
+
+    private bool ExclusiveOpenThrows(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
     }
 
     private string WriteSizedImage(string extension, int blocks)

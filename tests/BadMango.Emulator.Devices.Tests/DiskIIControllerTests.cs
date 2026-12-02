@@ -959,7 +959,7 @@ public class DiskIIControllerTests
     }
 
     /// <summary>
-    /// Verifies that <see cref="DiskIIController.Mount"/> applies immediately when the
+    /// Verifies that <see cref="DiskIIController.Mount(int, I525Media, string?)"/> applies immediately when the
     /// controller is idle (motor off), so a pre-boot insert is observable through
     /// <see cref="DiskIIController.GetDriveSnapshot"/> without requiring the scheduler
     /// to tick. This is the contract behind the debug-console <c>disk insert</c>
@@ -987,7 +987,7 @@ public class DiskIIControllerTests
     }
 
     /// <summary>
-    /// Verifies that <see cref="DiskIIController.Mount"/> defers the actual swap to
+    /// Verifies that <see cref="DiskIIController.Mount(int, I525Media, string?)"/> defers the actual swap to
     /// the next scheduler turn when the motor is on (FR-R1) so the controller never
     /// observes a half-mounted drive mid-byte while a transfer is in flight.
     /// </summary>
@@ -1019,7 +1019,7 @@ public class DiskIIControllerTests
     }
 
     /// <summary>
-    /// Verifies that <see cref="DiskIIController.Mount"/> over a drive that already
+    /// Verifies that <see cref="DiskIIController.Mount(int, I525Media, string?)"/> over a drive that already
     /// has a disk mounted implicitly ejects the prior disk and replaces it with the
     /// new medium (the operator-facing equivalent of physically swapping the
     /// diskette). The new media and image path replace the prior values.
@@ -1050,7 +1050,7 @@ public class DiskIIControllerTests
     }
 
     /// <summary>
-    /// Verifies that <see cref="DiskIIController.Mount"/> over an existing dirty disk
+    /// Verifies that <see cref="DiskIIController.Mount(int, I525Media, string?)"/> over an existing dirty disk
     /// whose flush fails is rejected with a clear <see cref="InvalidOperationException"/>
     /// (FR-R2 applied to the implicit eject), and that the prior disk remains mounted
     /// untouched so the operator can react.
@@ -1089,7 +1089,7 @@ public class DiskIIControllerTests
     }
 
     /// <summary>
-    /// Verifies that <see cref="DiskIIController.Eject"/> returns <see langword="false"/>
+    /// Verifies that <see cref="DiskIIController.Eject(int)"/> returns <see langword="false"/>
     /// when the medium's flush throws and the medium remains mounted (FR-R2).
     /// </summary>
     [Test]
@@ -2089,7 +2089,7 @@ public class DiskIIControllerTests
 
     /// <summary>
     /// Test fake whose <see cref="WriteTrack"/> always throws — used to verify that
-    /// <see cref="DiskIIController.Eject"/> rejects when flush fails (FR-R2).
+    /// <see cref="DiskIIController.Eject(int)"/> rejects when flush fails (FR-R2).
     /// </summary>
     private sealed class ThrowingWriteMedia : I525Media
     {

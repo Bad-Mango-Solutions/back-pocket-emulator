@@ -50,16 +50,23 @@ public interface IMachineIoSession
     /// <see cref="EjectKind.Unmount"/> and <see cref="EjectKind.Soft"/> are the soft eject and
     /// <see cref="EjectKind.Force"/> is the paperclip. A non-removable unit throws for every kind.
     /// </param>
+    /// <returns>
+    /// A receipt for the successful eject. <see cref="DiskEjectReceipt.RecoveryMessage"/> is set
+    /// when a block unit's image file was already closed and the drive was still marked empty.
+    /// That case is success: the unit is empty and the registry entry is released.
+    /// </returns>
     /// <remarks>
     /// Disk II unmount flushes pending writes, releases the image, and leaves the drive empty.
     /// A flush failure is reported and the image stays mounted. Soft eject of a busy block unit
     /// leaves the media mounted. Force eject of a block unit drops the media even when flush throws.
+    /// While the machine is running, the mounted file stays open until the controller's deferred
+    /// finish has flushed and dropped the media.
     /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// The drive is empty, the slot has no disk controller, the unit is not removable,
     /// or pending writes could not be flushed.
     /// </exception>
-    void EjectDisk(int slot, int drive, EjectKind kind = EjectKind.Unmount);
+    DiskEjectReceipt EjectDisk(int slot, int drive, EjectKind kind = EjectKind.Unmount);
 
     /// <summary>
     /// Flushes pending writes for a Disk II drive or a block unit. The medium stays mounted.

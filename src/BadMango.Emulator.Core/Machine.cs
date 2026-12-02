@@ -1204,7 +1204,7 @@ public sealed class Machine : IMachine
             // An exception from Cpu.Step or a scheduled device callback (e.g. VBlank)
             // used to unwind the loop while state stayed Running. Leave the machine
             // Stopped (there is no Faulted state) and rethrow so BootCommand /
-            // ResumeCommand still surface "Boot error:" / "Resume error:".
+            // ResumeCommand still surface "Run error:" / "Resume error:".
             TransitionFromRunning(MachineState.Stopped);
             throw;
         }
@@ -1347,6 +1347,9 @@ public sealed class Machine : IMachine
             }
             catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
             {
+                // Eject and mount posts are host requests. Cpu.Step and scheduled device
+                // callbacks do not use this queue. Fatal exceptions are outside the filter
+                // and still stop the run loop.
                 logger.Warning(
                     ex,
                     "Posted host request failed and was ignored so the run loop can continue.");
