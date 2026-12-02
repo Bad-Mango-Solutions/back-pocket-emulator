@@ -4,7 +4,6 @@
 
 namespace BadMango.Emulator.Host;
 
-using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 
 using BadMango.Emulator.Bus;
@@ -18,6 +17,41 @@ using BadMango.Emulator.Storage.Media;
 /// </content>
 public sealed partial class InProcessHostSession
 {
+    /// <summary>
+    /// Computes measured speed from cycle and timestamp deltas.
+    /// </summary>
+    /// <param name="startCycles">Cycle count at the start of the sample window.</param>
+    /// <param name="startTimestamp">Timestamp at the start of the sample window.</param>
+    /// <param name="endCycles">Cycle count at the end of the sample window.</param>
+    /// <param name="endTimestamp">Timestamp at the end of the sample window.</param>
+    /// <param name="nominalClockHz">Nominal machine clock in hertz.</param>
+    /// <param name="minimumSample">Minimum elapsed time required to produce a sample.</param>
+    /// <param name="elapsedTime">Function that calculates elapsed time between the two timestamps.</param>
+    /// <returns>The measured speed ratio, or <see langword="null"/> when the sample is invalid.</returns>
+    internal static double? CalculateMeasuredSpeed(
+        ulong startCycles,
+        long startTimestamp,
+        ulong endCycles,
+        long endTimestamp,
+        long nominalClockHz,
+        TimeSpan minimumSample,
+        Func<long, long, TimeSpan> elapsedTime)
+    {
+        if (endCycles < startCycles)
+        {
+            return null;
+        }
+
+        TimeSpan elapsed = elapsedTime(startTimestamp, endTimestamp);
+        if (elapsed < minimumSample)
+        {
+            return null;
+        }
+
+        ulong delta = endCycles - startCycles;
+        return delta / elapsed.TotalSeconds / nominalClockHz;
+    }
+
     private sealed class MachineHandle
     {
         private static readonly TimeSpan MinimumSpeedSample = TimeSpan.FromMilliseconds(100);
@@ -305,7 +339,7 @@ public sealed partial class InProcessHostSession
 
         internal void SeedSpeedWindow()
         {
-            speedSample = new SpeedSample(Machine.Now.Value, Stopwatch.GetTimestamp());
+            speedSample = new SpeedSample(Machine.Now.Value, session.ReadSpeedTimestamp());
         }
 
         internal void StartRun(Func<IMachine, CancellationToken, Task> start)
@@ -458,22 +492,27 @@ public sealed partial class InProcessHostSession
             }
 
             ulong cycles = Machine.Now.Value;
-            long timestamp = Stopwatch.GetTimestamp();
-            if (cycles < sample.Cycles)
+            long timestamp = session.ReadSpeedTimestamp();
+            double? measured = CalculateMeasuredSpeed(
+                sample.Cycles,
+                sample.Timestamp,
+                cycles,
+                timestamp,
+                NominalClockHz,
+                MinimumSpeedSample,
+                session.GetSpeedElapsedTime);
+            if (measured is null)
             {
-                speedSample = new SpeedSample(cycles, timestamp);
+                if (cycles < sample.Cycles)
+                {
+                    speedSample = new SpeedSample(cycles, timestamp);
+                }
+
                 return null;
             }
 
-            TimeSpan elapsed = Stopwatch.GetElapsedTime(sample.Timestamp, timestamp);
-            if (elapsed < MinimumSpeedSample)
-            {
-                return null;
-            }
-
-            ulong delta = cycles - sample.Cycles;
             speedSample = new SpeedSample(cycles, timestamp);
-            return delta / elapsed.TotalSeconds / NominalClockHz;
+            return measured;
         }
 
         private long EffectiveClockForInfo(long nominal, HostThrottle throttle)

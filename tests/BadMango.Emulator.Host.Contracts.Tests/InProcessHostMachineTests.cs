@@ -216,11 +216,11 @@ public class InProcessHostMachineTests
     }
 
     /// <summary>
-    /// Throttle changes the clock while the machine is off, and Double roughly doubles measured speed while it runs.
+    /// Throttle changes keep stable effective clock behavior and keep Max unthrottled while running.
     /// </summary>
     /// <returns>The test task.</returns>
     [Test]
-    public async Task Throttle_DoubleRoughlyDoublesMeasuredSpeed()
+    public async Task Throttle_DoubleSetsClockAndMaxRunsUnthrottledAndAdvancesCycles()
     {
         using InProcessHostSession session = Open();
         MachineId id = Add(session, "Workshop");
@@ -238,13 +238,64 @@ public class InProcessHostMachineTests
         await session.Control.PowerOnAsync(id);
         HoldIrq(session, id);
 
+        await session.Control.SetThrottleAsync(id, HostThrottle.Double);
+        Assert.That(session.Control.GetMachineInfo(id).EffectiveClockHz, Is.EqualTo(2_040_968));
+
+        await session.Control.SetThrottleAsync(id, HostThrottle.Max);
+        ulong beforeMax = session.ReadSchedulerCycles(id);
+        await Task.Delay(200);
+        Assert.Multiple(() =>
+        {
+            Assert.That(session.Control.GetMachineInfo(id).EffectiveClockHz, Is.Zero);
+            Assert.That(session.ReadSchedulerCycles(id), Is.GreaterThan(beforeMax));
+        });
+    }
+
+    /// <summary>
+    /// Measured speed is computed as cycle delta divided by elapsed time divided by nominal clock.
+    /// </summary>
+    [Test]
+    public void ReadMeasuredSpeed_UsesCycleDeltaOverElapsedOverNominal()
+    {
+        long nominalClockHz = 1_020_484;
+        ulong startCycles = 1_000;
+        ulong endCycles = startCycles + (ulong)nominalClockHz;
+        long startTimestamp = 4;
+        long endTimestamp = startTimestamp + 10;
+
+        double? measured = InProcessHostSession.CalculateMeasuredSpeed(
+            startCycles,
+            startTimestamp,
+            endCycles,
+            endTimestamp,
+            nominalClockHz,
+            TimeSpan.FromMilliseconds(100),
+            static (from, to) => TimeSpan.FromSeconds((to - from) / 20.0d));
+
+        Assert.That(measured, Is.EqualTo(2.0d));
+    }
+
+    /// <summary>
+    /// Manual smoke check for loaded-host behavior; excluded from CI because wall-clock throughput is runner dependent.
+    /// </summary>
+    /// <returns>The test task.</returns>
+    [Test]
+    [Explicit("Wall-clock throughput is runner dependent and not CI-gated.")]
+    public async Task Throttle_DoubleRoughlyDoublesMeasuredSpeed()
+    {
+        using InProcessHostSession session = Open();
+        MachineId id = Add(session, "Workshop");
+
+        await session.Control.SetThrottleAsync(id, HostThrottle.Normal);
+        await session.Control.PowerOnAsync(id);
+        HoldIrq(session, id);
+
         await Task.Delay(400);
         _ = session.Control.GetMachineInfo(id).MeasuredSpeed;
         await Task.Delay(500);
         double? normal = session.Control.GetMachineInfo(id).MeasuredSpeed;
 
         await session.Control.SetThrottleAsync(id, HostThrottle.Double);
-        Assert.That(session.Control.GetMachineInfo(id).EffectiveClockHz, Is.EqualTo(2_040_968));
         await Task.Delay(500);
         double? doubled = session.Control.GetMachineInfo(id).MeasuredSpeed;
 
@@ -255,15 +306,6 @@ public class InProcessHostMachineTests
             Assert.That(normal!.Value, Is.GreaterThan(0.25));
             Assert.That(doubled!.Value, Is.GreaterThan(normal.Value * 1.5), $"normal {normal} doubled {doubled}");
             Assert.That(doubled.Value, Is.LessThan(normal.Value * 3.0), $"normal {normal} doubled {doubled}");
-        });
-
-        await session.Control.SetThrottleAsync(id, HostThrottle.Max);
-        ulong beforeMax = session.ReadSchedulerCycles(id);
-        await Task.Delay(200);
-        Assert.Multiple(() =>
-        {
-            Assert.That(session.Control.GetMachineInfo(id).EffectiveClockHz, Is.Zero);
-            Assert.That(session.ReadSchedulerCycles(id), Is.GreaterThan(beforeMax));
         });
     }
 
