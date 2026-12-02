@@ -34,6 +34,13 @@ public sealed class BootScanTrapControllerTests
     private const ushort ProdosUnitAddress = 0x0043;
     private const byte Slot5Unit1Byte = 0x50;
 
+    private enum ScanBootProbe
+    {
+        SecondRead,
+        Slot2Drive1,
+        SmartPortUnit,
+    }
+
     /// <summary>
     /// Default policy is slot order with empty drives skipped: hard disk in slot 7 beats an empty Disk II in slot 6.
     /// </summary>
@@ -489,21 +496,39 @@ public sealed class BootScanTrapControllerTests
     }
 
     /// <summary>
-    /// A scan-initiated boot of unit 3 keeps logical unit 1 mapped to the booted volume for the next ProDOS read.
+    /// A scan-initiated boot of unit 3 reads block 2 from that volume when floppy units 1 and 2 are empty.
     /// </summary>
     [Test]
     public void ScanBoot_RealSmartPort_Unit3SecondRead_UsesBootedVolume()
     {
-        ScanBoot_RealSmartPort_SecondRead_UsesBootedVolume(bootUnit: 3, bootOrder: "5:3");
+        RunRealSmartPortScan(bootUnit: 3, bootOrder: "5:3", ScanBootProbe.SecondRead);
     }
 
     /// <summary>
-    /// A scan-initiated boot of unit 5 keeps logical unit 1 mapped to the booted volume for the next ProDOS read.
+    /// A scan-initiated boot of unit 5 reads block 2 from that volume when floppy units 1 and 2 are empty.
     /// </summary>
     [Test]
     public void ScanBoot_RealSmartPort_Unit5SecondRead_UsesBootedVolume()
     {
-        ScanBoot_RealSmartPort_SecondRead_UsesBootedVolume(bootUnit: 5, bootOrder: "5:5");
+        RunRealSmartPortScan(bootUnit: 5, bootOrder: "5:5", ScanBootProbe.SecondRead);
+    }
+
+    /// <summary>
+    /// Booting unit 3 leaves the real unit 1 floppy at S2D1 (<c>$20</c>).
+    /// </summary>
+    [Test]
+    public void ScanBoot_RealSmartPort_Unit3_FloppyReachableAtSlot2Drive1()
+    {
+        RunRealSmartPortScan(bootUnit: 3, bootOrder: "5:3", ScanBootProbe.Slot2Drive1);
+    }
+
+    /// <summary>
+    /// Booting unit 5 leaves the real unit 1 floppy at SmartPort unit 5.
+    /// </summary>
+    [Test]
+    public void ScanBoot_RealSmartPort_Unit5_FloppyReachableAtSmartPortUnit()
+    {
+        RunRealSmartPortScan(bootUnit: 5, bootOrder: "5:5", ScanBootProbe.SmartPortUnit);
     }
 
     /// <summary>
@@ -565,6 +590,51 @@ public sealed class BootScanTrapControllerTests
             {
                 Assert.That(card.PendingUnit, Is.EqualTo(0));
                 Assert.That(card.ClearPendingBootUnitCount, Is.GreaterThanOrEqualTo(1));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// A warm reset drops a scan-selected unit that <c>$Cn14</c> has not applied, so a later plain entry does not revive it.
+    /// </summary>
+    [Test]
+    public void WarmReset_DropsUnappliedScanUnit()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            BlockBootCard card = CreateBlockReadCard(
+                Units((1, false, VolumeKind.Floppy35), (2, false, VolumeKind.Floppy35), (3, true, VolumeKind.HardDisk)),
+                Signatures((3, 0x33)));
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: ["5:3"],
+                (5, "smartport", card));
+
+            machine.Cpu.SetPC(0xFABA);
+            machine.Step();
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(0xC500));
+                Assert.That(card.PendingUnits, Is.Empty);
+            });
+
+            machine.Reset();
+            int clearsBeforeEntry = card.ClearPendingBootUnitCount;
+            machine.Cpu.SetPC(0xC514);
+            machine.Step();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.PendingUnit, Is.EqualTo(0));
+                Assert.That(card.PendingUnits, Is.Empty);
+                Assert.That(card.ClearPendingBootUnitCount, Is.GreaterThan(clearsBeforeEntry));
             });
         }
         finally
@@ -1056,7 +1126,7 @@ public sealed class BootScanTrapControllerTests
         });
     }
 
-    private static void ScanBoot_RealSmartPort_SecondRead_UsesBootedVolume(int bootUnit, string bootOrder)
+    private static void RunRealSmartPortScan(int bootUnit, string bootOrder, ScanBootProbe probe)
     {
         string romPath = CreateRomImage();
         using var logger = new LoggerConfiguration().CreateLogger();
@@ -1065,8 +1135,7 @@ public sealed class BootScanTrapControllerTests
             const int slot = 5;
             const byte bootMarker = 0xB3;
             const byte floppyMarker = 0xF1;
-            bool includeMirrorRead = bootUnit == 3;
-            using SmartPortCard card = CreateSmartPortScanCard(logger, bootUnit, bootMarker, floppyMarker, includeMirrorRead);
+            using SmartPortCard card = CreateSmartPortScanCard(logger, bootUnit, bootMarker, floppyMarker, probe);
             using IMachine machine = BuildMachine(
                 romPath,
                 skipEmptyDrives: true,
@@ -1080,7 +1149,7 @@ public sealed class BootScanTrapControllerTests
             {
                 Assert.That(machine.Cpu.Halted, Is.True);
                 Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(bootMarker));
-                if (includeMirrorRead)
+                if (probe != ScanBootProbe.SecondRead)
                 {
                     Assert.That(machine.Cpu.Peek8(TraceCountAddress), Is.EqualTo(floppyMarker));
                 }
@@ -1092,11 +1161,13 @@ public sealed class BootScanTrapControllerTests
         }
     }
 
-    private static SmartPortCard CreateSmartPortScanCard(ILogger logger, int bootUnit, byte bootMarker, byte floppyMarker, bool includeMirrorRead)
+    private static SmartPortCard CreateSmartPortScanCard(ILogger logger, int bootUnit, byte bootMarker, byte floppyMarker, ScanBootProbe probe)
     {
         var card = new SmartPortCard(logger) { SlotNumber = 5 };
-        RamVolumeMedia unitOne = CreateBootMedia(blockCount: 800, blockTwoMarker: floppyMarker);
-        RamVolumeMedia bootMedia = CreateBootMedia(blockCount: 8, blockZero: CreateScanBootBlock(includeMirrorRead), blockTwoMarker: bootMarker);
+        RamVolumeMedia? unitOne = probe == ScanBootProbe.SecondRead
+            ? null
+            : CreateBootMedia(blockCount: 800, blockTwoMarker: floppyMarker);
+        RamVolumeMedia bootMedia = CreateBootMedia(blockCount: 8, blockZero: CreateScanBootBlock(probe, bootUnit), blockTwoMarker: bootMarker);
 
         card.AddUnit(CreateDeclaration(1, VolumeKind.Floppy35, removable: true), unitOne, imagePath: null);
         card.AddUnit(CreateDeclaration(2, VolumeKind.Floppy35, removable: true), media: null, imagePath: null);
@@ -1133,7 +1204,7 @@ public sealed class BootScanTrapControllerTests
             Removable: removable,
             WriteProtect: false);
 
-    private static byte[] CreateScanBootBlock(bool includeMirrorRead)
+    private static byte[] CreateScanBootBlock(ScanBootProbe probe, int bootUnit)
     {
         byte[] block = new byte[512];
         block[0x01] = 0x86; // STX $43
@@ -1162,15 +1233,15 @@ public sealed class BootScanTrapControllerTests
         block[0x18] = 0x80;
         block[0x19] = 0xC5;
         block[0x1A] = 0xB0; // BCS fail
-        block[0x1B] = includeMirrorRead ? (byte)0x16 : (byte)0x09;
         block[0x1C] = 0xAD; // LDA $0900
         block[0x1D] = 0x00;
         block[0x1E] = 0x09;
         block[0x1F] = 0x8D; // STA $0240
         block[0x20] = 0x40;
         block[0x21] = 0x02;
-        if (!includeMirrorRead)
+        if (probe == ScanBootProbe.SecondRead)
         {
+            block[0x1B] = 0x07; // to $23
             block[0x22] = 0xDB; // STP
             block[0x23] = 0xA9; // LDA #$EE
             block[0x24] = 0xEE;
@@ -1181,28 +1252,63 @@ public sealed class BootScanTrapControllerTests
             return block;
         }
 
-        block[0x22] = 0xA9; // LDA #$20
-        block[0x23] = 0x20;
-        block[0x24] = 0x85; // STA $43
-        block[0x25] = 0x43;
-        block[0x26] = 0x20; // JSR $C580
-        block[0x27] = 0x80;
-        block[0x28] = 0xC5;
-        block[0x29] = 0xB0; // BCS $32
-        block[0x2A] = 0x07;
-        block[0x2B] = 0xAD; // LDA $0900
-        block[0x2C] = 0x00;
-        block[0x2D] = 0x09;
-        block[0x2E] = 0x8D; // STA $0241
-        block[0x2F] = 0x41;
-        block[0x30] = 0x02;
-        block[0x31] = 0xDB; // STP
-        block[0x32] = 0xA9; // LDA #$EE
-        block[0x33] = 0xEE;
-        block[0x34] = 0x8D; // STA $0240
-        block[0x35] = 0x40;
-        block[0x36] = 0x02;
-        block[0x37] = 0xDB; // STP
+        if (probe == ScanBootProbe.Slot2Drive1)
+        {
+            block[0x1B] = 0x16; // to $32
+            block[0x22] = 0xA9; // LDA #$20
+            block[0x23] = 0x20;
+            block[0x24] = 0x85; // STA $43
+            block[0x25] = 0x43;
+            block[0x26] = 0x20; // JSR $C580
+            block[0x27] = 0x80;
+            block[0x28] = 0xC5;
+            block[0x29] = 0xB0; // BCS $32
+            block[0x2A] = 0x07;
+            block[0x2B] = 0xAD; // LDA $0900
+            block[0x2C] = 0x00;
+            block[0x2D] = 0x09;
+            block[0x2E] = 0x8D; // STA $0241
+            block[0x2F] = 0x41;
+            block[0x30] = 0x02;
+            block[0x31] = 0xDB; // STP
+            block[0x32] = 0xA9; // LDA #$EE
+            block[0x33] = 0xEE;
+            block[0x34] = 0x8D; // STA $0240
+            block[0x35] = 0x40;
+            block[0x36] = 0x02;
+            block[0x37] = 0xDB; // STP
+            return block;
+        }
+
+        block[0x1B] = 0x15; // to $31
+        block[0x22] = 0x20; // JSR $C583
+        block[0x23] = 0x83;
+        block[0x24] = 0xC5;
+        block[0x25] = SmartPortCommand.Read;
+        block[0x26] = 0x40; // parameter list at $0840
+        block[0x27] = 0x08;
+        block[0x28] = 0xB0; // BCS $31
+        block[0x29] = 0x07;
+        block[0x2A] = 0xAD; // LDA $0900
+        block[0x2B] = 0x00;
+        block[0x2C] = 0x09;
+        block[0x2D] = 0x8D; // STA $0241
+        block[0x2E] = 0x41;
+        block[0x2F] = 0x02;
+        block[0x30] = 0xDB; // STP
+        block[0x31] = 0xA9; // LDA #$EE
+        block[0x32] = 0xEE;
+        block[0x33] = 0x8D; // STA $0240
+        block[0x34] = 0x40;
+        block[0x35] = 0x02;
+        block[0x36] = 0xDB; // STP
+        block[0x40] = 0x03;
+        block[0x41] = (byte)bootUnit;
+        block[0x42] = 0x00; // buffer $0900
+        block[0x43] = 0x09;
+        block[0x44] = 0x02; // block 2
+        block[0x45] = 0x00;
+        block[0x46] = 0x00;
         return block;
     }
 

@@ -56,7 +56,7 @@ public static class BlockFirmwareImage
 
         // $10-$2F: our boot stub. Set ProDOS zero page $42-$47 for a read of unit
         // slot << 4 at buffer $0800 and block 0, call $Cn80, and branch to STP on failure.
-        // Success loads the unit byte and JMPs to $0801.
+        // Success loads X from $43 and JMPs to $0801.
         // $10-$17: LDA #$01 and STA $42 select read; LDA #unit and STA $43 select the unit.
         image[0x10] = 0xA9;
         image[0x11] = 0x01;

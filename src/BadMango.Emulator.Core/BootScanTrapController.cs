@@ -20,7 +20,9 @@ using Serilog.Events;
 /// The trap is armed only when <c>$FABA</c> is <c>$A0</c> and <c>$FABC</c>..<c>$FABD</c>
 /// are <c>$C6 $01</c>. It runs only when that address is fetched, so the CPU hot loop
 /// is unchanged. A separate slot-firmware trap at <c>$Cn14</c> applies a pending block
-/// unit and is not on the instruction hot path.
+/// unit, or clears a stale boot-unit swap when the entry has none. It is not on the
+/// instruction hot path. A warm reset drops a unit the scan selected but <c>$Cn14</c>
+/// has not applied.
 /// </para>
 /// <para>
 /// <see cref="SkipEmptyDrives"/> only skips empty targets. <see cref="RemovableMediaPrecedence"/>
@@ -35,7 +37,7 @@ using Serilog.Events;
 /// leaves the monitor ROM's own scan in place.
 /// </para>
 /// </remarks>
-public sealed class BootScanTrapController : IMachineBuiltCallback
+public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiver
 {
     private const byte SloopLdyOpcode = 0xA0;
     private const byte SloopDecOpcode = 0xC6;
@@ -197,6 +199,20 @@ public sealed class BootScanTrapController : IMachineBuiltCallback
 
         this.RegisterBlockUnitOverrideTraps();
         this.IsArmed = true;
+    }
+
+    /// <inheritdoc />
+    public void OnResetAsserted(Cycle cycle)
+    {
+        _ = cycle;
+        this.pendingUnitBySlot.Clear();
+    }
+
+    /// <inheritdoc />
+    public void OnResetReleased(Cycle cycle)
+    {
+        _ = cycle;
+        this.pendingUnitBySlot.Clear();
     }
 
     /// <summary>
@@ -572,7 +588,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback
                 "BLOCK_BOOT_UNIT_OVERRIDE",
                 TrapCategory.SlotFirmware,
                 this.CreateBlockUnitTrapHandler(slot),
-                "Apply one-shot boot unit override before $Cn80.");
+                "Apply the scan boot unit, or clear a stale swap when this entry has no pending unit.");
         }
     }
 

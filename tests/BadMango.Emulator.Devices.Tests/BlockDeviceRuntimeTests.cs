@@ -329,12 +329,16 @@ public sealed class BlockDeviceRuntimeTests
         var runtime = CreateRuntime();
         runtime.Slot = 5;
         var unitOne = new FakeBlockMedia(blockCount: 6);
+        var unitTwo = new FakeBlockMedia(blockCount: 5);
         var unitThree = new FakeBlockMedia(blockCount: 4);
         byte[] unitOneBlock = CreatePattern(0x11);
+        byte[] unitTwoBlock = CreatePattern(0x22);
         byte[] unitThreeBlock = CreatePattern(0x73);
         unitOne.SetBlock(0, unitOneBlock);
+        unitTwo.SetBlock(0, unitTwoBlock);
         unitThree.SetBlock(0, unitThreeBlock);
         runtime.AddUnit(CreateDeclaration(unit: 1), unitOne, "/tmp/unit1.po");
+        runtime.AddUnit(CreateDeclaration(unit: 2), unitTwo, "/tmp/unit2.po");
         runtime.AddUnit(CreateDeclaration(unit: 3), unitThree, "/tmp/unit3.po");
         runtime.SetPendingBootUnit(3);
 
@@ -343,6 +347,16 @@ public sealed class BlockDeviceRuntimeTests
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
         AssertSuccess(cpu);
         Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitThreeBlock));
+
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0x50, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitThreeBlock));
+
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0xD0, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitTwoBlock));
 
         SetProdosCommand(cpu, SmartPortCommand.Read, 0x20, 0x0800, 0);
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
@@ -361,6 +375,21 @@ public sealed class BlockDeviceRuntimeTests
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
         AssertSuccess(cpu);
         Assert.That(cpu.GetMainSlice(0x2000, 512), Is.EqualTo(unitOneBlock));
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(cpu, list, unit: 2, buffer: 0x2000, block: 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x2000, 512), Is.EqualTo(unitTwoBlock));
+
+        PrepareSmartPortStatusCall(cpu, SmartPortCommand.Status, parameterListAddress: list, statusCode: 0x00);
+        cpu.Write8((ushort)(list + 1), 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Read8(0x4000), Is.EqualTo(3));
+        });
 
         PrepareSmartPortStatusCall(cpu, SmartPortCommand.Status, parameterListAddress: list, statusCode: 0x00);
         cpu.Write8((ushort)(list + 1), 1);
@@ -387,6 +416,164 @@ public sealed class BlockDeviceRuntimeTests
         runtime.HandleProdos(cpu, CreateBus(), CreateContext());
         AssertSuccess(cpu);
         Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitOneBlock));
+    }
+
+    /// <summary>
+    /// Verifies the first ProDOS call under an active unit-3 swap follows the unit byte.
+    /// </summary>
+    [Test]
+    public void HandleProdos_PendingUnit3_FirstMirrorReadUsesSwapInsteadOfPendingUnit()
+    {
+        var runtime = CreateRuntime();
+        runtime.Slot = 5;
+        var unitOne = new FakeBlockMedia(blockCount: 6);
+        var unitThree = new FakeBlockMedia(blockCount: 4);
+        byte[] unitOneBlock = CreatePattern(0x11);
+        byte[] unitThreeBlock = CreatePattern(0x73);
+        unitOne.SetBlock(0, unitOneBlock);
+        unitThree.SetBlock(0, unitThreeBlock);
+        runtime.AddUnit(CreateDeclaration(unit: 1), unitOne, "/tmp/unit1.po");
+        runtime.AddUnit(CreateDeclaration(unit: 3), unitThree, "/tmp/unit3.po");
+        runtime.SetPendingBootUnit(3);
+
+        var cpu = new FakeCpu();
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0x20, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitOneBlock));
+
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0x50, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitThreeBlock));
+    }
+
+    /// <summary>
+    /// Verifies a pending unit 5 swaps SmartPort unit 5 with unit 1 and leaves unit 2 and the slot-2 mirror alone.
+    /// </summary>
+    [Test]
+    public void HandleProdos_PendingUnit5_SwapsSmartPortUnitAndLeavesUnit2AndSlotMirror()
+    {
+        var runtime = CreateRuntime();
+        runtime.Slot = 5;
+        var unitOne = new FakeBlockMedia(blockCount: 6);
+        var unitTwo = new FakeBlockMedia(blockCount: 5);
+        var unitThree = new FakeBlockMedia(blockCount: 4);
+        var unitFour = new FakeBlockMedia(blockCount: 3);
+        var unitFive = new FakeBlockMedia(blockCount: 8);
+        byte[] unitOneBlock = CreatePattern(0x11);
+        byte[] unitTwoBlock = CreatePattern(0x22);
+        byte[] unitThreeBlock = CreatePattern(0x33);
+        byte[] unitFourBlock = CreatePattern(0x44);
+        byte[] unitFiveBlock = CreatePattern(0x55);
+        unitOne.SetBlock(0, unitOneBlock);
+        unitTwo.SetBlock(0, unitTwoBlock);
+        unitThree.SetBlock(0, unitThreeBlock);
+        unitFour.SetBlock(0, unitFourBlock);
+        unitFive.SetBlock(0, unitFiveBlock);
+        runtime.AddUnit(CreateDeclaration(unit: 1), unitOne, "/tmp/unit1.po");
+        runtime.AddUnit(CreateDeclaration(unit: 2), unitTwo, "/tmp/unit2.po");
+        runtime.AddUnit(CreateDeclaration(unit: 3), unitThree, "/tmp/unit3.po");
+        runtime.AddUnit(CreateDeclaration(unit: 4), unitFour, "/tmp/unit4.po");
+        runtime.AddUnit(CreateDeclaration(unit: 5), unitFive, "/tmp/unit5.po");
+        runtime.SetPendingBootUnit(5);
+
+        var cpu = new FakeCpu();
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0x20, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitThreeBlock));
+
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0xA0, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitFourBlock));
+
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0x50, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitFiveBlock));
+
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0xD0, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitTwoBlock));
+
+        const ushort list = 0x3000;
+        PrepareSmartPortCall(cpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(cpu, list, unit: 1, buffer: 0x2000, block: 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x2000, 512), Is.EqualTo(unitFiveBlock));
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(cpu, list, unit: 5, buffer: 0x2000, block: 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x2000, 512), Is.EqualTo(unitOneBlock));
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(cpu, list, unit: 2, buffer: 0x2000, block: 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x2000, 512), Is.EqualTo(unitTwoBlock));
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.ExtendedRead, list, isExtended: true);
+        WriteExtendedReadWriteParameters(cpu, list, unit: 5, buffer: 0x2000, block: 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x2000, 512), Is.EqualTo(unitOneBlock));
+
+        PrepareSmartPortStatusCall(cpu, SmartPortCommand.Status, parameterListAddress: list, statusCode: 0x00);
+        cpu.Write8((ushort)(list + 1), 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Read8(0x4000), Is.EqualTo(5));
+        });
+
+        PrepareSmartPortStatusCall(cpu, SmartPortCommand.Status, parameterListAddress: list, statusCode: 0x00);
+        cpu.Write8((ushort)(list + 1), 1);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Read8(0x4001), Is.EqualTo(8));
+            Assert.That(cpu.Read8(0x4002), Is.EqualTo(0));
+        });
+
+        PrepareSmartPortStatusCall(cpu, SmartPortCommand.Status, parameterListAddress: list, statusCode: 0x00);
+        cpu.Write8((ushort)(list + 1), 5);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Read8(0x4001), Is.EqualTo(6));
+            Assert.That(cpu.Read8(0x4002), Is.EqualTo(0));
+        });
+
+        PrepareSmartPortStatusCall(cpu, SmartPortCommand.Status, parameterListAddress: list, statusCode: 0x00);
+        cpu.Write8((ushort)(list + 1), 2);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Read8(0x4001), Is.EqualTo(5));
+            Assert.That(cpu.Read8(0x4002), Is.EqualTo(0));
+        });
+
+        runtime.ClearPendingBootUnit();
+        SetProdosCommand(cpu, SmartPortCommand.Read, 0x50, 0x0800, 0);
+        runtime.HandleProdos(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x0800, 512), Is.EqualTo(unitOneBlock));
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(cpu, list, unit: 5, buffer: 0x2000, block: 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.That(cpu.GetMainSlice(0x2000, 512), Is.EqualTo(unitFiveBlock));
     }
 
     /// <summary>

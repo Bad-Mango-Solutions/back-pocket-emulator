@@ -5,7 +5,7 @@
 namespace BadMango.Emulator.Bus;
 
 /// <summary>
-/// Read-only block-card view used by the SLOOP boot scan.
+/// Block-card view used by the SLOOP boot scan.
 /// </summary>
 /// <remarks>
 /// Core cannot reference the Devices assembly. Block cards implement this surface
@@ -40,9 +40,13 @@ public interface IBlockBootSurface
     bool TryGetBootUnit(int unit, out BlockBootUnit bootUnit);
 
     /// <summary>
-    /// Sets a pending one-shot unit for firmware block-zero boot.
+    /// Arms scan-initiated boot for one unit.
     /// </summary>
     /// <param name="unit">The 1-based unit number.</param>
+    /// <remarks>
+    /// For unit 3 or higher, logical unit 1 and <paramref name="unit"/> stay swapped
+    /// on ProDOS and SmartPort calls until <see cref="ClearPendingBootUnit"/>.
+    /// </remarks>
     void SetPendingBootUnit(int unit);
 
     /// <summary>

@@ -190,9 +190,15 @@ public sealed class BlockDeviceRuntime
     }
 
     /// <summary>
-    /// Sets a pending one-shot unit for the firmware boot read at $Cn80.
+    /// Arms scan-initiated boot for one unit.
     /// </summary>
     /// <param name="unit">The 1-based block unit.</param>
+    /// <remarks>
+    /// The next ProDOS block-zero read of logical unit 1 comes from this unit.
+    /// For unit 3 or higher, logical unit 1 and that unit stay swapped on ProDOS
+    /// <c>$Cn80</c> and SmartPort calls, including STATUS, until
+    /// <see cref="ClearPendingBootUnit"/>.
+    /// </remarks>
     public void SetPendingBootUnit(int unit)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
@@ -427,18 +433,25 @@ public sealed class BlockDeviceRuntime
             CommandKind commandKind;
             int blocksTransferred = 0;
 
-            UnitState? unitState = null;
-            byte resolveResult = SmartPortError.Ok;
-            if (pendingBootUnit.HasValue)
+            UnitState? unitState;
+            byte resolveResult;
+
+            // Units 1 and 2 stay a one-shot: after this read the firmware unit byte already names them.
+            // Unit 3+ keeps a symmetric swap, so this call resolves the unit byte the same way later calls do.
+            if (pendingBootUnit.HasValue && !bootUnitSwap.HasValue)
             {
                 int pendingUnit = pendingBootUnit.Value;
                 pendingBootUnit = null;
                 unitState = TryGetConfiguredUnit(pendingUnit);
                 resolveResult = unitState is null ? SmartPortError.NoDevice : SmartPortError.Ok;
             }
-            else if (!TryResolveProdosUnit(unitByte, out unitState, out resolveResult))
+            else
             {
-                resolveResult = resolveResult == 0 ? SmartPortError.BadUnit : resolveResult;
+                pendingBootUnit = null;
+                if (!TryResolveProdosUnit(unitByte, out unitState, out resolveResult))
+                {
+                    resolveResult = resolveResult == 0 ? SmartPortError.BadUnit : resolveResult;
+                }
             }
 
             if (resolveResult != SmartPortError.Ok)
@@ -982,20 +995,12 @@ public sealed class BlockDeviceRuntime
     }
 
     private int MapLogicalToPhysicalUnit(int logicalUnit)
-    {
-        if (!bootUnitSwap.HasValue)
+        => bootUnitSwap switch
         {
-            return logicalUnit;
-        }
-
-        int swapUnit = bootUnitSwap.Value;
-        if (logicalUnit == 1)
-        {
-            return swapUnit;
-        }
-
-        return logicalUnit == swapUnit ? 1 : logicalUnit;
-    }
+            int swappedUnit when logicalUnit == 1 => swappedUnit,
+            int swappedUnit when logicalUnit == swappedUnit => 1,
+            _ => logicalUnit,
+        };
 
     private byte ExecuteSmartPortStatus(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
         => ExecuteSmartPortStatusCore(cpu, parameterListAddress, out commandKind, extendedLayout: false);
