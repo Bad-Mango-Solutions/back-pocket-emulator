@@ -96,6 +96,9 @@ public sealed class ScsiCard : ISlotCard, IBlockDeviceController, IFlushableStor
     public int UnitCount => runtime.UnitCount;
 
     /// <inheritdoc />
+    public int HighestConfiguredUnit => runtime.HighestConfiguredUnit;
+
+    /// <inheritdoc />
     public bool ExposesSmartPort => true;
 
     /// <inheritdoc />
@@ -177,6 +180,22 @@ public sealed class ScsiCard : ISlotCard, IBlockDeviceController, IFlushableStor
         BlockUnitSnapshot unit = GetUnit(unitIndex);
         return new BlockBootUnit(unit.HasMedia, unit.Kind);
     }
+
+    /// <inheritdoc />
+    public bool TryGetBootUnit(int unit, out BlockBootUnit bootUnit)
+    {
+        if (!runtime.TryGetUnit(unit, out BlockUnitSnapshot snapshot))
+        {
+            bootUnit = default;
+            return false;
+        }
+
+        bootUnit = new BlockBootUnit(snapshot.HasMedia, snapshot.Kind);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public void SetPendingBootUnit(int unit) => runtime.SetPendingBootUnit(unit);
 
     /// <inheritdoc />
     public IBlockMedia? GetMedia(int unitIndex) => runtime.GetMedia(unitIndex);

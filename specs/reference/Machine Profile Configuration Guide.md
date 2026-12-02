@@ -492,13 +492,13 @@ The `boot` section controls startup behavior.
 | `autoStart` | Start emulation automatically when profile loads (default: `false`; omitted means stay powered off) |
 | `skipEmptyDrives` | Skip empty scan-initiated boot targets. This is the only thing the flag does. Default `true`, including when `boot` is omitted |
 | `removableMediaPrecedence` | When `true`, inserted removable media boot before fixed disks machine-wide: 5.25", then 3.5", then hard disk, RAM, and network, regardless of slot. Within a class the higher slot is first. When `false` (the default), the scan keeps slot order 7 down to 1 |
-| `bootOrder` | Optional list of `<slot>` or `<slot>:<unit>` targets. Replaces both slot order and `removableMediaPrecedence`. Empty entries are skipped only when `skipEmptyDrives` is true. After the list is exhausted, remaining slots are scanned with the other two settings. A unit-specific entry consumes that slot |
+| `bootOrder` | Optional list of `<slot>` or `<slot>:<unit>` targets. Replaces both slot order and `removableMediaPrecedence`. Empty entries are skipped only when `skipEmptyDrives` is true. After the list is exhausted, remaining slots are scanned with the other two settings. A unit-specific entry consumes the slot-level retry; later units remain eligible |
 | `autoVideoWindowOpen` | Open the video display window automatically |
 | `startupSlot` | Accepted by the schema and not applied. Guest ROM autostart owns the boot slot |
 | `powerOnMemory.pattern` | Power-on RAM pattern: `zero`, `apple-iie`, `alternating-00-ff`, or `random` |
 | `powerOnMemory.seed` | (Optional) Deterministic seed; omitted uses a host-clock seed for each power-on |
 
-The three scan settings are independent. Defaults behave like real hardware except that empty drives are skipped. `skipEmptyDrives: false` with the other two left off leaves the monitor ROM's own slot scan in place, so an empty Disk II hangs in `$Cn00` when it is the highest match. Disk II autostart boots drive 1, so `6:2` is rejected. Block scan boot accepts units 1 and 2. `PR#n`, `IN#n`, and a direct `JMP $Cn00` still enter an empty card. The `bootscan` debugger command shows the effective order and can set a one-shot override for the next scan.
+The three scan settings are independent. Defaults behave like real hardware except that empty drives are skipped. `skipEmptyDrives: false` with the other two left off leaves the monitor ROM's own slot scan in place, so an empty Disk II hangs in `$Cn00` when it is the highest match. Disk II autostart boots drive 1, so `6:2` is rejected. SmartPort, SCSI, and workstation cards accept configured block units 1 through 8. `PR#n`, `IN#n`, and a direct `JMP $Cn00` still enter an empty card. The `bootscan` debugger command shows the effective order and can set a one-shot override for the next scan.
 
 ---
 

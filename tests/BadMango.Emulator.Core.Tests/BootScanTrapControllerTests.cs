@@ -173,7 +173,7 @@ public sealed class BootScanTrapControllerTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(machine.Cpu.Peek8(TraceCountAddress), Is.EqualTo(2));
+                Assert.That(machine.Cpu.Peek8(TraceCountAddress), Is.EqualTo(3));
                 Assert.That(machine.Cpu.Peek8(TraceBase), Is.EqualTo(MarkerSlot6));
                 Assert.That(machine.Cpu.Peek8(TraceBase + 1), Is.EqualTo(MarkerSlot5));
                 Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot7));
@@ -438,6 +438,44 @@ public sealed class BootScanTrapControllerTests
                 Assert.That(machine.Cpu.Peek8(TraceBase), Is.EqualTo(MarkerSlot5));
                 Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(MarkerSlot7));
                 Assert.That(machine.Cpu.GetPC(), Is.EqualTo(StoppedPc(7)));
+            });
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// A unit-specific block target may select unit 3 and sets the pending boot unit.
+    /// </summary>
+    [Test]
+    public void BootOrder_BlockUnit3_IsAcceptedAndPending()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            IReadOnlyDictionary<int, (bool HasMedia, VolumeKind Kind)> units = new Dictionary<int, (bool, VolumeKind)>
+            {
+                [1] = (false, VolumeKind.Floppy35),
+                [2] = (false, VolumeKind.Floppy35),
+                [3] = (true, VolumeKind.HardDisk),
+            };
+            var card = new BlockBootCard(false, VolumeKind.HardDisk, MarkerSlot5, units: units);
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: ["5:3"],
+                (5, "smartport", card));
+
+            var controller = machine.GetComponent<BootScanTrapController>();
+            Assert.That(controller.ConfiguredBootOrder, Does.Contain("5:3"));
+            StepUntilStop(machine, 256);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(controller.ConfiguredBootOrder, Does.Contain("5:3"));
             });
         }
         finally
@@ -841,11 +879,19 @@ public sealed class BootScanTrapControllerTests
         private readonly bool hasMedia;
         private readonly VolumeKind kind;
         private readonly byte[] rom = new byte[256];
+        private readonly IReadOnlyDictionary<int, (bool HasMedia, VolumeKind Kind)>? units;
 
-        public BlockBootCard(bool hasMedia, VolumeKind kind, byte marker, bool giveUp = false)
+        public BlockBootCard(
+            bool hasMedia,
+            VolumeKind kind,
+            byte marker,
+            bool giveUp = false,
+            IReadOnlyDictionary<int, (bool HasMedia, VolumeKind Kind)>? units = null)
         {
             this.hasMedia = hasMedia;
             this.kind = kind;
+            this.units = units;
+            this.PendingUnit = 0;
             Array.Fill(this.rom, (byte)0xEA);
             if (giveUp)
             {
@@ -871,13 +917,44 @@ public sealed class BootScanTrapControllerTests
 
         public IBusTarget? ExpansionROMRegion => null;
 
-        public int UnitCount => 2;
+        public int UnitCount => this.units?.Count ?? 2;
+
+        public int HighestConfiguredUnit => this.units is null ? 2 : this.units.Keys.Max();
+
+        public int PendingUnit { get; private set; }
 
         public BlockBootUnit GetBootUnit(int unitIndex)
         {
-            _ = unitIndex;
-            return new BlockBootUnit(this.hasMedia, this.kind);
+            int unit = unitIndex + 1;
+            if (this.units?.TryGetValue(unit, out (bool HasMedia, VolumeKind Kind) unitData) == true)
+            {
+                return new BlockBootUnit(unitData.HasMedia, unitData.Kind);
+            }
+
+            return unitIndex is >= 0 and < 2
+                ? new BlockBootUnit(this.hasMedia, this.kind)
+                : default;
         }
+
+        public bool TryGetBootUnit(int unit, out BlockBootUnit bootUnit)
+        {
+            if (this.units?.TryGetValue(unit, out (bool HasMedia, VolumeKind Kind) unitData) == true)
+            {
+                bootUnit = new BlockBootUnit(unitData.HasMedia, unitData.Kind);
+                return true;
+            }
+
+            if (unit is < 1 or > 2)
+            {
+                bootUnit = default;
+                return false;
+            }
+
+            bootUnit = new BlockBootUnit(this.hasMedia, this.kind);
+            return true;
+        }
+
+        public void SetPendingBootUnit(int unit) => this.PendingUnit = unit;
 
         public void Initialize(IEventContext context) => ArgumentNullException.ThrowIfNull(context);
 

@@ -88,6 +88,7 @@ public sealed class BlockDeviceRuntime
     private int unitCount;
     private bool busy;
     private int slot;
+    private int? pendingBootUnit;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
@@ -185,6 +186,17 @@ public sealed class BlockDeviceRuntime
 
             return false;
         }
+    }
+
+    /// <summary>
+    /// Sets a pending one-shot unit for the firmware boot read at $Cn80.
+    /// </summary>
+    /// <param name="unit">The 1-based block unit.</param>
+    public void SetPendingBootUnit(int unit)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(unit, MaxUnits);
+        pendingBootUnit = unit;
     }
 
     /// <summary>
@@ -293,6 +305,24 @@ public sealed class BlockDeviceRuntime
     }
 
     /// <summary>
+    /// Attempts to get a snapshot of a 1-based configured unit.
+    /// </summary>
+    /// <param name="unit">The 1-based unit number.</param>
+    /// <param name="snapshot">The unit snapshot when configured.</param>
+    /// <returns><see langword="true"/> when the unit is configured.</returns>
+    public bool TryGetUnit(int unit, out BlockUnitSnapshot snapshot)
+    {
+        if (unit is >= 1 and <= MaxUnits && units[unit - 1] is not null)
+        {
+            snapshot = GetUnit(unit - 1);
+            return true;
+        }
+
+        snapshot = default;
+        return false;
+    }
+
+    /// <summary>
     /// Checks whether an eject can succeed and performs the synchronous flush probe.
     /// </summary>
     /// <param name="unitIndex">The zero-based unit index.</param>
@@ -386,25 +416,39 @@ public sealed class BlockDeviceRuntime
             CommandKind commandKind;
             int blocksTransferred = 0;
 
-            if (!TryResolveProdosUnit(unitByte, out UnitState? unitState))
+            UnitState? unitState = null;
+            byte resolveResult = SmartPortError.Ok;
+            if (pendingBootUnit.HasValue)
             {
-                resultCode = SmartPortError.BadUnit;
+                int pendingUnit = pendingBootUnit.Value;
+                pendingBootUnit = null;
+                unitState = TryGetConfiguredUnit(pendingUnit);
+                resolveResult = unitState is null ? SmartPortError.NoDevice : SmartPortError.Ok;
+            }
+            else if (!TryResolveProdosUnit(unitByte, out unitState, out resolveResult))
+            {
+                resolveResult = resolveResult == 0 ? SmartPortError.BadUnit : resolveResult;
+            }
+
+            if (resolveResult != SmartPortError.Ok)
+            {
+                resultCode = resolveResult;
                 commandKind = CommandKind.Status;
             }
             else
             {
                 resultCode = command switch
                 {
-                    SmartPortCommand.Status => ExecuteProdosStatus(unitState, out commandKind),
-                    SmartPortCommand.Read => ExecuteRead(unitState, cpu, bufferAddress, blockNumber, out commandKind),
-                    SmartPortCommand.Write => ExecuteWrite(unitState, cpu, bufferAddress, blockNumber, out commandKind),
-                    SmartPortCommand.Format => ExecuteFormat(unitState, out commandKind),
+                    SmartPortCommand.Status => ExecuteProdosStatus(unitState!, out commandKind),
+                    SmartPortCommand.Read => ExecuteRead(unitState!, cpu, bufferAddress, blockNumber, out commandKind),
+                    SmartPortCommand.Write => ExecuteWrite(unitState!, cpu, bufferAddress, blockNumber, out commandKind),
+                    SmartPortCommand.Format => ExecuteFormat(unitState!, out commandKind),
                     _ => SetBadCommand(out commandKind),
                 };
 
-                if (resultCode == SmartPortError.Ok && command == SmartPortCommand.Status && unitState.Media is not null)
+                if (resultCode == SmartPortError.Ok && command == SmartPortCommand.Status && unitState!.Media is not null)
                 {
-                    int blockCount = unitState.Media.BlockCount;
+                    int blockCount = unitState!.Media.BlockCount;
                     cpu.Registers.X.SetByte((byte)(blockCount & 0xFF));
                     cpu.Registers.Y.SetByte((byte)((blockCount >> 8) & 0xFF));
                 }
@@ -873,12 +917,31 @@ public sealed class BlockDeviceRuntime
         }
     }
 
-    private bool TryResolveProdosUnit(byte unitByte, [NotNullWhen(true)] out UnitState? unitState)
+    private bool TryResolveProdosUnit(byte unitByte, [NotNullWhen(true)] out UnitState? unitState, out byte resultCode)
     {
         unitState = null;
-        if (slot != 0 && (unitByte & 0x70) != (slot << 4))
+        resultCode = SmartPortError.BadUnit;
+        int unitNumber;
+
+        if (slot != 0)
         {
-            return false;
+            int unitSlot = (unitByte & 0x70) >> 4;
+            if (slot == 5 && unitSlot == 2)
+            {
+                unitNumber = (unitByte & ProdosDriveMask) == 0 ? 3 : 4;
+            }
+            else if (unitSlot == slot)
+            {
+                unitNumber = (unitByte & ProdosDriveMask) == 0 ? 1 : 2;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        else
+        {
+            unitNumber = (unitByte & ProdosDriveMask) == 0 ? 1 : 2;
         }
 
         if ((unitByte & ProdosLowNibbleMask) != 0)
@@ -886,10 +949,21 @@ public sealed class BlockDeviceRuntime
             return false;
         }
 
-        int unitNumber = (unitByte & ProdosDriveMask) == 0 ? 1 : 2;
-        unitState = units[unitNumber - 1];
+        unitState = TryGetConfiguredUnit(unitNumber);
+        if (unitState is null)
+        {
+            resultCode = SmartPortError.NoDevice;
+        }
+        else
+        {
+            resultCode = SmartPortError.Ok;
+        }
+
         return unitState is not null;
     }
+
+    private UnitState? TryGetConfiguredUnit(int unitNumber)
+        => unitNumber is >= 1 and <= MaxUnits ? units[unitNumber - 1] : null;
 
     private bool TryGetSmartPortUnit(byte unitNumber, out UnitState? unitState)
     {
@@ -928,7 +1002,7 @@ public sealed class BlockDeviceRuntime
 
         if (unitNumber == 0)
         {
-            cpu.Write8(statusBufferAddress, (byte)unitCount);
+            cpu.Write8(statusBufferAddress, (byte)HighestConfiguredUnit);
             return SmartPortError.Ok;
         }
 

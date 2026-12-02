@@ -35,7 +35,8 @@ public sealed class BootScanCommand : CommandHandlerBase, ICommandHelp
         "bootOrder and a one-shot override replace slot order and removable-media precedence for their entries; " +
         "after that list is exhausted the scan falls back to the remaining slots and still honors the other two settings. " +
         "'bootscan override ...' sets a one-shot order consumed by the next scan-initiated boot. " +
-        "'bootscan clear' clears that pending override. Disk II scan boot is drive 1, so 6:2 is rejected.";
+        "'bootscan clear' clears that pending override. Disk II scan boot is drive 1, so 6:2 is rejected. " +
+        "SmartPort, SCSI, and workstation cards accept configured block units 1 through 8.";
 
     /// <inheritdoc />
     public IReadOnlyList<CommandOption> Options { get; } = [];

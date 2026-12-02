@@ -68,8 +68,8 @@ public sealed class BootProfile
     /// Empty entries are skipped only when <see cref="SkipEmptyDrives"/> is true.
     /// </para>
     /// <para>
-    /// Disk II autostart boots drive 1, so <c>6:2</c> is rejected. Block cards accept
-    /// units 1 and 2, which is what the ProDOS unit byte can name.
+    /// Disk II autostart boots drive 1, so <c>6:2</c> is rejected. SmartPort, SCSI, and
+    /// workstation block cards accept configured units 1 through 8.
     /// </para>
     /// </remarks>
     [JsonPropertyName("bootOrder")]
