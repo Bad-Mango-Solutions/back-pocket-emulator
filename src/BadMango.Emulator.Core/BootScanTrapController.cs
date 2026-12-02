@@ -27,7 +27,7 @@ using Serilog.Events;
 /// opts into 5.25", then 3.5", then fixed media, regardless of slot. <see cref="ConfiguredBootOrder"/>
 /// replaces both of those orders. After that list is exhausted, the scan falls back to the
 /// remaining slots and still honors the other two settings. A unit-specific attempt consumes
-/// the slot-level target so the same card is not entered again.
+/// the slot-level retry. Later units on the same card stay eligible.
 /// </para>
 /// <para>
 /// With the defaults (skip empty, no precedence, no boot order) the scan is slot 7 down to 1
@@ -111,10 +111,10 @@ public sealed class BootScanTrapController : IMachineBuiltCallback
     /// Gets the current effective order preview.
     /// </summary>
     /// <remarks>
-    /// Custom entries come first. A unit-specific entry consumes that slot, so the
-    /// slot-level fallback is omitted. The fallback is the remaining slots in slot
-    /// order, or in removable-media order when that setting is on, and it skips
-    /// empty targets only when <see cref="SkipEmptyDrives"/> is on.
+    /// Custom entries come first. A slot-level entry consumes that slot, so its fallback
+    /// units are omitted. A unit-specific entry leaves the card's other units eligible.
+    /// The fallback is the remaining targets in slot order, or in removable-media order
+    /// when that setting is on, and it skips empty targets only when <see cref="SkipEmptyDrives"/> is on.
     /// </remarks>
     public IReadOnlyList<string> EffectiveOrderPreview
     {

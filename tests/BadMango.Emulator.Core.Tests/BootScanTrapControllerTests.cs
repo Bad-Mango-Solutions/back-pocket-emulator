@@ -7,6 +7,9 @@ namespace BadMango.Emulator.Core.Tests;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Storage.Media;
 
@@ -23,6 +26,10 @@ public sealed class BootScanTrapControllerTests
     private const ushort TraceCountAddress = 0x0241;
     private const ushort TraceBase = 0x0300;
     private const ushort MsLotAddress = 0x07F8;
+    private const ushort BootBlockAddress = 0x0800;
+    private const ushort BootBlockStopPc = 0x0807;
+    private const ushort ProdosUnitAddress = 0x0043;
+    private const byte Slot5Unit1Byte = 0x50;
 
     /// <summary>
     /// Default policy is slot order with empty drives skipped: hard disk in slot 7 beats an empty Disk II in slot 6.
@@ -447,7 +454,7 @@ public sealed class BootScanTrapControllerTests
     }
 
     /// <summary>
-    /// A unit-specific block target may select unit 3 and sets the pending boot unit.
+    /// A <c>bootOrder</c> of <c>5:3</c> drives the scan, sets the pending unit, and reads that unit's block 0.
     /// </summary>
     [Test]
     public void BootOrder_BlockUnit3_IsAcceptedAndPending()
@@ -455,13 +462,9 @@ public sealed class BootScanTrapControllerTests
         string romPath = CreateRomImage();
         try
         {
-            IReadOnlyDictionary<int, (bool HasMedia, VolumeKind Kind)> units = new Dictionary<int, (bool, VolumeKind)>
-            {
-                [1] = (false, VolumeKind.Floppy35),
-                [2] = (false, VolumeKind.Floppy35),
-                [3] = (true, VolumeKind.HardDisk),
-            };
-            var card = new BlockBootCard(false, VolumeKind.HardDisk, MarkerSlot5, units: units);
+            BlockBootCard card = CreateBlockReadCard(
+                Units((1, false, VolumeKind.Floppy35), (2, false, VolumeKind.Floppy35), (3, true, VolumeKind.HardDisk)),
+                Signatures((1, 0x11), (3, 0x33)));
             using IMachine machine = BuildMachine(
                 romPath,
                 skipEmptyDrives: true,
@@ -469,14 +472,219 @@ public sealed class BootScanTrapControllerTests
                 bootOrder: ["5:3"],
                 (5, "smartport", card));
 
-            var controller = machine.GetComponent<BootScanTrapController>();
+            BootScanTrapController controller = RequireBootScan(machine);
             Assert.That(controller.ConfiguredBootOrder, Does.Contain("5:3"));
-            StepUntilStop(machine, 256);
+            StepUntilStop(machine, 512);
+
+            AssertPendingBlock(machine, card, unit: 3, signature: 0x33);
+            Assert.That(card.PendingUnits, Is.EqualTo(new[] { 3 }));
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// A one-shot override of <c>5:3</c> selects that unit's block 0 ahead of a higher Disk II.
+    /// </summary>
+    [Test]
+    public void ScanBoot_OneShotOverride_BlockUnit3_ReadsThatBlock()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            BlockBootCard card = CreateBlockReadCard(
+                Units((1, true, VolumeKind.Floppy35), (3, true, VolumeKind.HardDisk)),
+                Signatures((1, 0x11), (3, 0x33)));
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: ["6"],
+                (5, "smartport", card),
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: true, loop: false, MarkerSlot6)));
+
+            BootScanTrapController controller = RequireBootScan(machine);
+            bool accepted = controller.TrySetOneShotOverride(["5:3"], out string? error);
 
             Assert.Multiple(() =>
             {
-                Assert.That(controller.ConfiguredBootOrder, Does.Contain("5:3"));
+                Assert.That(accepted, Is.True);
+                Assert.That(error, Is.Null);
             });
+            StepUntilStop(machine, 512);
+
+            AssertPendingBlock(machine, card, unit: 3, signature: 0x33);
+            Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(0x33));
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// Skip-empty boots the hard disk on unit 3 when units 1 and 2 are empty 3.5" drives.
+    /// </summary>
+    [Test]
+    public void ScanBoot_SkipEmpty_EmptyFloppy35Units_BootsHardDiskUnit3()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            BlockBootCard card = CreateBlockReadCard(
+                Units((1, false, VolumeKind.Floppy35), (2, false, VolumeKind.Floppy35), (3, true, VolumeKind.HardDisk)),
+                Signatures((1, 0x11), (3, 0x33)));
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: null,
+                (5, "smartport", card));
+
+            BootScanTrapController controller = RequireBootScan(machine);
+            Assert.That(controller.EffectiveOrderPreview, Is.EqualTo(new[] { "5:3" }));
+            StepUntilStop(machine, 512);
+
+            AssertPendingBlock(machine, card, unit: 3, signature: 0x33);
+            Assert.That(card.PendingUnits, Is.EqualTo(new[] { 3 }));
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// Precedence tries a 5.25" with media, then a 3.5" with media, then the first hard disk.
+    /// A failed unit does not hide later units on the same card.
+    /// </summary>
+    [Test]
+    public void ScanBoot_Precedence_525Then35ThenFirstHardDisk_DoesNotHideLaterUnits()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            BlockBootCard card = CreateBlockReadCard(
+                Units(
+                    (1, true, VolumeKind.Floppy35),
+                    (2, false, VolumeKind.Floppy35),
+                    (3, true, VolumeKind.HardDisk),
+                    (4, true, VolumeKind.HardDisk),
+                    (5, true, VolumeKind.HardDisk),
+                    (6, true, VolumeKind.HardDisk)),
+                Signatures((1, 0x35), (3, 0x33), (4, 0x44)),
+                failingUnits: new HashSet<int> { 1 });
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: true,
+                bootOrder: null,
+                (5, "smartport", card),
+                (6, "disk-ii-compatible", new DiskBootCard(6, hasMedia: true, loop: false, MarkerSlot6, giveUp: true)));
+
+            StepUntilStop(machine, 512);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(TraceCountAddress), Is.EqualTo(1));
+                Assert.That(machine.Cpu.Peek8(TraceBase), Is.EqualTo(MarkerSlot6));
+                Assert.That(card.PendingUnits, Is.EqualTo(new[] { 1, 3 }));
+            });
+            AssertPendingBlock(machine, card, unit: 3, signature: 0x33);
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// A sparse card boots the configured unit by number and does not treat holes as unit 1.
+    /// </summary>
+    [Test]
+    public void ScanBoot_SparseLayout_BootsConfiguredUnit6()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            BlockBootCard card = CreateBlockReadCard(
+                Units((1, false, VolumeKind.Floppy35), (6, true, VolumeKind.HardDisk)),
+                Signatures((1, 0x11), (6, 0x66)));
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: null,
+                (5, "smartport", card));
+
+            BootScanTrapController controller = RequireBootScan(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.TryGetBootUnit(2, out _), Is.False);
+                Assert.That(card.TryGetBootUnit(6, out BlockBootUnit unit6), Is.True);
+                Assert.That(unit6.HasMedia, Is.True);
+                Assert.That(controller.EffectiveOrderPreview, Is.EqualTo(new[] { "5:6" }));
+            });
+            StepUntilStop(machine, 512);
+
+            AssertPendingBlock(machine, card, unit: 6, signature: 0x66);
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// SCSI and workstation profile types accept a configured block unit above 2.
+    /// </summary>
+    /// <param name="cardType">The block-card profile type.</param>
+    [TestCase("scsi")]
+    [TestCase("workstation")]
+    public void BootOrder_ScsiAndWorkstationUnit3_BootThatUnit(string cardType)
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            BlockBootCard card = CreateBlockReadCard(
+                Units((3, true, VolumeKind.HardDisk)),
+                Signatures((3, 0x33)));
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: ["5:3"],
+                (5, cardType, card));
+
+            StepUntilStop(machine, 512);
+            AssertPendingBlock(machine, card, unit: 3, signature: 0x33);
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// Block scan boot rejects a unit above the card cap of 8.
+    /// </summary>
+    [Test]
+    public void BootOrder_BlockUnit9_IsRejected()
+    {
+        string romPath = CreateRomImage();
+        try
+        {
+            InvalidOperationException? error = Assert.Throws<InvalidOperationException>(() =>
+                BuildMachine(
+                    romPath,
+                    skipEmptyDrives: true,
+                    removableMediaPrecedence: false,
+                    bootOrder: ["5:9"],
+                    (5, "smartport", new BlockBootCard(hasMedia: true, VolumeKind.HardDisk, MarkerSlot5))));
+
+            Assert.That(error!.Message, Does.Contain("1 through 8"));
         }
         finally
         {
@@ -740,6 +948,55 @@ public sealed class BootScanTrapControllerTests
         Assert.Fail("Machine did not halt within the step budget.");
     }
 
+    private static BootScanTrapController RequireBootScan(IMachine machine)
+    {
+        BootScanTrapController? controller = machine.GetComponent<BootScanTrapController>();
+        Assert.That(controller, Is.Not.Null);
+        return controller ?? throw new InvalidOperationException("Boot scan controller was not installed.");
+    }
+
+    private static void AssertPendingBlock(IMachine machine, BlockBootCard card, int unit, byte signature)
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.PendingUnit, Is.EqualTo(unit));
+            Assert.That(machine.Cpu.GetPC(), Is.EqualTo(BootBlockStopPc));
+            Assert.That(machine.Cpu.Peek8(BootBlockAddress), Is.EqualTo(signature));
+            Assert.That(machine.Cpu.Peek8(MarkerAddress), Is.EqualTo(signature));
+            Assert.That(machine.Cpu.Peek8(ProdosUnitAddress), Is.EqualTo(Slot5Unit1Byte));
+            Assert.That(machine.Cpu.Halted, Is.True);
+        });
+    }
+
+    private static BlockBootCard CreateBlockReadCard(
+        IReadOnlyDictionary<int, (bool HasMedia, VolumeKind Kind)> units,
+        IReadOnlyDictionary<int, byte> signatures,
+        IReadOnlySet<int>? failingUnits = null)
+        => new(false, VolumeKind.HardDisk, marker: 0, readBlockZero: true, units: units, blockSignatures: signatures, failingUnits: failingUnits);
+
+    private static Dictionary<int, (bool HasMedia, VolumeKind Kind)> Units(
+        params (int Unit, bool HasMedia, VolumeKind Kind)[] entries)
+    {
+        var units = new Dictionary<int, (bool HasMedia, VolumeKind Kind)>(entries.Length);
+        foreach ((int unit, bool hasMedia, VolumeKind kind) in entries)
+        {
+            units[unit] = (hasMedia, kind);
+        }
+
+        return units;
+    }
+
+    private static Dictionary<int, byte> Signatures(params (int Unit, byte Signature)[] entries)
+    {
+        var signatures = new Dictionary<int, byte>(entries.Length);
+        foreach ((int unit, byte signature) in entries)
+        {
+            signatures[unit] = signature;
+        }
+
+        return signatures;
+    }
+
     private sealed class DiskBootCard : ISlotCard, IDiskController
     {
         private readonly bool hasMedia;
@@ -878,21 +1135,46 @@ public sealed class BootScanTrapControllerTests
     {
         private readonly bool hasMedia;
         private readonly VolumeKind kind;
+        private readonly bool readBlockZero;
         private readonly byte[] rom = new byte[256];
         private readonly IReadOnlyDictionary<int, (bool HasMedia, VolumeKind Kind)>? units;
+        private readonly Dictionary<int, byte[]> blockImages = [];
+        private readonly IReadOnlySet<int> failingUnits;
+        private readonly List<int> pendingUnits = [];
+        private IEventContext? eventContext;
+        private int slotNumber;
+        private bool bootReadRegistered;
 
         public BlockBootCard(
             bool hasMedia,
             VolumeKind kind,
             byte marker,
             bool giveUp = false,
-            IReadOnlyDictionary<int, (bool HasMedia, VolumeKind Kind)>? units = null)
+            IReadOnlyDictionary<int, (bool HasMedia, VolumeKind Kind)>? units = null,
+            bool readBlockZero = false,
+            IReadOnlyDictionary<int, byte>? blockSignatures = null,
+            IReadOnlySet<int>? failingUnits = null)
         {
             this.hasMedia = hasMedia;
             this.kind = kind;
             this.units = units;
+            this.readBlockZero = readBlockZero;
+            this.failingUnits = failingUnits ?? new HashSet<int>();
             this.PendingUnit = 0;
+            if (blockSignatures is not null)
+            {
+                foreach ((int unit, byte signature) in blockSignatures)
+                {
+                    this.blockImages[unit] = CreateBootBlock(signature);
+                }
+            }
+
             Array.Fill(this.rom, (byte)0xEA);
+            if (readBlockZero)
+            {
+                return;
+            }
+
             if (giveUp)
             {
                 WriteGiveUp(this.rom, marker);
@@ -909,7 +1191,16 @@ public sealed class BootScanTrapControllerTests
 
         public PeripheralKind Kind => PeripheralKind.SlotCard;
 
-        public int SlotNumber { get; set; }
+        public int SlotNumber
+        {
+            get => this.slotNumber;
+            set
+            {
+                this.slotNumber = value;
+                this.InstallBootFirmware();
+                this.RegisterBootReadTrap();
+            }
+        }
 
         public SlotIOHandlers? IOHandlers => null;
 
@@ -923,12 +1214,16 @@ public sealed class BootScanTrapControllerTests
 
         public int PendingUnit { get; private set; }
 
+        public IReadOnlyList<int> PendingUnits => this.pendingUnits;
+
         public BlockBootUnit GetBootUnit(int unitIndex)
         {
             int unit = unitIndex + 1;
-            if (this.units?.TryGetValue(unit, out (bool HasMedia, VolumeKind Kind) unitData) == true)
+            if (this.units is not null)
             {
-                return new BlockBootUnit(unitData.HasMedia, unitData.Kind);
+                return this.units.TryGetValue(unit, out (bool HasMedia, VolumeKind Kind) unitData)
+                    ? new BlockBootUnit(unitData.HasMedia, unitData.Kind)
+                    : default;
             }
 
             return unitIndex is >= 0 and < 2
@@ -938,10 +1233,16 @@ public sealed class BootScanTrapControllerTests
 
         public bool TryGetBootUnit(int unit, out BlockBootUnit bootUnit)
         {
-            if (this.units?.TryGetValue(unit, out (bool HasMedia, VolumeKind Kind) unitData) == true)
+            if (this.units is not null)
             {
-                bootUnit = new BlockBootUnit(unitData.HasMedia, unitData.Kind);
-                return true;
+                if (this.units.TryGetValue(unit, out (bool HasMedia, VolumeKind Kind) unitData))
+                {
+                    bootUnit = new BlockBootUnit(unitData.HasMedia, unitData.Kind);
+                    return true;
+                }
+
+                bootUnit = default;
+                return false;
             }
 
             if (unit is < 1 or > 2)
@@ -954,9 +1255,18 @@ public sealed class BootScanTrapControllerTests
             return true;
         }
 
-        public void SetPendingBootUnit(int unit) => this.PendingUnit = unit;
+        public void SetPendingBootUnit(int unit)
+        {
+            this.PendingUnit = unit;
+            this.pendingUnits.Add(unit);
+        }
 
-        public void Initialize(IEventContext context) => ArgumentNullException.ThrowIfNull(context);
+        public void Initialize(IEventContext context)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            this.eventContext = context;
+            this.RegisterBootReadTrap();
+        }
 
         public void Reset()
         {
@@ -968,6 +1278,75 @@ public sealed class BootScanTrapControllerTests
 
         public void OnExpansionROMDeselected()
         {
+        }
+
+        private static byte[] CreateBootBlock(byte signature)
+        {
+            var block = new byte[8];
+            block[0] = signature;
+            block[1] = 0xA9;
+            block[2] = signature;
+            block[3] = 0x8D;
+            block[4] = 0x40;
+            block[5] = 0x02;
+            block[6] = 0xDB;
+            return block;
+        }
+
+        private void InstallBootFirmware()
+        {
+            if (!this.readBlockZero || this.slotNumber is < 1 or > 7)
+            {
+                return;
+            }
+
+            BlockFirmwareImage.Create(this.slotNumber, Math.Max(1, this.HighestConfiguredUnit), anyRemovable: false)
+                .CopyTo(this.rom, 0);
+        }
+
+        private void RegisterBootReadTrap()
+        {
+            if (!this.readBlockZero || this.bootReadRegistered || this.slotNumber is < 1 or > 7 || this.eventContext is null)
+            {
+                return;
+            }
+
+            if (this.eventContext.GetComponent<ITrapRegistry>() is not ITrapRegistry registry)
+            {
+                return;
+            }
+
+            registry.RegisterSlotDependent(
+                (Addr)(0xC000 | (this.slotNumber << 8) | 0x80),
+                this.slotNumber,
+                "TEST_BOOT_READ",
+                TrapCategory.SlotFirmware,
+                this.ReadPendingBlockZero,
+                "Read block zero of the pending boot unit.");
+            this.bootReadRegistered = true;
+        }
+
+        private TrapResult ReadPendingBlockZero(ICpu cpu, IMemoryBus bus, IEventContext context)
+        {
+            _ = bus;
+            _ = context;
+            int unit = this.PendingUnit;
+            if (this.failingUnits.Contains(unit) || !this.blockImages.TryGetValue(unit, out byte[]? image))
+            {
+                cpu.Registers.A.SetByte(SmartPortError.NoDevice);
+                cpu.Registers.P.SetCarry(true);
+                return TrapResult.Success(new Cycle(2));
+            }
+
+            ushort buffer = (ushort)(cpu.Peek8(0x0044) | (cpu.Peek8(0x0045) << 8));
+            for (int index = 0; index < image.Length; index++)
+            {
+                cpu.Poke8((ushort)(buffer + index), image[index]);
+            }
+
+            cpu.Registers.A.SetByte(SmartPortError.Ok);
+            cpu.Registers.P.SetCarry(false);
+            return TrapResult.Success(new Cycle(2));
         }
     }
 

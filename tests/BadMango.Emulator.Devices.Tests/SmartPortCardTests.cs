@@ -2149,6 +2149,69 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
+    /// A pending boot unit makes the slot firmware read block 0 of that unit while <c>$43</c> stays the card's unit-1 byte.
+    /// </summary>
+    [Test]
+    public void FirmwareBoot_PendingUnit3_ReadsBlockZeroFromUnit3()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const int slot = 5;
+            WriteMarkedBootImage(root, "unit1.hdv", 0x11);
+            WriteMarkedBootImage(root, "unit3.hdv", 0x33);
+            using IMachine machine = Build(
+                root,
+                Card(slot, """{ "drives": [ { "unit": 1, "image": "unit1.hdv" }, { "unit": 3, "image": "unit3.hdv" } ] }"""));
+            Power(machine);
+            CardIn(machine, slot).SetPendingBootUnit(3);
+            ICpu cpu = machine.Cpu;
+
+            bool reachedBootEntry = RunBootToEntry(machine, slot);
+            Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(0x0800), Is.EqualTo(0x33));
+                Assert.That(cpu.Read8(0x0802), Is.EqualTo(0x33));
+                Assert.That(cpu.Read8(0x0043), Is.EqualTo((byte)(slot << 4)));
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Without a pending unit, the same firmware reads block 0 of unit 1.
+    /// </summary>
+    [Test]
+    public void FirmwareBoot_NoPendingUnit_ReadsUnit1BlockZero()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const int slot = 5;
+            WriteMarkedBootImage(root, "unit1.hdv", 0x11);
+            WriteMarkedBootImage(root, "unit3.hdv", 0x33);
+            using IMachine machine = Build(
+                root,
+                Card(slot, """{ "drives": [ { "unit": 1, "image": "unit1.hdv" }, { "unit": 3, "image": "unit3.hdv" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            bool reachedBootEntry = RunBootToEntry(machine, slot);
+            Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
+            Assert.That(cpu.Read8(0x0800), Is.EqualTo(0x11));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies an empty Floppy35 bay halts at the slot stub failure <c>STP</c> (<c>$Cn30</c>; PC <c>$Cn31</c>) and does not jump to <c>$0801</c>.
     /// </summary>
     [Test]
@@ -3114,6 +3177,21 @@ public sealed class SmartPortCardTests
         Array.Fill(data, fill);
         string path = Path.Join(root, name);
         File.WriteAllBytes(path, data);
+        return path;
+    }
+
+    private static string WriteMarkedBootImage(string root, string name, byte marker)
+    {
+        var image = new byte[1024];
+        image[0] = marker;
+        image[1] = 0xA9;
+        image[2] = marker;
+        image[3] = 0x8D;
+        image[4] = (byte)(BootMarkerAddress & 0xFF);
+        image[5] = (byte)(BootMarkerAddress >> 8);
+        image[6] = StpOpcode;
+        string path = Path.Join(root, name);
+        File.WriteAllBytes(path, image);
         return path;
     }
 

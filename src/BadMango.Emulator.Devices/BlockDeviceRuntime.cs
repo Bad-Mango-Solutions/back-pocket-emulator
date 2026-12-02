@@ -950,15 +950,7 @@ public sealed class BlockDeviceRuntime
         }
 
         unitState = TryGetConfiguredUnit(unitNumber);
-        if (unitState is null)
-        {
-            resultCode = SmartPortError.NoDevice;
-        }
-        else
-        {
-            resultCode = SmartPortError.Ok;
-        }
-
+        resultCode = unitState is null ? SmartPortError.NoDevice : SmartPortError.Ok;
         return unitState is not null;
     }
 
