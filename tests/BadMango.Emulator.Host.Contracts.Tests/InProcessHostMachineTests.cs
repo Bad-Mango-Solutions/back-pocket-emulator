@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Host.Contracts.Tests;
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
@@ -243,11 +244,11 @@ public class InProcessHostMachineTests
 
         await session.Control.SetThrottleAsync(id, HostThrottle.Max);
         ulong beforeMax = session.ReadSchedulerCycles(id);
-        await Task.Delay(200);
+        ulong afterMax = await WaitForAdvanceAsync(session, id, beforeMax, TimeSpan.FromSeconds(5));
         Assert.Multiple(() =>
         {
             Assert.That(session.Control.GetMachineInfo(id).EffectiveClockHz, Is.Zero);
-            Assert.That(session.ReadSchedulerCycles(id), Is.GreaterThan(beforeMax));
+            Assert.That(afterMax, Is.GreaterThan(beforeMax));
         });
     }
 
@@ -273,6 +274,143 @@ public class InProcessHostMachineTests
             static (from, to) => TimeSpan.FromSeconds((to - from) / 20.0d));
 
         Assert.That(measured, Is.EqualTo(2.0d));
+    }
+
+    /// <summary>
+    /// Invalid windows produce no ratio: a rewound counter, a non-positive clock, zero or negative elapsed time,
+    /// and a sample shorter than the minimum.
+    /// </summary>
+    [Test]
+    public void CalculateMeasuredSpeed_RejectsInvalidSamples()
+    {
+        const long Nominal = 1_020_484;
+        static TimeSpan Unused(long start, long end)
+            => throw new InvalidOperationException($"Elapsed time is not used for {start} to {end}.");
+
+        double? rewound = InProcessHostSession.CalculateMeasuredSpeed(10, 0, 9, 5, Nominal, TimeSpan.Zero, Unused);
+        double? nonPositiveClock = InProcessHostSession.CalculateMeasuredSpeed(0, 0, 10, 5, 0, TimeSpan.Zero, Unused);
+        double? zeroElapsed = InProcessHostSession.CalculateMeasuredSpeed(
+            0,
+            0,
+            Nominal,
+            1,
+            Nominal,
+            TimeSpan.Zero,
+            static (long _, long _) => TimeSpan.Zero);
+        double? negativeElapsed = InProcessHostSession.CalculateMeasuredSpeed(
+            0,
+            5,
+            Nominal,
+            0,
+            Nominal,
+            TimeSpan.FromSeconds(-10),
+            static (long from, long to) => TimeSpan.FromMilliseconds(to - from));
+        double? shortSample = InProcessHostSession.CalculateMeasuredSpeed(
+            0,
+            0,
+            Nominal,
+            1,
+            Nominal,
+            TimeSpan.FromMilliseconds(100),
+            static (long _, long _) => TimeSpan.FromMilliseconds(99));
+        double? boundary = InProcessHostSession.CalculateMeasuredSpeed(
+            1_000,
+            0,
+            1_000 + Nominal,
+            1,
+            Nominal,
+            TimeSpan.FromSeconds(1),
+            static (from, to) => TimeSpan.FromSeconds(to - from));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rewound, Is.Null);
+            Assert.That(nonPositiveClock, Is.Null);
+            Assert.That(zeroElapsed, Is.Null);
+            Assert.That(negativeElapsed, Is.Null);
+            Assert.That(shortSample, Is.Null);
+            Assert.That(boundary, Is.EqualTo(1.0d));
+        });
+    }
+
+    /// <summary>
+    /// Speed sampling starts on <see cref="Stopwatch"/> and stays off the run loop until a test replaces it.
+    /// </summary>
+    [Test]
+    public void SpeedSampling_DefaultsToStopwatch()
+    {
+        using InProcessHostSession session = Open();
+        Func<long> timestamp = Stopwatch.GetTimestamp;
+        Func<long, long, TimeSpan> elapsed = Stopwatch.GetElapsedTime;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(session.ReadSpeedTimestamp.Method, Is.SameAs(timestamp.Method));
+            Assert.That(session.ReadSpeedTimestamp.Target, Is.Null);
+            Assert.That(session.GetSpeedElapsedTime.Method, Is.SameAs(elapsed.Method));
+            Assert.That(session.GetSpeedElapsedTime.Target, Is.Null);
+        });
+    }
+
+    /// <summary>
+    /// The first sample and a throttle change mid-window publish nothing, then the next window matches the cycle delta.
+    /// </summary>
+    /// <returns>The test task.</returns>
+    [Test]
+    public async Task MeasuredSpeed_MatchesCycleDeltaAndResetsWhenThrottleChanges()
+    {
+        InProcessHostSession session = Open();
+        ManualResetEventSlim running = new(true);
+        try
+        {
+            long timestamp = 0;
+            session.ReadSpeedTimestamp = () => timestamp;
+            session.GetSpeedElapsedTime = static (start, end) => TimeSpan.FromMilliseconds(end - start);
+
+            MachineId id = Add(session, "Workshop");
+            await session.Control.PowerOnAsync(id);
+            HoldIrq(session, id);
+            _ = await WaitForAdvanceAsync(session, id, session.ReadSchedulerCycles(id), TimeSpan.FromSeconds(5));
+            await FreezeMachineAsync(session, id, running);
+
+            Assert.That(session.Control.GetMachineInfo(id).MeasuredSpeed, Is.Null, "Zero elapsed is not a sample.");
+
+            timestamp = 99;
+            Assert.That(session.Control.GetMachineInfo(id).MeasuredSpeed, Is.Null, "The first window is shorter than the minimum.");
+
+            timestamp = 1_000;
+            ulong windowStart = session.ReadSchedulerCycles(id);
+            await session.Control.SetThrottleAsync(id, HostThrottle.Double);
+            HostMachineInfo doubled = session.Control.GetMachineInfo(id);
+            long nominal = doubled.NominalClockHz;
+            Assert.Multiple(() =>
+            {
+                Assert.That(session.ReadSchedulerCycles(id), Is.EqualTo(windowStart));
+                Assert.That(doubled.EffectiveClockHz, Is.EqualTo(nominal * 2));
+                Assert.That(doubled.EffectiveClockHz, Is.EqualTo(2_040_968));
+                Assert.That(doubled.MeasuredSpeed, Is.Null, "Changing throttle discards the open sample.");
+            });
+
+            running.Set();
+            _ = await WaitForAdvanceAsync(session, id, windowStart, TimeSpan.FromSeconds(5));
+            await FreezeMachineAsync(session, id, running);
+
+            ulong windowEnd = session.ReadSchedulerCycles(id);
+            timestamp = 2_000;
+            double? measured = session.Control.GetMachineInfo(id).MeasuredSpeed;
+            double expected = (windowEnd - windowStart) / TimeSpan.FromMilliseconds(1_000).TotalSeconds / nominal;
+            Assert.Multiple(() =>
+            {
+                Assert.That(windowEnd, Is.GreaterThan(windowStart));
+                Assert.That(measured, Is.EqualTo(expected));
+            });
+        }
+        finally
+        {
+            running.Set();
+            session.Dispose();
+            running.Dispose();
+        }
     }
 
     /// <summary>
@@ -332,8 +470,8 @@ public class InProcessHostMachineTests
         await session.Control.PauseAsync(first);
         ulong firstPaused = session.ReadSchedulerCycles(first);
         ulong secondRunning = session.ReadSchedulerCycles(second);
+        ulong secondLater = await WaitForAdvanceAsync(session, second, secondRunning, TimeSpan.FromSeconds(5));
         await Task.Delay(250);
-        ulong secondLater = session.ReadSchedulerCycles(second);
 
         Assert.Multiple(() =>
         {
@@ -647,9 +785,15 @@ public class InProcessHostMachineTests
         machine.Post(() => machine.Signals.Deassert(SignalLine.IRQ, deviceId: 1, machine.Now));
     }
 
-    private static async Task<ulong> WaitForAdvanceAsync(InProcessHostSession session, MachineId id, ulong previous)
+    private static async Task<ulong> WaitForAdvanceAsync(
+        InProcessHostSession session,
+        MachineId id,
+        ulong previous,
+        TimeSpan? timeout = null)
     {
-        for (int attempt = 0; attempt < 50; attempt++)
+        TimeSpan budget = timeout ?? TimeSpan.FromSeconds(1);
+        Stopwatch watch = Stopwatch.StartNew();
+        while (watch.Elapsed <= budget)
         {
             ulong cycles = session.ReadSchedulerCycles(id);
             if (cycles > previous)
@@ -662,6 +806,21 @@ public class InProcessHostMachineTests
 
         Assert.Fail($"Scheduler cycles stayed at {previous}.");
         return previous;
+    }
+
+    private static async Task FreezeMachineAsync(InProcessHostSession session, MachineId id, ManualResetEventSlim running)
+    {
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        running.Reset();
+        session.GetMachine(id).Post(() =>
+        {
+            entered.TrySetResult();
+            running.Wait();
+        });
+
+        Task winner = await Task.WhenAny(entered.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.That(winner, Is.SameAs(entered.Task), "The machine thread did not reach the speed-sample freeze.");
+        await entered.Task;
     }
 
     private static InProcessHostSession Open()

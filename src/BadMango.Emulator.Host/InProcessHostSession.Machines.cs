@@ -27,7 +27,10 @@ public sealed partial class InProcessHostSession
     /// <param name="nominalClockHz">Nominal machine clock in hertz.</param>
     /// <param name="minimumSample">Minimum elapsed time required to produce a sample.</param>
     /// <param name="elapsedTime">Function that calculates elapsed time between the two timestamps.</param>
-    /// <returns>The measured speed ratio, or <see langword="null"/> when the sample is invalid.</returns>
+    /// <returns>
+    /// The measured speed ratio, or <see langword="null"/> when the counter rewound, the nominal clock is not
+    /// positive, elapsed time is not positive, or the sample is shorter than <paramref name="minimumSample"/>.
+    /// </returns>
     internal static double? CalculateMeasuredSpeed(
         ulong startCycles,
         long startTimestamp,
@@ -37,13 +40,13 @@ public sealed partial class InProcessHostSession
         TimeSpan minimumSample,
         Func<long, long, TimeSpan> elapsedTime)
     {
-        if (endCycles < startCycles)
+        if (endCycles < startCycles || nominalClockHz <= 0)
         {
             return null;
         }
 
         TimeSpan elapsed = elapsedTime(startTimestamp, endTimestamp);
-        if (elapsed < minimumSample)
+        if (elapsed <= TimeSpan.Zero || elapsed < minimumSample)
         {
             return null;
         }
