@@ -1,0 +1,641 @@
+// <copyright file="BootScanTrapController.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Bus;
+
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Storage.Media;
+
+using Serilog;
+using Serilog.Events;
+
+/// <summary>
+/// Implements scan-initiated boot policy on top of a SLOOP trap at <c>$FABA</c>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The trap is armed only when <c>$FABA</c> is <c>$A0</c> and <c>$FABC</c>..<c>$FABD</c>
+/// are <c>$C6 $01</c>. It runs only when that address is fetched, so the CPU hot loop
+/// is unchanged. A separate slot-firmware trap at <c>$Cn14</c> applies a pending block
+/// unit and is not on the instruction hot path.
+/// </para>
+/// <para>
+/// <see cref="SkipEmptyDrives"/> only skips empty targets. <see cref="RemovableMediaPrecedence"/>
+/// opts into 5.25", then 3.5", then fixed media, regardless of slot. <see cref="ConfiguredBootOrder"/>
+/// replaces both of those orders. After that list is exhausted, the scan falls back to the
+/// remaining slots and still honors the other two settings. A unit-specific attempt consumes
+/// the slot-level target so the same card is not entered again.
+/// </para>
+/// <para>
+/// With the defaults (skip empty, no precedence, no boot order) the scan is slot 7 down to 1
+/// and empty drives are skipped. Turning skip-empty off, with the other two settings left off,
+/// leaves the monitor ROM's own scan in place.
+/// </para>
+/// </remarks>
+public sealed class BootScanTrapController : IMachineBuiltCallback
+{
+    private const byte SloopLdyOpcode = 0xA0;
+    private const byte SloopDecOpcode = 0xC6;
+    private const byte SloopDecOperand = 0x01;
+    private const Addr SloopAddress = 0xFABA;
+    private const Addr SloopDecAddress = 0xFABC;
+    private const Addr SloopDecOperandAddress = 0xFABD;
+    private const Addr SlotPointerLow = 0x0000;
+    private const Addr SlotPointerHigh = 0x0001;
+    private const Addr MsLotAddress = 0x07F8;
+    private const Addr ProdosUnitNumber = 0x0043;
+    private const int BlockBootUnitLoadOffset = 0x14;
+    private const int BlockBootUnitContinueOffset = 0x18;
+    private const byte FirstScanHighByte = 0xC8;
+    private const byte EndScanSentinel = 0xC1;
+    private const byte ProdosSecondDriveMask = 0x80;
+
+    private readonly Dictionary<int, int> pendingUnitBySlot = [];
+    private readonly HashSet<int> attemptedSlots = [];
+    private readonly HashSet<int> consumedSlotLevel = [];
+    private readonly HashSet<BootScanTarget> attemptedTargets = [];
+    private readonly List<BootScanTarget> fallbackOrder = [];
+
+    private ISlotManager? slots;
+    private ITrapRegistry? trapRegistry;
+    private ILogger? logger;
+    private IReadOnlyList<BootScanTarget> configuredOrder = [];
+    private IReadOnlyList<BootScanTarget>? pendingOverride;
+    private IReadOnlyList<BootScanTarget>? activeOverride;
+    private bool skipEmptyDrives = true;
+    private bool removableMediaPrecedence;
+    private bool scanActive;
+
+    /// <summary>
+    /// Gets a value indicating whether the SLOOP trap is armed.
+    /// </summary>
+    public bool IsArmed { get; private set; }
+
+    /// <summary>
+    /// Gets a value indicating whether scan-initiated boot skips empty targets.
+    /// </summary>
+    public bool SkipEmptyDrives => this.skipEmptyDrives;
+
+    /// <summary>
+    /// Gets a value indicating whether inserted removable media boot before fixed disks.
+    /// </summary>
+    public bool RemovableMediaPrecedence => this.removableMediaPrecedence;
+
+    /// <summary>
+    /// Gets the configured profile boot order.
+    /// </summary>
+    public IReadOnlyList<string> ConfiguredBootOrder => this.configuredOrder.Select(static target => target.ToString()).ToArray();
+
+    /// <summary>
+    /// Gets the pending one-shot override order.
+    /// </summary>
+    public IReadOnlyList<string> PendingOverride => this.pendingOverride?.Select(static target => target.ToString()).ToArray() ?? [];
+
+    /// <summary>
+    /// Gets a value indicating whether the next scan leaves ordering to the monitor ROM.
+    /// </summary>
+    /// <remarks>
+    /// This is the authentic path: skip-empty is off, removable-media precedence is off,
+    /// and neither <c>bootOrder</c> nor a one-shot override is set.
+    /// </remarks>
+    public bool UsesAuthenticSlotScan =>
+        !this.skipEmptyDrives
+        && !this.removableMediaPrecedence
+        && this.configuredOrder.Count == 0
+        && this.pendingOverride is not { Count: > 0 };
+
+    /// <summary>
+    /// Gets the current effective order preview.
+    /// </summary>
+    /// <remarks>
+    /// Custom entries come first. A unit-specific entry consumes that slot, so the
+    /// slot-level fallback is omitted. The fallback is the remaining slots in slot
+    /// order, or in removable-media order when that setting is on, and it skips
+    /// empty targets only when <see cref="SkipEmptyDrives"/> is on.
+    /// </remarks>
+    public IReadOnlyList<string> EffectiveOrderPreview
+    {
+        get
+        {
+            IReadOnlyList<BootScanTarget> custom = this.pendingOverride ?? this.configuredOrder;
+            var targets = new List<string>(custom.Count + PeripheralSlots.Maximum);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var consumedSlots = new HashSet<int>();
+            foreach (BootScanTarget target in custom)
+            {
+                string text = target.ToString();
+                if (seen.Add(text))
+                {
+                    targets.Add(text);
+                }
+
+                consumedSlots.Add(target.Slot);
+            }
+
+            if (!this.PreviewDrivesPolicy(custom.Count))
+            {
+                return targets;
+            }
+
+            var fallback = new List<BootScanTarget>();
+            this.BuildFallbackOrder(fallback);
+            foreach (BootScanTarget target in fallback)
+            {
+                if (consumedSlots.Contains(target.Slot))
+                {
+                    continue;
+                }
+
+                string text = target.ToString();
+                if (seen.Add(text))
+                {
+                    targets.Add(text);
+                }
+            }
+
+            return targets;
+        }
+    }
+
+    /// <inheritdoc />
+    public void OnMachineBuilt(IMachine machine)
+    {
+        ArgumentNullException.ThrowIfNull(machine);
+
+        this.trapRegistry = machine.GetComponent<ITrapRegistry>();
+        this.slots = machine.GetComponent<ISlotManager>();
+        this.logger = machine.GetComponent<ILogger>();
+
+        ProfileBootScanOptions? options = machine.GetComponent<ProfileBootScanOptions>();
+        this.skipEmptyDrives = options?.SkipEmptyDrives ?? true;
+        this.removableMediaPrecedence = options?.RemovableMediaPrecedence ?? false;
+        this.configuredOrder = options?.BootOrder ?? [];
+
+        if (this.trapRegistry is null)
+        {
+            return;
+        }
+
+        if (!IsAutostartSloop(machine.Cpu))
+        {
+            this.LogSloopUnarmed();
+            return;
+        }
+
+        this.trapRegistry.Register(
+            SloopAddress,
+            "SLOOP_BOOTSCAN",
+            TrapCategory.MonitorRom,
+            this.HandleSloopTrap,
+            "Boot scan policy at monitor ROM SLOOP.");
+
+        this.RegisterBlockUnitOverrideTraps();
+        this.IsArmed = true;
+    }
+
+    /// <summary>
+    /// Sets a one-shot custom order consumed by the next scan-initiated boot.
+    /// </summary>
+    /// <param name="targets">The order tokens.</param>
+    /// <param name="error">The validation error when setting fails.</param>
+    /// <returns><see langword="true"/> when the override is accepted.</returns>
+    /// <remarks>
+    /// The override replaces <c>bootOrder</c> for one scan, then falls back to the
+    /// remaining slots under the other two settings.
+    /// </remarks>
+    public bool TrySetOneShotOverride(IEnumerable<string> targets, out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+
+        var parsed = new List<BootScanTarget>();
+        foreach (string token in targets)
+        {
+            if (!BootScanTarget.TryParse(token, out BootScanTarget target, out error))
+            {
+                return false;
+            }
+
+            if (!this.ValidateTargetAgainstInstalledCards(target, out error))
+            {
+                return false;
+            }
+
+            parsed.Add(target);
+        }
+
+        if (parsed.Count == 0)
+        {
+            error = "At least one boot target is required.";
+            return false;
+        }
+
+        this.pendingOverride = parsed;
+        error = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Clears any pending one-shot override.
+    /// </summary>
+    public void ClearOneShotOverride() => this.pendingOverride = null;
+
+    private static bool IsAutostartSloop(ICpu cpu)
+    {
+        byte sloop = cpu.Peek8(SloopAddress);
+        byte dec = cpu.Peek8(SloopDecAddress);
+        byte decOperand = cpu.Peek8(SloopDecOperandAddress);
+        return sloop == SloopLdyOpcode && dec == SloopDecOpcode && decOperand == SloopDecOperand;
+    }
+
+    private static int Rank(VolumeKind kind) => kind switch
+    {
+        VolumeKind.Floppy525 => 0,
+        VolumeKind.Floppy35 => 1,
+        _ => 2,
+    };
+
+    private void LogSloopUnarmed()
+    {
+        if (this.logger is null || !this.logger.IsEnabled(LogEventLevel.Debug))
+        {
+            return;
+        }
+
+        this.logger.Debug("Boot scan trap not armed because monitor ROM SLOOP signature at $FABA does not match.");
+    }
+
+    private TrapResult HandleSloopTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
+    {
+        _ = bus;
+        _ = context;
+        byte slotPointer = cpu.Peek8(SlotPointerHigh);
+        if (slotPointer == FirstScanHighByte)
+        {
+            this.BeginScan(consumeOverride: true);
+        }
+        else if (!this.scanActive)
+        {
+            this.BeginScan(consumeOverride: false);
+        }
+
+        if (!this.TryPickTarget(out BootScanTarget target))
+        {
+            if (this.DrivesPolicyScan())
+            {
+                cpu.Poke8(SlotPointerHigh, EndScanSentinel);
+                this.scanActive = false;
+                this.activeOverride = null;
+                this.pendingUnitBySlot.Clear();
+            }
+
+            return TrapResult.NotHandled;
+        }
+
+        this.MarkAttempt(target);
+        if (target.Unit is int unit)
+        {
+            this.pendingUnitBySlot[target.Slot] = unit;
+        }
+        else
+        {
+            this.pendingUnitBySlot.Remove(target.Slot);
+        }
+
+        byte slotPage = (byte)(0xC0 | target.Slot);
+        cpu.Poke8(SlotPointerLow, 0x00);
+        cpu.Poke8(SlotPointerHigh, slotPage);
+        cpu.Poke8(MsLotAddress, (byte)target.Slot);
+        return TrapResult.SuccessWithRedirect(new Cycle(3), (Addr)(0xC000 | (target.Slot << 8)));
+    }
+
+    private void BeginScan(bool consumeOverride)
+    {
+        this.scanActive = true;
+        this.attemptedSlots.Clear();
+        this.consumedSlotLevel.Clear();
+        this.attemptedTargets.Clear();
+        this.pendingUnitBySlot.Clear();
+        if (consumeOverride && this.pendingOverride is not null)
+        {
+            this.activeOverride = this.pendingOverride;
+            this.pendingOverride = null;
+        }
+        else
+        {
+            this.activeOverride = this.configuredOrder;
+        }
+    }
+
+    private bool DrivesPolicyScan() =>
+        this.skipEmptyDrives
+        || this.removableMediaPrecedence
+        || (this.activeOverride?.Count ?? 0) > 0;
+
+    private bool PreviewDrivesPolicy(int customCount) =>
+        this.skipEmptyDrives || this.removableMediaPrecedence || customCount > 0;
+
+    private bool TryPickTarget(out BootScanTarget target)
+    {
+        foreach (BootScanTarget custom in this.activeOverride ?? [])
+        {
+            if (!this.IsTargetAvailable(custom))
+            {
+                continue;
+            }
+
+            target = custom;
+            return true;
+        }
+
+        if (!this.DrivesPolicyScan())
+        {
+            target = default;
+            return false;
+        }
+
+        this.BuildFallbackOrder(this.fallbackOrder);
+        foreach (BootScanTarget candidate in this.fallbackOrder)
+        {
+            if (!this.IsTargetAvailable(candidate))
+            {
+                continue;
+            }
+
+            target = candidate;
+            return true;
+        }
+
+        target = default;
+        return false;
+    }
+
+    private bool IsTargetAvailable(BootScanTarget target)
+    {
+        if (this.attemptedTargets.Contains(target))
+        {
+            return false;
+        }
+
+        if (!target.Unit.HasValue
+            && (this.attemptedSlots.Contains(target.Slot) || this.consumedSlotLevel.Contains(target.Slot)))
+        {
+            return false;
+        }
+
+        if (target.Unit.HasValue && this.attemptedSlots.Contains(target.Slot))
+        {
+            return false;
+        }
+
+        if (!this.TryGetSlotSnapshot(target.Slot, out SlotSnapshot snapshot))
+        {
+            return false;
+        }
+
+        if (!target.Unit.HasValue)
+        {
+            return !this.skipEmptyDrives || snapshot.HasAnyMedia;
+        }
+
+        return !this.skipEmptyDrives || snapshot.HasMedia(target.Unit.Value);
+    }
+
+    private void MarkAttempt(BootScanTarget target)
+    {
+        this.attemptedTargets.Add(target);
+        if (target.Unit.HasValue)
+        {
+            // A unit-specific entry consumes the slot-level target. The card is not
+            // entered again when the fallback reaches that slot, which is what used
+            // to loop when the firmware gave up and the slot was still eligible.
+            this.consumedSlotLevel.Add(target.Slot);
+            return;
+        }
+
+        this.attemptedSlots.Add(target.Slot);
+    }
+
+    private void BuildFallbackOrder(List<BootScanTarget> destination)
+    {
+        destination.Clear();
+        if (this.slots is null)
+        {
+            return;
+        }
+
+        var ranked = new List<SlotRank>(PeripheralSlots.Maximum);
+        for (int slot = PeripheralSlots.Maximum; slot >= PeripheralSlots.Minimum; slot--)
+        {
+            if (!this.TryGetSlotSnapshot(slot, out SlotSnapshot snapshot))
+            {
+                continue;
+            }
+
+            if (this.skipEmptyDrives && !snapshot.HasAnyMedia)
+            {
+                continue;
+            }
+
+            VolumeKind kind = this.skipEmptyDrives ? snapshot.BestPresentKind : snapshot.BestKind;
+            int rank = this.removableMediaPrecedence ? Rank(kind) : 0;
+            ranked.Add(new SlotRank(slot, rank));
+        }
+
+        foreach (SlotRank candidate in ranked
+            .OrderBy(static entry => entry.Rank)
+            .ThenByDescending(static entry => entry.Slot))
+        {
+            destination.Add(new BootScanTarget(candidate.Slot, null));
+        }
+    }
+
+    private bool ValidateTargetAgainstInstalledCards(BootScanTarget target, out string? error)
+    {
+        if (!this.TryGetSlotSnapshot(target.Slot, out SlotSnapshot snapshot))
+        {
+            error = $"Slot {target.Slot} has no scan-initiated boot device.";
+            return false;
+        }
+
+        if (!target.Unit.HasValue)
+        {
+            error = null;
+            return true;
+        }
+
+        if (snapshot.IsDiskIiLike && !snapshot.SupportsBlockUnitOverride)
+        {
+            if (target.Unit.Value != 1)
+            {
+                error = $"Slot {target.Slot} is a Disk II style card; scan-initiated boot supports only drive 1.";
+                return false;
+            }
+
+            error = null;
+            return true;
+        }
+
+        if (!snapshot.SupportsBlockUnitOverride)
+        {
+            error = $"Slot {target.Slot} does not support selecting a specific boot unit.";
+            return false;
+        }
+
+        if (target.Unit.Value is < 1 or > 2)
+        {
+            error = $"Slot {target.Slot} supports only unit 1 or 2 for scan-initiated block boot.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private void RegisterBlockUnitOverrideTraps()
+    {
+        if (this.trapRegistry is null || this.slots is null)
+        {
+            return;
+        }
+
+        for (int slot = PeripheralSlots.Minimum; slot <= PeripheralSlots.Maximum; slot++)
+        {
+            ISlotCard? card = this.slots.GetCard(slot);
+            if (card is not IBlockBootSurface)
+            {
+                continue;
+            }
+
+            Addr address = (Addr)((0xC000 | (slot << 8)) + BlockBootUnitLoadOffset);
+            this.trapRegistry.RegisterSlotDependent(
+                address,
+                slot,
+                "BLOCK_BOOT_UNIT_OVERRIDE",
+                TrapCategory.SlotFirmware,
+                this.CreateBlockUnitTrapHandler(slot),
+                "Apply one-shot boot unit override before $Cn80.");
+        }
+    }
+
+    private TrapHandler CreateBlockUnitTrapHandler(int slot)
+    {
+        return (cpu, bus, context) =>
+        {
+            _ = bus;
+            _ = context;
+            if (!this.pendingUnitBySlot.Remove(slot, out int unit))
+            {
+                return TrapResult.NotHandled;
+            }
+
+            byte unitByte = (byte)(slot << 4);
+            if (unit == 2)
+            {
+                unitByte |= ProdosSecondDriveMask;
+            }
+
+            cpu.Poke8(ProdosUnitNumber, unitByte);
+            return TrapResult.SuccessWithRedirect(
+                new Cycle(2),
+                (Addr)((0xC000 | (slot << 8)) + BlockBootUnitContinueOffset));
+        };
+    }
+
+    private bool TryGetSlotSnapshot(int slot, out SlotSnapshot snapshot)
+    {
+        snapshot = default;
+        if (this.slots?.GetCard(slot) is not ISlotCard card)
+        {
+            return false;
+        }
+
+        bool hasCandidate = false;
+        bool diskDrive1HasMedia = false;
+        bool isDiskIiLike = card is IDiskController;
+        bool supportsBlockOverride = false;
+        VolumeKind bestKind = VolumeKind.Network;
+        VolumeKind bestPresentKind = VolumeKind.Network;
+        bool sawKind = false;
+        bool sawPresentKind = false;
+        var blockUnits = new List<BlockUnitMedia>();
+
+        if (card is IDiskController disk && disk.DriveCount > 0)
+        {
+            DriveSnapshot drive = disk.GetDriveSnapshot(0);
+            hasCandidate = true;
+            diskDrive1HasMedia = drive.HasMedia;
+            Consider(VolumeKind.Floppy525, drive.HasMedia);
+        }
+
+        if (card is IBlockBootSurface block)
+        {
+            supportsBlockOverride = true;
+            for (int unitIndex = 0; unitIndex < block.UnitCount; unitIndex++)
+            {
+                BlockBootUnit bootUnit = block.GetBootUnit(unitIndex);
+                hasCandidate = true;
+                blockUnits.Add(new BlockUnitMedia(bootUnit.HasMedia, bootUnit.Kind));
+                Consider(bootUnit.Kind, bootUnit.HasMedia);
+            }
+        }
+
+        if (!hasCandidate)
+        {
+            return false;
+        }
+
+        bool hasAnyMedia = diskDrive1HasMedia || blockUnits.Exists(static unit => unit.HasMedia);
+        snapshot = new SlotSnapshot(
+            hasAnyMedia,
+            sawKind ? bestKind : VolumeKind.Network,
+            sawPresentKind ? bestPresentKind : VolumeKind.Network,
+            isDiskIiLike,
+            supportsBlockOverride,
+            diskDrive1HasMedia,
+            blockUnits);
+        return true;
+
+        void Consider(VolumeKind kind, bool unitHasMedia)
+        {
+            if (!sawKind || Rank(kind) < Rank(bestKind))
+            {
+                bestKind = kind;
+                sawKind = true;
+            }
+
+            if (unitHasMedia && (!sawPresentKind || Rank(kind) < Rank(bestPresentKind)))
+            {
+                bestPresentKind = kind;
+                sawPresentKind = true;
+            }
+        }
+    }
+
+    private readonly record struct SlotRank(int Slot, int Rank);
+
+    private readonly record struct BlockUnitMedia(bool HasMedia, VolumeKind Kind);
+
+    private readonly record struct SlotSnapshot(
+        bool HasAnyMedia,
+        VolumeKind BestKind,
+        VolumeKind BestPresentKind,
+        bool IsDiskIiLike,
+        bool SupportsBlockUnitOverride,
+        bool DiskDrive1HasMedia,
+        List<BlockUnitMedia> BlockUnits)
+    {
+        public bool HasMedia(int unit)
+        {
+            bool disk = this.IsDiskIiLike && unit == 1 && this.DiskDrive1HasMedia;
+            int index = unit - 1;
+            bool block = this.BlockUnits is not null
+                && index >= 0
+                && index < this.BlockUnits.Count
+                && this.BlockUnits[index].HasMedia;
+            return disk || block;
+        }
+    }
+}

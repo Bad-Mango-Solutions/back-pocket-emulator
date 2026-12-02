@@ -89,7 +89,7 @@ public static class BlockFirmwareImage
         image[0x27] = 0x80;
         image[0x28] = page;
 
-        // $29-$2F: BCS $30 branches to the STP on boot failure; success loads
+        // $29-$2F: BCS $30 branches to the boot-failure path; success loads
         // LDX #unit and JMP $0801.
         image[0x29] = 0xB0;
         image[0x2A] = 0x05;
@@ -99,10 +99,26 @@ public static class BlockFirmwareImage
         image[0x2E] = 0x01;
         image[0x2F] = 0x08;
 
-        // $30, $80, and $83: STP sentinels for boot failure, the ProDOS entry,
+        // $30-$3E, $80, and $83: boot-failure path and STP sentinels for the ProDOS entry,
         // and the SmartPort entry. The host trap handles these entries; these
         // bytes are not Apple driver firmware.
-        image[0x30] = StpOpcode;
+        // Boot failure checks whether $00/$01 still points at this slot's $Cn00.
+        // If so, this is scan-initiated entry and the card gives up via JMP $FABA.
+        // Otherwise (PR#n, IN#n, direct jump), STP preserves the existing behavior.
+        image[0x30] = 0xA5; // LDA $01
+        image[0x31] = 0x01;
+        image[0x32] = 0xC9; // CMP #page
+        image[0x33] = page;
+        image[0x34] = 0xD0; // BNE $3E
+        image[0x35] = 0x08;
+        image[0x36] = 0xA5; // LDA $00
+        image[0x37] = 0x00;
+        image[0x38] = 0xD0; // BNE $3E
+        image[0x39] = 0x04;
+        image[0x3A] = 0x4C; // JMP $FABA
+        image[0x3B] = 0xBA;
+        image[0x3C] = 0xFA;
+        image[0x3E] = StpOpcode;
         image[0x80] = StpOpcode;
         image[0x83] = StpOpcode;
 

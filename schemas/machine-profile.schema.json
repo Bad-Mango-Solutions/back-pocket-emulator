@@ -651,6 +651,24 @@
                     "minimum": 1,
                     "maximum": 7
                 },
+                "skipEmptyDrives": {
+                    "type": "boolean",
+                    "description": "When true, scan-initiated boot skips empty targets. This flag only controls skipping. Defaults to true even when boot is omitted.",
+                    "default": true
+                },
+                "removableMediaPrecedence": {
+                    "type": "boolean",
+                    "description": "When true, inserted removable media boot before fixed disks machine-wide: 5.25, then 3.5, then hard disk and other fixed units, regardless of slot. When false, the scan keeps slot order 7 down to 1. bootOrder replaces both orders.",
+                    "default": false
+                },
+                "bootOrder": {
+                    "type": "array",
+                    "description": "Optional scan-initiated boot order. Each target is '<slot>' or '<slot>:<unit>'. Replaces slot order and removableMediaPrecedence. After the list is exhausted, remaining slots are scanned using the other two settings. Disk II accepts drive 1 only.",
+                    "items": {
+                        "type": "string",
+                        "pattern": "^[1-7](:[1-9][0-9]*)?$"
+                    }
+                },
                 "powerOnMemory": {
                     "type": "object",
                     "description": "Memory pattern applied whenever the machine powers on",

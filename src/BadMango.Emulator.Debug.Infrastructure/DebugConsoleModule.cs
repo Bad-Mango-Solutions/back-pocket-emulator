@@ -102,6 +102,10 @@ public class DebugConsoleModule : Module
             .As<ICommandHandler>()
             .SingleInstance();
 
+        builder.RegisterType<BootScanCommand>()
+            .As<ICommandHandler>()
+            .SingleInstance();
+
         builder.RegisterType<PauseCommand>()
             .As<ICommandHandler>()
             .SingleInstance();

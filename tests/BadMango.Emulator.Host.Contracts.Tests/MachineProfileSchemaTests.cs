@@ -53,6 +53,12 @@ public class MachineProfileSchemaTests
             Assert.That(() => MachineProfileSchema.Validate(SampleProfile()), Throws.Nothing);
             Assert.That(
                 () => MachineProfileSchema.Validate(SampleProfile().Replace(
+                    "\"startupSlot\": 6",
+                    "\"startupSlot\": 6, \"skipEmptyDrives\": true, \"removableMediaPrecedence\": true, \"bootOrder\": [\"6\", \"5:1\"]",
+                    StringComparison.Ordinal)),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(SampleProfile().Replace(
                     "\"timing\": \"instant\"",
                     "\"drives\": [{\"unit\": 1}]",
                     StringComparison.Ordinal)),
@@ -78,6 +84,12 @@ public class MachineProfileSchemaTests
                 "\"drives\": [{\"unit\": 1, \"type\": \"floppy35\"}]",
                 StringComparison.Ordinal),
             "$.devices.slots.cards[0].config.drives[0].type");
+        AssertInvalid(
+            SampleProfile().Replace(
+                "\"startupSlot\": 6",
+                "\"startupSlot\": 6, \"bootOrder\": [\"0\"]",
+                StringComparison.Ordinal),
+            "$.boot.bootOrder[0]");
         AssertInvalid(
             SampleProfile().Replace(
                 "\"type\": \"disk-ii-compatible\", \"config\": { \"timing\": \"instant\" }",
