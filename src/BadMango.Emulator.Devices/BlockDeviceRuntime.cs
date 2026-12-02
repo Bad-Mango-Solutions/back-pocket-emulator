@@ -520,9 +520,9 @@ public sealed class BlockDeviceRuntime
         // succeeded, and this flush can then fail; the caller was already told the
         // eject worked. DiskIIController.ApplyEject has the same window. Force skips
         // this flush so a failed probe flush is not logged a second time.
-        if (flushAgain && !FlushForEject(unit, kind))
+        if (flushAgain)
         {
-            return;
+            _ = FlushForEject(unit, kind);
         }
 
         ClearUnit(unit);
@@ -846,6 +846,18 @@ public sealed class BlockDeviceRuntime
         try
         {
             media.Flush();
+            return true;
+        }
+        catch (ObjectDisposedException ex)
+        {
+            if (logger.IsEnabled(LogEventLevel.Debug))
+            {
+                logger.Debug(
+                    ex,
+                    "Eject flush skipped for unit {Unit}: image backend was already closed.",
+                    unit.Declaration.Unit);
+            }
+
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1403,6 +1415,19 @@ public sealed class BlockDeviceRuntime
         try
         {
             unit.Media.Flush();
+            ClearUnit(unit);
+            return SmartPortError.Ok;
+        }
+        catch (ObjectDisposedException ex)
+        {
+            if (logger.IsEnabled(LogEventLevel.Debug))
+            {
+                logger.Debug(
+                    ex,
+                    "Guest soft eject skipped flush for unit {Unit}: image backend was already closed.",
+                    unit.Declaration.Unit);
+            }
+
             ClearUnit(unit);
             return SmartPortError.Ok;
         }

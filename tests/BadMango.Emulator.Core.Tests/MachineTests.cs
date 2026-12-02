@@ -11,6 +11,9 @@ using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Core.Signaling;
 
 using Moq;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
 
 /// <summary>
 /// Unit tests for <see cref="Machine"/>.
@@ -617,110 +620,30 @@ public class MachineTests
     }
 
     /// <summary>
-    /// Verifies that a request posted while the run loop is active, which throws when that loop
-    /// drains it during wind-down, still faults the run loop, and that a caller already blocked
-    /// in <see cref="Machine.Step"/> or <see cref="Machine.Pause"/> returns within a bounded wait.
+    /// Verifies that an exception from a posted host request is logged and does not stop the run loop.
     /// </summary>
-    /// <param name="useStep"><see langword="true"/> to block in Step; otherwise Pause.</param>
-    /// <remarks>
-    /// The request is posted only after the waiter has stayed blocked, so the waiter already holds
-    /// the lifecycle signal that <c>EndRunLoop</c> replaces while draining the queue.
-    /// </remarks>
-    [TestCase(true)]
-    [TestCase(false)]
-    public void StepOrPause_WhenPostedRequestThrowsDuringWindDown_ReturnsAndRunLoopSurfacesTheException(bool useStep)
+    /// <returns>A task that represents the asynchronous operation.</returns>
+    [Test]
+    public async Task RunLoop_WhenPostedRequestThrows_LogsAndKeepsRunning()
     {
-        const string WindDownFault = "wind-down fault";
-
+        var sink = new RecordingLogSink();
+        using Logger logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
         using var cpu = new GatedCpu();
-        var machine = CreateTestMachine(cpu.Mock);
+        var machine = CreateTestMachine(cpu.Mock, logger);
+        var runTask = Task.Run(() => machine.RunAsync());
+        Assert.That(SpinWait.SpinUntil(() => machine.State == MachineState.Running, 5000), Is.True, "Machine did not enter Running state");
 
-        Exception? runException = null;
-        var runThread = new Thread(() =>
-        {
-            try
-            {
-                machine.Run();
-            }
-            catch (Exception ex)
-            {
-                runException = ex;
-            }
-        })
-        {
-            IsBackground = true,
-            Name = "run-loop",
-        };
-        runThread.Start();
-        cpu.BlockNextStep();
-
-        Exception? waiterException = null;
-        var waiter = new Thread(() =>
-        {
-            try
-            {
-                if (useStep)
-                {
-                    machine.Step();
-                }
-                else
-                {
-                    machine.Pause();
-                }
-            }
-            catch (Exception ex)
-            {
-                waiterException = ex;
-            }
-        })
-        {
-            IsBackground = true,
-            Name = useStep ? "step-waiter" : "pause-waiter",
-        };
-        waiter.Start();
-
-        long blockedSince = 0;
-        bool waiterBlocked = SpinWait.SpinUntil(
-            () =>
-            {
-                bool blocked = machine.State == MachineState.Paused
-                    && (waiter.ThreadState & ThreadState.WaitSleepJoin) != 0;
-                if (!blocked)
-                {
-                    blockedSince = 0;
-                    return false;
-                }
-
-                long now = Environment.TickCount64;
-                if (blockedSince == 0)
-                {
-                    blockedSince = now;
-                    return false;
-                }
-
-                return now - blockedSince >= 50;
-            },
-            TimeSpan.FromSeconds(5));
-        Assert.That(waiterBlocked, Is.True, "The waiter never blocked on the run loop");
-
-        machine.Post(() =>
-        {
-            throw new InvalidOperationException(WindDownFault);
-        });
-        cpu.ReleaseStep();
-
-        bool waiterReturned = waiter.Join(TimeSpan.FromSeconds(5));
-        bool runReturned = runThread.Join(TimeSpan.FromSeconds(5));
+        machine.Post(() => throw new InvalidOperationException("posted fault"));
+        await Task.Delay(50);
 
         Assert.Multiple(() =>
         {
-            Assert.That(runReturned, Is.True, "The run loop did not finish");
-            Assert.That(runException, Is.InstanceOf<InvalidOperationException>());
-            Assert.That(runException?.Message, Is.EqualTo(WindDownFault));
-            Assert.That(waiterReturned, Is.True, "The waiter was not released when the run loop wound down");
-            Assert.That(waiterException, Is.Null);
-            Assert.That(machine.State, Is.EqualTo(MachineState.Paused));
+            Assert.That(machine.State, Is.EqualTo(MachineState.Running));
+            Assert.That(sink.WarningMessages, Has.Some.Contains("Posted host request failed"));
         });
+
+        machine.Stop();
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     /// <summary>
@@ -1262,7 +1185,7 @@ public class MachineTests
         Assert.That(stepCount, Is.GreaterThan(1000), "Without throttling, step count should be high");
     }
 
-    private static Machine CreateTestMachine(Mock<ICpu>? mockCpu = null)
+    private static Machine CreateTestMachine(Mock<ICpu>? mockCpu = null, ILogger? logger = null)
     {
         mockCpu ??= CreateMockCpu();
         var bus = new MainBus(16);
@@ -1270,7 +1193,7 @@ public class MachineTests
         var signals = new SignalBus();
         var devices = new DeviceRegistry();
 
-        var machine = new Machine(mockCpu.Object, bus, scheduler, signals, devices);
+        var machine = new Machine(mockCpu.Object, bus, scheduler, signals, devices, logger);
         scheduler.SetEventContext(machine);
         machine.PowerOnAsync().GetAwaiter().GetResult();
 
@@ -1459,6 +1382,19 @@ public class MachineTests
             public void Dispose()
             {
                 owner.Leave(thread);
+            }
+        }
+    }
+
+    private sealed class RecordingLogSink : ILogEventSink
+    {
+        public List<string> WarningMessages { get; } = [];
+
+        public void Emit(LogEvent logEvent)
+        {
+            if (logEvent.Level == LogEventLevel.Warning)
+            {
+                WarningMessages.Add(logEvent.RenderMessage());
             }
         }
     }

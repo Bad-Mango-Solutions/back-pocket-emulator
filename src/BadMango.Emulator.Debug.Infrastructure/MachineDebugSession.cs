@@ -15,6 +15,7 @@ using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
+using BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
@@ -23,6 +24,7 @@ using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
 
 using Serilog;
+using Serilog.Events;
 
 using InfrastructureWatchAccess = WatchAccess;
 using SessionWatchAccess = BadMango.Emulator.Debug.Abstractions.WatchAccess;
@@ -1182,6 +1184,17 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             {
                 block.Flush(driveIndex);
             }
+            catch (ObjectDisposedException ex)
+            {
+                if (logger.IsEnabled(LogEventLevel.Debug))
+                {
+                    logger.Debug(
+                        ex,
+                        "Insert over slot {Slot} drive {Drive} found a closed image backend. The stale media will be replaced.",
+                        slot,
+                        drive);
+                }
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 open.Dispose();
@@ -1199,6 +1212,16 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         {
             open.Dispose();
             throw new InvalidOperationException($"Mount rejected: {ex.Message}", ex);
+        }
+
+        if (ShouldDeferMountedRegistryTransition())
+        {
+            QueueMountedRegistryFollowUp(
+                () => TrackMounted(slot, drive, driveIndex, open, () => block.Eject(driveIndex, EjectKind.Force)),
+                "mount tracking",
+                slot,
+                drive);
+            return;
         }
 
         TrackMounted(slot, drive, driveIndex, open, () => block.Eject(driveIndex, EjectKind.Force));
@@ -1256,6 +1279,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             throw new InvalidOperationException($"Slot {slot} drive {drive} is already empty.");
         }
 
+        bool backendAlreadyClosed = IsClosedBackendWithStaleRegistryEntry(block, slot, drive, driveIndex);
         EjectKind applied = kind == EjectKind.Force ? EjectKind.Force : EjectKind.Soft;
         bool ejected;
         try
@@ -1288,7 +1312,21 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             throw new InvalidOperationException($"Eject of slot {slot} drive {drive} rejected: unit is busy (image remains mounted).");
         }
 
-        ReleaseMounted(slot, drive, driveIndex);
+        Action release = () => ReleaseMounted(slot, drive, driveIndex);
+        if (ShouldDeferMountedRegistryTransition())
+        {
+            QueueMountedRegistryFollowUp(release, "eject release", slot, drive);
+        }
+        else
+        {
+            release();
+        }
+
+        if (backendAlreadyClosed && kind != EjectKind.Force)
+        {
+            throw new RecoveredDiskEjectException(
+                $"Slot {slot} drive {drive}: the image file was already closed; the drive has been marked empty.");
+        }
     }
 
     private void FlushBlockController(IBlockDeviceController block, int slot, int drive, int driveIndex)
@@ -1510,6 +1548,60 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
                 "Mounted-disk registry was disposed while releasing the image for slot {Slot} drive {Drive}. The drive was already unmounted.",
                 slot,
                 drive);
+        }
+    }
+
+    private bool ShouldDeferMountedRegistryTransition()
+        => debugContext.Machine?.State == MachineState.Running;
+
+    private void QueueMountedRegistryFollowUp(Action followUp, string operation, int slot, int drive)
+    {
+        Machine.Post(() =>
+        {
+            try
+            {
+                followUp();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+            {
+                logger.Warning(
+                    ex,
+                    "Deferred {Operation} failed for slot {Slot} drive {Drive}.",
+                    operation,
+                    slot,
+                    drive);
+            }
+        });
+    }
+
+    private bool IsClosedBackendWithStaleRegistryEntry(IBlockDeviceController block, int slot, int drive, int driveIndex)
+    {
+        if (debugContext.MountedDisks.TryGet(slot, driveIndex, out _))
+        {
+            return false;
+        }
+
+        try
+        {
+            block.Flush(driveIndex);
+            return false;
+        }
+        catch (ObjectDisposedException ex)
+        {
+            if (logger.IsEnabled(LogEventLevel.Debug))
+            {
+                logger.Debug(
+                    ex,
+                    "Eject probe found a closed backend on slot {Slot} drive {Drive}. The drive will be marked empty.",
+                    slot,
+                    drive);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 

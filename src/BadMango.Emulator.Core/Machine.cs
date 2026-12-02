@@ -1341,7 +1341,16 @@ public sealed class Machine : IMachine
     {
         while (pendingRequests.TryDequeue(out var request))
         {
-            request();
+            try
+            {
+                request();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                logger.Warning(
+                    ex,
+                    "Posted host request failed and was ignored so the run loop can continue.");
+            }
         }
     }
 

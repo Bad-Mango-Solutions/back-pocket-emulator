@@ -46,6 +46,28 @@ public sealed class BlockDeviceRuntimeTests
     }
 
     /// <summary>
+    /// Verifies force eject still drops media when flush throws disposed or authorization failures.
+    /// </summary>
+    /// <param name="kind">The flush-failure mode to exercise.</param>
+    [TestCase("disposed")]
+    [TestCase("unauthorized")]
+    public void ForceEject_WhenFlushThrowsRecoverableExceptions_DropsMediaAndReturnsTrue(string kind)
+    {
+        IBlockMedia media = kind == "disposed"
+            ? new DisposeThrowingMedia(4)
+            : new UnauthorizedFlushMedia(4);
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, removable: true), media, "/tmp/force.hdv");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.Eject(0, EjectKind.Force), Is.True);
+            Assert.That(runtime.GetUnit(0).HasMedia, Is.False);
+            Assert.That(runtime.GetUnit(0).ImagePath, Is.Null);
+        });
+    }
+
+    /// <summary>
     /// Verifies CONTROL $04 succeeds and leaves the unit busy flag cleared.
     /// </summary>
     [Test]
@@ -2421,6 +2443,64 @@ public sealed class BlockDeviceRuntimeTests
         }
 
         public void Flush() => throw new IOException("flush failed");
+    }
+
+    private sealed class DisposeThrowingMedia : IBlockMedia
+    {
+        private readonly byte[] block = new byte[512];
+
+        public DisposeThrowingMedia(int blockCount)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(blockCount, 1);
+            BlockCount = blockCount;
+        }
+
+        public int BlockSize => 512;
+
+        public int BlockCount { get; }
+
+        public bool IsReadOnly => false;
+
+        public void ReadBlock(int blockIndex, Span<byte> destination)
+        {
+            block.AsSpan().CopyTo(destination);
+        }
+
+        public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source)
+        {
+            source.CopyTo(block);
+        }
+
+        public void Flush() => throw new ObjectDisposedException(nameof(DisposeThrowingMedia));
+    }
+
+    private sealed class UnauthorizedFlushMedia : IBlockMedia
+    {
+        private readonly byte[] block = new byte[512];
+
+        public UnauthorizedFlushMedia(int blockCount)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(blockCount, 1);
+            BlockCount = blockCount;
+        }
+
+        public int BlockSize => 512;
+
+        public int BlockCount { get; }
+
+        public bool IsReadOnly => false;
+
+        public void ReadBlock(int blockIndex, Span<byte> destination)
+        {
+            block.AsSpan().CopyTo(destination);
+        }
+
+        public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source)
+        {
+            source.CopyTo(block);
+        }
+
+        public void Flush() => throw new UnauthorizedAccessException("flush unauthorized");
     }
 
     private sealed class CallbackReadMedia : IBlockMedia

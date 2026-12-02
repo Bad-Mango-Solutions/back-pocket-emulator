@@ -94,6 +94,11 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
         {
             session.EjectDisk(slot, drive);
         }
+        catch (RecoveredDiskEjectException ex)
+        {
+            context.Output.WriteLine(ex.Message);
+            return CommandResult.Ok();
+        }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
         {
             return CommandResult.Error(ex.Message);

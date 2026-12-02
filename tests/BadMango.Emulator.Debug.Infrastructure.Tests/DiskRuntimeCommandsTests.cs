@@ -828,6 +828,185 @@ public sealed class DiskRuntimeCommandsTests
         });
     }
 
+    /// <summary>
+    /// Running-machine block eject defers completion work and releases mounts only after queued callbacks drain.
+    /// </summary>
+    /// <param name="smartPort"><see langword="true"/> for SmartPort; <see langword="false"/> for SCSI.</param>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void DiskEject_RunningMachineBlockCards_DeferRegistryReleaseUntilQueuedFinish(bool smartPort)
+    {
+        var (machineMock, queuedRequests, state) = this.AttachMachineWithQueuedPostBehavior();
+        int slot = 5;
+        IBlockDeviceController card;
+        ISlotCard slotCard;
+        if (smartPort)
+        {
+            var smartPortCard = new SmartPortCard(this.logger);
+            smartPortCard.Initialize(machineMock.Object);
+            smartPortCard.AddUnit(
+                new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+                media: null,
+                imagePath: null);
+            card = smartPortCard;
+            slotCard = smartPortCard;
+        }
+        else
+        {
+            var scsiCard = new ScsiCard(this.logger);
+            scsiCard.Initialize(machineMock.Object);
+            scsiCard.AddUnit(
+                new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+                media: null,
+                imagePath: null);
+            card = scsiCard;
+            slotCard = scsiCard;
+        }
+
+        using var cardScope = (IDisposable)slotCard;
+        this.slotManager.Setup(m => m.GetCard(slot)).Returns(slotCard);
+        string path = this.WriteBlankBlockImage(".po", 1600);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, [$"{slot}:1", path]).Success, Is.True);
+        Assert.That(this.debugContext.MountedDisks.Count, Is.EqualTo(1));
+
+        state.Value = MachineState.Running;
+
+        var result = new DiskEjectCommand().Execute(this.debugContext, [$"{slot}:1"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.GetUnit(0).HasMedia, Is.True, "Queued finish has not run yet.");
+            Assert.That(this.debugContext.MountedDisks.Count, Is.EqualTo(1), "Registry release must wait for queued finish.");
+            Assert.That(queuedRequests.Count, Is.EqualTo(2), "Expected finish-eject then release follow-up.");
+        });
+
+        Assert.DoesNotThrow(() =>
+        {
+            foreach (Action request in queuedRequests.ToArray())
+            {
+                queuedRequests.RemoveAt(0);
+                request();
+            }
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.GetUnit(0).HasMedia, Is.False);
+            Assert.That(this.debugContext.MountedDisks.Count, Is.Zero);
+        });
+    }
+
+    /// <summary>
+    /// Running-machine insert-over keeps the previous backend alive until the queued mount callback swaps media.
+    /// </summary>
+    [Test]
+    public void DiskInsert_RunningMachineInsertOver_DefersPriorBackendDisposeUntilQueuedMount()
+    {
+        var (machineMock, queuedRequests, state) = this.AttachMachineWithQueuedPostBehavior();
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media: null,
+            imagePath: null);
+        card.Initialize(machineMock.Object);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        string first = this.WriteBlankBlockImage(".po", 1600);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", first]).Success, Is.True);
+        Assert.That(this.debugContext.MountedDisks.Count, Is.EqualTo(1));
+
+        state.Value = MachineState.Running;
+        string second = this.WriteBlankBlockImage(".po", 1600);
+        var replace = new DiskInsertCommand().Execute(this.debugContext, ["5:1", second]);
+        Assert.That(replace.Success, Is.True, replace.Message);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(queuedRequests.Count, Is.EqualTo(2), "Expected deferred mount then deferred tracking.");
+            Assert.That(card.GetUnit(0).ImagePath, Is.EqualTo(first));
+        });
+
+        Assert.Throws<IOException>(() =>
+        {
+            using var _ = new FileStream(first, FileMode.Open, FileAccess.Read, FileShare.None);
+        });
+
+        foreach (Action request in queuedRequests.ToArray())
+        {
+            queuedRequests.RemoveAt(0);
+            request();
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.GetUnit(0).ImagePath, Is.EqualTo(second));
+            Assert.That(this.debugContext.MountedDisks.Count, Is.EqualTo(1));
+        });
+        Assert.DoesNotThrow(() =>
+        {
+            using var _ = new FileStream(first, FileMode.Open, FileAccess.Read, FileShare.None);
+        });
+    }
+
+    /// <summary>
+    /// A stuck unit with a closed backend is recovered by plain eject with a friendly user-facing message.
+    /// </summary>
+    [Test]
+    public void DiskEject_StuckClosedBackend_PrintsFriendlyMessageAndClearsUnit()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media: null,
+            imagePath: null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        string path = this.WriteBlankBlockImage(".po", 1600);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]).Success, Is.True);
+        Assert.That(this.debugContext.MountedDisks.Release(5, 0), Is.True);
+        this.outputWriter.GetStringBuilder().Clear();
+
+        var result = new DiskEjectCommand().Execute(this.debugContext, ["5:1"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.GetUnit(0).HasMedia, Is.False);
+            Assert.That(this.outputWriter.ToString(), Does.Contain("image file was already closed"));
+            Assert.That(this.outputWriter.ToString(), Does.Not.Contain("ObjectDisposedException"));
+            Assert.That(this.outputWriter.ToString(), Does.Not.Contain("BadMango."));
+        });
+    }
+
+    /// <summary>
+    /// Insert-over succeeds when the currently mounted media points to a closed backend.
+    /// </summary>
+    [Test]
+    public void DiskInsert_StuckClosedBackend_StillMountsNewImage()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media: null,
+            imagePath: null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        string first = this.WriteBlankBlockImage(".po", 1600);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", first]).Success, Is.True);
+        Assert.That(this.debugContext.MountedDisks.Release(5, 0), Is.True);
+
+        string second = this.WriteBlankBlockImage(".po", 1600);
+        var result = new DiskInsertCommand().Execute(this.debugContext, ["5:1", second]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.GetUnit(0).HasMedia, Is.True);
+            Assert.That(card.GetUnit(0).ImagePath, Is.EqualTo(second));
+        });
+    }
+
     /// <summary><c>disk force-eject</c> drops SmartPort media even when flush throws.</summary>
     [Test]
     public void DiskForceEject_SmartPortFloppy35_DropsMediaWhenFlushFails()
@@ -841,6 +1020,55 @@ public sealed class DiskRuntimeCommandsTests
 
         var result = new DiskForceEjectCommand().Execute(this.debugContext, ["5:1"]);
 
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.GetUnit(0).HasMedia, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// <c>disk force-eject</c> still drops media when flush throws disposed, I/O, or authorization errors.
+    /// </summary>
+    /// <param name="failureKind">The flush-failure mode to exercise.</param>
+    [TestCase("disposed")]
+    [TestCase("io")]
+    [TestCase("unauthorized")]
+    public void DiskForceEject_WhenFlushThrowsRecoverableException_StillDropsMedia(string failureKind)
+    {
+        using var card = new SmartPortCard(this.logger);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        switch (failureKind)
+        {
+            case "disposed":
+            {
+                card.AddUnit(
+                    new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+                    media: null,
+                    imagePath: null);
+                string path = this.WriteBlankBlockImage(".po", 1600);
+                Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]).Success, Is.True);
+                Assert.That(this.debugContext.MountedDisks.Release(5, 0), Is.True);
+                break;
+            }
+
+            case "io":
+                card.AddUnit(
+                    new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+                    new ThrowOnFlushBlockMedia(1600),
+                    "/tmp/force-io.po");
+                break;
+
+            default:
+                card.AddUnit(
+                    new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+                    new ThrowOnUnauthorizedFlushBlockMedia(1600),
+                    "/tmp/force-auth.po");
+                break;
+        }
+
+        var result = new DiskForceEjectCommand().Execute(this.debugContext, ["5:1"]);
         Assert.Multiple(() =>
         {
             Assert.That(result.Success, Is.True, result.Message);
@@ -1663,7 +1891,7 @@ public sealed class DiskRuntimeCommandsTests
     /// </summary>
     private string WriteBlankSectorImage(string ext)
     {
-        var path = Path.Combine(this.tempRoot, $"img-{Guid.NewGuid():N}{ext}");
+        var path = Path.Join(this.tempRoot, $"img-{Guid.NewGuid():N}{ext}");
         File.WriteAllBytes(path, new byte[35 * 16 * 256]);
         return path;
     }
@@ -1686,6 +1914,29 @@ public sealed class DiskRuntimeCommandsTests
 
         File.WriteAllBytes(path, new byte[blocks * 512]);
         return path;
+    }
+
+    private (Mock<IMachine> Machine, List<Action> QueuedRequests, MutableMachineState State) AttachMachineWithQueuedPostBehavior()
+    {
+        var queuedRequests = new List<Action>();
+        var state = new MutableMachineState { Value = MachineState.Paused };
+        var machineMock = new Mock<IMachine>();
+        machineMock.SetupGet(m => m.State).Returns(() => state.Value);
+        machineMock.SetupGet(m => m.IsOnMachineThread).Returns(false);
+        machineMock.Setup(m => m.GetComponent<ISlotManager>()).Returns(this.slotManager.Object);
+        machineMock.Setup(m => m.Post(It.IsAny<Action>())).Callback<Action>(action =>
+        {
+            if (state.Value == MachineState.Running)
+            {
+                queuedRequests.Add(action);
+                return;
+            }
+
+            action();
+        });
+
+        this.debugContext.AttachMachine(machineMock.Object);
+        return (machineMock, queuedRequests, state);
     }
 
     /// <summary>
@@ -1787,5 +2038,40 @@ public sealed class DiskRuntimeCommandsTests
         {
             throw new IOException("flush failed");
         }
+    }
+
+    private sealed class ThrowOnUnauthorizedFlushBlockMedia : IBlockMedia
+    {
+        private readonly byte[] zero = new byte[512];
+
+        public ThrowOnUnauthorizedFlushBlockMedia(int blockCount)
+        {
+            this.BlockCount = blockCount;
+        }
+
+        public int BlockSize => 512;
+
+        public int BlockCount { get; }
+
+        public bool IsReadOnly => false;
+
+        public void ReadBlock(int blockIndex, Span<byte> destination)
+        {
+            this.zero.CopyTo(destination);
+        }
+
+        public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source)
+        {
+        }
+
+        public void Flush()
+        {
+            throw new UnauthorizedAccessException("flush unauthorized");
+        }
+    }
+
+    private sealed class MutableMachineState
+    {
+        public MachineState Value { get; set; }
     }
 }
