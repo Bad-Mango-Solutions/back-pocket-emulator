@@ -7,7 +7,9 @@ namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 using System.Globalization;
 using System.Text;
 
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Debug.Abstractions;
+using BadMango.Emulator.Debug.Infrastructure.Drives;
 using BadMango.Emulator.Storage.FileSystems;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
@@ -621,10 +623,19 @@ internal static class DiskFileSystemSupport
         text.Append("CATALOG DISK");
         text.Append(' ', CatalogBannerGap);
         if (payload.Source == "drive"
-            && DiskRuntimeHelpers.TryParseSlotDrive(payload.Location, out var slot, out var drive, out _))
+            && DiskRuntimeHelpers.TryParseDriveTarget(payload.Location, out ControllerAddress? address, out int drive, out _)
+            && address is not null)
         {
-            text.Append("SLOT ");
-            text.Append(slot.ToString(CultureInfo.InvariantCulture));
+            if (address is LogicalSlotAddress logical)
+            {
+                text.Append("SLOT ");
+                text.Append(logical.Slot.ToString(CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                text.Append(address.Display);
+            }
+
             text.Append("  DRIVE ");
             text.Append(drive.ToString(CultureInfo.InvariantCulture));
         }
@@ -779,7 +790,7 @@ internal static class DiskFileSystemSupport
         error = null;
         if (image is null)
         {
-            if (positionals.Count == 0 || !DiskRuntimeHelpers.TryParseSlotDrive(positionals[0], out _, out _, out _))
+            if (positionals.Count == 0 || !DiskRuntimeHelpers.TryParseDriveTarget(positionals[0], out _, out _, out _))
             {
                 error = verb switch
                 {
@@ -793,7 +804,7 @@ internal static class DiskFileSystemSupport
             slotDrive = positionals[0];
             positionals.RemoveAt(0);
         }
-        else if (positionals.Count > 0 && DiskRuntimeHelpers.TryParseSlotDrive(positionals[0], out _, out _, out _))
+        else if (positionals.Count > 0 && DiskRuntimeHelpers.TryParseDriveTarget(positionals[0], out _, out _, out _))
         {
             error = "Specify a mounted drive or --image, not both.";
             return false;
@@ -888,14 +899,15 @@ internal static class DiskFileSystemSupport
             return false;
         }
 
-        if (!DiskRuntimeHelpers.TryParseSlotDrive(slotDrive, out var slot, out var drive, out error))
+        if (!DiskRuntimeHelpers.TryParseDriveTarget(slotDrive, out ControllerAddress? address, out int drive, out error)
+            || address is null)
         {
             return false;
         }
 
-        if (!debug.MountedDisks.TryGet(slot, drive - 1, out open) || open is null)
+        if (!debug.MountedDisks.TryGet(address, drive - 1, out open) || open is null)
         {
-            error = $"No tracked image for slot {slot} drive {drive}; mount it with disk insert.";
+            error = $"No tracked image for {address.PhraseLabel} drive {drive}; mount it with disk insert.";
             return false;
         }
 
@@ -982,18 +994,19 @@ internal static class DiskFileSystemSupport
             return true;
         }
 
-        if (!DiskRuntimeHelpers.TryParseSlotDrive(slotDrive, out var slot, out var drive, out error))
+        if (!DiskRuntimeHelpers.TryParseDriveTarget(slotDrive, out ControllerAddress? address, out int drive, out error)
+            || address is null)
         {
             return false;
         }
 
-        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out var slotManager, out _)
-            || slotManager is null
-            || !DiskRuntimeHelpers.TryGetController(slotManager, slot, drive, out var controller, out var driveIndex, out _)
+        if (!DriveControllerLookup.TryMatch(debug.Machine, address, drive, out IDiskController? controller, out _, out _, out _, out _)
             || controller is null)
         {
             return true;
         }
+
+        int driveIndex = drive - 1;
 
         DriveSnapshot snapshot;
         try
@@ -1019,7 +1032,7 @@ internal static class DiskFileSystemSupport
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             logger.Warning(ex, "Flush failed for {SlotDrive}", slotDrive);
-            error = $"Slot {slot} drive {drive} has unflushed changes and flush failed: {ex.Message}";
+            error = $"{address.SentenceLabel} drive {drive} has unflushed changes and flush failed: {ex.Message}";
             return false;
         }
 

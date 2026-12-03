@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices;
@@ -34,7 +35,7 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
     public override IReadOnlyList<string> Aliases { get; } = ["diskeject"];
 
     /// <inheritdoc/>
-    public override string Usage => "disk-eject <slot>:<drive>";
+    public override string Usage => "disk-eject <slot|alias>:<unit>";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -75,12 +76,13 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("Usage: " + this.Usage);
         }
 
-        if (!DiskRuntimeHelpers.TryParseSlotDrive(args[0], out int slot, out int drive, out string? parseError))
+        if (!DiskRuntimeHelpers.TryParseDriveTarget(args[0], out ControllerAddress? address, out int drive, out string? parseError)
+            || address is null)
         {
             return CommandResult.Error(parseError!);
         }
 
-        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out _, out string? managerError))
+        if (!DiskRuntimeHelpers.TryRequireDriveHost(context, out string? managerError))
         {
             return CommandResult.Error(managerError!);
         }
@@ -93,14 +95,14 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
         DiskEjectReceipt receipt;
         try
         {
-            receipt = session.EjectDisk(slot, drive);
+            receipt = session.EjectDisk(address, drive);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
         {
             return CommandResult.Error(ex.Message);
         }
 
-        context.Output.WriteLine(receipt.RecoveryMessage ?? $"Ejected slot {slot} drive {drive}.");
+        context.Output.WriteLine(receipt.RecoveryMessage ?? $"Ejected {address.PhraseLabel} drive {drive}.");
         return CommandResult.Ok();
     }
 }

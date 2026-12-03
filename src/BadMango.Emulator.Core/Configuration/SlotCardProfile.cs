@@ -47,6 +47,16 @@ public sealed class SlotCardProfile
     public required string Type { get; set; }
 
     /// <summary>
+    /// Gets or sets the optional alias used to address a disk controller this card exposes.
+    /// </summary>
+    /// <remarks>
+    /// Commands accept <c>&lt;id&gt;:&lt;unit&gt;</c> as well as <c>&lt;slot&gt;:&lt;unit&gt;</c>.
+    /// This is not the card type and not a display name. An integer is reserved for logical slots.
+    /// </remarks>
+    [JsonPropertyName("id")]
+    public string? Id { get; set; }
+
+    /// <summary>
     /// Gets or sets the preset configuration name.
     /// </summary>
     /// <remarks>

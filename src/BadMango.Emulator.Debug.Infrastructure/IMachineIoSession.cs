@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Debug.Abstractions;
 
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Devices;
 
 /// <summary>
@@ -33,17 +34,26 @@ public interface IMachineIoSession
     /// <summary>
     /// Mounts a disk image into the selected removable drive.
     /// </summary>
-    /// <param name="slot">The slot number (1-7).</param>
-    /// <param name="drive">The drive number (1-based).</param>
+    /// <param name="slot">The logical slot (1-7). Resolved through the disk-controller registry.</param>
+    /// <param name="drive">The profile unit id (1-based).</param>
     /// <param name="path">The image path (literal or resolver-supported scheme).</param>
     /// <param name="writeProtect">Whether to open the image read-only.</param>
     void MountDisk(int slot, int drive, string path, bool writeProtect = false);
 
     /// <summary>
+    /// Mounts a disk image into the drive set bound to <paramref name="address"/>.
+    /// </summary>
+    /// <param name="address">A logical slot, a profile alias, or a later address form.</param>
+    /// <param name="unit">The profile unit id (1-based).</param>
+    /// <param name="path">The image path (literal or resolver-supported scheme).</param>
+    /// <param name="writeProtect">Whether to open the image read-only.</param>
+    void MountDisk(ControllerAddress address, int unit, string path, bool writeProtect = false);
+
+    /// <summary>
     /// Unmounts or ejects the disk image from the selected drive.
     /// </summary>
-    /// <param name="slot">The peripheral slot number (1-7).</param>
-    /// <param name="drive">The drive number (1-based).</param>
+    /// <param name="slot">The logical slot (1-7). Resolved through the disk-controller registry.</param>
+    /// <param name="drive">The profile unit id (1-based).</param>
     /// <param name="kind">
     /// How to eject. The two-argument call is <see cref="EjectKind.Unmount"/>.
     /// On Disk II every kind is the existing unmount. On a 3.5" or block-mode 5.25" unit,
@@ -69,17 +79,33 @@ public interface IMachineIoSession
     DiskEjectReceipt EjectDisk(int slot, int drive, EjectKind kind = EjectKind.Unmount);
 
     /// <summary>
+    /// Unmounts or ejects the disk image bound to <paramref name="address"/>.
+    /// </summary>
+    /// <param name="address">A logical slot, a profile alias, or a later address form.</param>
+    /// <param name="unit">The profile unit id (1-based).</param>
+    /// <param name="kind">How to eject. See <see cref="EjectDisk(int, int, EjectKind)"/>.</param>
+    /// <returns>A receipt for the successful eject.</returns>
+    DiskEjectReceipt EjectDisk(ControllerAddress address, int unit, EjectKind kind = EjectKind.Unmount);
+
+    /// <summary>
     /// Flushes pending writes for a Disk II drive or a block unit. The medium stays mounted.
     /// </summary>
-    /// <param name="slot">The peripheral slot number (1-7).</param>
-    /// <param name="drive">The drive number (1-based).</param>
+    /// <param name="slot">The logical slot (1-7). Resolved through the disk-controller registry.</param>
+    /// <param name="drive">The profile unit id (1-based).</param>
     /// <exception cref="InvalidOperationException">
     /// The slot is empty, the card is not storage, the drive is empty, or the flush failed.
     /// </exception>
     void FlushDisk(int slot, int drive);
 
     /// <summary>
-    /// Lists installed Disk II controllers and block controllers, with current per-drive snapshot data.
+    /// Flushes pending writes for the drive set bound to <paramref name="address"/>. The medium stays mounted.
+    /// </summary>
+    /// <param name="address">A logical slot, a profile alias, or a later address form.</param>
+    /// <param name="unit">The profile unit id (1-based).</param>
+    void FlushDisk(ControllerAddress address, int unit);
+
+    /// <summary>
+    /// Lists registered disk controllers, plus slot cards that expose drives but have not registered.
     /// </summary>
     /// <returns>The live controller and drive list. A per-drive failure is a row with <see cref="DiskDriveSnapshot.Error"/> set.</returns>
     IReadOnlyList<DiskControllerSnapshot> ListDisks();

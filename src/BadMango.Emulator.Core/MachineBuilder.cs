@@ -8,6 +8,7 @@ using System.Text.Json;
 
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Core.Signaling;
 using BadMango.Emulator.Storage;
@@ -1021,6 +1022,11 @@ public sealed partial class MachineBuilder
         // WithPocket2eIOPage maps CompositeIOTarget during the callback above,
         // after the registry was constructed. Adopt that target as the overlay handler.
         AdoptMappedInternalRomHandler(machine, bus);
+
+        if (machine.GetComponent<IDriveControllerRegistry>() is null)
+        {
+            machine.AddComponent<IDriveControllerRegistry>(new DriveControllerRegistry());
+        }
 
         // Initialize devices
         machine.InitializeDevices();

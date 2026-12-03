@@ -9,6 +9,7 @@ using System.Diagnostics;
 
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Core.Interfaces.Signaling;
 using BadMango.Emulator.Core.Signaling;
@@ -607,6 +608,7 @@ public sealed class Machine : IMachine
 
         // Unregister before disposal so a throwing Dispose cannot leave a stale registry entry
         // or stale slot traps.
+        GetComponent<IDriveControllerRegistry>()?.Remove(card);
         UnregisterSlotCardFromDeviceRegistry(slot, card);
         GetComponent<ITrapRegistry>()?.UnregisterSlotTraps(slot);
         try

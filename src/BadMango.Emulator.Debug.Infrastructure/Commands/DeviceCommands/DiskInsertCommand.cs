@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices;
@@ -45,7 +46,7 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
     public override IReadOnlyList<string> Aliases { get; } = ["diskinsert"];
 
     /// <inheritdoc/>
-    public override string Usage => "disk-insert <slot>:<drive> <path> [--write-protect]";
+    public override string Usage => "disk-insert <slot|alias>:<unit> <path> [--write-protect]";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -117,12 +118,13 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
             }
         }
 
-        if (!DiskRuntimeHelpers.TryParseSlotDrive(target, out var slot, out var drive, out var parseError))
+        if (!DiskRuntimeHelpers.TryParseDriveTarget(target, out ControllerAddress? address, out int drive, out string? parseError)
+            || address is null)
         {
             return CommandResult.Error(parseError!);
         }
 
-        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out _, out var managerError))
+        if (!DiskRuntimeHelpers.TryRequireDriveHost(context, out string? managerError))
         {
             return CommandResult.Error(managerError!);
         }
@@ -134,7 +136,7 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
 
         try
         {
-            session.MountDisk(slot, drive, rawPath, writeProtect);
+            session.MountDisk(address, drive, rawPath, writeProtect);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or FileNotFoundException or IOException or UnauthorizedAccessException)
         {
@@ -142,8 +144,8 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
         }
 
         string summary = writeProtect
-            ? $"Inserted '{rawPath}' (write-protected) into slot {slot} drive {drive}."
-            : $"Inserted '{rawPath}' into slot {slot} drive {drive}.";
+            ? $"Inserted '{rawPath}' (write-protected) into {address.PhraseLabel} drive {drive}."
+            : $"Inserted '{rawPath}' into {address.PhraseLabel} drive {drive}.";
         context.Output.WriteLine(summary);
         return CommandResult.Ok();
     }
