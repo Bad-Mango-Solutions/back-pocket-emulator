@@ -19,6 +19,8 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
 {
     private const int BlockSize = 512;
     private const int SectorSize = 256;
+    private const int Win32SharingViolation = 32;
+    private const int Win32LockViolation = 33;
     private static readonly int[] DefaultBlockRange = [0, 1];
     private static readonly int[] DefaultTrackRange = [0, 1, 2];
 
@@ -45,7 +47,10 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
         "<slot>:<drive> target or an image path. By default block/ProDOS destinations copy " +
         "blocks 0-1; DOS 3.3 sector-image destinations copy tracks 0-2 by physical sector. " +
         "Use --blocks or --tracks to override. If the destination path is already mounted, " +
-        "the command writes through the live mounted media so the emulator sees changes immediately.";
+        "the command writes through the live mounted media so the emulator sees changes immediately. " +
+        "A Disk II drive is flushed before the write and its cached track is dropped afterward. " +
+        "A path that is locked because it is mounted but not tracked, or a Disk II unit that was " +
+        "not mounted with disk insert, is refused.";
 
     /// <inheritdoc/>
     public IReadOnlyList<CommandOption> Options { get; } =
@@ -70,7 +75,8 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
     /// <inheritdoc/>
     public string? SideEffects =>
         "Writes only the selected boot region on the destination. Mounted destinations are " +
-        "updated through live controller media and flushed. --dry-run performs no writes.";
+        "updated through live controller media and flushed. A failed write restores the previous " +
+        "boot region. --dry-run performs no writes.";
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } = ["disk", "disk-create", "disk-info", "disk-insert", "disk-flush"];
@@ -143,6 +149,20 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("--blocks and --tracks cannot be used together.");
         }
 
+        string? blockError = null;
+        int[] blockRange = blocksSpec is null ? DefaultBlockRange : ParseBlocks(blocksSpec, out blockError);
+        if (blockError is not null)
+        {
+            return CommandResult.Error(blockError);
+        }
+
+        string? trackError = null;
+        int[] trackRange = tracksSpec is null ? DefaultTrackRange : ParseTracks(tracksSpec, out trackError);
+        if (trackError is not null)
+        {
+            return CommandResult.Error(trackError);
+        }
+
         var debugContext = context as IDebugContext;
         var factory = debugContext?.DiskImageFactory;
         if (factory is null)
@@ -150,40 +170,85 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("DiskImageFactory not available on debug context.");
         }
 
-        var opened = new List<DiskImageOpenResult>();
+        using var opened = new OpenedDiskImages();
         try
         {
-            var sourceResult = ResolveEndpoint(
+            EndpointAccess sourceResult;
+            EndpointAccess destinationResult;
+            bool sourceRoutedFromPath;
+            bool destinationRoutedFromPath;
+            string? sourceMountedDescription;
+            string? destinationMountedDescription;
+
+            if (TryUseSameFile(
                 context,
                 sourceToken,
-                isSource: true,
-                factory,
-                opened,
-                out var sourceRoutedFromPath,
-                out var sourceMountedDescription,
-                out var sourceError);
-            if (sourceResult is null)
-            {
-                return CommandResult.Error(sourceError!);
-            }
-
-            var destinationResult = ResolveEndpoint(
-                context,
                 destinationToken,
-                isSource: false,
                 factory,
                 opened,
-                out var destinationRoutedFromPath,
-                out var destinationMountedDescription,
-                out var destinationError);
-            if (destinationResult is null)
+                out var sharedSource,
+                out var sharedDestination,
+                out var sameFileError))
             {
-                return CommandResult.Error(destinationError!);
+                if (sameFileError is not null || sharedSource is null || sharedDestination is null)
+                {
+                    return CommandResult.Error(sameFileError ?? "Cannot open the image.");
+                }
+
+                sourceResult = sharedSource;
+                destinationResult = sharedDestination;
+                sourceRoutedFromPath = false;
+                destinationRoutedFromPath = false;
+                sourceMountedDescription = null;
+                destinationMountedDescription = null;
+            }
+            else
+            {
+                var resolvedSource = ResolveEndpoint(
+                    context,
+                    sourceToken,
+                    isSource: true,
+                    factory,
+                    opened,
+                    out sourceRoutedFromPath,
+                    out sourceMountedDescription,
+                    out var sourceError);
+                if (resolvedSource is null)
+                {
+                    return CommandResult.Error(sourceError!);
+                }
+
+                var resolvedDestination = ResolveEndpoint(
+                    context,
+                    destinationToken,
+                    isSource: false,
+                    factory,
+                    opened,
+                    out destinationRoutedFromPath,
+                    out destinationMountedDescription,
+                    out var destinationError);
+                if (resolvedDestination is null)
+                {
+                    return CommandResult.Error(destinationError!);
+                }
+
+                sourceResult = resolvedSource;
+                destinationResult = resolvedDestination;
             }
 
             if (destinationResult.IsReadOnly)
             {
                 return CommandResult.Error($"Destination '{destinationToken}' is write-protected.");
+            }
+
+            if (IsNibbleOnly(sourceResult.Format))
+            {
+                return CommandResult.Error(NibbleOnlyMessage(isSource: true));
+            }
+
+            if (IsNibbleOnly(destinationResult.Format))
+            {
+                return CommandResult.Error(NibbleOnlyMessage(isSource: false));
             }
 
             var copyTracks = DetermineMode(destinationResult, blocksSpec, tracksSpec, out var modeError);
@@ -192,76 +257,31 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
                 return CommandResult.Error(modeError);
             }
 
-            string? blockError = null;
-            int[] blockRange = blocksSpec is null ? DefaultBlockRange : ParseBlocks(blocksSpec, out blockError);
-            if (blockError is not null)
+            string? rangeError = copyTracks
+                ? ValidateTracks(sourceResult, destinationResult, trackRange)
+                : ValidateBlocks(sourceResult, destinationResult, blockRange);
+            if (rangeError is not null)
             {
-                return CommandResult.Error(blockError);
+                return CommandResult.Error(rangeError);
             }
 
-            string? trackError = null;
-            int[] trackRange = tracksSpec is null ? DefaultTrackRange : ParseTracks(tracksSpec, out trackError);
-            if (trackError is not null)
+            // A real copy must read the source after its dirty track is committed.
+            // --dry-run does not flush, so it reports the bytes currently on the image.
+            if (!dryRun)
             {
-                return CommandResult.Error(trackError);
+                sourceResult.DiskController?.Flush(sourceResult.DriveIndex);
             }
 
             byte[] bootRegion;
             string regionLabel;
             if (!copyTracks)
             {
-                if (sourceResult.BlockMedia is null)
-                {
-                    return CommandResult.Error("Block boot copy requires a block-capable source. Nibble-only sources are not supported.");
-                }
-
-                if (destinationResult.BlockMedia is null)
-                {
-                    return CommandResult.Error("Block boot copy requires a block-capable destination.");
-                }
-
-                foreach (var block in blockRange)
-                {
-                    if (sourceResult.BlockMedia.BlockCount <= block)
-                    {
-                        return CommandResult.Error($"Source is too small: missing block {block}.");
-                    }
-
-                    if (destinationResult.BlockMedia.BlockCount <= block)
-                    {
-                        return CommandResult.Error($"Destination is too small: missing block {block}.");
-                    }
-                }
-
-                bootRegion = ReadBlocks(sourceResult.BlockMedia, blockRange);
+                bootRegion = ReadBlocks(sourceResult.BlockMedia!, blockRange);
                 regionLabel = $"blocks {FormatRange(blockRange)}";
             }
             else
             {
-                if (sourceResult.SectorImage is null)
-                {
-                    return CommandResult.Error("DOS track copy requires a 5.25\" sector-image source. Nibble-only and block-only sources are not supported.");
-                }
-
-                if (destinationResult.SectorImage is null)
-                {
-                    return CommandResult.Error("DOS track copy requires a 5.25\" sector-image destination. Nibble-only and block-only destinations are not supported.");
-                }
-
-                foreach (var track in trackRange)
-                {
-                    if (sourceResult.SectorImage.Geometry.TrackCount <= track)
-                    {
-                        return CommandResult.Error($"Source is too small: missing track {track}.");
-                    }
-
-                    if (destinationResult.SectorImage.Geometry.TrackCount <= track)
-                    {
-                        return CommandResult.Error($"Destination is too small: missing track {track}.");
-                    }
-                }
-
-                bootRegion = ReadTracks(sourceResult.SectorImage, trackRange);
+                bootRegion = ReadTracks(sourceResult.SectorImage!, trackRange);
                 regionLabel = $"tracks {FormatRange(trackRange)}";
             }
 
@@ -297,6 +317,11 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
                 context.Output.WriteLine("disk boot: destination path is mounted; writing through live media.");
             }
 
+            if (dryRun && sourceResult.DiskController is not null && sourceResult.DiskController.GetDriveSnapshot(sourceResult.DriveIndex).UnflushedChanges)
+            {
+                context.Output.WriteLine("disk boot: source has unflushed changes; dry-run did not flush them.");
+            }
+
             if (dryRun)
             {
                 return CommandResult.Ok();
@@ -318,13 +343,56 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
         {
             return CommandResult.Error(ex.Message);
         }
-        finally
+    }
+
+    private static bool TryUseSameFile(
+        ICommandContext context,
+        string sourceToken,
+        string destinationToken,
+        DiskImageFactory factory,
+        OpenedDiskImages opened,
+        out EndpointAccess? source,
+        out EndpointAccess? destination,
+        out string? error)
+    {
+        source = null;
+        destination = null;
+        error = null;
+        if (DiskRuntimeHelpers.TryParseSlotDrive(sourceToken, out _, out _, out _)
+            || DiskRuntimeHelpers.TryParseSlotDrive(destinationToken, out _, out _, out _))
         {
-            foreach (var open in opened)
-            {
-                open.Dispose();
-            }
+            return false;
         }
+
+        var sourceResolved = ResolvePath((context as IDebugContext)?.PathResolver, sourceToken);
+        var destinationResolved = ResolvePath((context as IDebugContext)?.PathResolver, destinationToken);
+        if (sourceResolved.Error is not null || destinationResolved.Error is not null || sourceResolved.Path is null || destinationResolved.Path is null)
+        {
+            return false;
+        }
+
+        if (!IsSameFile(sourceResolved.Path, destinationResolved.Path))
+        {
+            return false;
+        }
+
+        var debugContext = context as IDebugContext;
+        if (debugContext?.MountedDisks.TryGetByPath(sourceResolved.Path, out _, out _, out _) == true)
+        {
+            return false;
+        }
+
+        var open = TryOpenImage(factory, sourceResolved.Path, destinationToken, forceReadOnly: false, out error);
+        if (open is null)
+        {
+            return true;
+        }
+
+        opened.Add(open);
+        var endpoint = DescribeOpened(open, sourceResolved.Path);
+        source = endpoint;
+        destination = endpoint;
+        return true;
     }
 
     private static EndpointAccess? ResolveEndpoint(
@@ -332,7 +400,7 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
         string token,
         bool isSource,
         DiskImageFactory factory,
-        List<DiskImageOpenResult> opened,
+        OpenedDiskImages opened,
         out bool routedFromPath,
         out string? mountedDescription,
         out string? error)
@@ -399,59 +467,42 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
             return live;
         }
 
-        DiskImageOpenResult open;
+        var open = TryOpenImage(factory, resolvedPath, token, forceReadOnly: isSource, out error);
+        if (open is null)
+        {
+            return null;
+        }
+
+        opened.Add(open);
+        return DescribeOpened(open, resolvedPath);
+    }
+
+    private static DiskImageOpenResult? TryOpenImage(
+        DiskImageFactory factory,
+        string path,
+        string token,
+        bool forceReadOnly,
+        out string? error)
+    {
         try
         {
-            open = factory.Open(resolvedPath, forceReadOnly: isSource);
+            error = null;
+            return factory.Open(path, forceReadOnly);
+        }
+        catch (IOException ex) when (IsSharingOrLockViolation(ex))
+        {
+            error = $"'{token}' appears to be mounted but is not tracked. Target it by slot:drive, or remount it with disk insert.";
+            return null;
         }
         catch (Exception ex) when (ex is InvalidDataException or NotSupportedException or FileNotFoundException or IOException or UnauthorizedAccessException)
         {
             error = $"Cannot open '{token}': {ex.Message}";
             return null;
         }
-
-        opened.Add(open);
-
-        return open switch
-        {
-            Image525AndBlockResult both => new EndpointAccess(
-                Description: resolvedPath,
-                BlockMedia: both.BlockMedia,
-                SectorImage: both.SectorImage,
-                DiskController: null,
-                BlockController: null,
-                DriveIndex: -1,
-                IsReadOnly: both.IsReadOnly,
-                Format: both.Format),
-            ImageBlockResult block => new EndpointAccess(
-                Description: resolvedPath,
-                BlockMedia: block.Media,
-                SectorImage: null,
-                DiskController: null,
-                BlockController: null,
-                DriveIndex: -1,
-                IsReadOnly: block.IsReadOnly,
-                Format: block.Format),
-            Image525Result nibble => new EndpointAccess(
-                Description: resolvedPath,
-                BlockMedia: null,
-                SectorImage: null,
-                DiskController: null,
-                BlockController: null,
-                DriveIndex: -1,
-                IsReadOnly: nibble.IsReadOnly,
-                Format: nibble.Format),
-            _ => new EndpointAccess(
-                Description: resolvedPath,
-                BlockMedia: null,
-                SectorImage: null,
-                DiskController: null,
-                BlockController: null,
-                DriveIndex: -1,
-                IsReadOnly: open.IsReadOnly,
-                Format: open.Format),
-        };
     }
+
+    private static bool IsSharingOrLockViolation(IOException ex)
+        => (ex.HResult & 0xFFFF) is Win32SharingViolation or Win32LockViolation;
 
     private static EndpointAccess? ResolveLiveEndpoint(
         ICommandContext context,
@@ -477,19 +528,23 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
                 return null;
             }
 
-            var block = mountedOpen is Image525AndBlockResult both ? both.BlockMedia : null;
-            var sector = mountedOpen is Image525AndBlockResult withSector ? withSector.SectorImage : null;
-            var format = mountedOpen?.Format ?? DiskImageFormat.Unknown;
+            if (mountedOpen is not Image525AndBlockResult tracked)
+            {
+                error = mountedOpen is Image525Result
+                    ? $"Slot {slot} drive {driveOneBased} is a nibble-only image. Nibble-only disks (.nib / 2MG-nibble) are not supported."
+                    : $"Slot {slot} drive {driveOneBased} is mounted but not tracked. Remount it with disk insert.";
+                return null;
+            }
 
             return new EndpointAccess(
                 Description: $"slot {slot} drive {driveOneBased}",
-                BlockMedia: block,
-                SectorImage: sector,
+                BlockMedia: tracked.BlockMedia,
+                SectorImage: tracked.SectorImage,
                 DiskController: diskController,
                 BlockController: null,
                 DriveIndex: driveIndex,
                 IsReadOnly: media.IsReadOnly,
-                Format: format);
+                Format: tracked.Format);
         }
 
         if (blockController is not null)
@@ -518,6 +573,47 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
         return null;
     }
 
+    private static EndpointAccess DescribeOpened(DiskImageOpenResult open, string description)
+        => open switch
+        {
+            Image525AndBlockResult both => new EndpointAccess(
+                Description: description,
+                BlockMedia: both.BlockMedia,
+                SectorImage: both.SectorImage,
+                DiskController: null,
+                BlockController: null,
+                DriveIndex: -1,
+                IsReadOnly: both.IsReadOnly,
+                Format: both.Format),
+            ImageBlockResult block => new EndpointAccess(
+                Description: description,
+                BlockMedia: block.Media,
+                SectorImage: null,
+                DiskController: null,
+                BlockController: null,
+                DriveIndex: -1,
+                IsReadOnly: block.IsReadOnly,
+                Format: block.Format),
+            Image525Result nibble => new EndpointAccess(
+                Description: description,
+                BlockMedia: null,
+                SectorImage: null,
+                DiskController: null,
+                BlockController: null,
+                DriveIndex: -1,
+                IsReadOnly: nibble.IsReadOnly,
+                Format: nibble.Format),
+            _ => new EndpointAccess(
+                Description: description,
+                BlockMedia: null,
+                SectorImage: null,
+                DiskController: null,
+                BlockController: null,
+                DriveIndex: -1,
+                IsReadOnly: open.IsReadOnly,
+                Format: open.Format),
+        };
+
     private static (string? Path, string? Error) ResolvePath(IDebugPathResolver? resolver, string rawPath)
     {
         if (resolver is null)
@@ -531,6 +627,21 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
         }
 
         return (resolvedPath, null);
+    }
+
+    private static bool IsSameFile(string left, string right)
+    {
+        try
+        {
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), comparison);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
+        {
+            return false;
+        }
     }
 
     private static bool DetermineMode(EndpointAccess destination, string? blocksSpec, string? tracksSpec, out string? error)
@@ -551,6 +662,14 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
 
     private static bool IsDosSectorDestination(DiskImageFormat format)
         => format is DiskImageFormat.Dos33SectorImage or DiskImageFormat.TwoImgDos;
+
+    private static bool IsNibbleOnly(DiskImageFormat format)
+        => format is DiskImageFormat.NibbleImage or DiskImageFormat.TwoImgNibble;
+
+    private static string NibbleOnlyMessage(bool isSource)
+        => isSource
+            ? "Nibble-only source images (.nib / 2MG-nibble) are not supported."
+            : "Nibble-only destination images (.nib / 2MG-nibble) are not supported.";
 
     private static int[] ParseBlocks(string blocksSpec, out string? error)
     {
@@ -585,6 +704,62 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
             parseError = $"--tracks must be one of: 0, 0-2. Got '{value}'.";
             return [];
         }
+    }
+
+    private static string? ValidateBlocks(EndpointAccess source, EndpointAccess destination, IReadOnlyList<int> blockRange)
+    {
+        if (source.BlockMedia is null)
+        {
+            return "Block boot copy requires a block-capable source. Nibble-only sources are not supported.";
+        }
+
+        if (destination.BlockMedia is null)
+        {
+            return "Block boot copy requires a block-capable destination.";
+        }
+
+        foreach (var block in blockRange)
+        {
+            if (source.BlockMedia.BlockCount <= block)
+            {
+                return $"Source is too small: missing block {block}.";
+            }
+
+            if (destination.BlockMedia.BlockCount <= block)
+            {
+                return $"Destination is too small: missing block {block}.";
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ValidateTracks(EndpointAccess source, EndpointAccess destination, IReadOnlyList<int> trackRange)
+    {
+        if (source.SectorImage is null)
+        {
+            return "DOS track copy requires a 5.25\" sector-image source. Nibble-only and block-only sources are not supported.";
+        }
+
+        if (destination.SectorImage is null)
+        {
+            return "DOS track copy requires a 5.25\" sector-image destination. Nibble-only and block-only destinations are not supported.";
+        }
+
+        foreach (var track in trackRange)
+        {
+            if (source.SectorImage.Geometry.TrackCount <= track)
+            {
+                return $"Source is too small: missing track {track}.";
+            }
+
+            if (destination.SectorImage.Geometry.TrackCount <= track)
+            {
+                return $"Destination is too small: missing track {track}.";
+            }
+        }
+
+        return null;
     }
 
     private static byte[] ReadBlocks(IBlockMedia media, IReadOnlyList<int> blockRange)
@@ -644,14 +819,21 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
 
     private static void WriteBlocks(EndpointAccess destination, IReadOnlyList<int> blockRange, ReadOnlySpan<byte> payload)
     {
-        var media = destination.BlockMedia
-            ?? throw new InvalidOperationException("Destination has no block media.");
-
-        for (var i = 0; i < blockRange.Count; i++)
+        if (destination.DiskController is not null)
         {
-            media.WriteBlock(blockRange[i], payload.Slice(i * BlockSize, BlockSize));
+            var sectorImage = destination.SectorImage
+                ?? throw new InvalidOperationException("Mounted Disk II destination has no tracked sector image. Remount it with disk insert.");
+            destination.DiskController.Flush(destination.DriveIndex);
+            WriteBlockRange(sectorImage.AsBlockMedia(), blockRange, payload);
+            destination.DiskController.InvalidateTrackCache(destination.DriveIndex);
+            sectorImage.Flush();
+            destination.DiskController.Flush(destination.DriveIndex);
+            return;
         }
 
+        var media = destination.BlockMedia
+            ?? throw new InvalidOperationException("Destination has no block media.");
+        WriteBlockRange(media, blockRange, payload);
         if (destination.BlockController is not null)
         {
             destination.BlockController.Flush(destination.DriveIndex);
@@ -671,15 +853,7 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
             destination.DiskController.Flush(destination.DriveIndex);
         }
 
-        var offset = 0;
-        foreach (var track in trackRange)
-        {
-            for (var physicalSector = 0; physicalSector < SectorSkew.SectorsPerTrack; physicalSector++)
-            {
-                sectorImage.WriteSectorPhysical(track, physicalSector, payload.Slice(offset, SectorSize));
-                offset += SectorSize;
-            }
-        }
+        WriteSectorRange(sectorImage, trackRange, payload);
 
         if (destination.DiskController is not null)
         {
@@ -689,14 +863,140 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
             return;
         }
 
-        if (destination.BlockController is not null)
+        sectorImage.Flush();
+        destination.BlockController?.Flush(destination.DriveIndex);
+    }
+
+    private static void WriteBlockRange(IBlockMedia media, IReadOnlyList<int> blockRange, ReadOnlySpan<byte> payload)
+    {
+        var previous = new byte[blockRange.Count * BlockSize];
+        for (var i = 0; i < blockRange.Count; i++)
         {
-            sectorImage.Flush();
-            destination.BlockController.Flush(destination.DriveIndex);
-            return;
+            media.ReadBlock(blockRange[i], previous.AsSpan(i * BlockSize, BlockSize));
         }
 
-        sectorImage.Flush();
+        try
+        {
+            for (var i = 0; i < blockRange.Count; i++)
+            {
+                media.WriteBlock(blockRange[i], payload.Slice(i * BlockSize, BlockSize));
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
+        {
+            RestoreBlocks(media, blockRange, previous, ex);
+            throw;
+        }
+    }
+
+    private static void RestoreBlocks(IBlockMedia media, IReadOnlyList<int> blockRange, ReadOnlySpan<byte> previous, Exception failure)
+    {
+        try
+        {
+            for (var i = 0; i < blockRange.Count; i++)
+            {
+                media.WriteBlock(blockRange[i], previous.Slice(i * BlockSize, BlockSize));
+            }
+        }
+        catch (Exception restoreFailure) when (restoreFailure is InvalidOperationException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                $"Boot copy failed ({failure.Message}) and restoring the previous blocks also failed ({restoreFailure.Message}).",
+                failure);
+        }
+    }
+
+    private static void WriteSectorRange(SectorImageMedia sectorImage, IReadOnlyList<int> trackRange, ReadOnlySpan<byte> payload)
+    {
+        var previous = new byte[trackRange.Count * SectorSkew.SectorsPerTrack * SectorSize];
+        var readOffset = 0;
+        foreach (var track in trackRange)
+        {
+            for (var physicalSector = 0; physicalSector < SectorSkew.SectorsPerTrack; physicalSector++)
+            {
+                sectorImage.ReadSectorPhysical(track, physicalSector, previous.AsSpan(readOffset, SectorSize));
+                readOffset += SectorSize;
+            }
+        }
+
+        var writeOffset = 0;
+        try
+        {
+            foreach (var track in trackRange)
+            {
+                for (var physicalSector = 0; physicalSector < SectorSkew.SectorsPerTrack; physicalSector++)
+                {
+                    sectorImage.WriteSectorPhysical(track, physicalSector, payload.Slice(writeOffset, SectorSize));
+                    writeOffset += SectorSize;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
+        {
+            RestoreSectors(sectorImage, trackRange, previous, ex);
+            throw;
+        }
+    }
+
+    private static void RestoreSectors(SectorImageMedia sectorImage, IReadOnlyList<int> trackRange, ReadOnlySpan<byte> previous, Exception failure)
+    {
+        var offset = 0;
+        try
+        {
+            foreach (var track in trackRange)
+            {
+                for (var physicalSector = 0; physicalSector < SectorSkew.SectorsPerTrack; physicalSector++)
+                {
+                    sectorImage.WriteSectorPhysical(track, physicalSector, previous.Slice(offset, SectorSize));
+                    offset += SectorSize;
+                }
+            }
+        }
+        catch (Exception restoreFailure) when (restoreFailure is InvalidOperationException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                $"Boot copy failed ({failure.Message}) and restoring the previous sectors also failed ({restoreFailure.Message}).",
+                failure);
+        }
+    }
+
+    /// <summary>
+    /// Owns image opens for one <c>disk boot</c> invocation and disposes them together.
+    /// </summary>
+    private sealed class OpenedDiskImages : IDisposable
+    {
+        private readonly List<DiskImageOpenResult> items = [];
+        private bool disposed;
+
+        /// <summary>
+        /// Tracks <paramref name="open"/> so it is disposed with this tracker.
+        /// </summary>
+        /// <param name="open">The open result to own.</param>
+        public void Add(DiskImageOpenResult open)
+        {
+            ObjectDisposedException.ThrowIf(this.disposed, this);
+            this.items.Add(open);
+        }
+
+        /// <summary>
+        /// Disposes every tracked open. Safe to call more than once.
+        /// </summary>
+        public void Dispose()
+        {
+            if (this.disposed)
+            {
+                return;
+            }
+
+            this.disposed = true;
+            foreach (var open in this.items)
+            {
+                open.Dispose();
+            }
+
+            this.items.Clear();
+            GC.SuppressFinalize(this);
+        }
     }
 
     private sealed record EndpointAccess(

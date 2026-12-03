@@ -95,7 +95,7 @@ public sealed class DiskCommandsTests
         Assert.Multiple(() =>
         {
             Assert.That(result.Success, Is.False);
-            Assert.That(result.Message, Does.Contain("create").And.Contain("info"));
+            Assert.That(result.Message, Does.Contain("create").And.Contain("info").And.Contain("boot"));
         });
     }
 
@@ -723,7 +723,358 @@ public sealed class DiskCommandsTests
         var destinationNibble = this.TempPath(".nib");
         File.WriteAllBytes(destinationNibble, new byte[35 * GcrEncoder.StandardTrackLength]);
         var destinationRejected = new DiskBootCommand().Execute(this.debugContext, [destinationNibble, "--from", sourceDo, "--tracks", "0"]);
-        Assert.That(destinationRejected.Success, Is.False);
+        Assert.Multiple(() =>
+        {
+            Assert.That(sourceRejected.Success, Is.False);
+            Assert.That(sourceRejected.Message, Does.Contain("Nibble-only"));
+            Assert.That(sourceRejected.ExitCode, Is.EqualTo(1));
+            Assert.That(destinationRejected.Success, Is.False);
+            Assert.That(destinationRejected.Message, Does.Contain("Nibble-only"));
+        });
+    }
+
+    /// <summary><c>disk boot</c> help is wired through <c>disk</c> and the <c>disk-boot</c> alias.</summary>
+    [Test]
+    public void DiskBoot_HelpSurface_IsWiredThroughDiskCommand()
+    {
+        var boot = new DiskBootCommand();
+        var disk = new DiskCommand();
+        Assert.Multiple(() =>
+        {
+            Assert.That(boot.Name, Is.EqualTo("disk-boot"));
+            Assert.That(boot.Aliases, Does.Contain("diskboot"));
+            Assert.That(boot.Usage, Does.Contain("--from").And.Contain("--blocks").And.Contain("--tracks").And.Contain("--force").And.Contain("--dry-run"));
+            Assert.That(boot.Examples, Is.Not.Empty);
+            Assert.That(boot.SeeAlso, Does.Contain("disk-insert"));
+            Assert.That(boot.DetailedDescription, Does.Contain("disk insert"));
+            Assert.That(disk.Usage, Does.Contain("boot"));
+            Assert.That(disk.SeeAlso, Does.Contain("disk-boot"));
+            Assert.That(disk.Examples, Does.Contain("disk boot 5:3 --from donor.hdv"));
+            Assert.That(disk.DetailedDescription, Does.Contain("disk boot"));
+            Assert.That(disk.SideEffects, Does.Contain("disk boot"));
+        });
+    }
+
+    /// <summary><c>disk boot</c> rejects malformed arguments with a failure status.</summary>
+    [Test]
+    public void DiskBoot_BadArguments_ReturnFailure()
+    {
+        var missing = new DiskBootCommand().Execute(this.debugContext, ["dest.po", "--blocks", "0"]);
+        var both = new DiskBootCommand().Execute(this.debugContext, ["dest.po", "--from", "src.po", "--blocks", "0", "--tracks", "0"]);
+        var badBlocks = new DiskBootCommand().Execute(this.debugContext, ["dest.po", "--from", "src.po", "--blocks", "2"]);
+        var badTracks = new DiskBootCommand().Execute(this.debugContext, ["dest.po", "--from", "src.po", "--tracks", "1"]);
+        var unknown = new DiskBootCommand().Execute(this.debugContext, ["dest.po", "--from", "src.po", "--nope"]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(missing.Success, Is.False);
+            Assert.That(missing.ExitCode, Is.EqualTo(1));
+            Assert.That(missing.Message, Does.Contain("--from"));
+            Assert.That(both.Message, Does.Contain("cannot be used together"));
+            Assert.That(badBlocks.Message, Does.Contain("--blocks"));
+            Assert.That(badTracks.Message, Does.Contain("--tracks"));
+            Assert.That(unknown.Message, Does.Contain("Unknown option"));
+        });
+    }
+
+    /// <summary><c>disk boot --blocks 1</c> copies only block 1 when that block carries a boot signature.</summary>
+    [Test]
+    public void DiskBoot_BlocksOne_CopiesOnlyBlockOne()
+    {
+        var sourcePath = this.WriteStampedBlocks(".hdv", 4, block0: 0x11, block1: 0x22, signatureOnBlock: 1);
+        var destinationPath = this.WriteStampedBlocks(".hdv", 4, block0: 0x7E, block1: 0x10, signatureOnBlock: -1);
+        var beforeBlock0 = File.ReadAllBytes(destinationPath).AsSpan(0, 512).ToArray();
+
+        var rejected = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", this.WriteStampedBlocks(".hdv", 4, block0: 0x11, block1: 0x55, signatureOnBlock: 0), "--blocks", "1"]);
+        Assert.That(rejected.Success, Is.False);
+        Assert.That(File.ReadAllBytes(destinationPath).AsSpan(512, 512).ToArray(), Is.All.EqualTo(0x10));
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath, "--blocks", "1"]);
+        Assert.That(result.Success, Is.True, result.Message);
+        var after = File.ReadAllBytes(destinationPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.AsSpan(0, 512).ToArray(), Is.EqualTo(beforeBlock0));
+            Assert.That(after[512], Is.EqualTo(0x01));
+            Assert.That(after[513], Is.EqualTo(0x38));
+            Assert.That(after[514], Is.EqualTo(0xB0));
+            Assert.That(after[515], Is.EqualTo(0x03));
+            Assert.That(after.AsSpan(516, 508).ToArray(), Is.All.EqualTo(0x22));
+        });
+    }
+
+    /// <summary><c>--blocks</c> on a DOS image copies ProDOS blocks and leaves the next block unchanged.</summary>
+    [Test]
+    public void DiskBoot_BlocksOverrideOnDosImage_CopiesOnlyRequestedBlock()
+    {
+        var sourcePath = this.WriteStampedBlocks(".hdv", 4, block0: 0x61, block1: 0x62, signatureOnBlock: 0);
+        var destinationPath = this.TempPath(".do");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [destinationPath, "--format", "dos33"]).Success, Is.True);
+        using var beforeOpen = new DiskImageFactory().Open(destinationPath, forceReadOnly: true);
+        var beforeBlock1 = new byte[512];
+        ((Image525AndBlockResult)beforeOpen).BlockMedia.ReadBlock(1, beforeBlock1);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath, "--blocks", "0"]);
+        Assert.That(result.Success, Is.True, result.Message);
+        Assert.That(result.ExitCode, Is.EqualTo(0));
+
+        using var afterOpen = new DiskImageFactory().Open(destinationPath, forceReadOnly: true);
+        var block0 = new byte[512];
+        var block1 = new byte[512];
+        ((Image525AndBlockResult)afterOpen).BlockMedia.ReadBlock(0, block0);
+        ((Image525AndBlockResult)afterOpen).BlockMedia.ReadBlock(1, block1);
+        Assert.Multiple(() =>
+        {
+            Assert.That(block0[0], Is.EqualTo(0x01));
+            Assert.That(block0[1], Is.EqualTo(0x38));
+            Assert.That(block0[2], Is.EqualTo(0xB0));
+            Assert.That(block0[3], Is.EqualTo(0x03));
+            Assert.That(block0.AsSpan(4).ToArray(), Is.All.EqualTo(0x61));
+            Assert.That(block1, Is.EqualTo(beforeBlock1));
+        });
+    }
+
+    /// <summary><c>--tracks 0</c> copies track 0 and leaves the next track unchanged.</summary>
+    [Test]
+    public void DiskBoot_TracksZero_CopiesOnlyTrackZero()
+    {
+        var sourcePath = this.TempPath(".do");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "dos33"]).Success, Is.True);
+        var source = File.ReadAllBytes(sourcePath);
+        source.AsSpan(0, 256).Fill(0x41);
+        source[0] = 0x01;
+        source[1] = 0xA5;
+        source[2] = 0x27;
+        source[3] = 0xC9;
+        source[4] = 0x09;
+        source.AsSpan(16 * 256, 256).Fill(0x55);
+        File.WriteAllBytes(sourcePath, source);
+
+        var destinationPath = this.TempPath(".do");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [destinationPath, "--format", "dos33"]).Success, Is.True);
+        var destination = File.ReadAllBytes(destinationPath);
+        destination.AsSpan(16 * 256, 256).Fill(0x3C);
+        var trackOne = destination.AsSpan(16 * 256, 256).ToArray();
+        File.WriteAllBytes(destinationPath, destination);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath, "--tracks", "0"]);
+        Assert.That(result.Success, Is.True, result.Message);
+        var after = File.ReadAllBytes(destinationPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after[0], Is.EqualTo(0x01));
+            Assert.That(after[5], Is.EqualTo(0x41));
+            Assert.That(after.AsSpan(16 * 256, 256).ToArray(), Is.EqualTo(trackOne));
+        });
+    }
+
+    /// <summary>An empty boot region is refused unless <c>--force</c> is supplied.</summary>
+    [Test]
+    public void DiskBoot_EmptyRegion_RequiresForce()
+    {
+        var sourcePath = this.WriteStampedBlocks(".hdv", 2, block0: 0xFF, block1: 0xFF, signatureOnBlock: -1);
+        var destinationPath = this.WriteStampedBlocks(".hdv", 2, block0: 0x22, block1: 0x22, signatureOnBlock: -1);
+        var before = File.ReadAllBytes(destinationPath);
+
+        var rejected = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.That(rejected.Success, Is.False);
+        Assert.That(rejected.Message, Does.Contain("empty"));
+        Assert.That(File.ReadAllBytes(destinationPath), Is.EqualTo(before));
+
+        var forced = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath, "--force"]);
+        Assert.That(forced.Success, Is.True, forced.Message);
+        Assert.That(File.ReadAllBytes(destinationPath).AsSpan(0, 1024).ToArray(), Is.All.EqualTo(0xFF));
+    }
+
+    /// <summary>A destination that lacks the requested blocks is refused and left unchanged.</summary>
+    [Test]
+    public void DiskBoot_DestinationTooSmall_IsRejected()
+    {
+        var sourcePath = this.WriteStampedBlocks(".hdv", 2, block0: 0x31, block1: 0x32, signatureOnBlock: 0);
+        var destinationPath = this.WriteStampedBlocks(".hdv", 1, block0: 0x44, block1: 0, signatureOnBlock: -1);
+        var before = File.ReadAllBytes(destinationPath);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain("Destination is too small").And.Contain("block 1"));
+            Assert.That(result.ExitCode, Is.EqualTo(1));
+            Assert.That(File.ReadAllBytes(destinationPath), Is.EqualTo(before));
+        });
+    }
+
+    /// <summary>A source that lacks the requested blocks is refused before the destination changes.</summary>
+    [Test]
+    public void DiskBoot_SourceTooSmall_IsRejected()
+    {
+        var sourcePath = this.WriteStampedBlocks(".hdv", 1, block0: 0x31, block1: 0, signatureOnBlock: 0);
+        var destinationPath = this.WriteStampedBlocks(".hdv", 2, block0: 0x44, block1: 0x45, signatureOnBlock: -1);
+        var before = File.ReadAllBytes(destinationPath);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain("Source is too small").And.Contain("block 1"));
+            Assert.That(File.ReadAllBytes(destinationPath), Is.EqualTo(before));
+        });
+    }
+
+    /// <summary>Block copies are allowed across different container sizes.</summary>
+    [Test]
+    public void DiskBoot_DifferentContainerSizes_CopiesBootBlocksOnly()
+    {
+        var sourcePath = this.WriteStampedBlocks(".hdv", 2, block0: 0x31, block1: 0x32, signatureOnBlock: 0);
+        var destinationPath = this.WriteStampedBlocks(".po", 4, block0: 0x01, block1: 0x02, signatureOnBlock: -1);
+        var destination = File.ReadAllBytes(destinationPath);
+        destination.AsSpan(2 * 512, 512).Fill(0x44);
+        File.WriteAllBytes(destinationPath, destination);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.That(result.Success, Is.True, result.Message);
+        var after = File.ReadAllBytes(destinationPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after[0], Is.EqualTo(0x01));
+            Assert.That(after[3], Is.EqualTo(0x03));
+            Assert.That(after.AsSpan(4, 508).ToArray(), Is.All.EqualTo(0x31));
+            Assert.That(after.AsSpan(512, 512).ToArray(), Is.All.EqualTo(0x32));
+            Assert.That(after.AsSpan(2 * 512, 512).ToArray(), Is.All.EqualTo(0x44));
+        });
+    }
+
+    /// <summary>A 2MG write-protect flag refuses the copy.</summary>
+    [Test]
+    public void DiskBoot_TwoImgWriteProtectFlag_IsRejected()
+    {
+        var sourcePath = this.WriteStampedBlocks(".hdv", 2, block0: 0x31, block1: 0x32, signatureOnBlock: 0);
+        var destinationPath = this.TempPath(".2mg");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [destinationPath, "--format", "prodos"]).Success, Is.True);
+        var image = File.ReadAllBytes(destinationPath);
+        var flags = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(0x10, 4));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(0x10, 4), flags | 0x80000000);
+        File.WriteAllBytes(destinationPath, image);
+        var before = File.ReadAllBytes(destinationPath);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain("write-protected"));
+            Assert.That(File.ReadAllBytes(destinationPath), Is.EqualTo(before));
+        });
+    }
+
+    /// <summary>An OS read-only file attribute refuses the copy.</summary>
+    [Test]
+    public void DiskBoot_ReadOnlyFileAttribute_IsRejected()
+    {
+        var sourcePath = this.WriteStampedBlocks(".hdv", 2, block0: 0x31, block1: 0x32, signatureOnBlock: 0);
+        var destinationPath = this.WriteStampedBlocks(".hdv", 2, block0: 0x44, block1: 0x45, signatureOnBlock: -1);
+        var before = File.ReadAllBytes(destinationPath);
+        File.SetAttributes(destinationPath, File.GetAttributes(destinationPath) | FileAttributes.ReadOnly);
+        try
+        {
+            var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.False);
+                Assert.That(result.Message, Does.Contain("write-protected"));
+                Assert.That(File.ReadAllBytes(destinationPath), Is.EqualTo(before));
+            });
+        }
+        finally
+        {
+            File.SetAttributes(destinationPath, File.GetAttributes(destinationPath) & ~FileAttributes.ReadOnly);
+        }
+    }
+
+    /// <summary>Copying a file onto itself updates nothing outside the boot region and releases the handle.</summary>
+    [Test]
+    public void DiskBoot_SameFile_CopiesOntoItselfAndReleasesTheHandle()
+    {
+        var path = this.WriteStampedBlocks(".hdv", 4, block0: 0x31, block1: 0x32, signatureOnBlock: 0);
+        var before = File.ReadAllBytes(path);
+        before.AsSpan(2 * 512, 512).Fill(0x44);
+        File.WriteAllBytes(path, before);
+
+        var routed = new DiskCommand().Execute(this.debugContext, ["boot", path, "--from", path]);
+        Assert.That(routed.Success, Is.True, routed.Message);
+        Assert.That(routed.ExitCode, Is.EqualTo(0));
+        var after = File.ReadAllBytes(path);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.AsSpan(0, 512).ToArray(), Is.EqualTo(before.AsSpan(0, 512).ToArray()));
+            Assert.That(after.AsSpan(2 * 512, 512).ToArray(), Is.All.EqualTo(0x44));
+        });
+        Assert.DoesNotThrow(() =>
+        {
+            using var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        });
+    }
+
+    /// <summary>A refused copy still releases every image it opened.</summary>
+    [Test]
+    public void DiskBoot_FailedCopy_ReleasesOpenedImages()
+    {
+        var sourcePath = this.WriteStampedBlocks(".hdv", 2, block0: 0x55, block1: 0x55, signatureOnBlock: -1);
+        var destinationPath = this.WriteStampedBlocks(".hdv", 2, block0: 0x44, block1: 0x44, signatureOnBlock: -1);
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.That(result.Success, Is.False);
+        Assert.DoesNotThrow(() =>
+        {
+            using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            using var destination = new FileStream(destinationPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        });
+    }
+
+    /// <summary>A DOS track copy onto a block-only image is refused.</summary>
+    [Test]
+    public void DiskBoot_TracksOnBlockOnlyImage_IsRejected()
+    {
+        var sourcePath = this.TempPath(".do");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "dos33"]).Success, Is.True);
+        var source = File.ReadAllBytes(sourcePath);
+        source[0] = 0x01;
+        source[1] = 0xA5;
+        source[2] = 0x27;
+        source[3] = 0xC9;
+        source[4] = 0x09;
+        File.WriteAllBytes(sourcePath, source);
+        var destinationPath = this.WriteStampedBlocks(".hdv", 4, block0: 0x11, block1: 0x11, signatureOnBlock: -1);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath, "--tracks", "0"]);
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("sector-image"));
+    }
+
+    /// <summary>A DiskCopy 4.2 destination accepts a ProDOS block copy and leaves later blocks unchanged.</summary>
+    [Test]
+    public void DiskBoot_DiskCopy42_CopiesBootBlocksOnly()
+    {
+        var sourcePath = this.WriteStampedBlocks(".hdv", 2, block0: 0x31, block1: 0x32, signatureOnBlock: 0);
+        var destinationPath = this.TempPath(".dc42");
+        File.WriteAllBytes(destinationPath, DiskCopy42Image.Compose(new byte[4 * 512], "BOOT"));
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        using var open = new DiskImageFactory().Open(destinationPath, forceReadOnly: true);
+        var media = ((ImageBlockResult)open).Media;
+        var block0 = new byte[512];
+        var block1 = new byte[512];
+        var block2 = new byte[512];
+        media.ReadBlock(0, block0);
+        media.ReadBlock(1, block1);
+        media.ReadBlock(2, block2);
+        Assert.Multiple(() =>
+        {
+            Assert.That(block0[0], Is.EqualTo(0x01));
+            Assert.That(block0[3], Is.EqualTo(0x03));
+            Assert.That(block0.AsSpan(4).ToArray(), Is.All.EqualTo(0x31));
+            Assert.That(block1, Is.All.EqualTo(0x32));
+            Assert.That(block2, Is.All.EqualTo(0));
+        });
     }
 
     /// <summary><c>disk-info</c> requires a path argument.</summary>
@@ -1390,6 +1741,39 @@ public sealed class DiskCommandsTests
     {
         var path = Path.Combine(this.tempRoot, $"img-{Guid.NewGuid():N}{ext}");
         this.tempFiles.Add(path);
+        return path;
+    }
+
+    private string WriteStampedBlocks(string extension, int blocks, byte block0, byte block1, int signatureOnBlock)
+    {
+        var path = this.TempPath(extension);
+        var bytes = new byte[blocks * 512];
+        if (blocks > 0)
+        {
+            bytes.AsSpan(0, 512).Fill(block0);
+        }
+
+        if (blocks > 1)
+        {
+            bytes.AsSpan(512, 512).Fill(block1);
+        }
+
+        if (signatureOnBlock == 0)
+        {
+            bytes[0] = 0x01;
+            bytes[1] = 0x38;
+            bytes[2] = 0xB0;
+            bytes[3] = 0x03;
+        }
+        else if (signatureOnBlock == 1 && blocks > 1)
+        {
+            bytes[512] = 0x01;
+            bytes[513] = 0x38;
+            bytes[514] = 0xB0;
+            bytes[515] = 0x03;
+        }
+
+        File.WriteAllBytes(path, bytes);
         return path;
     }
 
