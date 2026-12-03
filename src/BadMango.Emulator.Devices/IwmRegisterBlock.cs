@@ -27,9 +27,14 @@ using Serilog.Events;
 /// In <see cref="IwmMode.None"/> the phase lines, motor enable, and drive select follow
 /// the Disk II card: one phase changes per access, the selected mechanism receives enable,
 /// and a motor-off access arms the one-second hold when a clock is bound. The sense line
-/// is the selected mechanism's <see cref="Drive525.Sense"/>. Q6 and Q7 update latches only.
-/// Reads return <see cref="DataPathPlaceholder"/>; the nibble read path, write-load, and
-/// the write-protect status read are later issues. At most two 5.25" drives are attached.
+/// is the selected mechanism's <see cref="Drive525.Sense"/>. A read with Q6 and Q7 low
+/// returns the selected mechanism's nibble stream. Offset <c>$C</c> advances the platter
+/// through <see cref="IDriveLines.ReadData"/> and latches the nibble; every read in that
+/// mode serves the latch with the Disk II settle window, floating bus, and byte-ready
+/// gating. Reads with Q7 high, and reads with Q6 high and Q7 low, return
+/// <see cref="DataPathPlaceholder"/> until write-load and write-protect status exist.
+/// Latch mode, the asynchronous handshake, and fast bit cells are stored and do not
+/// change this strobe. At most two 5.25" drives are attached.
 /// </para>
 /// </remarks>
 public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
@@ -41,14 +46,19 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     public const int RegisterCount = 16;
 
     /// <summary>
-    /// Value returned for every soft-switch read until the nibble read path and the
-    /// write-protect status read exist.
+    /// Value returned for a soft-switch read that is not the Q6-low / Q7-low data path.
     /// </summary>
     /// <remarks>
-    /// This is not a GCR nibble and not the write-protect flag (protected sense is <c>$80</c>
-    /// on a Disk II). Bit 7 is clear so a poll loop does not treat the placeholder as a ready byte.
+    /// Write-mode reads (Q7 high) and write-protect reads (Q6 high, Q7 low) return this
+    /// until those paths exist. It is not a GCR nibble and not the write-protect flag
+    /// (protected sense is <c>$80</c> on a Disk II). Bit 7 is clear so a poll loop does
+    /// not treat the placeholder as a ready byte.
     /// </remarks>
     public const byte DataPathPlaceholder = 0x00;
+
+    // Undriven data bus. DiskIIController returns the same value when the motor is off
+    // or the latch has not been produced.
+    private const byte FloatingByte = 0xFF;
 
     private readonly Drive525?[] mechanisms = new Drive525?[DriveCountValue];
 
@@ -75,6 +85,15 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     private bool q6High;
 
     private bool q7High;
+
+    private byte dataLatch;
+
+    private bool dataLatchValid;
+
+    // Spin position observed at the previous data-path read. -1 means the next
+    // Q6-low / Q7-low read is fresh. Drive select, a real motor on or off, and
+    // Q7 falling all invalidate it, matching DiskIIController.
+    private int lastReadSpinPosition = -1;
 
     private byte modeRegister;
 
@@ -187,10 +206,17 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     {
         ArgumentNullException.ThrowIfNull(drives);
         ValidateSupply(drives);
+        var previous = mechanisms[currentDrive];
         ReleaseSupplied();
         for (var i = 0; i < drives.Count; i++)
         {
             mechanisms[i] = drives[i];
+        }
+
+        // The new mechanism's spin position has no relationship to the byte-ready record.
+        if (!ReferenceEquals(previous, mechanisms[currentDrive]))
+        {
+            lastReadSpinPosition = -1;
         }
 
         if (motorOn)
@@ -217,6 +243,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         CancelPendingMotorOff();
         FlushSupplied();
         ClearLatches();
+        ClearReadLatch();
         for (var i = 0; i < mechanisms.Length; i++)
         {
             var mechanism = mechanisms[i];
@@ -235,7 +262,15 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// </summary>
     /// <param name="offset">A block offset <c>$0</c>–<c>$F</c>, or the host's <c>$C0xx</c> page offset.</param>
     /// <param name="context">The bus access. <see cref="BusAccess.IsSideEffectFree"/> skips the latch update.</param>
-    /// <returns><see cref="DataPathPlaceholder"/>.</returns>
+    /// <returns>
+    /// The Disk II data register when Q6 and Q7 are low: the latched nibble, that nibble
+    /// with bit 7 clear during settle or a same-position poll, or <c>$FF</c> when the
+    /// motor is off or the latch is empty. Otherwise <see cref="DataPathPlaceholder"/>.
+    /// </returns>
+    /// <remarks>
+    /// Offset <c>$C</c> is the strobe that advances the selected <see cref="Drive525"/>.
+    /// A write of that offset clocks the same strobe. The value on the data bus is ignored.
+    /// </remarks>
     public byte Read(byte offset, in BusAccess context) => ReadSwitch(offset, in context);
 
     /// <summary>
@@ -260,7 +295,8 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// <remarks>
     /// Selecting a drive that was not supplied still moves the latch and releases the
     /// previous mechanism. There is then no enable line to assert. Selecting the drive
-    /// that is already selected does not flush and does not restart settle.
+    /// that is already selected does not flush and does not restart settle. Selecting a
+    /// different drive invalidates byte-ready, so the next data read is fresh.
     /// </remarks>
     public void SelectDrive(int driveIndex)
     {
@@ -283,6 +319,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         outgoing?.SetDriveEnable(false);
         currentDrive = driveIndex;
 
+        lastReadSpinPosition = -1;
         var incoming = mechanisms[currentDrive];
         incoming?.SetDriveEnable(motorOn);
         if (motorOn && evtContext is not null && incoming is not null)
@@ -313,8 +350,8 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// <remarks>
     /// Sather describes RESET' as forcing the Disk II switches off immediately, not after
     /// the one-second timer. Phase lines drop, drive 1 is selected, and the mode register
-    /// returns to <see cref="IwmMode.None"/>. Quarter-track and spin position stay.
-    /// <see cref="Reset"/> is power-on and does rewind the head.
+    /// returns to <see cref="IwmMode.None"/>. Quarter-track, spin position, and the data
+    /// latch stay. <see cref="Reset"/> is power-on and does rewind the head and clear the latch.
     /// </remarks>
     public void OnResetAsserted(Cycle cycle)
     {
@@ -371,7 +408,86 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
             ApplySwitch((byte)(offset & 0x0F), value: 0, isWrite: false);
         }
 
-        return DataPathPlaceholder;
+        return ReadPresentedByte(in context);
+    }
+
+    private byte ReadPresentedByte(in BusAccess context)
+        => !q6High && !q7High ? ReadDataPath(in context) : DataPathPlaceholder;
+
+    private byte ReadDataPath(in BusAccess context)
+    {
+        // Motor off is the floating bus, including while a nibble is still latched.
+        // The latch is held for the next spin-up window.
+        if (!motorOn)
+        {
+            return FloatingByte;
+        }
+
+        var drive = mechanisms[currentDrive];
+
+        // While the head is settling, bit 7 stays clear so a BPL poll waits.
+        // The latch is left as it was. With no clock the window is not applied,
+        // matching DiskIIController before Initialize.
+        if (evtContext is not null && drive is not null && drive.SettleUntil > evtContext.Now)
+        {
+            return (byte)(LatchedOrFloating() & 0x7F);
+        }
+
+        if (dataLatchValid && !context.IsSideEffectFree)
+        {
+            var spin = drive?.SpinPosition ?? 0;
+            if (spin == lastReadSpinPosition)
+            {
+                return (byte)(dataLatch & 0x7F);
+            }
+
+            lastReadSpinPosition = spin;
+            if (drive is not null)
+            {
+                drive.BytesServedOnCurrentTrack++;
+            }
+
+            return dataLatch;
+        }
+
+        return LatchedOrFloating();
+    }
+
+    private byte LatchedOrFloating() => dataLatchValid ? dataLatch : FloatingByte;
+
+    private void AdvanceSpinAndLatch()
+    {
+        // Q7 high is the write strobe. This slice does not shift a byte onto the track.
+        if (!motorOn || q7High)
+        {
+            return;
+        }
+
+        var drive = mechanisms[currentDrive];
+        if (drive is null)
+        {
+            dataLatch = FloatingByte;
+            dataLatchValid = true;
+            return;
+        }
+
+        var now = evtContext is null ? (Cycle?)null : evtContext.Now;
+        var sample = drive.ReadData(now);
+        if (sample.Kind == DriveReadKind.NoMedia)
+        {
+            dataLatch = FloatingByte;
+            dataLatchValid = true;
+            return;
+        }
+
+        if (sample.Kind != DriveReadKind.Data)
+        {
+            // Settling, or enable not asserted: the latch keeps the previous byte.
+            return;
+        }
+
+        dataLatch = sample.Data;
+        dataLatchValid = true;
     }
 
     private void WriteSwitch(byte offset, byte value, in BusAccess context)
@@ -406,6 +522,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
                 return;
             case 0x0C:
                 SetQ6(high: false, value, isWrite);
+                AdvanceSpinAndLatch();
                 return;
             case 0x0D:
                 SetQ6(high: true, value, isWrite);
@@ -462,6 +579,9 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
                 return;
             }
 
+            // A real off-to-on transition restarts byte-ready. Re-enable during the hold
+            // returns above and leaves the record in place.
+            lastReadSpinPosition = -1;
             motorOn = true;
             var drive = mechanisms[currentDrive];
             drive?.SetDriveEnable(true);
@@ -539,6 +659,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         mechanisms[currentDrive]?.Flush();
         motorOn = false;
         mechanisms[currentDrive]?.SetDriveEnable(false);
+        lastReadSpinPosition = -1;
         if (logger.IsEnabled(LogEventLevel.Verbose))
         {
             logger.Verbose("IWM: motor OFF (drive {Drive}).", currentDrive + 1);
@@ -572,6 +693,14 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         // mode register. Enable still asserted, including the one-second hold, is the
         // write-data state, and this slice does not accept that byte.
         var loadMode = isWrite && high && q6High && ModeRegisterWritable;
+
+        // Entering read mode drops the byte-ready record so the first data read after
+        // Q7 was high is not suppressed by the previous drive position.
+        if (!high && q7High)
+        {
+            lastReadSpinPosition = -1;
+        }
+
         q7High = high;
         if (loadMode)
         {
@@ -612,6 +741,13 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         motorOn = false;
         q6High = false;
         q7High = false;
+    }
+
+    private void ClearReadLatch()
+    {
+        dataLatch = 0;
+        dataLatchValid = false;
+        lastReadSpinPosition = -1;
     }
 
     private void FlushSupplied()

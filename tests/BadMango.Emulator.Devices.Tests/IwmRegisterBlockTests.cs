@@ -16,7 +16,8 @@ using Moq;
 using Serilog;
 
 /// <summary>
-/// Soft-switch, mode-register, and host-binding tests for <see cref="IwmRegisterBlock"/>.
+/// Soft-switch, mode-register, host-binding, and Q6-low / Q7-low nibble-read tests
+/// for <see cref="IwmRegisterBlock"/>.
 /// Media is a synthetic temp nibble image, created and removed in <c>try</c> / <c>finally</c>.
 /// </summary>
 [TestFixture]
@@ -346,11 +347,12 @@ public class IwmRegisterBlockTests
     }
 
     /// <summary>
-    /// Q6 and Q7 accesses change latch state. Reads return the placeholder, not a nibble
-    /// and not the write-protect bit, and a write-load byte is not stored in the mode register.
+    /// Q6 and Q7 accesses change latch state. With no clock bound, a Q6-low / Q7-low read
+    /// returns the nibble under the head and leaves the spin position alone. Write-protect
+    /// reads stay the placeholder, and a write-load byte is not stored in the mode register.
     /// </summary>
     [Test]
-    public void Q6Q7_UpdateLatches_AndReadsReturnThePlaceholder()
+    public void Q6Q7_UpdateLatches_DataReadReturnsTheNibble_WriteProtectStaysPlaceholder()
     {
         using var logger = NewLogger();
         var block = new IwmRegisterBlock(logger);
@@ -367,7 +369,7 @@ public class IwmRegisterBlockTests
                 Assert.That(block.IsDiskIICompatible, Is.True);
             });
 
-            Assert.That(block.Read(0x0C, in access), Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(0x80));
             Assert.That(block.IsQ6High, Is.False);
 
             block.Write(0x0D, 0, in access);
@@ -400,15 +402,16 @@ public class IwmRegisterBlockTests
                 Assert.That(block.IsQ6High, Is.False);
                 Assert.That(block.IsQ7High, Is.False);
                 Assert.That(sample.Data, Is.EqualTo(0x80));
-                Assert.That(dataPath, Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
-                Assert.That(dataPath, Is.Not.EqualTo(sample.Data));
+                Assert.That(dataPath, Is.EqualTo(sample.Data));
+                Assert.That(dataPath, Is.Not.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
                 Assert.That(drive.SpinPosition, Is.EqualTo(0));
             });
 
+            // A side-effect-free read in read mode returns the latch and does not strobe.
             var peek = Access(AccessFlags.NoSideEffects);
             for (var offset = 0; offset < IwmRegisterBlock.RegisterCount; offset++)
             {
-                Assert.That(block.Read((byte)offset, in peek), Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+                Assert.That(block.Read((byte)offset, in peek), Is.EqualTo(0x80));
             }
 
             Assert.That(block.IsQ6High, Is.False);
@@ -628,7 +631,7 @@ public class IwmRegisterBlockTests
         {
             var drive = drives[0];
             block.SupplyDrives(drives);
-            Assert.That(block.Read(0x03, in peek), Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+            Assert.That(block.Read(0x03, in peek), Is.EqualTo(0xFF), "Motor off in read mode is the floating bus.");
             block.Write(0x09, 0, in peek);
             block.Write(0x0D, 0, in peek);
             block.Write(0x0F, (byte)IwmMode.LatchMode, in peek);
@@ -663,7 +666,8 @@ public class IwmRegisterBlockTests
             var dispatcher = new IOPageDispatcher();
             dispatcher.InstallSlotHandlers(3, handlers);
 
-            Assert.That(dispatcher.Read(0xB9, in access), Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+            // Motor-on leaves Q6 and Q7 low. No clock is bound, so the empty latch is the floating bus.
+            Assert.That(dispatcher.Read(0xB9, in access), Is.EqualTo(0xFF));
             Assert.Multiple(() =>
             {
                 Assert.That(block.IsMotorOn, Is.True);
@@ -781,6 +785,520 @@ public class IwmRegisterBlockTests
         });
     }
 
+    /// <summary>
+    /// One motor-on drive returns the nibble stream through the host mapping.
+    /// A poll inside the same spin position clears bit 7, and the next byte-time
+    /// serves the successor. A phase read in read mode serves that same latch.
+    /// </summary>
+    [Test]
+    public void DataRead_OneDrive_LatchesTheStreamAndGatesByteReady()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        var peek = Access(AccessFlags.NoSideEffects);
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            var handlers = new SlotIOHandlers();
+            block.AttachToIoPage(handlers);
+            var dispatcher = new IOPageDispatcher();
+            dispatcher.InstallSlotHandlers(6, handlers);
+
+            _ = dispatcher.Read(0xE9, in access);
+            var primed = dispatcher.Read(0xEC, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(primed, Is.EqualTo(TrackByte(0)));
+                Assert.That(primed & 0x80, Is.EqualTo(0x80));
+                Assert.That(drive.SpinPosition, Is.EqualTo(0));
+                Assert.That(drive.BytesServedOnCurrentTrack, Is.EqualTo(1));
+            });
+
+            clock.Scheduler.Advance(new Cycle(4));
+            var poll = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(poll, Is.EqualTo((byte)(primed & 0x7F)));
+                Assert.That(drive.SpinPosition, Is.EqualTo(0));
+                Assert.That(drive.BytesServedOnCurrentTrack, Is.EqualTo(1));
+            });
+
+            clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte - 4));
+            var successor = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(successor, Is.EqualTo(TrackByte(1)));
+                Assert.That(drive.SpinPosition, Is.EqualTo(1));
+                Assert.That(drive.BytesServedOnCurrentTrack, Is.EqualTo(2));
+            });
+
+            // Phase 0 is already off, so this read does not step. It still serves the latch.
+            var phaseRead = block.Read(0x00, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(phaseRead, Is.EqualTo((byte)(successor & 0x7F)));
+                Assert.That(drive.SpinPosition, Is.EqualTo(1));
+                Assert.That(drive.QuarterTrack, Is.EqualTo(0));
+                Assert.That(drive.BytesServedOnCurrentTrack, Is.EqualTo(2));
+            });
+
+            var peeked = block.Read(0x0C, in peek);
+            Assert.Multiple(() =>
+            {
+                Assert.That(peeked, Is.EqualTo(successor));
+                Assert.That(drive.SpinPosition, Is.EqualTo(1));
+            });
+        });
+    }
+
+    /// <summary>
+    /// A write of offset <c>$C</c> clocks the latch and ignores the data bus.
+    /// </summary>
+    [Test]
+    public void DataRead_Q6LWrite_ClocksTheLatchAndIgnoresTheBus()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        var peek = Access(AccessFlags.NoSideEffects);
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(TrackByte(0)));
+            clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte));
+            block.Write(0x0C, 0x00, in access);
+            var held = block.Read(0x0C, in peek);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.SpinPosition, Is.EqualTo(1));
+                Assert.That(held, Is.EqualTo(TrackByte(1)));
+                Assert.That(held, Is.Not.EqualTo(0x00));
+                Assert.That(block.IsDiskIICompatible, Is.True);
+            });
+        });
+    }
+
+    /// <summary>
+    /// Drive select chooses which mechanism's stream is latched, and the
+    /// deselected mechanism stays where the head left it.
+    /// </summary>
+    [Test]
+    public void DataRead_TwoDrives_SelectSwitchesTheStream()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 2, protectFirst: false, PaintDistinctTracks, drives =>
+        {
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(TrackByte(0)));
+            clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte));
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(TrackByte(1)));
+            Assert.That(drives[0].SpinPosition, Is.EqualTo(1));
+
+            block.Write(0x0B, 0, in access);
+            var fromSecond = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.SelectedDriveIndex, Is.EqualTo(1));
+                Assert.That(fromSecond, Is.EqualTo(ShiftedTrackByte(1, 0)));
+                Assert.That(drives[1].SpinPosition, Is.EqualTo(0));
+                Assert.That(drives[0].SpinPosition, Is.EqualTo(1));
+            });
+
+            clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte));
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(ShiftedTrackByte(1, 1)));
+            Assert.That(drives[1].SpinPosition, Is.EqualTo(1));
+            Assert.That(drives[0].SpinPosition, Is.EqualTo(1));
+
+            block.Write(0x0A, 0, in access);
+            var back = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(back, Is.EqualTo(TrackByte(1)));
+                Assert.That(drives[0].SpinPosition, Is.EqualTo(1));
+                Assert.That(drives[1].SpinPosition, Is.EqualTo(1));
+            });
+        });
+    }
+
+    /// <summary>
+    /// Replacing the selected mechanism serves the new stream with bit 7 set.
+    /// </summary>
+    [Test]
+    public void DataRead_ReplacingTheSelectedDrive_ServesTheNewNibbleFresh()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 2, protectFirst: false, PaintDistinctTracks, drives =>
+        {
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives([drives[0]]);
+            block.Write(0x09, 0, in access);
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(TrackByte(0)));
+
+            block.SupplyDrives([drives[1]]);
+            var fresh = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(fresh, Is.EqualTo(ShiftedTrackByte(1, 0)));
+                Assert.That(fresh & 0x80, Is.EqualTo(0x80));
+                Assert.That(drives[0].DriveEnable, Is.False);
+                Assert.That(drives[1].DriveEnable, Is.True);
+                Assert.That(drives[0].SpinPosition, Is.EqualTo(0));
+            });
+        });
+    }
+
+    /// <summary>
+    /// Motor off returns the floating bus and leaves the platter where it stopped.
+    /// The latch is still the previous nibble for the next spin-up window.
+    /// </summary>
+    [Test]
+    public void DataRead_MotorOff_ReturnsTheFloatingBusAndLeavesThePlatter()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, PaintConstant, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 80, motorOffDelayCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            clock.Scheduler.Advance(new Cycle(80));
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(0xD5));
+            var spin = drive.SpinPosition;
+
+            block.Write(0x08, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(block.Read(0x0C, in access), Is.EqualTo(0xFF));
+                Assert.That(drive.SpinPosition, Is.EqualTo(spin));
+            });
+
+            clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte * 4));
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.Read(0x0C, in access), Is.EqualTo(0xFF));
+                Assert.That(drive.SpinPosition, Is.EqualTo(spin));
+            });
+
+            block.Write(0x09, 0, in access);
+            var duringSettle = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(duringSettle, Is.EqualTo(0x55));
+                Assert.That(drive.SpinPosition, Is.EqualTo(spin));
+            });
+        });
+    }
+
+    /// <summary>
+    /// During the motor-off hold the stream keeps advancing. After the deadline
+    /// the data register is the floating bus.
+    /// </summary>
+    [Test]
+    public void DataRead_MotorOffHold_KeepsServingNibblesUntilTheDeadline()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        const int delay = 100;
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0, motorOffDelayCycles: delay);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(TrackByte(0)));
+            clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte));
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(TrackByte(1)));
+
+            block.Write(0x08, 0, in access);
+            Assert.That(block.IsMotorOffPending, Is.True);
+            clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte));
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.True);
+                Assert.That(block.Read(0x0C, in access), Is.EqualTo(TrackByte(2)));
+                Assert.That(drive.SpinPosition, Is.EqualTo(2));
+            });
+
+            clock.Scheduler.Advance(new Cycle(delay));
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(block.Read(0x0C, in access), Is.EqualTo(0xFF));
+                Assert.That(drive.SpinPosition, Is.EqualTo(2));
+            });
+        });
+    }
+
+    /// <summary>
+    /// An empty mechanism latches the floating bus. Settle clears bit 7, and the
+    /// platter does not advance once the window expires.
+    /// </summary>
+    [Test]
+    public void DataRead_EmptyDrive_LatchesTheFloatingBus()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        const int settle = DiskIIController.CyclesPerByte * 2;
+        var drive = BareDrive(logger, 0);
+        var clock = NewClock();
+        var block = new IwmRegisterBlock(logger, motorSettleCycles: settle);
+        block.BindClock(clock.Context);
+        block.SupplyDrives([drive]);
+        block.Write(0x09, 0, in access);
+
+        clock.Scheduler.Advance(new Cycle(settle - 1));
+        var during = block.Read(0x0C, in access);
+        Assert.Multiple(() =>
+        {
+            Assert.That(during, Is.EqualTo(0x7F));
+            Assert.That(drive.SpinPosition, Is.EqualTo(0));
+        });
+
+        clock.Scheduler.Advance(Cycle.One);
+        var live = block.Read(0x0C, in access);
+        var again = block.Read(0x0C, in access);
+        Assert.Multiple(() =>
+        {
+            Assert.That(live, Is.EqualTo(0xFF));
+            Assert.That(again, Is.EqualTo(0x7F));
+            Assert.That(drive.SpinPosition, Is.EqualTo(0));
+            Assert.That(drive.Media, Is.Null);
+        });
+    }
+
+    /// <summary>
+    /// Selecting a drive that was not supplied latches the floating bus as well.
+    /// </summary>
+    [Test]
+    public void DataRead_UnsuppliedDrive_LatchesTheFloatingBus()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(TrackByte(0)));
+
+            block.Write(0x0B, 0, in access);
+            var floating = block.Read(0x0C, in access);
+            var again = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.SelectedDriveIndex, Is.EqualTo(1));
+                Assert.That(floating, Is.EqualTo(0xFF));
+                Assert.That(again, Is.EqualTo(0x7F));
+                Assert.That(drives[0].SpinPosition, Is.EqualTo(0));
+                Assert.That(drives[0].DriveEnable, Is.False);
+            });
+        });
+    }
+
+    /// <summary>
+    /// Motor spin-up holds the latch. The track nibble appears after the window,
+    /// and a read inside the window leaves the spin position alone.
+    /// </summary>
+    [Test]
+    public void DataRead_MotorSettle_DoesNotLatchTheTrackEarly()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        const int settle = DiskIIController.CyclesPerByte * 2;
+        WithDrives(logger, count: 1, protectFirst: false, PaintConstant, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: settle);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+
+            clock.Scheduler.Advance(new Cycle(settle - 1));
+            var during = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(during, Is.EqualTo(0x7F));
+                Assert.That(during, Is.Not.EqualTo((byte)(0xD5 & 0x7F)));
+                Assert.That(drive.SpinPosition, Is.EqualTo(0));
+                Assert.That(drive.BytesServedOnCurrentTrack, Is.EqualTo(0));
+            });
+
+            clock.Scheduler.Advance(Cycle.One);
+            var live = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(live, Is.EqualTo(0xD5));
+                Assert.That(drive.SpinPosition, Is.EqualTo(2));
+                Assert.That(drive.BytesServedOnCurrentTrack, Is.EqualTo(1));
+            });
+        });
+    }
+
+    /// <summary>
+    /// A track step holds the previous latch until head settle expires.
+    /// The half-track under the head is then a gap byte.
+    /// </summary>
+    [Test]
+    public void DataRead_TrackStepSettle_HoldsThePreviousLatch()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        const int settle = DiskIIController.CyclesPerByte * 2;
+        WithDrives(logger, count: 1, protectFirst: false, PaintConstant, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0, trackStepSettleCycles: settle);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(0xD5));
+
+            Pulse(block, drive, direction: 1, in access);
+            Assert.That(drive.QuarterTrack, Is.EqualTo(2));
+
+            clock.Scheduler.Advance(new Cycle(settle - 1));
+            var during = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(during, Is.EqualTo(0x55));
+                Assert.That(drive.SpinPosition, Is.EqualTo(0));
+
+                // The step clears the served-byte count, and a settle poll does not add one.
+                Assert.That(drive.BytesServedOnCurrentTrack, Is.EqualTo(0));
+            });
+
+            clock.Scheduler.Advance(Cycle.One);
+            var live = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(live, Is.EqualTo(GcrEncoder.GapByte));
+                Assert.That(drive.SpinPosition, Is.EqualTo(2));
+                Assert.That(drive.QuarterTrack, Is.EqualTo(2));
+                Assert.That(drive.BytesServedOnCurrentTrack, Is.EqualTo(1));
+            });
+        });
+    }
+
+    /// <summary>
+    /// Q7 high is the write strobe. A Q6-low access in that state leaves the platter
+    /// alone and returns the placeholder. Dropping Q7 serves the held latch, and the
+    /// next Q6-low strobe catches the platter up.
+    /// </summary>
+    [Test]
+    public void DataRead_Q7High_DoesNotClockThePlatter_AndLeavingWriteModeServesTheLatch()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(TrackByte(0)));
+
+            block.Write(0x0F, 0, in access);
+            clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte));
+            var blocked = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsQ6High, Is.False);
+                Assert.That(block.IsQ7High, Is.True);
+                Assert.That(blocked, Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+                Assert.That(drive.SpinPosition, Is.EqualTo(0));
+                Assert.That(drive.WriteRequest, Is.False);
+            });
+
+            var held = block.Read(0x0E, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsQ7High, Is.False);
+                Assert.That(held, Is.EqualTo(TrackByte(0)));
+                Assert.That(drive.SpinPosition, Is.EqualTo(0));
+            });
+
+            var caughtUp = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(caughtUp, Is.EqualTo(TrackByte(1)));
+                Assert.That(drive.SpinPosition, Is.EqualTo(1));
+            });
+        });
+    }
+
+    /// <summary>
+    /// RESET' keeps the data latch, so the next spin-up window serves it with bit 7 clear.
+    /// Power-on reset clears the latch, so that window is the floating bus.
+    /// </summary>
+    [Test]
+    public void DataRead_ResetLine_PreservesTheLatch_PowerOnClearsIt()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        const int settle = 40;
+        WithDrives(logger, count: 1, protectFirst: false, PaintConstant, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: settle);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            clock.Scheduler.Advance(new Cycle(settle));
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(0xD5));
+
+            block.OnResetAsserted(clock.Scheduler.Now);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(block.Read(0x0C, in access), Is.EqualTo(0xFF));
+                Assert.That(drive.QuarterTrack, Is.EqualTo(0));
+            });
+
+            block.Write(0x09, 0, in access);
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(0x55));
+
+            block.Reset();
+            block.Write(0x09, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.Read(0x0C, in access), Is.EqualTo(0x7F));
+                Assert.That(drive.QuarterTrack, Is.EqualTo(0));
+            });
+        });
+    }
+
     /// <summary>The constructor rejects a null logger and a negative settle or hold.</summary>
     [Test]
     public void Constructor_RejectsANullLoggerAndANegativeSettle()
@@ -841,7 +1359,43 @@ public class IwmRegisterBlockTests
 
     private static Serilog.Core.Logger NewLogger() => new LoggerConfiguration().CreateLogger();
 
-    private static void WithDrives(ILogger logger, int count, bool protectFirst, Action<Drive525[]> body)
+    private static byte TrackByte(int index) => (byte)(0x80 | (index & 0x7F));
+
+    private static byte ShiftedTrackByte(int drive, int index) => TrackByte(index + (drive * 0x11));
+
+    private static void PaintDistinctTracks(int drive, byte[] image)
+    {
+        var bias = drive * 0x11;
+        for (var i = 0; i < GcrEncoder.StandardTrackLength; i++)
+        {
+            image[i] = TrackByte(i + bias);
+        }
+    }
+
+    private static void PaintConstant(int drive, byte[] image)
+    {
+        // One nibble on track 0 for every mechanism this fixture mounts.
+        ArgumentOutOfRangeException.ThrowIfNegative(drive);
+        for (var i = 0; i < GcrEncoder.StandardTrackLength; i++)
+        {
+            image[i] = 0xD5;
+        }
+    }
+
+    private static void WithDrives(
+        ILogger logger,
+        int count,
+        bool protectFirst,
+        Action<int, byte[]> paint,
+        Action<Drive525[]> body)
+        => WithDrives(logger, count, protectFirst, body, paint);
+
+    private static void WithDrives(
+        ILogger logger,
+        int count,
+        bool protectFirst,
+        Action<Drive525[]> body,
+        Action<int, byte[]>? paint = null)
     {
         var root = Path.Join(Path.GetTempPath(), "bpe-iwm-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -853,9 +1407,16 @@ public class IwmRegisterBlockTests
             {
                 var path = Path.Join(root, "disk" + i + ".nib");
                 var raw = new byte[35 * GcrEncoder.StandardTrackLength];
-                for (var nibble = 0; nibble < GcrEncoder.StandardTrackLength; nibble++)
+                if (paint is null)
                 {
-                    raw[nibble] = (byte)(0x80 | (nibble & 0x7F));
+                    for (var nibble = 0; nibble < GcrEncoder.StandardTrackLength; nibble++)
+                    {
+                        raw[nibble] = TrackByte(nibble);
+                    }
+                }
+                else
+                {
+                    paint(i, raw);
                 }
 
                 File.WriteAllBytes(path, raw);
