@@ -359,8 +359,9 @@ public class InProcessHostMachineTests
     [Test]
     public async Task MeasuredSpeed_MatchesCycleDeltaAndResetsWhenThrottleChanges()
     {
-        InProcessHostSession session = Open();
-        ManualResetEventSlim running = new(true);
+        // Declared before the session so the session is disposed first and its run loop is never left waiting on a disposed gate.
+        using ManualResetEventSlim running = new(true);
+        using InProcessHostSession session = Open();
         try
         {
             long timestamp = 0;
@@ -408,8 +409,6 @@ public class InProcessHostMachineTests
         finally
         {
             running.Set();
-            session.Dispose();
-            running.Dispose();
         }
     }
 
