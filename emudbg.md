@@ -48,6 +48,8 @@ emudbg --headless --max-cycles 100000 --exec "run-until --until-cycles=1000;exit
 
 `disk read 6:1 HELLO` prints the logical file: a DOS A/I/B header is removed and the payload is trimmed to the header length. `--raw` keeps the on-disk bytes. `--hex` prints a hex dump. `--verbose` adds probe reasons when the volume is unrecognized. `--` ends options, so `disk read --image game.dsk -- -HELLO` reads a name that starts with `-`. This command does not replace the memory `read` command.
 
+`disk boot <dest> --from <src>` copies only a boot region onto an existing image or mounted unit. `<dest>` and `<src>` accept either `slot:drive` or an image path. If a destination path is already mounted, the write is routed through that live mounted media, not a second file open. Defaults are blocks `0-1` for block/ProDOS destinations and tracks `0-2` by physical sector for DOS 3.3 sector-image destinations; override with `--blocks 0|1|0-1` or `--tracks 0|0-2`. `--dry-run` prints the planned copy and writes nothing. Source regions that are all `$00/$FF` or do not begin with the ProDOS (`01 38 B0 03`) or DOS 3.3 (`01 A5 27 C9 09`) signatures are rejected unless `--force` is supplied.
+
 Inverse catalog characters display as `\i{A}`, flashing characters as `\f{B}`, and high-bit controls (`$80`–`$9F`) as `\c{G}`. The lookup name stays the visible glyph, so lowercase DOS text such as `Hello` is read with `disk read Hello`.
 
 `--to name` writes the selected view under `--export-root`. The path must stay inside that directory. A rooted path, a `..` segment, or a symlink that leaves the root is refused. Without `--export-root`, `--to` fails.

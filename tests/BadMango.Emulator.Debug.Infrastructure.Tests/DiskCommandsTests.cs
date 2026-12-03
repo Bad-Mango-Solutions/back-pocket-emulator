@@ -465,6 +465,267 @@ public sealed class DiskCommandsTests
         });
     }
 
+    /// <summary><c>disk boot</c> copies ProDOS blocks 0-1 and leaves block 2 unchanged.</summary>
+    [Test]
+    public void DiskBoot_ProDosDefault_CopiesBlocksZeroAndOneOnly()
+    {
+        var sourcePath = this.TempPath(".po");
+        var sourceCreate = new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "raw"]);
+        Assert.That(sourceCreate.Success, Is.True, sourceCreate.Message);
+        var sourceBytes = File.ReadAllBytes(sourcePath);
+        sourceBytes[0] = 0x01;
+        sourceBytes[1] = 0x38;
+        sourceBytes[2] = 0xB0;
+        sourceBytes[3] = 0x03;
+        sourceBytes.AsSpan(4, 508).Fill(0x11);
+        sourceBytes.AsSpan(512, 512).Fill(0x22);
+        File.WriteAllBytes(sourcePath, sourceBytes);
+
+        var destinationPath = this.TempPath(".po");
+        var destinationCreate = new DiskCreateCommand().Execute(this.debugContext, [destinationPath, "--format", "prodos", "--volume-name", "BOOTDST"]);
+        Assert.That(destinationCreate.Success, Is.True, destinationCreate.Message);
+        var before = File.ReadAllBytes(destinationPath);
+        var block2Before = before.AsSpan(2 * 512, 512).ToArray();
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        var after = File.ReadAllBytes(destinationPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after[0], Is.EqualTo(0x01));
+            Assert.That(after[1], Is.EqualTo(0x38));
+            Assert.That(after[2], Is.EqualTo(0xB0));
+            Assert.That(after[3], Is.EqualTo(0x03));
+            Assert.That(after.AsSpan(4, 508).ToArray(), Is.All.EqualTo(0x11));
+            Assert.That(after.AsSpan(512, 512).ToArray(), Is.All.EqualTo(0x22));
+            Assert.That(after.AsSpan(2 * 512, 512).ToArray(), Is.EqualTo(block2Before));
+        });
+    }
+
+    /// <summary><c>disk boot --blocks 0</c> copies only block 0.</summary>
+    [Test]
+    public void DiskBoot_BlocksZeroOnly_CopiesOnlyBlockZero()
+    {
+        var sourcePath = this.TempPath(".po");
+        var sourceCreate = new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "raw"]);
+        Assert.That(sourceCreate.Success, Is.True, sourceCreate.Message);
+        var sourceBytes = File.ReadAllBytes(sourcePath);
+        sourceBytes[0] = 0x01;
+        sourceBytes[1] = 0x38;
+        sourceBytes[2] = 0xB0;
+        sourceBytes[3] = 0x03;
+        sourceBytes.AsSpan(4, 508).Fill(0x61);
+        sourceBytes.AsSpan(512, 512).Fill(0x62);
+        File.WriteAllBytes(sourcePath, sourceBytes);
+
+        var destinationPath = this.TempPath(".po");
+        var destinationCreate = new DiskCreateCommand().Execute(this.debugContext, [destinationPath, "--format", "raw"]);
+        Assert.That(destinationCreate.Success, Is.True, destinationCreate.Message);
+        var destinationBefore = File.ReadAllBytes(destinationPath);
+        destinationBefore.AsSpan(512, 512).Fill(0x7E);
+        File.WriteAllBytes(destinationPath, destinationBefore);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath, "--blocks", "0"]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        var after = File.ReadAllBytes(destinationPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after[0], Is.EqualTo(0x01));
+            Assert.That(after[1], Is.EqualTo(0x38));
+            Assert.That(after[2], Is.EqualTo(0xB0));
+            Assert.That(after[3], Is.EqualTo(0x03));
+            Assert.That(after.AsSpan(4, 508).ToArray(), Is.All.EqualTo(0x61));
+            Assert.That(after.AsSpan(512, 512).ToArray(), Is.All.EqualTo(0x7E));
+        });
+    }
+
+    /// <summary><c>disk boot --dry-run</c> reports work but writes nothing.</summary>
+    [Test]
+    public void DiskBoot_DryRun_DoesNotWriteDestination()
+    {
+        var sourcePath = this.TempPath(".po");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "raw"]).Success, Is.True);
+        var sourceBytes = File.ReadAllBytes(sourcePath);
+        sourceBytes.AsSpan(0, 512).Fill(0x41);
+        sourceBytes[0] = 0x01;
+        sourceBytes[1] = 0x38;
+        sourceBytes[2] = 0xB0;
+        sourceBytes[3] = 0x03;
+        File.WriteAllBytes(sourcePath, sourceBytes);
+
+        var destinationPath = this.TempPath(".po");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [destinationPath, "--format", "raw"]).Success, Is.True);
+        var before = File.ReadAllBytes(destinationPath);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath, "--dry-run"]);
+        Assert.That(result.Success, Is.True, result.Message);
+        Assert.That(File.ReadAllBytes(destinationPath), Is.EqualTo(before));
+    }
+
+    /// <summary>Unknown source signatures are rejected unless <c>--force</c> is supplied.</summary>
+    [Test]
+    public void DiskBoot_UnrecognizedSignature_RequiresForce()
+    {
+        var sourcePath = this.TempPath(".po");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "raw"]).Success, Is.True);
+        var sourceBytes = File.ReadAllBytes(sourcePath);
+        sourceBytes.AsSpan(0, 512).Fill(0x55);
+        File.WriteAllBytes(sourcePath, sourceBytes);
+
+        var destinationPath = this.TempPath(".po");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [destinationPath, "--format", "raw"]).Success, Is.True);
+        var rejected = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.That(rejected.Success, Is.False);
+
+        var forced = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath, "--force"]);
+        Assert.That(forced.Success, Is.True, forced.Message);
+        Assert.That(File.ReadAllBytes(destinationPath).AsSpan(0, 512).ToArray(), Is.All.EqualTo(0x55));
+    }
+
+    /// <summary><c>disk boot</c> copies DOS tracks 0-2 by physical sector and keeps VTOC bytes unchanged.</summary>
+    [Test]
+    public void DiskBoot_DosTracks_CopyByPhysicalSector_LeavesVtocUntouched()
+    {
+        var sourcePath = this.TempPath(".do");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "dos33"]).Success, Is.True);
+        var sourceBytes = File.ReadAllBytes(sourcePath);
+        for (var track = 0; track < 3; track++)
+        {
+            for (var physicalSector = 0; physicalSector < 16; physicalSector++)
+            {
+                var logicalSector = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, physicalSector);
+                var value = (byte)(0x40 + (track * 16) + physicalSector);
+                sourceBytes.AsSpan(((track * 16) + logicalSector) * 256, 256).Fill(value);
+            }
+        }
+
+        sourceBytes[0] = 0x01;
+        sourceBytes[1] = 0xA5;
+        sourceBytes[2] = 0x27;
+        sourceBytes[3] = 0xC9;
+        sourceBytes[4] = 0x09;
+        File.WriteAllBytes(sourcePath, sourceBytes);
+
+        var destinationPath = this.TempPath(".do");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [destinationPath, "--format", "dos33"]).Success, Is.True);
+        var before = File.ReadAllBytes(destinationPath);
+        var vtocOffset = 17 * 16 * 256;
+        var vtocBefore = before.AsSpan(vtocOffset, 256).ToArray();
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        var after = File.ReadAllBytes(destinationPath);
+        Assert.Multiple(() =>
+        {
+            for (var track = 0; track < 3; track++)
+            {
+                for (var physicalSector = 0; physicalSector < 16; physicalSector++)
+                {
+                    var logicalSector = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, physicalSector);
+                    var value = (byte)(0x40 + (track * 16) + physicalSector);
+                    var sector = after.AsSpan(((track * 16) + logicalSector) * 256, 256).ToArray();
+                    if (track == 0 && physicalSector == 0)
+                    {
+                        Assert.That(sector[0], Is.EqualTo(0x01));
+                        Assert.That(sector[1], Is.EqualTo(0xA5));
+                        Assert.That(sector[2], Is.EqualTo(0x27));
+                        Assert.That(sector[3], Is.EqualTo(0xC9));
+                        Assert.That(sector[4], Is.EqualTo(0x09));
+                        Assert.That(sector.AsSpan(5).ToArray(), Is.All.EqualTo(value));
+                    }
+                    else
+                    {
+                        Assert.That(sector, Is.All.EqualTo(value));
+                    }
+                }
+            }
+
+            Assert.That(after.AsSpan(vtocOffset, 256).ToArray(), Is.EqualTo(vtocBefore));
+        });
+    }
+
+    /// <summary><c>disk boot</c> copies DOS tracks by physical sector across DOS/ProDOS sector orders.</summary>
+    [Test]
+    public void DiskBoot_DosCrossOrder_CopyTracksToProDosOrderImage()
+    {
+        var sourcePath = this.TempPath(".do");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [sourcePath, "--format", "dos33"]).Success, Is.True);
+        var sourceBytes = File.ReadAllBytes(sourcePath);
+        for (var track = 0; track < 3; track++)
+        {
+            for (var physicalSector = 0; physicalSector < 16; physicalSector++)
+            {
+                var logicalSector = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, physicalSector);
+                sourceBytes.AsSpan(((track * 16) + logicalSector) * 256, 256).Fill((byte)(0x60 + physicalSector));
+            }
+        }
+
+        sourceBytes[0] = 0x01;
+        sourceBytes[1] = 0xA5;
+        sourceBytes[2] = 0x27;
+        sourceBytes[3] = 0xC9;
+        sourceBytes[4] = 0x09;
+        File.WriteAllBytes(sourcePath, sourceBytes);
+
+        var destinationPath = this.TempPath(".po");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [destinationPath, "--format", "raw"]).Success, Is.True);
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath, "--tracks", "0-2"]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        using var open = new DiskImageFactory().Open(destinationPath, forceReadOnly: true);
+        Assert.That(open, Is.InstanceOf<Image525AndBlockResult>());
+        var sectorImage = ((Image525AndBlockResult)open).SectorImage!;
+        Span<byte> sector = stackalloc byte[256];
+        for (var physicalSector = 0; physicalSector < 16; physicalSector++)
+        {
+            sectorImage.ReadSectorPhysical(0, physicalSector, sector);
+            if (physicalSector == 0)
+            {
+                Assert.That(sector[0], Is.EqualTo(0x01));
+                Assert.That(sector[1], Is.EqualTo(0xA5));
+                Assert.That(sector[2], Is.EqualTo(0x27));
+                Assert.That(sector[3], Is.EqualTo(0xC9));
+                Assert.That(sector[4], Is.EqualTo(0x09));
+                Assert.That(sector.Slice(5).ToArray(), Is.All.EqualTo((byte)(0x60 + physicalSector)));
+            }
+            else
+            {
+                Assert.That(sector.ToArray(), Is.All.EqualTo((byte)(0x60 + physicalSector)));
+            }
+        }
+    }
+
+    /// <summary>Nibble-only source or destination is rejected for DOS track copies.</summary>
+    [Test]
+    public void DiskBoot_DosTracks_RejectsNibbleSourceOrDestination()
+    {
+        var sourceNibble = this.TempPath(".nib");
+        File.WriteAllBytes(sourceNibble, new byte[35 * GcrEncoder.StandardTrackLength]);
+
+        var destinationDo = this.TempPath(".do");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [destinationDo, "--format", "dos33"]).Success, Is.True);
+        var sourceRejected = new DiskBootCommand().Execute(this.debugContext, [destinationDo, "--from", sourceNibble, "--tracks", "0"]);
+        Assert.That(sourceRejected.Success, Is.False);
+
+        var sourceDo = this.TempPath(".do");
+        Assert.That(new DiskCreateCommand().Execute(this.debugContext, [sourceDo, "--format", "dos33"]).Success, Is.True);
+        var sourceBytes = File.ReadAllBytes(sourceDo);
+        sourceBytes[0] = 0x01;
+        sourceBytes[1] = 0xA5;
+        sourceBytes[2] = 0x27;
+        sourceBytes[3] = 0xC9;
+        sourceBytes[4] = 0x09;
+        File.WriteAllBytes(sourceDo, sourceBytes);
+
+        var destinationNibble = this.TempPath(".nib");
+        File.WriteAllBytes(destinationNibble, new byte[35 * GcrEncoder.StandardTrackLength]);
+        var destinationRejected = new DiskBootCommand().Execute(this.debugContext, [destinationNibble, "--from", sourceDo, "--tracks", "0"]);
+        Assert.That(destinationRejected.Success, Is.False);
+    }
+
     /// <summary><c>disk-info</c> requires a path argument.</summary>
     [Test]
     public void DiskInfo_NoArgs_ReturnsError()

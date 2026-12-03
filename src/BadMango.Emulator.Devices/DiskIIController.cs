@@ -607,6 +607,20 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     }
 
     /// <inheritdoc />
+    public void InvalidateTrackCache(int driveIndex)
+    {
+        ValidateDriveIndex(driveIndex);
+        var drive = drives[driveIndex];
+        drive.CachedTrack = null;
+        drive.CachedQuarterTrack = -1;
+        drive.IsTrackDirty = false;
+        if (driveIndex == currentDrive)
+        {
+            lastReadSpinPosition = -1;
+        }
+    }
+
+    /// <inheritdoc />
     public DiskActivitySnapshot GetActivitySnapshot()
     {
         var perDrive = new DiskDriveActivity[DriveCountValue];

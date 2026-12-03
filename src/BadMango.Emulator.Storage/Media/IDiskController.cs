@@ -79,6 +79,13 @@ public interface IDiskController
     I525Media? GetMedia(int driveIndex);
 
     /// <summary>
+    /// Invalidates any cached track data for the indicated drive so subsequent reads
+    /// reload from the underlying medium.
+    /// </summary>
+    /// <param name="driveIndex">Zero-based drive index.</param>
+    void InvalidateTrackCache(int driveIndex);
+
+    /// <summary>
     /// Returns a snapshot of the controller's activity counters, including per-drive
     /// stream-observed address-field state.
     /// </summary>

@@ -142,6 +142,34 @@ public sealed class SectorImageMedia
         this.ReadSectorPhysicalCore(track, physicalSector, destination);
     }
 
+    /// <summary>
+    /// Writes a single physical sector directly to the backing image bytes, bypassing the
+    /// GCR nibblizer.
+    /// </summary>
+    /// <param name="track">Whole-track index (0..<see cref="DiskGeometry.TrackCount"/> - 1).</param>
+    /// <param name="physicalSector">Physical sector index (0..<see cref="DiskGeometry.SectorsPerTrack"/> - 1) in on-disk order.</param>
+    /// <param name="source">Source buffer; at least <see cref="DiskGeometry.BytesPerSector"/> bytes are read.</param>
+    /// <exception cref="InvalidOperationException">Thrown when this medium is read-only.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="track"/> or <paramref name="physicalSector"/> is out of range, or <paramref name="source"/> is too small.</exception>
+    public void WriteSectorPhysical(int track, int physicalSector, ReadOnlySpan<byte> source)
+    {
+        if (this.IsReadOnly)
+        {
+            throw new InvalidOperationException("Media is read-only.");
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegative(track);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(track, this.geometry.TrackCount);
+        ArgumentOutOfRangeException.ThrowIfNegative(physicalSector);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(physicalSector, this.geometry.SectorsPerTrack);
+        if (source.Length < this.geometry.BytesPerSector)
+        {
+            throw new ArgumentOutOfRangeException(nameof(source), $"Source must be at least {this.geometry.BytesPerSector} bytes.");
+        }
+
+        this.WriteSectorPhysicalCore(track, physicalSector, source);
+    }
+
     private void ReadSectorPhysicalCore(int track, int physicalSector, Span<byte> destination)
     {
         var logical = SectorSkew.PhysicalToLogical(this.geometry.SectorOrder, physicalSector);
@@ -149,7 +177,7 @@ public sealed class SectorImageMedia
         this.backing.Read(offset, destination[..this.geometry.BytesPerSector]);
     }
 
-    private void WriteSectorPhysical(int track, int physicalSector, ReadOnlySpan<byte> source)
+    private void WriteSectorPhysicalCore(int track, int physicalSector, ReadOnlySpan<byte> source)
     {
         var logical = SectorSkew.PhysicalToLogical(this.geometry.SectorOrder, physicalSector);
         var offset = this.backingOffset + ((((long)track * this.geometry.SectorsPerTrack) + logical) * this.geometry.BytesPerSector);
@@ -166,7 +194,7 @@ public sealed class SectorImageMedia
     private void WriteSectorLogicalProDos(int track, int proDosLogical, ReadOnlySpan<byte> source)
     {
         var physical = SectorSkew.LogicalToPhysical(SectorOrder.ProDos, proDosLogical);
-        this.WriteSectorPhysical(track, physical, source);
+        this.WriteSectorPhysicalCore(track, physical, source);
     }
 
     /// <summary>
@@ -290,7 +318,7 @@ public sealed class SectorImageMedia
             {
                 if ((decoded & (1 << phys)) != 0)
                 {
-                    this.parent.WriteSectorPhysical(track, phys, trackSectors.Slice(phys * GcrEncoder.BytesPerSector, GcrEncoder.BytesPerSector));
+                    this.parent.WriteSectorPhysicalCore(track, phys, trackSectors.Slice(phys * GcrEncoder.BytesPerSector, GcrEncoder.BytesPerSector));
                 }
             }
         }
