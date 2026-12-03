@@ -377,7 +377,7 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
         }
 
         var debugContext = context as IDebugContext;
-        if (debugContext?.MountedDisks.TryGetByPath(sourceResolved.Path, out _, out _, out _) == true)
+        if (debugContext?.MountedDisks.TryGetByPath(sourceResolved.Path, out int _, out int _, out _) == true)
         {
             return false;
         }
@@ -435,7 +435,7 @@ public sealed class DiskBootCommand : CommandHandlerBase, ICommandHelp
 
         var resolvedPath = resolved.Path!;
         var debugContext = context as IDebugContext;
-        if (debugContext?.MountedDisks.TryGetByPath(resolvedPath, out var mountedSlot, out var mountedDriveIndex, out _) == true)
+        if (debugContext?.MountedDisks.TryGetByPath(resolvedPath, out int mountedSlot, out int mountedDriveIndex, out _) == true)
         {
             if (!DiskRuntimeHelpers.TryGetSlotManager(context, out var slotManager, out var managerError))
             {
