@@ -88,9 +88,8 @@ public static class DriveAddressParser
             return false;
         }
 
-        foreach (IControllerAddressForm form in forms)
+        foreach (ControllerAddressParseAttempt attempt in forms.Select(form => form.TryParse(left)))
         {
-            ControllerAddressParseAttempt attempt = form.TryParse(left);
             if (!attempt.IsRecognized)
             {
                 continue;

@@ -67,39 +67,32 @@ public sealed class DriveControllerAddressingTests
     public void MountedDiskRegistry_AddressKey_TracksGetsAndReleases()
     {
         string path = this.WriteBlankSectorImage();
-        var registry = new MountedDiskRegistry();
+        using var registry = new MountedDiskRegistry();
         DiskImageOpenResult open = new DiskImageFactory().Open(path, forceReadOnly: true);
         var slot = new LogicalSlotAddress(6);
         var alias = new ProfileAliasAddress("driveport");
-        try
+        registry.Track([slot, alias], 0, open);
+        Assert.Multiple(() =>
         {
-            registry.Track([slot, alias], 0, open);
-            Assert.Multiple(() =>
-            {
-                Assert.That(registry.Count, Is.EqualTo(1));
-                Assert.That(registry.TryGet(6, 0, out DiskImageOpenResult? bySlot), Is.True);
-                Assert.That(bySlot, Is.SameAs(open));
-                Assert.That(registry.TryGet(alias, 0, out DiskImageOpenResult? byAlias), Is.True);
-                Assert.That(byAlias, Is.SameAs(open));
-                Assert.That(registry.TryGetByPath(path, out int foundSlot, out int driveIndex, out _), Is.True);
-                Assert.That(foundSlot, Is.EqualTo(6));
-                Assert.That(driveIndex, Is.EqualTo(0));
-                Assert.That(registry.TryGetByPath(path, out ControllerAddress? foundAddress, out _, out _), Is.True);
-                Assert.That(foundAddress, Is.EqualTo(slot));
-            });
+            Assert.That(registry.Count, Is.EqualTo(1));
+            Assert.That(registry.TryGet(6, 0, out DiskImageOpenResult? bySlot), Is.True);
+            Assert.That(bySlot, Is.SameAs(open));
+            Assert.That(registry.TryGet(alias, 0, out DiskImageOpenResult? byAlias), Is.True);
+            Assert.That(byAlias, Is.SameAs(open));
+            Assert.That(registry.TryGetByPath(path, out int foundSlot, out int driveIndex, out _), Is.True);
+            Assert.That(foundSlot, Is.EqualTo(6));
+            Assert.That(driveIndex, Is.EqualTo(0));
+            Assert.That(registry.TryGetByPath(path, out ControllerAddress? foundAddress, out _, out _), Is.True);
+            Assert.That(foundAddress, Is.EqualTo(slot));
+        });
 
-            Assert.That(registry.Release(alias, 0), Is.True);
-            Assert.Multiple(() =>
-            {
-                Assert.That(registry.Count, Is.Zero);
-                Assert.That(registry.TryGet(slot, 0, out _), Is.False);
-                Assert.That(registry.Release(6, 0), Is.False);
-            });
-        }
-        finally
+        Assert.That(registry.Release(alias, 0), Is.True);
+        Assert.Multiple(() =>
         {
-            registry.Dispose();
-        }
+            Assert.That(registry.Count, Is.Zero);
+            Assert.That(registry.TryGet(slot, 0, out _), Is.False);
+            Assert.That(registry.Release(6, 0), Is.False);
+        });
     }
 
     /// <summary>
@@ -115,43 +108,35 @@ public sealed class DriveControllerAddressingTests
             .AddComponent(new SlotManager(new IOPageDispatcher()))
             .Build();
         var disk = new DiskIIController(this.logger) { ProfileId = "driveport" };
-        var smartPort = new SmartPortCard(this.logger);
+        using var smartPort = new SmartPortCard(this.logger);
         using var ram = new RamVolumeMedia(4, writeProtected: false, saveImagePath: null);
-        var scsi = new ScsiCard(this.logger);
+        using var scsi = new ScsiCard(this.logger);
         scsi.AddUnit(
             new DriveDeclaration(1, VolumeKind.Ram, VolumeBacking.Ram, null, null, 4, false, false),
             ram,
             imagePath: null);
-        try
-        {
-            machine.InsertSlotCard(6, disk);
-            machine.InsertSlotCard(4, smartPort);
-            machine.InsertSlotCard(5, scsi);
-            IDriveControllerRegistry registry = machine.GetComponent<IDriveControllerRegistry>()!;
+        machine.InsertSlotCard(6, disk);
+        machine.InsertSlotCard(4, smartPort);
+        machine.InsertSlotCard(5, scsi);
+        IDriveControllerRegistry registry = machine.GetComponent<IDriveControllerRegistry>()!;
 
-            Assert.Multiple(() =>
-            {
-                Assert.That(registry.TryResolve(new LogicalSlotAddress(6), out DriveControllerBinding? diskBinding), Is.True);
-                Assert.That(diskBinding!.Controller, Is.SameAs(disk));
-                Assert.That(registry.TryResolve(new ProfileAliasAddress("driveport"), out DriveControllerBinding? aliasBinding), Is.True);
-                Assert.That(aliasBinding!.Controller, Is.SameAs(disk));
-                Assert.That(registry.TryResolve(new LogicalSlotAddress(4), out DriveControllerBinding? smartBinding), Is.True);
-                Assert.That(smartBinding!.Controller, Is.SameAs(smartPort));
-                Assert.That(registry.TryResolve(new LogicalSlotAddress(5), out DriveControllerBinding? scsiBinding), Is.True);
-                Assert.That(scsiBinding!.Controller, Is.SameAs(scsi));
-                Assert.That(scsi.GetUnit(0).Kind, Is.EqualTo(VolumeKind.Ram));
-                Assert.That(scsi.GetUnit(0).HasMedia, Is.True);
-            });
-
-            machine.RemoveSlotCard(6);
-            Assert.That(registry.TryResolve(new LogicalSlotAddress(6), out _), Is.False);
-            Assert.That(registry.TryResolve(new ProfileAliasAddress("driveport"), out _), Is.False);
-        }
-        finally
+        Assert.Multiple(() =>
         {
-            smartPort.Dispose();
-            scsi.Dispose();
-        }
+            Assert.That(registry.TryResolve(new LogicalSlotAddress(6), out DriveControllerBinding? diskBinding), Is.True);
+            Assert.That(diskBinding!.Controller, Is.SameAs(disk));
+            Assert.That(registry.TryResolve(new ProfileAliasAddress("driveport"), out DriveControllerBinding? aliasBinding), Is.True);
+            Assert.That(aliasBinding!.Controller, Is.SameAs(disk));
+            Assert.That(registry.TryResolve(new LogicalSlotAddress(4), out DriveControllerBinding? smartBinding), Is.True);
+            Assert.That(smartBinding!.Controller, Is.SameAs(smartPort));
+            Assert.That(registry.TryResolve(new LogicalSlotAddress(5), out DriveControllerBinding? scsiBinding), Is.True);
+            Assert.That(scsiBinding!.Controller, Is.SameAs(scsi));
+            Assert.That(scsi.GetUnit(0).Kind, Is.EqualTo(VolumeKind.Ram));
+            Assert.That(scsi.GetUnit(0).HasMedia, Is.True);
+        });
+
+        machine.RemoveSlotCard(6);
+        Assert.That(registry.TryResolve(new LogicalSlotAddress(6), out _), Is.False);
+        Assert.That(registry.TryResolve(new ProfileAliasAddress("driveport"), out _), Is.False);
     }
 
     /// <summary>

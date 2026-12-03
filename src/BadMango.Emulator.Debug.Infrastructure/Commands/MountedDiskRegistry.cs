@@ -352,13 +352,11 @@ public sealed class MountedDiskRegistry : IDisposable
     private void RemoveGroup(MountGroup group, bool dispose)
     {
         this.groups.Remove(group);
-        foreach (ControllerAddress address in group.Addresses)
+        foreach (ControllerAddress address in group.Addresses.Where(address =>
+            this.index.TryGetValue((address, group.DriveIndex), out MountGroup? current)
+            && ReferenceEquals(current, group)))
         {
-            if (this.index.TryGetValue((address, group.DriveIndex), out MountGroup? current)
-                && ReferenceEquals(current, group))
-            {
-                this.index.Remove((address, group.DriveIndex));
-            }
+            this.index.Remove((address, group.DriveIndex));
         }
 
         if (dispose)
