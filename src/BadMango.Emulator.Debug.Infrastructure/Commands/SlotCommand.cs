@@ -10,6 +10,7 @@ using System.Text.Json;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 using BadMango.Emulator.Devices;
 
@@ -378,6 +379,7 @@ public sealed class SlotCommand : CommandHandlerBase, ICommandHelp
 
         if (left.Slot != right.Slot ||
             !string.Equals(left.Type, right.Type, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(left.Id, right.Id, StringComparison.Ordinal) ||
             !string.Equals(left.Preset, right.Preset, StringComparison.Ordinal))
         {
             return false;
@@ -407,8 +409,13 @@ public sealed class SlotCommand : CommandHandlerBase, ICommandHelp
             cardProfile.Type,
             cardProfile.Config,
             out var card);
+        if (!created)
+        {
+            return null;
+        }
 
-        return created ? card : null;
+        ProfileIdentity.Apply(card, cardProfile.Id);
+        return card;
     }
 
     private static bool TryParseSlot(string token, out int slot)

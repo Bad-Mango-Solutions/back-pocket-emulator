@@ -8,6 +8,7 @@ using System.Reflection;
 
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Core.Drives;
 
 using Interfaces;
 
@@ -350,6 +351,7 @@ public sealed partial class MachineBuilder
                 {
                     Slot = card.Slot,
                     Type = card.Type,
+                    Id = card.Id,
                     Preset = card.Preset,
                     Config = card.Config.HasValue ? card.Config.Value.Clone() : null,
                 };
@@ -372,6 +374,7 @@ public sealed partial class MachineBuilder
         {
             Slot = card.Slot,
             Type = card.Type,
+            Id = card.Id,
             Preset = card.Preset,
             Config = card.Config.HasValue ? card.Config.Value.Clone() : null,
         };
@@ -1051,6 +1054,8 @@ public sealed partial class MachineBuilder
             configured.ApplyProfileConfig(deviceEntry.Config);
         }
 
+        ProfileIdentity.Apply(device, deviceEntry.Id);
+
         // Load device-specific ROMs (e.g., character ROM for video device)
         LoadDeviceRoms(device, deviceEntry, romImages);
 
@@ -1105,6 +1110,8 @@ public sealed partial class MachineBuilder
                 $"Slot {cardEntry.Slot} ({cardEntry.Type}) configuration is invalid: {ex.Message}",
                 ex);
         }
+
+        ProfileIdentity.Apply(card, cardEntry.Id);
 
         // Apply per-card ROM bindings declared in config (e.g. `"rom": "<rom-image-name>"`)
         // before the card is installed so that ISlotManager.GetSlotRomRegion sees the

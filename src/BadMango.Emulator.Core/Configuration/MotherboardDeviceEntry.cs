@@ -45,6 +45,17 @@ public sealed class MotherboardDeviceEntry
     public string? Name { get; set; }
 
     /// <summary>
+    /// Gets or sets the optional alias used to address a disk controller this device exposes.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Name"/> stays a display label. <c>id</c> is the left-hand side of
+    /// <c>&lt;alias&gt;:&lt;unit&gt;</c> for a controller the device registers. A motherboard
+    /// device has no slot of its own; it may still register logical slots guest software sees.
+    /// </remarks>
+    [JsonPropertyName("id")]
+    public string? Id { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether the device is enabled.
     /// </summary>
     /// <remarks>

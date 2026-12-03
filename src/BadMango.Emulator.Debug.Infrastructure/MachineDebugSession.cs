@@ -12,9 +12,11 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
+using BadMango.Emulator.Debug.Infrastructure.Drives;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
@@ -681,6 +683,14 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
         ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
+        MountDisk(new LogicalSlotAddress(slot), drive, path, writeProtect);
+    }
+
+    /// <inheritdoc />
+    public void MountDisk(ControllerAddress address, int unit, string path, bool writeProtect = false)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (ProfilePathResolver.IsEmbeddedResource(path))
         {
@@ -688,7 +698,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
                 $"Cannot resolve path: '{path}'. embedded:// is not supported for disk images.");
         }
 
-        ISlotCard card = RequireStorageCard(slot);
+        DriveTarget target = RequireDriveTarget(address, unit);
         string resolvedPath = ResolveDiskPath(path);
         if (!File.Exists(resolvedPath))
         {
@@ -707,20 +717,20 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             throw new InvalidOperationException($"Cannot open '{resolvedPath}': {ex.Message}", ex);
         }
 
-        if (card is IDiskController disk)
+        if (target.Binding.Controller is IDiskController disk)
         {
-            MountOnDiskController(disk, slot, drive, resolvedPath, open);
+            MountOnDiskController(disk, target, resolvedPath, open);
             return;
         }
 
-        if (card is IBlockDeviceController block)
+        if (target.Binding.Controller is IBlockDeviceController block)
         {
-            MountOnBlockController(block, slot, drive, resolvedPath, open);
+            MountOnBlockController(block, target, resolvedPath, open);
             return;
         }
 
         open.Dispose();
-        throw new InvalidOperationException($"Slot {slot} ({card.Name}) is not a disk controller.");
+        throw new InvalidOperationException($"{address.SentenceLabel} is not a disk controller.");
     }
 
     /// <inheritdoc />
@@ -729,19 +739,26 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
         ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
+        return EjectDisk(new LogicalSlotAddress(slot), drive, kind);
+    }
 
-        ISlotCard card = RequireStorageCard(slot);
-        if (card is IDiskController disk)
+    /// <inheritdoc />
+    public DiskEjectReceipt EjectDisk(ControllerAddress address, int unit, EjectKind kind = EjectKind.Unmount)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
+        DriveTarget target = RequireDriveTarget(address, unit);
+        if (target.Binding.Controller is IDiskController disk)
         {
-            return EjectDiskController(disk, slot, drive, kind);
+            return EjectDiskController(disk, target, kind);
         }
 
-        if (card is IBlockDeviceController block)
+        if (target.Binding.Controller is IBlockDeviceController block)
         {
-            return EjectBlockController(block, slot, drive, kind);
+            return EjectBlockController(block, target, kind);
         }
 
-        throw new InvalidOperationException($"Slot {slot} ({card.Name}) is not a disk controller.");
+        throw new InvalidOperationException($"{address.SentenceLabel} is not a disk controller.");
     }
 
     /// <inheritdoc />
@@ -750,77 +767,91 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
         ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
+        FlushDisk(new LogicalSlotAddress(slot), drive);
+    }
 
-        ISlotCard card = RequireStorageCard(slot);
-        int driveIndex = drive - 1;
-        if (card is IDiskController disk)
+    /// <inheritdoc />
+    public void FlushDisk(ControllerAddress address, int unit)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
+        if (!DriveControllerLookup.TryResolve(Machine, address, out DriveControllerBinding? binding, out string? resolveError)
+            || binding is null)
         {
-            RequireDiskDrive(disk, slot, drive);
-            if (!disk.GetDriveSnapshot(driveIndex).HasMedia)
+            throw new InvalidOperationException(resolveError);
+        }
+
+        var target = new DriveTarget(address, binding, unit);
+        if (target.Binding.Controller is IDiskController disk)
+        {
+            if (unit > disk.DriveCount)
             {
-                throw new InvalidOperationException($"Slot {slot} drive {drive} is empty; nothing to flush.");
+                throw new ArgumentOutOfRangeException(nameof(unit), $"Drive must be in 1..{disk.DriveCount} for {target.Phrase}.");
+            }
+
+            if (!disk.GetDriveSnapshot(target.Index).HasMedia)
+            {
+                throw new InvalidOperationException($"{target.Sentence} drive {target.Unit} is empty; nothing to flush.");
             }
 
             try
             {
-                disk.Flush(driveIndex);
+                disk.Flush(target.Index);
             }
             catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
             {
-                throw new InvalidOperationException($"Flush failed for slot {slot} drive {drive}: {ex.Message}", ex);
+                throw new InvalidOperationException($"Flush failed for {target.Phrase} drive {target.Unit}: {ex.Message}", ex);
             }
 
             return;
         }
 
-        if (card is IBlockDeviceController block)
+        if (target.Binding.Controller is IBlockDeviceController block)
         {
-            FlushBlockController(block, slot, drive, driveIndex);
+            FlushBlockController(block, target);
             return;
         }
 
-        if (card is IFlushableStorage flushable)
-        {
-            if (drive > flushable.DriveCount)
-            {
-                throw new ArgumentOutOfRangeException(nameof(drive), $"Drive must be in 1..{flushable.DriveCount} for slot {slot}.");
-            }
-
-            try
-            {
-                flushable.Flush(driveIndex);
-            }
-            catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
-            {
-                throw new InvalidOperationException($"Flush failed for slot {slot} drive {drive}: {ex.Message}", ex);
-            }
-
-            return;
-        }
-
-        throw new InvalidOperationException($"Slot {slot} ({card.Name}) is not a disk controller.");
+        throw new InvalidOperationException($"{address.SentenceLabel} is not a disk controller.");
     }
 
     /// <inheritdoc />
     public IReadOnlyList<DiskControllerSnapshot> ListDisks()
     {
         IMachine machine = Machine;
-        ISlotManager slotManager = machine.GetComponent<ISlotManager>()
-            ?? throw new InvalidOperationException("No slot manager available on the attached machine.");
-
         var controllers = new List<DiskControllerSnapshot>();
-        for (int slot = PeripheralSlots.Minimum; slot <= PeripheralSlots.Maximum; slot++)
+        var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        if (machine.GetComponent<IDriveControllerRegistry>() is IDriveControllerRegistry registry)
         {
-            ISlotCard? card = slotManager.GetCard(slot);
-            if (card is IDiskController controller)
+            foreach (DriveControllerBinding binding in registry.Bindings)
             {
-                controllers.Add(ListDiskController(slot, card, controller));
-                continue;
+                if (seen.Add(binding.Controller))
+                {
+                    controllers.Add(ListBinding(binding));
+                }
             }
+        }
 
-            if (card is IBlockDeviceController block)
+        if (machine.GetComponent<ISlotManager>() is ISlotManager slotManager)
+        {
+            for (int slot = PeripheralSlots.Minimum; slot <= PeripheralSlots.Maximum; slot++)
             {
-                controllers.Add(ListBlockController(slot, card, block));
+                ISlotCard? card = slotManager.GetCard(slot);
+                if (card is null || !seen.Add(card))
+                {
+                    continue;
+                }
+
+                if (card is IDiskController controller)
+                {
+                    controllers.Add(ListDiskController(slot, card.Name, controller, alias: null));
+                    continue;
+                }
+
+                if (card is IBlockDeviceController block)
+                {
+                    controllers.Add(ListBlockController(slot, card.Name, card, block, alias: null));
+                }
             }
         }
 
@@ -1073,18 +1104,28 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         }
     }
 
-    private ISlotCard RequireStorageCard(int slot)
+    private DriveTarget RequireDriveTarget(ControllerAddress address, int unit)
     {
-        IMachine machine = Machine;
-        ISlotManager slotManager = machine.GetComponent<ISlotManager>()
-            ?? throw new InvalidOperationException("No slot manager available on the attached machine.");
-        ISlotCard? card = slotManager.GetCard(slot);
-        if (card is null)
+        if (!DriveControllerLookup.TryMatch(
+                Machine,
+                address,
+                unit,
+                out _,
+                out _,
+                out DriveControllerBinding? binding,
+                out string? error,
+                out bool rangeError)
+            || binding is null)
         {
-            throw new InvalidOperationException($"Slot {slot} is empty.");
+            if (rangeError)
+            {
+                throw new ArgumentOutOfRangeException(nameof(unit), error);
+            }
+
+            throw new InvalidOperationException(error);
         }
 
-        return card;
+        return new DriveTarget(address, binding, unit);
     }
 
     private string ResolveDiskPath(string path)
@@ -1103,10 +1144,8 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         return resolved;
     }
 
-    private void MountOnDiskController(IDiskController disk, int slot, int drive, string resolvedPath, DiskImageOpenResult open)
+    private void MountOnDiskController(IDiskController disk, DriveTarget target, string resolvedPath, DiskImageOpenResult open)
     {
-        RequireDiskDrive(disk, slot, drive);
-        int driveIndex = drive - 1;
         I525Media? media = open switch
         {
             Image525AndBlockResult both => both.TrackMedia,
@@ -1118,7 +1157,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         {
             open.Dispose();
             throw new InvalidOperationException(
-                $"Image '{resolvedPath}' has no 5.25\" track view (format: {open.Format}); cannot mount on slot {slot} ({disk.GetType().Name}).");
+                $"Image '{resolvedPath}' has no 5.25\" track view (format: {open.Format}); cannot mount on {target.Phrase} ({disk.GetType().Name}).");
         }
 
         if (disk is DiskIIController diskII)
@@ -1127,13 +1166,13 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             try
             {
                 diskII.Mount(
-                    driveIndex,
+                    target.Index,
                     media,
                     resolvedPath,
                     () =>
                     {
                         trackingStarted = true;
-                        TrackDiskIIMount(slot, drive, driveIndex, open, diskII);
+                        TrackDiskIIMount(target, open, diskII);
                     });
             }
             catch (Exception ex) when (!trackingStarted && ex is (ArgumentException or InvalidOperationException))
@@ -1147,7 +1186,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         try
         {
-            disk.Mount(driveIndex, media, resolvedPath);
+            disk.Mount(target.Index, media, resolvedPath);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
@@ -1155,27 +1194,26 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             throw new InvalidOperationException($"Mount rejected: {ex.Message}", ex);
         }
 
-        TrackMounted(slot, drive, driveIndex, open, () => disk.Eject(driveIndex));
+        TrackMounted(target, open, () => disk.Eject(target.Index));
     }
 
-    private void MountOnBlockController(IBlockDeviceController block, int slot, int drive, string resolvedPath, DiskImageOpenResult open)
+    private void MountOnBlockController(IBlockDeviceController block, DriveTarget target, string resolvedPath, DiskImageOpenResult open)
     {
-        int driveIndex = drive - 1;
         BlockUnitSnapshot unit;
         try
         {
-            unit = block.GetUnit(driveIndex);
+            unit = block.GetUnit(target.Index);
         }
         catch (ArgumentOutOfRangeException)
         {
             open.Dispose();
-            throw new InvalidOperationException($"Drive {drive} is not configured for slot {slot}.");
+            throw new InvalidOperationException($"Drive {target.Unit} is not configured for {target.Phrase}.");
         }
 
         if (!unit.Removable)
         {
             open.Dispose();
-            throw new InvalidOperationException($"Slot {slot} drive {drive} is not removable (kind: {unit.Kind}).");
+            throw new InvalidOperationException($"{target.Sentence} drive {target.Unit} is not removable (kind: {unit.Kind}).");
         }
 
         IBlockMedia? media = open switch
@@ -1188,7 +1226,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         {
             open.Dispose();
             throw new InvalidOperationException(
-                $"Image '{resolvedPath}' has no block view (format: {open.Format}); cannot mount on slot {slot} drive {drive} ({unit.Kind}).");
+                $"Image '{resolvedPath}' has no block view (format: {open.Format}); cannot mount on {target.Phrase} drive {target.Unit} ({unit.Kind}).");
         }
 
         if (BlockDriveMediaSizes.HasCompatibilityList(unit.Kind.ToString())
@@ -1196,14 +1234,14 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         {
             open.Dispose();
             throw new InvalidOperationException(
-                "Mount rejected: " + BlockDriveMediaSizes.FormatMountRejection(slot, drive, unit.Kind.ToString(), media.BlockCount));
+                "Mount rejected: " + BlockDriveMediaSizes.FormatMountRejection(target.Sentence, target.Unit, unit.Kind.ToString(), media.BlockCount));
         }
 
         if (unit.HasMedia)
         {
             try
             {
-                block.Flush(driveIndex);
+                block.Flush(target.Index);
             }
             catch (ObjectDisposedException ex)
             {
@@ -1211,23 +1249,23 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
                 {
                     logger.Debug(
                         ex,
-                        "Insert over slot {Slot} drive {Drive} found a closed image backend. The stale media will be replaced.",
-                        slot,
-                        drive);
+                        "Insert over {Location} drive {Drive} found a closed image backend. The stale media will be replaced.",
+                        target.Phrase,
+                        target.Unit);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 open.Dispose();
                 throw new InvalidOperationException(
-                    $"Insert rejected for slot {slot} drive {drive}: flush failed ({ex.Message}); existing image remains mounted.",
+                    $"Insert rejected for {target.Phrase} drive {target.Unit}: flush failed ({ex.Message}); existing image remains mounted.",
                     ex);
             }
         }
 
         try
         {
-            block.Mount(driveIndex, media, resolvedPath, unit.Removable);
+            block.Mount(target.Index, media, resolvedPath, unit.Removable);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
@@ -1238,112 +1276,108 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         if (ShouldDeferMountedRegistryTransition())
         {
             QueueMountedRegistryFollowUp(
-                () => TrackMounted(slot, drive, driveIndex, open, () => block.Eject(driveIndex, EjectKind.Force)),
+                () => TrackMounted(target, open, () => block.Eject(target.Index, EjectKind.Force)),
                 "mount tracking",
-                slot,
-                drive);
+                target);
             return;
         }
 
-        TrackMounted(slot, drive, driveIndex, open, () => block.Eject(driveIndex, EjectKind.Force));
+        TrackMounted(target, open, () => block.Eject(target.Index, EjectKind.Force));
     }
 
-    private DiskEjectReceipt EjectDiskController(IDiskController disk, int slot, int drive, EjectKind kind)
+    private DiskEjectReceipt EjectDiskController(IDiskController disk, DriveTarget target, EjectKind kind)
     {
         if (kind is not (EjectKind.Unmount or EjectKind.Soft or EjectKind.Force))
         {
             throw new ArgumentOutOfRangeException(nameof(kind), kind, "Eject kind is not a known value.");
         }
 
-        RequireDiskDrive(disk, slot, drive);
-        int driveIndex = drive - 1;
         bool ejected = disk is DiskIIController diskII
-            ? diskII.Eject(driveIndex, () => ReleaseMounted(slot, drive, driveIndex))
-            : disk.Eject(driveIndex);
+            ? diskII.Eject(target.Index, () => ReleaseMounted(target))
+            : disk.Eject(target.Index);
         if (!ejected)
         {
-            DriveSnapshot snapshot = disk.GetDriveSnapshot(driveIndex);
+            DriveSnapshot snapshot = disk.GetDriveSnapshot(target.Index);
             if (snapshot.HasMedia)
             {
                 logger.Error(
-                    "Unmount of slot {Slot} drive {Drive} failed because pending writes could not be flushed. The image remains mounted.",
-                    slot,
-                    drive);
+                    "Unmount of {Location} drive {Drive} failed because pending writes could not be flushed. The image remains mounted.",
+                    target.Phrase,
+                    target.Unit);
                 throw new InvalidOperationException(
-                    $"Eject of slot {slot} drive {drive} rejected: flush failed (image remains mounted).");
+                    $"Eject of {target.Phrase} drive {target.Unit} rejected: flush failed (image remains mounted).");
             }
 
-            throw new InvalidOperationException($"Slot {slot} drive {drive} is already empty.");
+            throw new InvalidOperationException($"{target.Sentence} drive {target.Unit} is already empty.");
         }
 
         if (disk is not DiskIIController)
         {
-            ReleaseMounted(slot, drive, driveIndex);
+            ReleaseMounted(target);
         }
 
         return DiskEjectReceipt.Completed;
     }
 
-    private DiskEjectReceipt EjectBlockController(IBlockDeviceController block, int slot, int drive, EjectKind kind)
+    private DiskEjectReceipt EjectBlockController(IBlockDeviceController block, DriveTarget target, EjectKind kind)
     {
-        int driveIndex = drive - 1;
         BlockUnitSnapshot before;
         try
         {
-            before = block.GetUnit(driveIndex);
+            before = block.GetUnit(target.Index);
         }
         catch (ArgumentOutOfRangeException)
         {
-            throw new InvalidOperationException($"Drive {drive} is not configured for slot {slot}.");
+            throw new InvalidOperationException($"Drive {target.Unit} is not configured for {target.Phrase}.");
         }
 
         if (!before.Removable)
         {
-            throw new InvalidOperationException($"Slot {slot} drive {drive} is not removable (kind: {before.Kind}).");
+            throw new InvalidOperationException($"{target.Sentence} drive {target.Unit} is not removable (kind: {before.Kind}).");
         }
 
         if (!before.HasMedia)
         {
-            throw new InvalidOperationException($"Slot {slot} drive {drive} is already empty.");
+            throw new InvalidOperationException($"{target.Sentence} drive {target.Unit} is already empty.");
         }
 
-        bool backendAlreadyClosed = IsClosedBackendWithStaleRegistryEntry(block, slot, drive, driveIndex);
+        bool backendAlreadyClosed = IsClosedBackendWithStaleRegistryEntry(block, target);
         EjectKind applied = kind == EjectKind.Force ? EjectKind.Force : EjectKind.Soft;
         bool ejected;
         try
         {
-            ejected = block.Eject(driveIndex, applied);
+            ejected = block.Eject(target.Index, applied);
         }
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
         {
-            throw new InvalidOperationException($"Eject failed for slot {slot} drive {drive}: {ex.Message}", ex);
+            throw new InvalidOperationException($"Eject failed for {target.Phrase} drive {target.Unit}: {ex.Message}", ex);
         }
 
         if (!ejected)
         {
             if (applied == EjectKind.Force)
             {
-                throw new InvalidOperationException($"Force-eject of slot {slot} drive {drive} was rejected.");
+                throw new InvalidOperationException($"Force-eject of {target.Phrase} drive {target.Unit} was rejected.");
             }
 
             try
             {
-                block.Flush(driveIndex);
+                block.Flush(target.Index);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 throw new InvalidOperationException(
-                    $"Eject of slot {slot} drive {drive} rejected: flush failed (image remains mounted): {ex.Message}",
+                    $"Eject of {target.Phrase} drive {target.Unit} rejected: flush failed (image remains mounted): {ex.Message}",
                     ex);
             }
 
-            throw new InvalidOperationException($"Eject of slot {slot} drive {drive} rejected: unit is busy (image remains mounted).");
+            throw new InvalidOperationException($"Eject of {target.Phrase} drive {target.Unit} rejected: unit is busy (image remains mounted).");
         }
 
-        Action release = () => ReleaseMounted(slot, drive, driveIndex);
+        Action release = () => ReleaseMounted(target);
         if (ShouldDeferMountedRegistryTransition())
         {
-            QueueMountedRegistryFollowUp(release, "eject release", slot, drive);
+            QueueMountedRegistryFollowUp(release, "eject release", target);
         }
         else
         {
@@ -1351,45 +1385,45 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         }
 
         string? recoveryMessage = backendAlreadyClosed && kind != EjectKind.Force
-            ? $"Slot {slot} drive {drive}: the image file was already closed; the drive has been marked empty."
+            ? $"{target.Sentence} drive {target.Unit}: the image file was already closed; the drive has been marked empty."
             : null;
         return new DiskEjectReceipt(recoveryMessage);
     }
 
-    private void TrackDiskIIMount(int slot, int drive, int driveIndex, DiskImageOpenResult open, DiskIIController diskII)
+    private void TrackDiskIIMount(DriveTarget target, DiskImageOpenResult open, DiskIIController diskII)
     {
         if (!ShouldDeferMountedRegistryTransition())
         {
-            TrackMounted(slot, drive, driveIndex, open, () => diskII.Eject(driveIndex));
+            TrackMounted(target, open, () => diskII.Eject(target.Index));
             return;
         }
 
         try
         {
-            TrackMounted(slot, drive, driveIndex, open, () => diskII.Eject(driveIndex));
+            TrackMounted(target, open, () => diskII.Eject(target.Index));
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             logger.Warning(
                 ex,
-                "Deferred mount tracking failed for slot {Slot} drive {Drive}.",
-                slot,
-                drive);
+                "Deferred mount tracking failed for {Location} drive {Drive}.",
+                target.Phrase,
+                target.Unit);
         }
     }
 
-    private void FlushBlockController(IBlockDeviceController block, int slot, int drive, int driveIndex)
+    private void FlushBlockController(IBlockDeviceController block, DriveTarget target)
     {
         const int MaxBlockUnits = 8;
-        if (drive > MaxBlockUnits)
+        if (target.Unit > MaxBlockUnits)
         {
-            throw new InvalidOperationException($"Drive must be in 1..{MaxBlockUnits} for slot {slot}; got {drive}.");
+            throw new InvalidOperationException($"Drive must be in 1..{MaxBlockUnits} for {target.Phrase}; got {target.Unit}.");
         }
 
         bool hasMedia;
         try
         {
-            hasMedia = block.GetUnit(driveIndex).HasMedia;
+            hasMedia = block.GetUnit(target.Index).HasMedia;
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -1398,28 +1432,35 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         if (!hasMedia)
         {
-            throw new InvalidOperationException($"Slot {slot} drive {drive} is empty; nothing to flush.");
+            throw new InvalidOperationException($"{target.Sentence} drive {target.Unit} is empty; nothing to flush.");
         }
 
         try
         {
-            block.Flush(driveIndex);
+            block.Flush(target.Index);
         }
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
-            throw new InvalidOperationException($"Flush failed for slot {slot} drive {drive}: {ex.Message}", ex);
+            throw new InvalidOperationException($"Flush failed for {target.Phrase} drive {target.Unit}: {ex.Message}", ex);
         }
     }
 
-    private void RequireDiskDrive(IDiskController disk, int slot, int drive)
+    private DiskControllerSnapshot ListBinding(DriveControllerBinding binding)
     {
-        if (drive > disk.DriveCount)
+        if (binding.Controller is IDiskController disk)
         {
-            throw new ArgumentOutOfRangeException(nameof(drive), $"Drive must be in 1..{disk.DriveCount} for slot {slot}.");
+            return ListDiskController(binding.PrimarySlot, binding.Name, disk, binding.Alias);
         }
+
+        if (binding.Controller is IBlockDeviceController block)
+        {
+            return ListBlockController(binding.PrimarySlot, binding.Name, binding.Controller, block, binding.Alias, binding.Addresses);
+        }
+
+        return new DiskControllerSnapshot(binding.PrimarySlot, binding.Name, 0, [], binding.Alias);
     }
 
-    private DiskControllerSnapshot ListDiskController(int slot, ISlotCard card, IDiskController controller)
+    private DiskControllerSnapshot ListDiskController(int slot, string name, IDiskController controller, string? alias)
     {
         var drives = new List<BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot>(controller.DriveCount);
         for (int index = 0; index < controller.DriveCount; index++)
@@ -1435,18 +1476,28 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             }
         }
 
-        return new DiskControllerSnapshot(slot, card.Name, controller.DriveCount, drives);
+        return new DiskControllerSnapshot(slot, name, controller.DriveCount, drives, alias);
     }
 
-    private DiskControllerSnapshot ListBlockController(int slot, ISlotCard card, IBlockDeviceController block)
+    private DiskControllerSnapshot ListBlockController(
+        int slot,
+        string name,
+        object host,
+        IBlockDeviceController block,
+        string? alias,
+        IReadOnlyList<ControllerAddress>? addresses = null)
     {
-        int driveCount = card is IFlushableStorage flushable ? flushable.DriveCount : block.UnitCount;
+        IReadOnlyList<ControllerAddress> keys = addresses
+            ?? (slot is >= PeripheralSlots.Minimum and <= PeripheralSlots.Maximum
+                ? [new LogicalSlotAddress(slot)]
+                : []);
+        int driveCount = host is IFlushableStorage flushable ? flushable.DriveCount : block.UnitCount;
         var drives = new List<BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot>(driveCount);
         for (int index = 0; index < driveCount; index++)
         {
             try
             {
-                drives.Add(ToBlockSnapshot(slot, index + 1, block.GetUnit(index)));
+                drives.Add(ToBlockSnapshot(keys, index + 1, block.GetUnit(index)));
             }
             catch (Exception ex) when (ex is ArgumentException or ArgumentOutOfRangeException or InvalidOperationException or NotSupportedException)
             {
@@ -1455,10 +1506,13 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             }
         }
 
-        return new DiskControllerSnapshot(slot, card.Name, driveCount, drives);
+        return new DiskControllerSnapshot(slot, name, driveCount, drives, alias);
     }
 
-    private BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot ToBlockSnapshot(int slot, int drive, BlockUnitSnapshot unit)
+    private BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot ToBlockSnapshot(
+        IReadOnlyList<ControllerAddress> addresses,
+        int drive,
+        BlockUnitSnapshot unit)
     {
         return new(
             Drive: drive,
@@ -1471,13 +1525,13 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             WriteProtect: unit.WriteProtect,
             HasMedia: unit.HasMedia,
             MountedImagePath: unit.ImagePath,
-            Geometry: GeometryFromRegistry(slot, drive - 1),
+            Geometry: GeometryFromRegistry(addresses, drive - 1),
             BlockSize: BlockDriveMediaSizes.BlockSize,
             BlockCount: unit.BlockCount,
             MotorOffPending: false);
     }
 
-    private DiskGeometrySnapshot? GeometryFromRegistry(int slot, int driveIndex)
+    private DiskGeometrySnapshot? GeometryFromRegistry(IReadOnlyList<ControllerAddress> addresses, int driveIndex)
     {
         if (debugContext.MountedDisks.IsDisposed)
         {
@@ -1486,19 +1540,22 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         try
         {
-            if (!debugContext.MountedDisks.TryGet(slot, driveIndex, out DiskImageOpenResult? open)
-                || open is not Image525AndBlockResult both)
+            foreach (ControllerAddress address in addresses)
             {
-                return null;
+                if (debugContext.MountedDisks.TryGet(address, driveIndex, out DiskImageOpenResult? open)
+                    && open is Image525AndBlockResult both)
+                {
+                    DiskGeometry geometry = both.TrackMedia.Geometry;
+                    return new DiskGeometrySnapshot(
+                        geometry.TrackCount,
+                        geometry.SectorsPerTrack,
+                        geometry.BytesPerSector,
+                        geometry.SectorOrder.ToString(),
+                        geometry.TotalBytes);
+                }
             }
 
-            DiskGeometry geometry = both.TrackMedia.Geometry;
-            return new DiskGeometrySnapshot(
-                geometry.TrackCount,
-                geometry.SectorsPerTrack,
-                geometry.BytesPerSector,
-                geometry.SectorOrder.ToString(),
-                geometry.TotalBytes);
+            return null;
         }
         catch (ObjectDisposedException)
         {
@@ -1517,24 +1574,24 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             _ => kind.ToString(),
         };
 
-    private void TrackMounted(int slot, int drive, int driveIndex, DiskImageOpenResult open, Func<bool> tryEject)
+    private void TrackMounted(DriveTarget target, DiskImageOpenResult open, Func<bool> tryEject)
     {
         if (debugContext.MountedDisks.IsDisposed)
         {
-            RollbackMounted(slot, drive, open, tryEject, disposed: null);
+            RollbackMounted(target, open, tryEject, disposed: null);
         }
 
         try
         {
-            debugContext.MountedDisks.Track(slot, driveIndex, open);
+            debugContext.MountedDisks.Track(target.Addresses, target.Index, open);
         }
         catch (ObjectDisposedException ex)
         {
-            RollbackMounted(slot, drive, open, tryEject, ex);
+            RollbackMounted(target, open, tryEject, ex);
         }
     }
 
-    private void RollbackMounted(int slot, int drive, DiskImageOpenResult open, Func<bool> tryEject, ObjectDisposedException? disposed)
+    private void RollbackMounted(DriveTarget target, DiskImageOpenResult open, Func<bool> tryEject, ObjectDisposedException? disposed)
     {
         bool dropped;
         Exception? ejectFailure = null;
@@ -1560,9 +1617,9 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         {
             logger.Error(
                 ejectFailure,
-                "Rollback unmount of slot {Slot} drive {Drive} failed with {ExceptionType}: {ExceptionMessage}. The image remains mounted and will not be disposed.",
-                slot,
-                drive,
+                "Rollback unmount of {Location} drive {Drive} failed with {ExceptionType}: {ExceptionMessage}. The image remains mounted and will not be disposed.",
+                target.Phrase,
+                target.Unit,
                 ejectFailure.GetType().Name,
                 ejectFailure.Message);
             throw new InvalidOperationException(
@@ -1571,39 +1628,39 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         }
 
         logger.Error(
-            "Rollback unmount of slot {Slot} drive {Drive} returned false. The image remains mounted and will not be disposed.",
-            slot,
-            drive);
+            "Rollback unmount of {Location} drive {Drive} returned false. The image remains mounted and will not be disposed.",
+            target.Phrase,
+            target.Unit);
         throw new InvalidOperationException(
             "Mount tracking is unavailable because the debug context has been disposed, and rolling back the mount returned false. The image remains mounted.",
             disposed);
     }
 
-    private void ReleaseMounted(int slot, int drive, int driveIndex)
+    private void ReleaseMounted(DriveTarget target)
     {
-        if (debugContext.MountedDisks.IsDisposed)
+        if (debugContext.MountedDisks.IsDisposed || target.Addresses.Count == 0)
         {
             return;
         }
 
         try
         {
-            debugContext.MountedDisks.Release(slot, driveIndex);
+            debugContext.MountedDisks.Release(target.Address, target.Index);
         }
         catch (ObjectDisposedException ex)
         {
             logger.Warning(
                 ex,
-                "Mounted-disk registry was disposed while releasing the image for slot {Slot} drive {Drive}. The drive was already unmounted.",
-                slot,
-                drive);
+                "Mounted-disk registry was disposed while releasing the image for {Location} drive {Drive}. The drive was already unmounted.",
+                target.Phrase,
+                target.Unit);
         }
     }
 
     private bool ShouldDeferMountedRegistryTransition()
         => debugContext.Machine?.State == MachineState.Running;
 
-    private void QueueMountedRegistryFollowUp(Action followUp, string operation, int slot, int drive)
+    private void QueueMountedRegistryFollowUp(Action followUp, string operation, DriveTarget target)
     {
         Machine.Post(() =>
         {
@@ -1615,24 +1672,24 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             {
                 logger.Warning(
                     ex,
-                    "Deferred {Operation} failed for slot {Slot} drive {Drive}.",
+                    "Deferred {Operation} failed for {Location} drive {Drive}.",
                     operation,
-                    slot,
-                    drive);
+                    target.Phrase,
+                    target.Unit);
             }
         });
     }
 
-    private bool IsClosedBackendWithStaleRegistryEntry(IBlockDeviceController block, int slot, int drive, int driveIndex)
+    private bool IsClosedBackendWithStaleRegistryEntry(IBlockDeviceController block, DriveTarget target)
     {
-        if (debugContext.MountedDisks.TryGet(slot, driveIndex, out _))
+        if (debugContext.MountedDisks.TryGet(target.Address, target.Index, out _))
         {
             return false;
         }
 
         try
         {
-            block.Flush(driveIndex);
+            block.Flush(target.Index);
             return false;
         }
         catch (ObjectDisposedException ex)
@@ -1641,9 +1698,9 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             {
                 logger.Debug(
                     ex,
-                    "Eject probe found a closed backend on slot {Slot} drive {Drive}. The drive will be marked empty.",
-                    slot,
-                    drive);
+                    "Eject probe found a closed backend on {Location} drive {Drive}. The drive will be marked empty.",
+                    target.Phrase,
+                    target.Unit);
             }
 
             return true;
@@ -1936,6 +1993,17 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         }
 
         return executed;
+    }
+
+    private readonly record struct DriveTarget(ControllerAddress Address, DriveControllerBinding Binding, int Unit)
+    {
+        public int Index => Unit - 1;
+
+        public IReadOnlyList<ControllerAddress> Addresses => Binding.Addresses;
+
+        public string Phrase => Address.PhraseLabel;
+
+        public string Sentence => Address.SentenceLabel;
     }
 
     private sealed class BackgroundRunState(CancellationTokenSource cancellationTokenSource)

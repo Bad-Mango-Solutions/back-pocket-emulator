@@ -6,6 +6,8 @@ namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
 using System.Globalization;
 
+using BadMango.Emulator.Core.Drives;
+using BadMango.Emulator.Debug.Infrastructure.Drives;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Storage.FileSystems;
 using BadMango.Emulator.Storage.Formats;
@@ -112,12 +114,13 @@ public sealed class DiskInfoCommand : CommandHandlerBase, ICommandHelp
         }
 
         var mounted = false;
-        var mountedSlot = 0;
+        ControllerAddress? mountedAddress = null;
         var mountedDriveIndex = 0;
         DiskImageOpenResult? mountedOpen = null;
         if (context is IDebugContext mountedContext
-            && mountedContext.MountedDisks.TryGetByPath(path, out mountedSlot, out mountedDriveIndex, out mountedOpen)
-            && mountedOpen is not null)
+            && mountedContext.MountedDisks.TryGetByPath(path, out mountedAddress, out mountedDriveIndex, out mountedOpen)
+            && mountedOpen is not null
+            && mountedAddress is not null)
         {
             mounted = true;
         }
@@ -175,16 +178,24 @@ public sealed class DiskInfoCommand : CommandHandlerBase, ICommandHelp
             var output = context.Output;
             output.WriteLine();
             output.WriteLine($"Disk image: {path}");
-            if (mounted)
+            if (mounted && mountedAddress is not null)
             {
-                output.WriteLine($"  Mounted:          yes (slot {mountedSlot}, drive {mountedDriveIndex + 1})");
+                output.WriteLine($"  Mounted:          yes ({mountedAddress.PhraseLabel}, drive {mountedDriveIndex + 1})");
                 var unflushedChanges = "unknown";
-                if (DiskRuntimeHelpers.TryGetSlotManager(context, out var slotManager, out _)
-                    && slotManager is not null
-                    && DiskRuntimeHelpers.TryGetController(slotManager, mountedSlot, mountedDriveIndex + 1, out var controller, out var driveIndex, out _)
+                if (context is IDebugContext mountedDebug
+                    && mountedDebug.Machine is not null
+                    && DriveControllerLookup.TryMatch(
+                        mountedDebug.Machine,
+                        mountedAddress,
+                        mountedDriveIndex + 1,
+                        out IDiskController? controller,
+                        out _,
+                        out _,
+                        out _,
+                        out _)
                     && controller is not null)
                 {
-                    var snapshot = controller.GetDriveSnapshot(driveIndex);
+                    var snapshot = controller.GetDriveSnapshot(mountedDriveIndex);
                     unflushedChanges = snapshot.UnflushedChanges ? "yes" : "no";
                 }
 

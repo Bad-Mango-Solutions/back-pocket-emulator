@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 using System.Globalization;
 using System.Text;
 
+using BadMango.Emulator.Bus;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Devices;
 
@@ -121,7 +122,7 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
             emitJson = true;
         }
 
-        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out _, out var error))
+        if (!DiskRuntimeHelpers.TryRequireDriveHost(context, out string? error))
         {
             return CommandResult.Error(error!);
         }
@@ -139,10 +140,13 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
         {
             DiskControllerSnapshot controller = controllers[i];
             text.AppendLine();
+            string where = controller.Slot is >= PeripheralSlots.Minimum and <= PeripheralSlots.Maximum
+                ? "Slot " + controller.Slot.ToString(CultureInfo.InvariantCulture)
+                : controller.Alias ?? "disk";
             text.AppendLine(string.Format(
                 CultureInfo.InvariantCulture,
-                "  Slot {0}: {1} ({2} drive{3})",
-                controller.Slot,
+                "  {0}: {1} ({2} drive{3})",
+                where,
                 controller.Name,
                 controller.DriveCount,
                 controller.DriveCount == 1 ? string.Empty : "s"));

@@ -4,10 +4,9 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
-using System.Globalization;
-
-using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Drives;
+using BadMango.Emulator.Debug.Infrastructure.Drives;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
@@ -20,11 +19,11 @@ using BadMango.Emulator.Storage.Media;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Centralises <c>&lt;slot&gt;:&lt;drive&gt;</c> parsing and controller / slot-manager
-/// resolution so disk and slot commands present consistent error messages and
-/// behaviour. Slot numbers are 1..7 (matching <see cref="ISlotManager"/>); drive numbers
-/// are 1-based on the user-facing surface and are translated to the controller's
-/// 0-based <see cref="IDiskController"/> drive index.
+/// Centralises <c>&lt;slot&gt;:&lt;unit&gt;</c> and <c>&lt;alias&gt;:&lt;unit&gt;</c> parsing.
+/// The left side is a <see cref="ControllerAddress"/> (logical slot or profile alias).
+/// The right side is the profile unit id. Resolution goes through
+/// <see cref="IDriveControllerRegistry"/> and then the slot manager for a logical slot
+/// whose card has not registered.
 /// </para>
 /// </remarks>
 internal static class DiskRuntimeHelpers
@@ -66,51 +65,78 @@ internal static class DiskRuntimeHelpers
     }
 
     /// <summary>
-    /// Parses a <c>&lt;slot&gt;:&lt;drive&gt;</c> token (e.g. <c>"6:1"</c>) into its
-    /// 1-based slot and 1-based drive components.
+    /// Ensures the context has a machine that can resolve a disk controller, either through the
+    /// registry or through a slot manager.
     /// </summary>
-    /// <param name="token">The argument string supplied on the command line.</param>
-    /// <param name="slot">When successful, the parsed slot in <c>1..7</c>.</param>
-    /// <param name="driveOneBased">When successful, the parsed 1-based drive number.</param>
+    /// <param name="context">The debug command context.</param>
     /// <param name="error">When unsuccessful, a clear error message.</param>
-    /// <returns><see langword="true"/> when the token was parsed.</returns>
-    public static bool TryParseSlotDrive(string token, out int slot, out int driveOneBased, out string? error)
+    /// <returns><see langword="true"/> when a drive host is available.</returns>
+    public static bool TryRequireDriveHost(ICommandContext context, out string? error)
     {
-        slot = 0;
-        driveOneBased = 0;
         error = null;
-
-        if (string.IsNullOrWhiteSpace(token))
+        if (context is not IDebugContext debugContext)
         {
-            error = "Expected '<slot>:<drive>' (e.g. '6:1').";
+            error = "Debug context required for this command.";
             return false;
         }
 
-        var colon = token.IndexOf(':');
-        if (colon <= 0 || colon == token.Length - 1)
+        IMachine? machine = debugContext.Machine;
+        if (machine is null)
         {
-            error = $"Expected '<slot>:<drive>' (e.g. '6:1'); got '{token}'.";
+            error = "No machine attached.";
             return false;
         }
 
-        var slotPart = token[..colon];
-        var drivePart = token[(colon + 1)..];
-
-        if (!int.TryParse(slotPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out slot)
-            || slot < PeripheralSlots.Minimum || slot > PeripheralSlots.Maximum)
+        if (machine.GetComponent<IDriveControllerRegistry>() is null && machine.GetComponent<ISlotManager>() is null)
         {
-            error = $"Slot must be an integer in {PeripheralSlots.Minimum}..{PeripheralSlots.Maximum}; got '{slotPart}'.";
-            return false;
-        }
-
-        if (!int.TryParse(drivePart, NumberStyles.Integer, CultureInfo.InvariantCulture, out driveOneBased)
-            || driveOneBased < 1)
-        {
-            error = $"Drive must be a positive integer; got '{drivePart}'.";
+            error = "No disk controller registry available on the attached machine.";
             return false;
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Parses a <c>&lt;slot&gt;:&lt;unit&gt;</c> or <c>&lt;alias&gt;:&lt;unit&gt;</c> token.
+    /// </summary>
+    /// <param name="token">The argument string supplied on the command line.</param>
+    /// <param name="address">When successful, the opaque controller address.</param>
+    /// <param name="unit">When successful, the 1-based profile unit id.</param>
+    /// <param name="error">When unsuccessful, a clear error message.</param>
+    /// <returns><see langword="true"/> when the token was parsed.</returns>
+    public static bool TryParseDriveTarget(string token, out ControllerAddress? address, out int unit, out string? error)
+        => DriveAddressParser.TryParse(token, out address, out unit, out error);
+
+    /// <summary>
+    /// Parses a <c>&lt;slot&gt;:&lt;unit&gt;</c> token into a logical slot and a profile unit id.
+    /// </summary>
+    /// <param name="token">The argument string supplied on the command line.</param>
+    /// <param name="slot">When successful, the logical slot in <c>1..7</c>.</param>
+    /// <param name="driveOneBased">When successful, the parsed 1-based profile unit id.</param>
+    /// <param name="error">When unsuccessful, a clear error message.</param>
+    /// <returns><see langword="true"/> when the token is a logical slot and a profile unit.</returns>
+    /// <remarks>
+    /// An alias such as <c>driveport:1</c> is a valid drive target but not a logical slot.
+    /// Call <see cref="TryParseDriveTarget"/> for that form.
+    /// </remarks>
+    public static bool TryParseSlotDrive(string token, out int slot, out int driveOneBased, out string? error)
+    {
+        slot = 0;
+        driveOneBased = 0;
+        if (!TryParseDriveTarget(token, out ControllerAddress? address, out driveOneBased, out error))
+        {
+            return false;
+        }
+
+        if (address is LogicalSlotAddress logical)
+        {
+            slot = logical.Slot;
+            return true;
+        }
+
+        driveOneBased = 0;
+        error = $"Expected '<slot>:<unit>' (e.g. '6:1'); got '{token}'.";
+        return false;
     }
 
     /// <summary>

@@ -118,7 +118,18 @@ public static class BlockDriveMediaSizes
     /// <param name="actualBlockCount">The block count that was rejected.</param>
     /// <returns>The error text.</returns>
     public static string FormatMountRejection(int slot, int unit, string kind, int actualBlockCount)
-        => $"Slot {slot} unit {unit} {FormatMiss(kind, actualBlockCount)}";
+        => FormatMountRejection($"Slot {slot}", unit, kind, actualBlockCount);
+
+    /// <summary>
+    /// Formats a mount rejection for a controller addressed by something other than a bare slot number.
+    /// </summary>
+    /// <param name="location">The controller label, such as <c>Slot 6</c> or a profile alias.</param>
+    /// <param name="unit">The 1-based profile unit id.</param>
+    /// <param name="kind">The drive kind token.</param>
+    /// <param name="actualBlockCount">The image's block count.</param>
+    /// <returns>The rejection message.</returns>
+    public static string FormatMountRejection(string location, int unit, string kind, int actualBlockCount)
+        => $"{location} unit {unit} {FormatMiss(kind, actualBlockCount)}";
 
     private static ReadOnlySpan<int> BlocksFor(string kind)
         => CanonicalKind(kind) switch

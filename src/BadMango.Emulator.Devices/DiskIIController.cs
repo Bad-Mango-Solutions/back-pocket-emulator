@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Devices;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Devices.GuestOs;
 using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
@@ -63,7 +64,7 @@ using Serilog.Events;
 /// </para>
 /// </remarks>
 [DeviceType("disk-ii-compatible")]
-public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceiver, IFlushableStorage
+public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceiver, IFlushableStorage, IProfileIdentified
 {
     /// <summary>
     /// Number of CPU cycles required for one nibble byte to pass under the read head
@@ -145,6 +146,8 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     private int lastReadSpinPosition = -1; // SpinPosition observed at the previous data-read; used to gate the byte-ready high bit
 
     private IEventContext? evtContext;
+    private int slotNumber;
+    private string? profileId;
     private EventHandle driftHandle;
     private bool driftScheduled;
     private EventHandle motorOffHandle;
@@ -248,7 +251,26 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     public PeripheralKind Kind => PeripheralKind.SlotCard;
 
     /// <inheritdoc />
-    public int SlotNumber { get; set; }
+    public int SlotNumber
+    {
+        get => slotNumber;
+        set
+        {
+            slotNumber = value;
+            DriveControllerRegistry.Sync(evtContext, this, slotNumber, profileId);
+        }
+    }
+
+    /// <inheritdoc />
+    public string? ProfileId
+    {
+        get => profileId;
+        set
+        {
+            profileId = value;
+            DriveControllerRegistry.Sync(evtContext, this, slotNumber, profileId);
+        }
+    }
 
     /// <inheritdoc />
     public SlotIOHandlers? IOHandlers => handlers;
@@ -327,6 +349,11 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
                 // Bus may not have the slot ROM region mapped at all in some test setups; that's fine.
             }
         }
+
+        // Profile builds initialize the card before the slot is assigned. InsertSlotCard
+        // assigns the slot first. Either path publishes whatever address is known, and a
+        // machine without a registry leaves this as a no-op.
+        DriveControllerRegistry.Sync(evtContext, this, slotNumber, profileId);
     }
 
     /// <summary>
