@@ -1,0 +1,299 @@
+// <copyright file="SlotCardDriveParserDrivePortTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Core.Tests;
+
+using System.Text.Json;
+
+using BadMango.Emulator.Core.Configuration;
+
+/// <summary>
+/// Tests driveport profile parsing and validation rules.
+/// </summary>
+[TestFixture]
+public sealed class SlotCardDriveParserDrivePortTests
+{
+    /// <summary>
+    /// Verifies floppy525 can appear first in a mixed driveport list.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_AllowsFloppy525First()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 4, "kind": "floppy525" },
+                { "unit": 1, "kind": "harddisk", "removable": false },
+                { "unit": 3, "kind": "ram", "backing": "ram", "blocks": 1600 }
+              ]
+            }
+            """);
+
+        IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(declarations, Has.Count.EqualTo(3));
+            Assert.That(declarations[0].Unit, Is.EqualTo(4));
+            Assert.That(declarations[0].Kind, Is.EqualTo(VolumeKind.Floppy525));
+            Assert.That(declarations[0].Image, Is.Null);
+            Assert.That(declarations[1].Unit, Is.EqualTo(1));
+            Assert.That(declarations[1].Kind, Is.EqualTo(VolumeKind.HardDisk));
+            Assert.That(declarations[2].Unit, Is.EqualTo(3));
+            Assert.That(declarations[2].Kind, Is.EqualTo(VolumeKind.Ram));
+        });
+    }
+
+    /// <summary>
+    /// Verifies floppy525 can appear in the middle of mixed driveport drives.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_AllowsFloppy525InTheMiddle()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "harddisk", "removable": false },
+                { "unit": 2, "kind": "floppy525" },
+                { "unit": 3, "kind": "ram", "backing": "ram", "blocks": 1600 }
+              ]
+            }
+            """);
+
+        IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
+
+        Assert.That(declarations.Select(declaration => declaration.Kind), Is.EqualTo(new[]
+        {
+            VolumeKind.HardDisk,
+            VolumeKind.Floppy525,
+            VolumeKind.Ram,
+        }));
+    }
+
+    /// <summary>
+    /// Verifies floppy525 can appear last and that two floppy525 units are allowed.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_AllowsFloppy525LastAndAtMostTwo()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "floppy35", "blocks": 1600 },
+                { "unit": 3, "kind": "floppy525", "image": "disk1.dsk" },
+                { "unit": 7, "kind": "floppy525" }
+              ]
+            }
+            """);
+
+        IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(declarations, Has.Count.EqualTo(3));
+            Assert.That(declarations.Count(declaration => declaration.Kind == VolumeKind.Floppy525), Is.EqualTo(2));
+            Assert.That(declarations[2].Kind, Is.EqualTo(VolumeKind.Floppy525));
+            Assert.That(declarations[2].Image, Is.Null);
+        });
+    }
+
+    /// <summary>
+    /// Verifies a third floppy525 declaration is rejected.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_RejectsThirdFloppy525()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "floppy525" },
+                { "unit": 2, "kind": "floppy525" },
+                { "unit": 3, "kind": "floppy525" }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("more than two floppy525 units"));
+    }
+
+    /// <summary>
+    /// Verifies non-removable floppy525 declarations are rejected.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_RejectsNonRemovableFloppy525()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "floppy525", "removable": false }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("kind 'floppy525' requires removable true"));
+    }
+
+    /// <summary>
+    /// Verifies non-image floppy525 declarations are rejected.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_RejectsNonImageFloppy525()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "floppy525", "backing": "ram" }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("kind 'floppy525' requires backing 'image'"));
+    }
+
+    /// <summary>
+    /// Verifies block-only keys are rejected on floppy525 driveport entries.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_RejectsBlocksOnFloppy525()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "floppy525", "blocks": 1600 }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("does not support blocks"));
+    }
+
+    /// <summary>
+    /// Verifies duplicate profile unit ids are rejected on driveport.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_RejectsDuplicateUnits()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 2, "kind": "harddisk", "removable": false },
+                { "unit": 2, "kind": "floppy525" }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("duplicate unit 2"));
+    }
+
+    /// <summary>
+    /// Verifies unknown key hinting remains aligned with the existing parser behavior.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_UnknownTypeKey_HintsKind()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "type": "floppy525" }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("Did you mean 'kind'?"));
+    }
+
+    /// <summary>
+    /// Verifies unsupported driveport kinds include a typo hint.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_KindTypo_ProvidesHint()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "flopy35" }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("Did you mean 'floppy35'?"));
+    }
+
+    /// <summary>
+    /// Verifies ram and harddisk rules still apply on the block side of driveport.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_BlockSideRules_ArePreserved()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "ram", "backing": "image" }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("kind 'ram' requires backing 'ram'"));
+    }
+
+    private static SlotCardProfile CreateCard(int slot, string type, string config)
+    {
+        using JsonDocument document = JsonDocument.Parse(config);
+        return new SlotCardProfile
+        {
+            Slot = slot,
+            Type = type,
+            Config = document.RootElement.Clone(),
+        };
+    }
+}

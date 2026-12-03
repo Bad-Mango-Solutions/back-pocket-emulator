@@ -308,6 +308,14 @@ public static class DeviceFactoryRegistry
             return;
         }
 
+        if (deviceType == typeof(DrivePortCard))
+        {
+            slotCardFactories[typeId] = (_, cardConfig) => DrivePortCard.FromProfileConfig(
+                cardConfig,
+                ResolveLogger(typeof(DrivePortCard)));
+            return;
+        }
+
         slotCardFactories[typeId] = (_, _) => (ISlotCard)InvokeConstructor(constructor, deviceType);
     }
 
