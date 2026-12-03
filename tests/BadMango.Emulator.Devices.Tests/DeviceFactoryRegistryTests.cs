@@ -158,6 +158,32 @@ public class DeviceFactoryRegistryTests
     }
 
     /// <summary>
+    /// Verifies that EnsureInitialized discovers the DrivePort slot card factory.
+    /// </summary>
+    [Test]
+    public void EnsureInitialized_DiscoversDrivePortFactory()
+    {
+        DeviceFactoryRegistry.EnsureInitialized();
+
+        Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("driveport"));
+    }
+
+    /// <summary>
+    /// Verifies that the DrivePort factory creates a valid <see cref="DrivePortCard"/>.
+    /// </summary>
+    [Test]
+    public void DrivePortFactory_CreatesDrivePortCard()
+    {
+        DeviceFactoryRegistry.EnsureInitialized();
+
+        var factory = DeviceFactoryRegistry.SlotCardFactories["driveport"];
+        var card = factory(null!, null);
+
+        Assert.That(card, Is.InstanceOf<DrivePortCard>());
+        Assert.That(card.Name, Is.EqualTo("DrivePort"));
+    }
+
+    /// <summary>
     /// Verifies that the SCSI factory creates a valid <see cref="ScsiCard"/>.
     /// </summary>
     [Test]

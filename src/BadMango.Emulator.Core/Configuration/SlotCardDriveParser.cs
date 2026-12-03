@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Core.Configuration;
 
 using System.Collections.Frozen;
+using System.Linq;
 using System.Text.Json;
 
 using BadMango.Emulator.Storage;
@@ -14,6 +15,14 @@ using BadMango.Emulator.Storage;
 /// </summary>
 public static class SlotCardDriveParser
 {
+    private static readonly FrozenSet<string> DrivePortKindNames = new[]
+    {
+        "floppy525",
+        "floppy35",
+        "harddisk",
+        "ram",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
     private static readonly FrozenSet<string> BlockStorageCardTypes = new[]
     {
         "smartport",
@@ -31,6 +40,15 @@ public static class SlotCardDriveParser
         "blocks",
         "removable",
         "writeProtect",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string> SupportedKindNames = new[]
+    {
+        "floppy525",
+        "floppy35",
+        "harddisk",
+        "ram",
+        "network",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     private static readonly FrozenSet<string> DiskIiDriveKeys = new[]
@@ -57,6 +75,11 @@ public static class SlotCardDriveParser
         if (string.Equals(card.Type, "disk-ii-compatible", StringComparison.OrdinalIgnoreCase))
         {
             return ParseDiskIi(card);
+        }
+
+        if (string.Equals(card.Type, "driveport", StringComparison.OrdinalIgnoreCase))
+        {
+            return ParseDrivePort(card);
         }
 
         if (BlockStorageCardTypes.Contains(card.Type))
@@ -119,6 +142,137 @@ public static class SlotCardDriveParser
                 SaveImage: null,
                 Blocks: null,
                 Removable: removable,
+                WriteProtect: ReadOptionalBoolean(drive, "writeProtect", defaultValue: false, card, unit)));
+        }
+
+        return declarations;
+    }
+
+    private static IReadOnlyList<DriveDeclaration> ParseDrivePort(SlotCardProfile card)
+    {
+        JsonElement config = ReadConfigObject(card);
+        RejectLegacyDriveKeys(config, card);
+        if (!TryGetDrivesArray(config, card, out JsonElement drives))
+        {
+            return [];
+        }
+
+        var declarations = new List<DriveDeclaration>(drives.GetArrayLength());
+        var units = new HashSet<int>();
+        var floppy525Count = 0;
+        foreach (JsonElement drive in drives.EnumerateArray().Select(entry => RequireDriveObject(entry, card)))
+        {
+            int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: 8);
+            ValidateDriveKeys(drive, card, unit, BlockDriveKeys);
+            EnsureUniqueUnit(units, unit, card);
+
+            VolumeKind? explicitKind = TryReadOptionalKind(drive, card, unit, DrivePortKindNames);
+            if (explicitKind == VolumeKind.Floppy525)
+            {
+                floppy525Count++;
+                if (floppy525Count > 2)
+                {
+                    throw new InvalidOperationException(
+                        $"Slot {card.Slot} ({card.Type}) has more than two floppy525 units.");
+                }
+
+                if (ReadOptionalInt(drive, "blocks", card, unit).HasValue)
+                {
+                    throw new InvalidOperationException(
+                        $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy525' does not support blocks.");
+                }
+
+                if (ReadOptionalString(drive, "saveImage", card, unit) is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy525' does not support saveImage.");
+                }
+
+                bool removable = ReadOptionalBoolean(drive, "removable", defaultValue: true, card, unit);
+                if (!removable)
+                {
+                    throw new InvalidOperationException(
+                        $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy525' requires removable true.");
+                }
+
+                VolumeBacking backing = ReadOptionalBackingOrInfer(
+                    drive,
+                    defaultValue: VolumeBacking.Image,
+                    explicitKind,
+                    card,
+                    unit);
+                if (backing != VolumeBacking.Image)
+                {
+                    throw new InvalidOperationException(
+                        $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy525' requires backing 'image'.");
+                }
+
+                declarations.Add(new DriveDeclaration(
+                    Unit: unit,
+                    Kind: VolumeKind.Floppy525,
+                    Backing: VolumeBacking.Image,
+                    Image: ReadOptionalString(drive, "image", card, unit),
+                    SaveImage: null,
+                    Blocks: null,
+                    Removable: true,
+                    WriteProtect: ReadOptionalBoolean(drive, "writeProtect", defaultValue: false, card, unit)));
+                continue;
+            }
+
+            bool removableBlock = ReadOptionalBoolean(
+                drive,
+                "removable",
+                defaultValue: explicitKind == VolumeKind.Floppy35,
+                card,
+                unit);
+            VolumeBacking backingBlock = ReadOptionalBackingOrInfer(
+                drive,
+                defaultValue: VolumeBacking.Image,
+                explicitKind,
+                card,
+                unit);
+            VolumeKind kind = explicitKind ?? InferKind(backingBlock, removableBlock);
+            if (kind == VolumeKind.Network)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'network' is not supported.");
+            }
+
+            int? blocks = ReadOptionalInt(drive, "blocks", card, unit);
+            if (kind == VolumeKind.Floppy35 && !removableBlock)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy35' cannot set removable false. floppy35 units are removable.");
+            }
+
+            if (blocks.HasValue
+                && BlockDriveMediaSizes.HasCompatibilityList(kind.ToString())
+                && !BlockDriveMediaSizes.IsAllowed(kind.ToString(), blocks.Value))
+            {
+                throw new InvalidOperationException(
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: {BlockDriveMediaSizes.FormatMiss(kind.ToString(), blocks.Value)}");
+            }
+
+            if (backingBlock == VolumeBacking.Ram && kind != VolumeKind.Ram)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: backing 'ram' requires kind 'ram'.");
+            }
+
+            if (kind == VolumeKind.Ram && backingBlock != VolumeBacking.Ram)
+            {
+                throw new InvalidOperationException(
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'ram' requires backing 'ram'.");
+            }
+
+            declarations.Add(new DriveDeclaration(
+                Unit: unit,
+                Kind: kind,
+                Backing: backingBlock,
+                Image: ReadOptionalString(drive, "image", card, unit),
+                SaveImage: ReadOptionalString(drive, "saveImage", card, unit),
+                Blocks: blocks,
+                Removable: removableBlock,
                 WriteProtect: ReadOptionalBoolean(drive, "writeProtect", defaultValue: false, card, unit)));
         }
 
@@ -297,13 +451,24 @@ public static class SlotCardDriveParser
             return defaultValue;
         }
 
-        return ParseKind(value, card, unit);
+        return ParseKind(value, card, unit, null);
     }
 
     private static VolumeKind? TryReadOptionalKind(JsonElement drive, SlotCardProfile card, int unit)
     {
         return drive.TryGetProperty("kind", out JsonElement value)
-            ? ParseKind(value, card, unit)
+            ? ParseKind(value, card, unit, null)
+            : null;
+    }
+
+    private static VolumeKind? TryReadOptionalKind(
+        JsonElement drive,
+        SlotCardProfile card,
+        int unit,
+        FrozenSet<string> allowedKinds)
+    {
+        return drive.TryGetProperty("kind", out JsonElement value)
+            ? ParseKind(value, card, unit, allowedKinds)
             : null;
     }
 
@@ -322,7 +487,7 @@ public static class SlotCardDriveParser
         return VolumeKind.HardDisk;
     }
 
-    private static VolumeKind ParseKind(JsonElement value, SlotCardProfile card, int unit)
+    private static VolumeKind ParseKind(JsonElement value, SlotCardProfile card, int unit, FrozenSet<string>? allowedKinds)
     {
         if (value.ValueKind != JsonValueKind.String)
         {
@@ -331,16 +496,102 @@ public static class SlotCardDriveParser
         }
 
         string? raw = value.GetString();
-        return raw?.ToLowerInvariant() switch
+        VolumeKind? kind = raw?.ToLowerInvariant() switch
         {
             "floppy525" => VolumeKind.Floppy525,
             "floppy35" => VolumeKind.Floppy35,
             "harddisk" => VolumeKind.HardDisk,
             "ram" => VolumeKind.Ram,
             "network" => VolumeKind.Network,
-            _ => throw new InvalidOperationException(
-                $"Slot {card.Slot} ({card.Type}) drive unit {unit}: unsupported kind '{raw}'."),
+            _ => null,
         };
+
+        if (kind.HasValue
+            && (allowedKinds is null || allowedKinds.Contains(ToKindToken(kind.Value))))
+        {
+            return kind.Value;
+        }
+
+        string hint = BuildKindHint(raw, allowedKinds ?? SupportedKindNames);
+        throw new InvalidOperationException(
+            $"Slot {card.Slot} ({card.Type}) drive unit {unit}: unsupported kind '{raw}'.{hint}");
+    }
+
+    private static string ToKindToken(VolumeKind kind)
+        => kind switch
+        {
+            VolumeKind.Floppy525 => "floppy525",
+            VolumeKind.Floppy35 => "floppy35",
+            VolumeKind.HardDisk => "harddisk",
+            VolumeKind.Ram => "ram",
+            VolumeKind.Network => "network",
+            _ => kind.ToString().ToLowerInvariant(),
+        };
+
+    private static string BuildKindHint(string? raw, FrozenSet<string> kinds)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || kinds.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        string normalized = raw.Trim().ToLowerInvariant();
+        string? best = null;
+        var bestDistance = int.MaxValue;
+        foreach (string candidate in kinds)
+        {
+            int distance = ComputeLevenshteinDistance(normalized, candidate);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = candidate;
+            }
+        }
+
+        if (best is null || bestDistance > 3)
+        {
+            return string.Empty;
+        }
+
+        return $" Did you mean '{best}'?";
+    }
+
+    private static int ComputeLevenshteinDistance(string left, string right)
+    {
+        if (left.Length == 0)
+        {
+            return right.Length;
+        }
+
+        if (right.Length == 0)
+        {
+            return left.Length;
+        }
+
+        var previous = new int[right.Length + 1];
+        var current = new int[right.Length + 1];
+
+        for (var index = 0; index <= right.Length; index++)
+        {
+            previous[index] = index;
+        }
+
+        for (var leftIndex = 0; leftIndex < left.Length; leftIndex++)
+        {
+            current[0] = leftIndex + 1;
+            for (var rightIndex = 0; rightIndex < right.Length; rightIndex++)
+            {
+                int substitutionCost = left[leftIndex] == right[rightIndex] ? 0 : 1;
+                int deletion = previous[rightIndex + 1] + 1;
+                int insertion = current[rightIndex] + 1;
+                int substitution = previous[rightIndex] + substitutionCost;
+                current[rightIndex + 1] = Math.Min(Math.Min(deletion, insertion), substitution);
+            }
+
+            (previous, current) = (current, previous);
+        }
+
+        return previous[right.Length];
     }
 
     private static VolumeBacking ReadOptionalBackingOrInfer(
