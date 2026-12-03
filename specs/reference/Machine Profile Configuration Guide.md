@@ -273,6 +273,7 @@ The `devices.motherboard` section configures built-in devices that are always pr
 |-------|-------------|
 | `type` | Device type identifier (see Device Types below) |
 | `name` | Display name for the device |
+| `id` | Optional alias for a disk controller this device exposes. Not the display name. Commands accept `<id>:<unit>`. An integer is reserved for a logical slot |
 | `enabled` | Whether the device is active |
 | `config` | Device-specific configuration options |
 
@@ -452,8 +453,10 @@ For backward compatibility, profiles may still provide only `cards` with no name
 
 | Field | Description |
 |-------|-------------|
-| `slot` | Slot number (1-7) |
+| `slot` | Slot number (1-7). Guest software sees this as the logical slot |
 | `type` | Card type identifier |
+| `id` | Optional alias for a disk controller this card exposes. Commands accept `<id>:<unit>` as well as `<slot>:<unit>`. An integer is reserved for a logical slot |
+| `preset` | Preset configuration name |
 | `config` | Card-specific configuration |
 
 #### Slot Set Card Override

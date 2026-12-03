@@ -25,6 +25,15 @@ public sealed class SlotSetCardProfile
     public string? Type { get; set; }
 
     /// <summary>
+    /// Gets or sets the optional alias used to address a disk controller this card exposes.
+    /// </summary>
+    /// <remarks>
+    /// A set that replaces a card supplies this alias. It is not merged with the base card's id.
+    /// </remarks>
+    [JsonPropertyName("id")]
+    public string? Id { get; set; }
+
+    /// <summary>
     /// Gets or sets the preset configuration name.
     /// </summary>
     [JsonPropertyName("preset")]

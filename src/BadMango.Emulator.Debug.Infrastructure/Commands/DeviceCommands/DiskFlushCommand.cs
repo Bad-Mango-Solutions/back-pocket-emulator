@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices;
@@ -35,7 +36,7 @@ public sealed class DiskFlushCommand : CommandHandlerBase, ICommandHelp
     public override IReadOnlyList<string> Aliases { get; } = ["diskflush"];
 
     /// <inheritdoc/>
-    public override string Usage => "disk-flush <slot>:<drive>";
+    public override string Usage => "disk-flush <slot|alias>:<unit>";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -74,12 +75,13 @@ public sealed class DiskFlushCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("Usage: " + this.Usage);
         }
 
-        if (!DiskRuntimeHelpers.TryParseSlotDrive(args[0], out int slot, out int drive, out string? parseError))
+        if (!DiskRuntimeHelpers.TryParseDriveTarget(args[0], out ControllerAddress? address, out int drive, out string? parseError)
+            || address is null)
         {
             return CommandResult.Error(parseError!);
         }
 
-        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out _, out string? managerError))
+        if (!DiskRuntimeHelpers.TryRequireDriveHost(context, out string? managerError))
         {
             return CommandResult.Error(managerError!);
         }
@@ -91,14 +93,14 @@ public sealed class DiskFlushCommand : CommandHandlerBase, ICommandHelp
 
         try
         {
-            session.FlushDisk(slot, drive);
+            session.FlushDisk(address, drive);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
         {
             return CommandResult.Error(ex.Message);
         }
 
-        context.Output.WriteLine($"Flushed slot {slot} drive {drive}.");
+        context.Output.WriteLine($"Flushed {address.PhraseLabel} drive {drive}.");
         return CommandResult.Ok();
     }
 }

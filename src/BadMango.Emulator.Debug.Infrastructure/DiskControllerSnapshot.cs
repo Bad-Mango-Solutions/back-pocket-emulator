@@ -11,8 +11,13 @@ namespace BadMango.Emulator.Debug.Abstractions;
 /// <param name="Name">Controller display name.</param>
 /// <param name="DriveCount">Controller drive count.</param>
 /// <param name="Drives">Per-drive snapshots.</param>
+/// <param name="Alias">
+/// The profile alias when the controller registered one. Omitted from JSON when null.
+/// A controller with no logical slot is reached only by this alias.
+/// </param>
 public sealed record DiskControllerSnapshot(
     int Slot,
     string Name,
     int DriveCount,
-    IReadOnlyList<DiskDriveSnapshot> Drives);
+    IReadOnlyList<DiskDriveSnapshot> Drives,
+    string? Alias = null);

@@ -500,6 +500,12 @@
                     "type": "string",
                     "description": "Optional device name for identification"
                 },
+                "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^(?!\\d+$)[^:\\s]+$",
+                    "description": "Optional alias for a disk controller this motherboard device exposes. Commands accept <id>:<unit>. Integer ids are reserved for logical slots. This is not the display name."
+                },
                 "enabled": {
                     "type": "boolean",
                     "description": "Whether the device is enabled",
@@ -598,6 +604,12 @@
                     "type": ["string", "null"],
                     "description": "Card type identifier, or null to clear the slot in this set"
                 },
+                "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^(?!\\d+$)[^:\\s]+$",
+                    "description": "Optional alias for a disk controller this card exposes. Commands accept <id>:<unit> as well as <slot>:<unit>. Integer ids are reserved for logical slots."
+                },
                 "preset": {
                     "type": "string",
                     "description": "Preset configuration name"
@@ -624,6 +636,12 @@
                 "type": {
                     "type": "string",
                     "description": "Card type identifier (e.g., 'pocketwatch', 'disk-ii-compatible')"
+                },
+                "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^(?!\\d+$)[^:\\s]+$",
+                    "description": "Optional alias for a disk controller this card exposes. Commands accept <id>:<unit> as well as <slot>:<unit>. Integer ids are reserved for logical slots."
                 },
                 "preset": {
                     "type": "string",

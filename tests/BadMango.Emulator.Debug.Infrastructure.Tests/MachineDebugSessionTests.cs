@@ -13,6 +13,7 @@ using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Debugger;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Core.Interfaces.Debugging;
 using BadMango.Emulator.Debug.Abstractions;
@@ -158,6 +159,7 @@ public sealed class MachineDebugSessionTests : IDebugSessionContractTests
 
         var machine = new Mock<IMachine>(MockBehavior.Strict);
         machine.SetupGet(x => x.State).Returns(MachineState.Stopped);
+        machine.Setup(m => m.GetComponent<IDriveControllerRegistry>()).Returns((IDriveControllerRegistry?)null);
         machine.Setup(m => m.GetComponent<ISlotManager>()).Returns(slotManager.Object);
 
         var context = new Mock<IDebugContext>(MockBehavior.Strict);

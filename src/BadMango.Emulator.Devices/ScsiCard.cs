@@ -10,6 +10,7 @@ using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Storage.Media;
@@ -20,7 +21,7 @@ using Serilog;
 /// SCSI slot card backed by the shared block-device runtime.
 /// </summary>
 [DeviceType("scsi")]
-public sealed class ScsiCard : ISlotCard, IBlockDeviceController, IFlushableStorage, IResetReceiver, IDisposable, IProfileStorageCard
+public sealed class ScsiCard : ISlotCard, IBlockDeviceController, IFlushableStorage, IResetReceiver, IDisposable, IProfileStorageCard, IProfileIdentified
 {
     private const byte ProdosEntryOffset = 0x80;
     private const byte SmartPortEntryOffset = 0x83;
@@ -28,6 +29,7 @@ public sealed class ScsiCard : ISlotCard, IBlockDeviceController, IFlushableStor
     private readonly ILogger logger;
     private readonly BlockDeviceRuntime runtime;
     private IEventContext? eventContext;
+    private string? profileId;
     private IBusTarget? romRegion;
     private int slotNumber;
     private int configuredUnitCount;
@@ -80,6 +82,18 @@ public sealed class ScsiCard : ISlotCard, IBlockDeviceController, IFlushableStor
             runtime.Slot = value;
             RegenerateFirmwareRom();
             RegisterTrapsIfReady();
+            DriveControllerRegistry.Sync(eventContext, this, slotNumber, profileId);
+        }
+    }
+
+    /// <inheritdoc />
+    public string? ProfileId
+    {
+        get => profileId;
+        set
+        {
+            profileId = value;
+            DriveControllerRegistry.Sync(eventContext, this, slotNumber, profileId);
         }
     }
 
@@ -209,6 +223,7 @@ public sealed class ScsiCard : ISlotCard, IBlockDeviceController, IFlushableStor
         ArgumentNullException.ThrowIfNull(context);
         eventContext = context;
         RegisterTrapsIfReady();
+        DriveControllerRegistry.Sync(eventContext, this, slotNumber, profileId);
     }
 
     /// <inheritdoc />
@@ -254,6 +269,7 @@ public sealed class ScsiCard : ISlotCard, IBlockDeviceController, IFlushableStor
                 slotNumber);
         }
 
+        DriveControllerRegistry.Detach(eventContext, this);
         trapsRegistered = false;
         eventContext = null;
     }

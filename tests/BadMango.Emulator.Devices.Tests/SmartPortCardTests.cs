@@ -2101,7 +2101,7 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
-    /// Boots the clean-room slot firmware from <c>$C500</c> after <see cref="IMachineIoSession.MountDisk"/> fills an empty Floppy35 unit.
+    /// Boots the clean-room slot firmware from <c>$C500</c> after <see cref="IMachineIoSession.MountDisk(int, int, string, bool)"/> fills an empty Floppy35 unit.
     /// </summary>
     /// <param name="blockCount">Floppy35 block count from <see cref="BlockDriveMediaSizes.Floppy35"/>.</param>
     [TestCaseSource(nameof(Floppy35BootBlockCounts))]
