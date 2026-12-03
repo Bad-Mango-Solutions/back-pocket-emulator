@@ -52,6 +52,12 @@ using Serilog.Events;
 /// state (FR-R3); mid-motor insertion resets the settling timer (FR-R4).</description></item>
 /// </list>
 /// <para>
+/// Each mechanism is a <see cref="Drive525"/> driven through <see cref="IDriveLines"/>:
+/// phase lines, drive enable, write request, write data, read data, and write-protect
+/// sense. This card still owns the soft switches, the Q6/Q7 latches, the NE556 motor
+/// timer, and drive select.
+/// </para>
+/// <para>
 /// The class is annotated with <see cref="DeviceTypeAttribute"/> so the auto-discovery
 /// scan in <see cref="DeviceFactoryRegistry"/> registers it as the canonical
 /// <c>disk-ii-compatible</c> slot card factory. Although the constructor has no
@@ -96,7 +102,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     /// nibbles followed by two epilogue bytes (the third epilogue byte, <c>$EB</c>,
     /// is not required for RWTS acceptance and is not validated).
     /// </summary>
-    private const int DataFieldCaptureLength = 345;
+    private const int DataFieldCaptureLength = Drive525.DataFieldCaptureLength;
 
     /// <summary>
     /// 256-byte GCR 6-and-2 inverse translate table cached locally so the live
@@ -217,7 +223,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         for (var i = 0; i < drives.Length; i++)
         {
-            drives[i] = new Drive525(i, notifyWritten, ReportUndecodedTrackSectors);
+            drives[i] = new Drive525(i, this.logger, notifyWritten, ReportUndecodedTrackSectors);
         }
 
         handlers.Set(0x00, PhaseAccess, PhaseAccessWrite);
@@ -378,6 +384,8 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         for (var i = 0; i < drives.Length; i++)
         {
+            drives[i].SetDriveEnable(false);
+            drives[i].SetWriteRequest(false);
             drives[i].ResetTransientState();
         }
     }
@@ -414,7 +422,9 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         for (var i = 0; i < drives.Length; i++)
         {
-            drives[i].PhaseLatch = 0;
+            drives[i].SetDriveEnable(false);
+            drives[i].SetWriteRequest(false);
+            drives[i].SetPhaseLines(0);
         }
     }
 
@@ -589,9 +599,9 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         return new DriveSnapshot(
             Selected: driveIndex == currentDrive,
             MotorOn: motorOn && driveIndex == currentDrive,
-            PhaseLatch: drive.PhaseLatch,
+            PhaseLatch: drive.PhaseLines,
             QuarterTrack: drive.QuarterTrack,
-            WriteProtect: drive.Media?.IsReadOnly ?? false,
+            WriteProtect: drive.Sense,
             HasMedia: drive.Media is not null,
             MountedImagePath: drive.ImagePath,
             Geometry: drive.Media?.Geometry,
@@ -681,104 +691,40 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     private void UpdatePhase(byte relativeOffset)
     {
         // Even offsets de-energize the phase, odd offsets energize it.
+        // The mechanism owns the stepper; this card counts pulses and arms head settle.
         int phase = relativeOffset >> 1;
         bool turnOn = (relativeOffset & 1) != 0;
         var drive = drives[currentDrive];
-        var oldLatch = drive.PhaseLatch;
-        int newLatch;
-        if (turnOn)
+        var newLatch = turnOn ? drive.PhaseLines | (1 << phase) : drive.PhaseLines & ~(1 << phase);
+        var step = drive.SetPhaseLines(newLatch);
+        switch (step.Kind)
         {
-            newLatch = oldLatch | (1 << phase);
-        }
-        else
-        {
-            newLatch = oldLatch & ~(1 << phase);
-        }
+            case DriveStepKind.Ignored:
+                return;
+            case DriveStepKind.NoMovement:
+                phaseNoOpCount++;
+                return;
+            case DriveStepKind.Moved:
+                if (step.Flushed)
+                {
+                    cacheFlushCount++;
+                }
 
-        drive.PhaseLatch = newLatch;
+                phasePulseCount++;
+                trackChangeCount++;
+                ScheduleTrackStepSettle(drive);
+                if (logger.IsEnabled(LogEventLevel.Verbose))
+                {
+                    logger.Verbose(
+                        "DiskII (slot {Slot}): drive {Drive} track step qt={OldQuarterTrack}→{NewQuarterTrack} (delta {Delta}).",
+                        SlotNumber,
+                        currentDrive + 1,
+                        step.OldQuarterTrack,
+                        step.NewQuarterTrack,
+                        step.Delta);
+                }
 
-        if (!turnOn || newLatch == oldLatch)
-        {
-            return;
-        }
-
-        // FR-D4: classic four-phase stepper. The newly energized phase pulls the head
-        // toward the closest matching quarter-track; only valid (adjacent) sequences
-        // produce movement. Compare the newly active phase index against the current
-        // logical phase derived from the head position.
-        int currentPhase = (drive.QuarterTrack >> 1) & 3;
-        int diff = (phase - currentPhase) & 3;
-        int delta = diff switch
-        {
-            1 => 2,    // forward one half-track (two quarter-tracks)
-            3 => -2,   // backward one half-track
-            _ => 0,    // 0 = same phase, 2 = opposite (no net movement)
-        };
-
-        if (delta == 0)
-        {
-            phaseNoOpCount++;
-            return;
-        }
-
-        var media = drive.Media;
-        var qtCount = media is not null ? media.Geometry.QuarterTrackCount : 4 * 35;
-
-        // FR-D4: clamp at track 0 and the last even quarter-track that still maps
-        // to a real cylinder. For a 35-track disk this is qt=136 (= track 34); for
-        // a 36-track image (the occasional extra outer cylinder shipped by a few
-        // period titles and copy-protection schemes) this is qt=140 (= track 35).
-        // The stepper moves in two-quarter-track increments, so the highest
-        // reachable even index is `qtCount - 4` — the last whole-track boundary —
-        // which is driven by the mounted media's geometry (Geometry.QuarterTrackCount)
-        // rather than a hard-coded 35-track constant, so the four extra quads on a
-        // 36-track image are reachable. An earlier formula clamped at
-        // `2 * trackCount - 2` which limited the head to qt=68 (= track 17 / $11)
-        // on standard media, making the upper half of the disk unreachable —
-        // anything beyond DOS catalog track $11 silently became a permanent
-        // I/O ERROR because RWTS read back the address-field track of the clamp
-        // position instead of the requested track.
-        var maxQuarter = qtCount - 4;
-        var newQuarter = drive.QuarterTrack + delta;
-        if (newQuarter < 0)
-        {
-            newQuarter = 0;
-        }
-        else if (newQuarter > maxQuarter)
-        {
-            newQuarter = maxQuarter;
-        }
-
-        if (newQuarter != drive.QuarterTrack)
-        {
-            // Track changed → flush the previous track if it was dirty (FR-D8) and
-            // trigger a track-step settling delay (FR-D7).
-            if (drive.OnTrackChanging(logger))
-            {
-                cacheFlushCount++;
-            }
-
-            var oldQuarter = drive.QuarterTrack;
-            drive.QuarterTrack = newQuarter;
-            drive.BytesServedOnCurrentTrack = 0;
-            phasePulseCount++;
-            trackChangeCount++;
-            ScheduleTrackStepSettle(drive);
-
-            if (logger.IsEnabled(LogEventLevel.Verbose))
-            {
-                logger.Verbose(
-                    "DiskII (slot {Slot}): drive {Drive} track step qt={OldQuarterTrack}→{NewQuarterTrack} (delta {Delta}).",
-                    SlotNumber,
-                    currentDrive + 1,
-                    oldQuarter,
-                    newQuarter,
-                    delta);
-            }
-        }
-        else
-        {
-            phaseNoOpCount++;
+                return;
         }
     }
 
@@ -847,6 +793,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             motorOn = true;
             motorOnCount++;
             var drive = drives[currentDrive];
+            drive.SetDriveEnable(true);
             if (evtContext is not null)
             {
                 drive.SettleUntil = evtContext.Now + (Cycle)(ulong)motorSettleCycles;
@@ -928,12 +875,13 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     private void StopMotor()
     {
         // FR-D8: flush when the platter actually stops, not when $C088,X is touched.
-        if (drives[currentDrive].Flush(logger))
+        if (drives[currentDrive].Flush())
         {
             cacheFlushCount++;
         }
 
         motorOn = false;
+        drives[currentDrive].SetDriveEnable(false);
         motorOffCount++;
         lastReadSpinPosition = -1;
         CancelDriftEvent();
@@ -1007,13 +955,17 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         }
 
         // FR-D8: drive deselect flushes the outgoing drive.
-        if (drives[currentDrive].Flush(logger))
+        if (drives[currentDrive].Flush())
         {
             cacheFlushCount++;
         }
 
         var oldDrive = currentDrive;
+        drives[oldDrive].SetDriveEnable(false);
+        drives[oldDrive].SetWriteRequest(false);
         currentDrive = index;
+        drives[currentDrive].SetDriveEnable(motorOn);
+        drives[currentDrive].SetWriteRequest(q7High);
         driveSelectCount++;
 
         // Changing drives invalidates the spin-position recorded for byte-ready gating:
@@ -1121,6 +1073,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             }
 
             q7High = false;
+            drives[currentDrive].SetWriteRequest(false);
         }
 
         return ReadDataPath(ctx);
@@ -1137,6 +1090,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             }
 
             q7High = false;
+            drives[currentDrive].SetWriteRequest(false);
         }
     }
 
@@ -1145,6 +1099,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         if (!ctx.IsSideEffectFree)
         {
             q7High = true;
+            drives[currentDrive].SetWriteRequest(true);
         }
 
         return ReadDataPath(ctx);
@@ -1155,6 +1110,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         if (!ctx.IsSideEffectFree)
         {
             q7High = true;
+            drives[currentDrive].SetWriteRequest(true);
 
             // Q6=1, Q7=1 is the "load write latch" path (FR-D5).
             if (q6High)
@@ -1170,8 +1126,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         // Q6=1, Q7=0 returns the write-protect status (high bit).
         if (q6High && !q7High)
         {
-            var drive = drives[currentDrive];
-            return drive.Media?.IsReadOnly == true ? (byte)0x80 : (byte)0x00;
+            return drives[currentDrive].Sense ? (byte)0x80 : (byte)0x00;
         }
 
         if (!motorOn)
@@ -1487,103 +1442,45 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         }
 
         var drive = drives[currentDrive];
-        if (drive.Media is null)
+        var now = evtContext is null ? (Cycle?)null : evtContext.Now;
+        var sample = drive.ReadData(now);
+        if (sample.Kind == DriveReadKind.NoMedia)
         {
             dataLatch = FloatingByte;
             dataLatchValid = true;
             return;
         }
 
-        if (evtContext is not null && drive.SettleUntil > evtContext.Now)
+        if (sample.Kind != DriveReadKind.Data)
         {
-            // Still settling — head is not yet stable; data latch keeps the previous byte.
+            // Settling, or enable not asserted: the data latch keeps the previous byte.
             return;
         }
 
-        // FR-D6: on-demand spin advance.
-        if (drive.EnsureTrackLoaded())
+        if (sample.TrackLoaded)
         {
             cacheLoadCount++;
         }
 
-        if (evtContext is not null)
-        {
-            var now = evtContext.Now;
-            var elapsed = (ulong)(now - drive.LastUpdateCycle);
-            var byteAdvance = elapsed / CyclesPerByte;
-            if (byteAdvance > 0)
-            {
-                var tlen = drive.CachedTrack!.Length;
-                drive.SpinPosition = (int)(((ulong)drive.SpinPosition + byteAdvance) % (ulong)tlen);
-                drive.LastUpdateCycle += new Cycle(byteAdvance * CyclesPerByte);
-            }
-        }
-
-        dataLatch = drive.CachedTrack![drive.SpinPosition];
+        dataLatch = sample.Data;
         dataLatchValid = true;
-
         ScheduleDriftEvent(drive);
     }
 
     private void ShiftWriteByte()
     {
         var drive = drives[currentDrive];
-        if (drive.Media is null || drive.Media.IsReadOnly)
-        {
-            return;
-        }
-
-        if (evtContext is not null && drive.SettleUntil > evtContext.Now)
-        {
-            return;
-        }
-
-        if (drive.EnsureTrackLoaded())
+        var now = evtContext is null ? (Cycle?)null : evtContext.Now;
+        var written = drive.WriteData(writeShift, now);
+        if (written.TrackLoaded)
         {
             cacheLoadCount++;
         }
 
-        // One strobe ships one nibble. DOS 3.3's aux loop is 31 cycles, its six-bit
-        // loop is 32, and a self-sync byte is 40. All three are a single slot on a
-        // byte-aligned track. Adding the elapsed byte count and then stepping one
-        // more slot skips every other nibble, so the flushed track no longer decodes
-        // and the sector image keeps its old bytes. A gap of a full extra byte-time
-        // (the shift register ran dry) is the only case that skips slots. The clock
-        // is anchored to this strobe. A 40-cycle self-sync has eight extra cycles
-        // beyond one 32-cycle slot; those cycles accumulate until they provide
-        // another $FF slot every 32 cycles.
-        ulong extraSlots = 0;
-        if (evtContext is not null)
+        if (written.Stored)
         {
-            var elapsed = (ulong)(evtContext.Now - drive.LastUpdateCycle);
-            var wholeBytes = elapsed / CyclesPerByte;
-            if (wholeBytes > 1)
-            {
-                var skip = wholeBytes - 1;
-                drive.SpinPosition = (int)(((ulong)drive.SpinPosition + skip) % (ulong)drive.CachedTrack!.Length);
-                drive.SyncCarryCycles = 0;
-            }
-            else if (writeShift == GcrEncoder.GapByte && elapsed > CyclesPerByte)
-            {
-                drive.SyncCarryCycles += elapsed - CyclesPerByte;
-                extraSlots = drive.SyncCarryCycles / CyclesPerByte;
-                drive.SyncCarryCycles %= CyclesPerByte;
-            }
-
-            drive.LastUpdateCycle = evtContext.Now;
+            dataWriteCount++;
         }
-
-        drive.CachedTrack![drive.SpinPosition] = writeShift;
-        drive.IsTrackDirty = true;
-        drive.SpinPosition = (drive.SpinPosition + 1) % drive.CachedTrack!.Length;
-        for (ulong i = 0; i < extraSlots; i++)
-        {
-            drive.CachedTrack![drive.SpinPosition] = GcrEncoder.GapByte;
-            drive.IsTrackDirty = true;
-            drive.SpinPosition = (drive.SpinPosition + 1) % drive.CachedTrack!.Length;
-        }
-
-        dataWriteCount++;
     }
 
     private void ScheduleDriftEvent(Drive525 drive)
@@ -1626,14 +1523,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             return;
         }
 
-        var elapsed = (ulong)(ctx.Now - drive.LastUpdateCycle);
-        var byteAdvance = elapsed / CyclesPerByte;
-        if (byteAdvance > 0)
-        {
-            drive.SpinPosition = (int)(((ulong)drive.SpinPosition + byteAdvance) % (ulong)drive.CachedTrack.Length);
-            drive.LastUpdateCycle += new Cycle(byteAdvance * CyclesPerByte);
-        }
-
+        drive.AdvanceSpin(ctx.Now);
         ScheduleDriftEvent(drive);
     }
 
@@ -1661,7 +1551,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         {
             try
             {
-                drives[i].Flush(logger);
+                drives[i].Flush();
             }
             catch (Exception ex) when (ex is InvalidOperationException or IOException)
             {
@@ -1685,7 +1575,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         var drive = drives[driveIndex];
 
         // FR-R3: hot-swap resets per-drive state so the next sector read starts cleanly.
-        drive.Flush(logger);
+        drive.Flush();
         drive.ResetTransientState();
         drive.Media = media;
         drive.ImagePath = imagePath;
@@ -1768,229 +1658,5 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         NotifyVolumeChanged(driveIndex);
         afterApplied?.Invoke();
-    }
-
-    /// <summary>
-    /// Per-drive state for the Disk II controller (FR-D2).
-    /// </summary>
-    private sealed class Drive525
-    {
-        private readonly int index;
-
-        private readonly Action<int> onWritten;
-
-        private readonly Action<int, int, IReadOnlyList<int>> onUndecoded;
-
-        public Drive525(int driveIndex, Action<int> written, Action<int, int, IReadOnlyList<int>> undecoded)
-        {
-            this.index = driveIndex;
-            this.onWritten = written;
-            this.onUndecoded = undecoded;
-        }
-
-        public I525Media? Media { get; set; }
-
-        public string? ImagePath { get; set; }
-
-        public int QuarterTrack { get; set; }
-
-        public int SpinPosition { get; set; }
-
-        public int PhaseLatch { get; set; }
-
-        public byte[]? CachedTrack { get; set; }
-
-        public int CachedQuarterTrack { get; set; } = -1;
-
-        public bool IsTrackDirty { get; set; }
-
-        public Cycle LastUpdateCycle { get; set; }
-
-        public Cycle SettleUntil { get; set; }
-
-        /// <summary>Gets or sets cycles accumulated beyond 32-cycle self-sync byte slots.</summary>
-        public ulong SyncCarryCycles { get; set; }
-
-        // ─── Instrumentation: stream-observed address-field parser state ─────
-        public byte SlidingW0 { get; set; }
-
-        public byte SlidingW1 { get; set; }
-
-        public byte SlidingW2 { get; set; }
-
-        /// <summary>Gets or sets the 8-byte rolling buffer used to capture the vol/trk/sec/chk pairs that follow a <c>$D5 $AA $96</c> prologue.</summary>
-        public byte[] AddressParseBuffer { get; } = new byte[8];
-
-        /// <summary>Gets or sets the address-field decode stage: <c>0</c> = idle (watching for prologue); <c>1..8</c> = collecting bytes after prologue.</summary>
-        public int AddressParseStage { get; set; }
-
-        public bool HasObservedAddressField { get; set; }
-
-        public int LastObservedVolume { get; set; }
-
-        public int LastObservedTrack { get; set; }
-
-        public int LastObservedSector { get; set; }
-
-        public int LastObservedChecksum { get; set; }
-
-        public bool LastObservedChecksumValid { get; set; }
-
-        public long ObservedAddressFields { get; set; }
-
-        public long ObservedAddressFieldChecksumErrors { get; set; }
-
-        public long BytesServedOnCurrentTrack { get; set; }
-
-        // ─── Instrumentation: stream-observed data-field parser state ────────
-
-        /// <summary>Gets the 345-byte rolling buffer used to capture the 343 nibbles + 2 epilogue bytes that follow a <c>$D5 $AA $AD</c> data prologue.</summary>
-        public byte[] DataParseBuffer { get; } = new byte[DataFieldCaptureLength];
-
-        /// <summary>Gets or sets the data-field decode stage: <c>0</c> = idle (watching for prologue); <c>1..345</c> = collecting bytes after prologue.</summary>
-        public int DataParseStage { get; set; }
-
-        /// <summary>Gets or sets a value indicating whether a paired address→data gap is currently being measured (set after a successful address-field decode, cleared on the next data prologue).</summary>
-        public bool DataPrologueGapActive { get; set; }
-
-        /// <summary>Gets or sets the running byte count for the in-flight paired address→data gap.</summary>
-        public int DataPrologueGapBytes { get; set; }
-
-        /// <summary>Gets or sets a value indicating whether any paired address→data gap has been recorded.</summary>
-        public bool HasMeasuredDataPrologueGap { get; set; }
-
-        public int LastDataPrologueGapBytes { get; set; }
-
-        public int MinDataPrologueGapBytes { get; set; }
-
-        public int MaxDataPrologueGapBytes { get; set; }
-
-        public long ObservedDataPrologues { get; set; }
-
-        public long ObservedDataFieldDecodeSuccesses { get; set; }
-
-        public long ObservedDataFieldChecksumErrors { get; set; }
-
-        public long ObservedDataFieldDecodeErrors { get; set; }
-
-        public long ObservedDataFieldEpilogueMismatches { get; set; }
-
-        public void ResetTransientState()
-        {
-            QuarterTrack = 0;
-            SpinPosition = 0;
-            PhaseLatch = 0;
-            CachedTrack = null;
-            CachedQuarterTrack = -1;
-            IsTrackDirty = false;
-            LastUpdateCycle = Cycle.Zero;
-            SettleUntil = Cycle.Zero;
-            SyncCarryCycles = 0;
-            SlidingW0 = SlidingW1 = SlidingW2 = 0;
-            AddressParseStage = 0;
-            HasObservedAddressField = false;
-            BytesServedOnCurrentTrack = 0;
-            DataParseStage = 0;
-            DataPrologueGapActive = false;
-            DataPrologueGapBytes = 0;
-            HasMeasuredDataPrologueGap = false;
-        }
-
-        /// <summary>
-        /// Loads the cached nibble buffer for the current quarter-track if it isn't
-        /// already loaded.
-        /// </summary>
-        /// <returns><see langword="true"/> if a load was actually performed; <see langword="false"/> if the cache was already valid for the current quarter-track.</returns>
-        public bool EnsureTrackLoaded()
-        {
-            if (Media is null)
-            {
-                CachedTrack = null;
-                CachedQuarterTrack = -1;
-                return false;
-            }
-
-            if (CachedTrack is not null && CachedQuarterTrack == QuarterTrack)
-            {
-                return false;
-            }
-
-            // Reload the cached nibble buffer for the new quarter-track.
-            var len = Media.OptimalTrackLength;
-            CachedTrack ??= new byte[len];
-            if (CachedTrack.Length != len)
-            {
-                CachedTrack = new byte[len];
-            }
-
-            Media.ReadTrack(QuarterTrack, CachedTrack);
-            CachedQuarterTrack = QuarterTrack;
-            IsTrackDirty = false;
-            SpinPosition %= len;
-            return true;
-        }
-
-        /// <summary>
-        /// Handles a track change: flushes any dirty nibble cache and invalidates the
-        /// cached track buffer so the next read reloads from the medium.
-        /// </summary>
-        /// <param name="logger">Serilog logger used to report flush failures.</param>
-        /// <returns><see langword="true"/> if a dirty flush was performed; <see langword="false"/> otherwise.</returns>
-        public bool OnTrackChanging(ILogger logger)
-        {
-            // Flush dirty nibbles for the outgoing track before stepping away.
-            var flushed = Flush(logger);
-            CachedTrack = null;
-            CachedQuarterTrack = -1;
-            IsTrackDirty = false;
-            return flushed;
-        }
-
-        /// <summary>
-        /// Writes any dirty cached nibbles back to the medium, swallowing the typical
-        /// I/O / parse exception set into <paramref name="logger"/>.
-        /// </summary>
-        /// <param name="logger">Serilog logger used to report flush failures.</param>
-        /// <returns><see langword="true"/> if a flush was performed; <see langword="false"/> if nothing was dirty.</returns>
-        public bool Flush(ILogger logger)
-        {
-            if (Media is null || !IsTrackDirty || CachedTrack is null || CachedQuarterTrack < 0)
-            {
-                return false;
-            }
-
-            try
-            {
-                FlushOrThrow();
-                return true;
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException)
-            {
-                logger.Warning(ex, "DiskII: write-back of quarter-track {QuarterTrack} failed.", CachedQuarterTrack);
-                IsTrackDirty = false;
-                return false;
-            }
-        }
-
-        public void FlushOrThrow()
-        {
-            if (Media is null || !IsTrackDirty || CachedTrack is null || CachedQuarterTrack < 0)
-            {
-                return;
-            }
-
-            Media.WriteTrack(CachedQuarterTrack, CachedTrack);
-            if ((CachedQuarterTrack & 0x03) == 0 &&
-                Media is ITrackWriteDiagnostic diagnostic &&
-                diagnostic.LastWriteUndecodedSectors.Count > 0)
-            {
-                var track = CachedQuarterTrack >> 2;
-                this.onUndecoded(this.index, track, diagnostic.LastWriteUndecodedSectors);
-            }
-
-            Media.Flush();
-            IsTrackDirty = false;
-            this.onWritten(this.index);
-        }
     }
 }
