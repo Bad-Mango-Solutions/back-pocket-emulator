@@ -31,10 +31,14 @@ using Serilog.Events;
 /// returns the selected mechanism's nibble stream. Offset <c>$C</c> advances the platter
 /// through <see cref="IDriveLines.ReadData"/> and latches the nibble; every read in that
 /// mode serves the latch with the Disk II settle window, floating bus, and byte-ready
-/// gating. Reads with Q7 high, and reads with Q6 high and Q7 low, return
-/// <see cref="DataPathPlaceholder"/> until write-load and write-protect status exist.
-/// Latch mode, the asynchronous handshake, and fast bit cells are stored and do not
-/// change this strobe. At most two 5.25" drives are attached.
+/// gating. Q7 high asserts the selected mechanism's write-request line. A Q6-high write
+/// in that state loads the write latch when enable is asserted and test mode is clear,
+/// and a Q6-low access shifts that latch onto the track through <see cref="IDriveLines.WriteData"/>,
+/// including the Disk II self-sync and gap rules inside <see cref="Drive525"/>. A read with
+/// Q6 high and Q7 low returns write-protect status in bit 7. Reads with Q7 high return the
+/// data latch, or the floating bus when the motor is off. Latch mode, the asynchronous
+/// handshake, and fast bit cells are stored and do not change this strobe. At most two
+/// 5.25" drives are attached.
 /// </para>
 /// </remarks>
 public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
@@ -46,13 +50,13 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     public const int RegisterCount = 16;
 
     /// <summary>
-    /// Value returned for a soft-switch read that is not the Q6-low / Q7-low data path.
+    /// Historical stand-in returned before the write path and write-protect sense existed.
     /// </summary>
     /// <remarks>
-    /// Write-mode reads (Q7 high) and write-protect reads (Q6 high, Q7 low) return this
-    /// until those paths exist. It is not a GCR nibble and not the write-protect flag
-    /// (protected sense is <c>$80</c> on a Disk II). Bit 7 is clear so a poll loop does
-    /// not treat the placeholder as a ready byte.
+    /// The read path, write-mode reads, and write-protect sense do not return this value.
+    /// An undriven read is <c>$FF</c>. Protected sense is <c>$80</c> and a writable or empty
+    /// drive senses as <c>$00</c>. That writable sense byte has the same bit pattern as this
+    /// constant, because the Disk II flag lives in bit 7.
     /// </remarks>
     public const byte DataPathPlaceholder = 0x00;
 
@@ -89,6 +93,10 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     private byte dataLatch;
 
     private bool dataLatchValid;
+
+    // Nibble loaded by a Q6=1, Q7=1 write while enable is asserted. A later $C
+    // access with Q7 still high shifts this byte. The bus value of that access is ignored.
+    private byte writeShift;
 
     // Spin position observed at the previous data-path read. -1 means the next
     // Q6-low / Q7-low read is fresh. Drive select, a real motor on or off, and
@@ -161,8 +169,9 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// </summary>
     /// <value><see langword="true"/> after an access of offset <c>$F</c>.</value>
     /// <remarks>
-    /// The latch does not assert <see cref="IDriveLines.SetWriteRequest"/> and does not
-    /// accept a write-load byte. Those belong to the write-path issue.
+    /// While the latch is high, the selected mechanism's <see cref="IDriveLines.SetWriteRequest"/>
+    /// line is asserted. A Q6-high write then loads the write latch when enable is asserted
+    /// and test mode is clear. A Q6-low access shifts that latch.
     /// </remarks>
     public bool IsQ7High => q7High;
 
@@ -181,8 +190,12 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// </summary>
     /// <value>
     /// <see langword="true"/> when that drive's medium is write-protected.
-    /// An empty selection senses as not protected. Soft-switch reads do not return this bit yet.
+    /// An empty selection senses as not protected.
     /// </value>
+    /// <remarks>
+    /// A soft-switch read with Q6 high and Q7 low returns this flag in bit 7:
+    /// <c>$80</c> when the medium is write-protected, and <c>$00</c> when it is writable or absent.
+    /// </remarks>
     public bool Sense => mechanisms[currentDrive]?.Sense == true;
 
     private bool TimerDisabled => (modeRegister & (byte)IwmMode.TimerDisabled) != 0;
@@ -223,6 +236,8 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         {
             mechanisms[currentDrive]?.SetDriveEnable(true);
         }
+
+        mechanisms[currentDrive]?.SetWriteRequest(q7High);
     }
 
     /// <inheritdoc />
@@ -244,6 +259,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         FlushSupplied();
         ClearLatches();
         ClearReadLatch();
+        writeShift = 0;
         for (var i = 0; i < mechanisms.Length; i++)
         {
             var mechanism = mechanisms[i];
@@ -253,6 +269,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
             }
 
             mechanism.SetDriveEnable(false);
+            mechanism.SetWriteRequest(false);
             mechanism.ResetTransientState();
         }
     }
@@ -263,13 +280,17 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// <param name="offset">A block offset <c>$0</c>–<c>$F</c>, or the host's <c>$C0xx</c> page offset.</param>
     /// <param name="context">The bus access. <see cref="BusAccess.IsSideEffectFree"/> skips the latch update.</param>
     /// <returns>
-    /// The Disk II data register when Q6 and Q7 are low: the latched nibble, that nibble
+    /// When Q6 and Q7 are low, the Disk II data register: the latched nibble, that nibble
     /// with bit 7 clear during settle or a same-position poll, or <c>$FF</c> when the
-    /// motor is off or the latch is empty. Otherwise <see cref="DataPathPlaceholder"/>.
+    /// motor is off or the latch is empty. When Q6 is high and Q7 is low, <c>$80</c> if the
+    /// selected medium is write-protected and <c>$00</c> when it is writable or absent.
+    /// When Q7 is high, the latched nibble, or <c>$FF</c> when the motor is off.
     /// </returns>
     /// <remarks>
-    /// Offset <c>$C</c> is the strobe that advances the selected <see cref="Drive525"/>.
-    /// A write of that offset clocks the same strobe. The value on the data bus is ignored.
+    /// Offset <c>$C</c> is the strobe. With Q7 low it advances the selected <see cref="Drive525"/>
+    /// through <see cref="IDriveLines.ReadData"/>. With Q7 high it shifts the write latch through
+    /// <see cref="IDriveLines.WriteData"/> and leaves the read-data line alone. The value on the
+    /// data bus is ignored in both cases. A side-effect-free access does not strobe.
     /// </remarks>
     public byte Read(byte offset, in BusAccess context) => ReadSwitch(offset, in context);
 
@@ -278,8 +299,10 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// </summary>
     /// <param name="offset">A block offset <c>$0</c>–<c>$F</c>, or the host's <c>$C0xx</c> page offset.</param>
     /// <param name="value">
-    /// The data bus. It is stored only when the access is a mode-register write.
-    /// A write-load while enable is asserted is ignored.
+    /// The data bus. A Q6=1, Q7=1 write stores it in the mode register when enable is clear
+    /// or test mode is set, and in the write latch when enable is asserted and test mode is
+    /// clear. A write of offset <c>$C</c> while Q7 is high ignores this value and shifts the
+    /// write latch.
     /// </param>
     /// <param name="context">The bus access. <see cref="BusAccess.IsSideEffectFree"/> skips the latch update.</param>
     public void Write(byte offset, byte value, in BusAccess context) => WriteSwitch(offset, value, in context);
@@ -296,7 +319,8 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// Selecting a drive that was not supplied still moves the latch and releases the
     /// previous mechanism. There is then no enable line to assert. Selecting the drive
     /// that is already selected does not flush and does not restart settle. Selecting a
-    /// different drive invalidates byte-ready, so the next data read is fresh.
+    /// different drive invalidates byte-ready, so the next data read is fresh, drops write
+    /// request on the outgoing mechanism, and asserts it on the incoming one while Q7 is high.
     /// </remarks>
     public void SelectDrive(int driveIndex)
     {
@@ -317,11 +341,13 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         var outgoing = mechanisms[oldDrive];
         outgoing?.Flush();
         outgoing?.SetDriveEnable(false);
+        outgoing?.SetWriteRequest(false);
         currentDrive = driveIndex;
 
         lastReadSpinPosition = -1;
         var incoming = mechanisms[currentDrive];
         incoming?.SetDriveEnable(motorOn);
+        incoming?.SetWriteRequest(q7High);
         if (motorOn && evtContext is not null && incoming is not null)
         {
             incoming.LastUpdateCycle = evtContext.Now;
@@ -349,9 +375,10 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// </param>
     /// <remarks>
     /// Sather describes RESET' as forcing the Disk II switches off immediately, not after
-    /// the one-second timer. Phase lines drop, drive 1 is selected, and the mode register
-    /// returns to <see cref="IwmMode.None"/>. Quarter-track, spin position, and the data
-    /// latch stay. <see cref="Reset"/> is power-on and does rewind the head and clear the latch.
+    /// the one-second timer. Phase lines drop, drive 1 is selected, write request drops,
+    /// and the mode register returns to <see cref="IwmMode.None"/>. Quarter-track, spin
+    /// position, the data latch, and the write latch stay. <see cref="Reset"/> is power-on
+    /// and does rewind the head and clear both latches.
     /// </remarks>
     public void OnResetAsserted(Cycle cycle)
     {
@@ -367,8 +394,90 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
             }
 
             mechanism.SetDriveEnable(false);
+            mechanism.SetWriteRequest(false);
             mechanism.SetPhaseLines(0);
         }
+    }
+
+    /// <summary>
+    /// Writes one mechanism's dirty cached track back to its medium and lets the failure propagate.
+    /// </summary>
+    /// <param name="driveIndex">Zero for drive 1, one for drive 2.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="driveIndex"/> is outside <c>0 .. <see cref="DriveCountValue"/> − 1</c>.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The medium rejected the write.</exception>
+    /// <exception cref="ArgumentException">The medium rejected the track address or the buffer.</exception>
+    /// <exception cref="IOException">The backing store failed.</exception>
+    /// <exception cref="UnauthorizedAccessException">The host denied the write.</exception>
+    /// <remarks>
+    /// An index that was not supplied does nothing. Motor-off, drive deselect, and reset call
+    /// <see cref="Drive525.Flush"/>, which logs and drops a failed write. This method is the
+    /// explicit flush and matches <see cref="DiskIIController.Flush(int)"/>.
+    /// </remarks>
+    public void Flush(int driveIndex)
+        => mechanisms[ValidateDriveIndex(driveIndex)]?.FlushOrThrow();
+
+    /// <summary>
+    /// Flushes one mechanism and unmounts it.
+    /// </summary>
+    /// <param name="driveIndex">Zero for drive 1, one for drive 2.</param>
+    /// <returns>
+    /// <see langword="false"/> when that drive is empty or was not supplied, or when the probe
+    /// flush fails and the medium stays mounted. <see langword="true"/> when the eject is accepted.
+    /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="driveIndex"/> is outside <c>0 .. <see cref="DriveCountValue"/> − 1</c>.
+    /// </exception>
+    /// <remarks>
+    /// <para>
+    /// The probe flush follows <see cref="DiskIIController.Eject(int)"/>.
+    /// <see cref="InvalidOperationException"/>, <see cref="ArgumentException"/>,
+    /// <see cref="IOException"/>, and <see cref="UnauthorizedAccessException"/> are logged
+    /// and the medium stays mounted.
+    /// </para>
+    /// <para>
+    /// When the motor is on and a clock is bound, the unmount waits one cycle so a nibble
+    /// shifted in that window is flushed as well. With the motor off, or with no clock, the
+    /// medium is dropped on this call. A flush that fails in the deferred window is logged
+    /// and the medium is still dropped.
+    /// </para>
+    /// </remarks>
+    public bool Eject(int driveIndex)
+    {
+        var index = ValidateDriveIndex(driveIndex);
+        var drive = mechanisms[index];
+        if (drive?.Media is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            drive.FlushOrThrow();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            logger.Warning(ex, "IWM: eject of drive {Drive} rejected. Flush failed.", index + 1);
+            return false;
+        }
+
+        OnMachineThread(() =>
+        {
+            if (evtContext is null || !motorOn)
+            {
+                ApplyEject(index, drive);
+                return;
+            }
+
+            evtContext.Scheduler.ScheduleAfter(
+                Cycle.One,
+                ScheduledEventKind.DeferredWork,
+                priority: 0,
+                callback: _ => ApplyEject(index, drive),
+                tag: this);
+        });
+        return true;
     }
 
     /// <summary>
@@ -378,6 +487,19 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     public void OnResetReleased(Cycle cycle)
     {
         // Rising edge: OnResetAsserted already forced Disk II-compatible mode.
+    }
+
+    private static int ValidateDriveIndex(int driveIndex)
+    {
+        if ((uint)driveIndex >= DriveCountValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(driveIndex),
+                driveIndex,
+                $"Drive index must be 0..{DriveCountValue - 1}.");
+        }
+
+        return driveIndex;
     }
 
     private static void ValidateSupply(IReadOnlyList<Drive525> drives)
@@ -401,6 +523,43 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         }
     }
 
+    private void OnMachineThread(Action action)
+    {
+        // A bare clock, the usual unit-test binding, has no machine dispatcher.
+        // The action then runs on the caller, which already owns the scheduler.
+        if (evtContext is IMachineDispatcher dispatcher)
+        {
+            dispatcher.Post(action);
+        }
+        else
+        {
+            action();
+        }
+    }
+
+    private void ApplyEject(int driveIndex, Drive525 drive)
+    {
+        try
+        {
+            drive.FlushOrThrow();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            logger.Warning(
+                ex,
+                "IWM: deferred eject flush of drive {Drive} failed. Data may be lost.",
+                driveIndex + 1);
+        }
+
+        drive.ResetTransientState();
+        drive.Media = null;
+        drive.ImagePath = null;
+        if (ReferenceEquals(mechanisms[currentDrive], drive))
+        {
+            lastReadSpinPosition = -1;
+        }
+    }
+
     private byte ReadSwitch(byte offset, in BusAccess context)
     {
         if (!context.IsSideEffectFree)
@@ -412,7 +571,10 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     }
 
     private byte ReadPresentedByte(in BusAccess context)
-        => !q6High && !q7High ? ReadDataPath(in context) : DataPathPlaceholder;
+        => q6High && !q7High ? ReadSense() : ReadDataPath(in context);
+
+    private byte ReadSense()
+        => mechanisms[currentDrive]?.Sense == true ? (byte)0x80 : (byte)0x00;
 
     private byte ReadDataPath(in BusAccess context)
     {
@@ -433,7 +595,9 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
             return (byte)(LatchedOrFloating() & 0x7F);
         }
 
-        if (dataLatchValid && !context.IsSideEffectFree)
+        // Byte-ready is the Q6-low / Q7-low poll. Q7 high returns the latch
+        // without consuming the fresh-byte record.
+        if (!q6High && !q7High && dataLatchValid && !context.IsSideEffectFree)
         {
             var spin = drive?.SpinPosition ?? 0;
             if (spin == lastReadSpinPosition)
@@ -457,7 +621,8 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
     private void AdvanceSpinAndLatch()
     {
-        // Q7 high is the write strobe. This slice does not shift a byte onto the track.
+        // Q7 high: the write strobe already shifted the latch. Sampling read data
+        // here would move the head a second time.
         if (!motorOn || q7High)
         {
             return;
@@ -488,6 +653,18 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
         dataLatch = sample.Data;
         dataLatchValid = true;
+    }
+
+    private void ShiftWriteByte()
+    {
+        var drive = mechanisms[currentDrive];
+        if (drive is null)
+        {
+            return;
+        }
+
+        var now = evtContext is null ? (Cycle?)null : evtContext.Now;
+        drive.WriteData(writeShift, now);
     }
 
     private void WriteSwitch(byte offset, byte value, in BusAccess context)
@@ -679,19 +856,31 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
     private void SetQ6(bool high, byte value, bool isWrite)
     {
+        // Offset $C while Q7 is high clocks the write latch. The bus value is not the nibble.
+        if (!high && q7High)
+        {
+            ShiftWriteByte();
+        }
+
         var loadMode = isWrite && high && q7High && ModeRegisterWritable;
         q6High = high;
         if (loadMode)
         {
             SetMode(value);
+            return;
+        }
+
+        if (isWrite && high && q7High)
+        {
+            writeShift = value;
         }
     }
 
     private void SetQ7(bool high, byte value, bool isWrite)
     {
-        // A write that completes Q6=1, Q7=1 while the delayed enable is clear loads the
-        // mode register. Enable still asserted, including the one-second hold, is the
-        // write-data state, and this slice does not accept that byte.
+        // A write that completes Q6=1, Q7=1 while enable is clear loads the mode register.
+        // Enable still asserted, including the one-second hold, loads the write latch
+        // unless test mode is forcing a mode write.
         var loadMode = isWrite && high && q6High && ModeRegisterWritable;
 
         // Entering read mode drops the byte-ready record so the first data read after
@@ -702,9 +891,16 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         }
 
         q7High = high;
+        mechanisms[currentDrive]?.SetWriteRequest(high);
         if (loadMode)
         {
             SetMode(value);
+            return;
+        }
+
+        if (isWrite && high && q6High)
+        {
+            writeShift = value;
         }
     }
 
@@ -770,6 +966,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
             mechanism.Flush();
             mechanism.SetDriveEnable(false);
+            mechanism.SetWriteRequest(false);
             mechanisms[i] = null;
         }
     }
