@@ -434,6 +434,23 @@ public sealed class Drive525 : IDriveLines
     }
 
     /// <summary>
+    /// Writes a dirty track back, then drops the cache so the next access reloads it.
+    /// </summary>
+    /// <remarks>
+    /// When the write throws, the dirty flag and the cache stay as <see cref="FlushOrThrow"/> left them.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The medium rejected the write.</exception>
+    /// <exception cref="ArgumentException">The medium rejected the track address or the buffer.</exception>
+    /// <exception cref="IOException">The backing store failed.</exception>
+    public void InvalidateTrackCache()
+    {
+        FlushOrThrow();
+        CachedTrack = null;
+        cachedQuarterTrack = -1;
+        IsTrackDirty = false;
+    }
+
+    /// <summary>
     /// Advances the platter to <paramref name="now"/> in whole nibble-times.
     /// A null cache leaves the spin position unchanged.
     /// </summary>

@@ -622,11 +622,8 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         ValidateDriveIndex(driveIndex);
         var drive = drives[driveIndex];
 
-        // FlushOrThrow persists a dirty track and leaves it dirty when the write fails.
-        drive.FlushOrThrow();
-        drive.CachedTrack = null;
-        drive.CachedQuarterTrack = -1;
-        drive.IsTrackDirty = false;
+        // A failed write leaves the track dirty; the cache is dropped only after a successful flush.
+        drive.InvalidateTrackCache();
         if (driveIndex == currentDrive)
         {
             lastReadSpinPosition = -1;
