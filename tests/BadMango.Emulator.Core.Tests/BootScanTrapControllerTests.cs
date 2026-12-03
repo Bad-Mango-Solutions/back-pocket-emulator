@@ -1432,6 +1432,7 @@ public sealed class BootScanTrapControllerTests
             return null;
         }
 
+        // No cached track, so the interface's flush-before-drop has nothing to preserve.
         public void InvalidateTrackCache(int driveIndex)
         {
             _ = driveIndex;
