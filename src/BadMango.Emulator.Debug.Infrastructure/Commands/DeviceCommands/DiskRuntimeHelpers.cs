@@ -89,7 +89,7 @@ internal static class DiskRuntimeHelpers
 
         if (machine.GetComponent<IDriveControllerRegistry>() is null && machine.GetComponent<ISlotManager>() is null)
         {
-            error = "No disk controller registry available on the attached machine.";
+            error = "No disk controller registry or slot manager is available on the attached machine.";
             return false;
         }
 

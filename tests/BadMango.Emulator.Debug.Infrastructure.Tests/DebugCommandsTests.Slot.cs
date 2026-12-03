@@ -452,6 +452,59 @@ public partial class DebugCommandsTests
         }
     }
 
+    /// <summary>
+    /// Verifies that <c>slot use</c> keeps a card when the profile alias differs only by case,
+    /// and replaces it when the alias names a different controller.
+    /// </summary>
+    [Test]
+    public void SlotCommand_Use_IdCaseOnly_KeepsTheCard()
+    {
+        using var factory = RegisterTemporarySlotCardFactory(
+            "set-id-card",
+            (_, _) => new TestConfigSlotCard { TypeId = "set-id-card" });
+        var slotManager = new SlotManager(new IOPageDispatcher());
+        var runtimeState = new SlotSetRuntimeState(
+            new Dictionary<string, SlotSetRuntimeDefinition>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["game"] = new(
+                    "game",
+                    "game set",
+                    [
+                        new SlotCardProfile { Slot = 4, Type = "set-id-card", Id = "driveport" },
+                        new SlotCardProfile { Slot = 5, Type = "set-id-card", Id = "driveport" },
+                    ]),
+                ["workstation"] = new(
+                    "workstation",
+                    "work set",
+                    [
+                        new SlotCardProfile { Slot = 4, Type = "set-id-card", Id = "DrivePort" },
+                        new SlotCardProfile { Slot = 5, Type = "set-id-card", Id = "scsi" },
+                    ]),
+            },
+            "game");
+        IMachine machine = new MachineBuilder()
+            .WithAddressSpace(16)
+            .WithCpuFactory(static ctx => new Cpu65C02(ctx))
+            .AddComponent(slotManager)
+            .AddComponent(runtimeState)
+            .Build();
+        var sameAlias = new TestConfigSlotCard { TypeId = "set-id-card" };
+        var differentAlias = new TestConfigSlotCard { TypeId = "set-id-card" };
+        machine.InsertSlotCard(4, sameAlias);
+        machine.InsertSlotCard(5, differentAlias);
+        debugContext.AttachMachine(machine);
+
+        var result = new SlotCommand().Execute(debugContext, ["use", "workstation"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(slotManager.GetCard(4), Is.SameAs(sameAlias));
+            Assert.That(slotManager.GetCard(5), Is.Not.SameAs(differentAlias));
+            Assert.That(slotManager.GetCard(5)?.DeviceType, Is.EqualTo("set-id-card"));
+        });
+    }
+
     private static JsonElement CloneJson(string json)
     {
         using JsonDocument document = JsonDocument.Parse(json);

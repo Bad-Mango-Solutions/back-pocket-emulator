@@ -221,6 +221,25 @@ public sealed class DriveControllerAddressingTests
         context.Dispose();
     }
 
+    /// <summary>
+    /// A machine with neither a registry nor a slot manager reports both in the error.
+    /// </summary>
+    [Test]
+    public void DiskDrives_WithoutRegistryOrSlotManager_NamesBoth()
+    {
+        var machine = new Mock<IMachine>();
+        machine.Setup(candidate => candidate.GetComponent<IDriveControllerRegistry>()).Returns((IDriveControllerRegistry?)null);
+        machine.Setup(candidate => candidate.GetComponent<ISlotManager>()).Returns((ISlotManager?)null);
+        var context = new DebugContext(new CommandDispatcher(), TextWriter.Null, TextWriter.Null);
+        context.AttachMachine(machine.Object);
+
+        CommandResult result = new DiskDrivesCommand().Execute(context, []);
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("disk controller registry").And.Contain("slot manager"));
+        context.Dispose();
+    }
+
     private static Mock<IDiskController> MockDisk(int driveCount, string? image)
     {
         var controller = new Mock<IDiskController>();

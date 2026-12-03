@@ -379,7 +379,7 @@ public sealed class SlotCommand : CommandHandlerBase, ICommandHelp
 
         if (left.Slot != right.Slot ||
             !string.Equals(left.Type, right.Type, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(left.Id, right.Id, StringComparison.Ordinal) ||
+            !string.Equals(left.Id, right.Id, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(left.Preset, right.Preset, StringComparison.Ordinal))
         {
             return false;
