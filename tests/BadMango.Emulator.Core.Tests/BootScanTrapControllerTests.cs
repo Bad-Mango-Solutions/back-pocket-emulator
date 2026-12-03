@@ -1432,6 +1432,11 @@ public sealed class BootScanTrapControllerTests
             return null;
         }
 
+        public void InvalidateTrackCache(int driveIndex)
+        {
+            _ = driveIndex;
+        }
+
         public DiskActivitySnapshot GetActivitySnapshot() => new(
             dataReadCount: 0,
             freshByteCount: 0,

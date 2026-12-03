@@ -2697,6 +2697,14 @@ public class MachineBuilderTests
             return mounted[driveIndex];
         }
 
+        public void InvalidateTrackCache(int driveIndex)
+        {
+            if (driveIndex < 0 || driveIndex >= this.DriveCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(driveIndex));
+            }
+        }
+
         public DiskActivitySnapshot GetActivitySnapshot()
             => new(
                 dataReadCount: 0,
