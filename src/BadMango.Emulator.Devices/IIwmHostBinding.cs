@@ -73,9 +73,10 @@ public interface IIwmHostBinding
     /// </summary>
     /// <remarks>
     /// The mode register is cleared even when it was written. Drive 1 is selected, the motor
-    /// and Q6/Q7 are off, and each mechanism returns to quarter-track 0. The one-second
-    /// motor-off hold is cancelled rather than allowed to expire.
-    /// <see cref="IResetReceiver.OnResetAsserted"/> is the RESET' line and keeps the head position.
+    /// and Q6/Q7 are off, the data latch is cleared, and each mechanism returns to
+    /// quarter-track 0. The one-second motor-off hold is cancelled rather than allowed to expire.
+    /// <see cref="IResetReceiver.OnResetAsserted"/> is the RESET' line and keeps the head
+    /// position and the data latch.
     /// </remarks>
     void Reset();
 }

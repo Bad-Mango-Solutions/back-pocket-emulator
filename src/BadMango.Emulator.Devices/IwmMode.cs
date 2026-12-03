@@ -35,7 +35,8 @@ public enum IwmMode : byte
     None = 0,
 
     /// <summary>
-    /// Bit 0. Latch the read-data MSB. Stored only; the nibble read path is a later issue.
+    /// Bit 0. Latch the read-data MSB. Stored only. The synchronous read path serves
+    /// one fresh nibble per spin position, the same way a Disk II does.
     /// </summary>
     LatchMode = 1 << 0,
 
