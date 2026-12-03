@@ -10,13 +10,14 @@ using BadMango.Emulator.Core.Interfaces.Signaling;
 using BadMango.Emulator.Storage.Backends;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Gcr;
+using BadMango.Emulator.Storage.Media;
 
 using Moq;
 
 using Serilog;
 
 /// <summary>
-/// Soft-switch, mode-register, host-binding, and Q6-low / Q7-low nibble-read tests
+/// Soft-switch, mode-register, host-binding, nibble-read, and nibble-write tests
 /// for <see cref="IwmRegisterBlock"/>.
 /// Media is a synthetic temp nibble image, created and removed in <c>try</c> / <c>finally</c>.
 /// </summary>
@@ -349,10 +350,10 @@ public class IwmRegisterBlockTests
     /// <summary>
     /// Q6 and Q7 accesses change latch state. With no clock bound, a Q6-low / Q7-low read
     /// returns the nibble under the head and leaves the spin position alone. Write-protect
-    /// reads stay the placeholder, and a write-load byte is not stored in the mode register.
+    /// reads return the sense bit, and a write-load byte is not stored in the mode register.
     /// </summary>
     [Test]
-    public void Q6Q7_UpdateLatches_DataReadReturnsTheNibble_WriteProtectStaysPlaceholder()
+    public void Q6Q7_UpdateLatches_DataReadReturnsTheNibble_WriteProtectReturnsSense()
     {
         using var logger = NewLogger();
         var block = new IwmRegisterBlock(logger);
@@ -379,18 +380,18 @@ public class IwmRegisterBlockTests
             {
                 Assert.That(block.IsQ7High, Is.True);
                 Assert.That(block.IsDiskIICompatible, Is.True);
-                Assert.That(drive.WriteRequest, Is.False);
+                Assert.That(drive.WriteRequest, Is.True);
             });
 
             block.Write(0x0E, 0, in access);
             Assert.That(block.IsQ7High, Is.False);
             Assert.That(block.IsQ6High, Is.True);
+            Assert.That(drive.WriteRequest, Is.False);
             var sensed = block.Read(0x0D, in access);
             Assert.Multiple(() =>
             {
                 Assert.That(block.Sense, Is.True);
-                Assert.That(sensed, Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
-                Assert.That(sensed, Is.Not.EqualTo(0x80));
+                Assert.That(sensed, Is.EqualTo(0x80));
             });
 
             block.Write(0x0C, 0, in access);
@@ -439,7 +440,7 @@ public class IwmRegisterBlockTests
             Assert.That(block.IsDiskIICompatible, Is.True);
 
             block.Write(0x0D, 0x89, in access);
-            Assert.That(block.Read(0x0F, in access), Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+            Assert.That(block.Read(0x0F, in access), Is.EqualTo(0xFF), "Motor off in write mode is the floating bus.");
             Assert.Multiple(() =>
             {
                 Assert.That(block.IsQ6High, Is.True);
@@ -458,7 +459,11 @@ public class IwmRegisterBlockTests
             block.Write(0x0B, 0, in access);
             block.Write(0x09, 0, in access);
             block.Write(0x0F, (byte)IwmMode.TimerDisabled, in access);
-            Assert.That((byte)block.Mode, Is.EqualTo(0x89), "Enable is asserted, so the byte is not a mode write.");
+            Assert.Multiple(() =>
+            {
+                Assert.That((byte)block.Mode, Is.EqualTo(0x89), "Enable is asserted, so the byte is a write-load.");
+                Assert.That(drive.IsTrackDirty, Is.False, "Write-load stores the latch. The strobe is offset $C.");
+            });
 
             block.Reset();
             Assert.Multiple(() =>
@@ -1209,12 +1214,13 @@ public class IwmRegisterBlockTests
     }
 
     /// <summary>
-    /// Q7 high is the write strobe. A Q6-low access in that state leaves the platter
-    /// alone and returns the placeholder. Dropping Q7 serves the held latch, and the
-    /// next Q6-low strobe catches the platter up.
+    /// Q7 high asserts write request and blocks the read strobe. A non-strobe read in
+    /// that state returns the latch and leaves the platter where it was. Dropping Q7
+    /// clears write request, serves the held latch, and the next Q6-low read catches
+    /// the platter up.
     /// </summary>
     [Test]
-    public void DataRead_Q7High_DoesNotClockThePlatter_AndLeavingWriteModeServesTheLatch()
+    public void DataRead_Q7High_DoesNotClockTheReadPath_AndLeavingWriteModeServesTheLatch()
     {
         using var logger = NewLogger();
         var access = Access();
@@ -1230,20 +1236,22 @@ public class IwmRegisterBlockTests
 
             block.Write(0x0F, 0, in access);
             clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte));
-            var blocked = block.Read(0x0C, in access);
+            var blocked = block.Read(0x0F, in access);
             Assert.Multiple(() =>
             {
                 Assert.That(block.IsQ6High, Is.False);
                 Assert.That(block.IsQ7High, Is.True);
-                Assert.That(blocked, Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+                Assert.That(blocked, Is.EqualTo(TrackByte(0)));
                 Assert.That(drive.SpinPosition, Is.EqualTo(0));
-                Assert.That(drive.WriteRequest, Is.False);
+                Assert.That(drive.WriteRequest, Is.True);
+                Assert.That(drive.CachedTrack![0], Is.EqualTo(TrackByte(0)));
             });
 
             var held = block.Read(0x0E, in access);
             Assert.Multiple(() =>
             {
                 Assert.That(block.IsQ7High, Is.False);
+                Assert.That(drive.WriteRequest, Is.False);
                 Assert.That(held, Is.EqualTo(TrackByte(0)));
                 Assert.That(drive.SpinPosition, Is.EqualTo(0));
             });
@@ -1310,6 +1318,441 @@ public class IwmRegisterBlockTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new IwmRegisterBlock(logger, motorOffDelayCycles: -1));
     }
 
+    /// <summary>
+    /// Write-load then a Q6-low access stores the loaded nibble. The bus value on the
+    /// strobe is ignored, a side-effect-free access does not shift, and power-on reset
+    /// clears the write latch.
+    /// </summary>
+    [Test]
+    public void WriteLoadThenStrobe_StoresTheLoadedNibble_AndIgnoresTheBus()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        var peek = Access(AccessFlags.NoSideEffects);
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            block.Write(0x0F, 0, in access);
+            block.Write(0x0D, 0xD5, in access);
+            block.Write(0x0C, 0x00, in peek);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.IsTrackDirty, Is.False);
+                Assert.That(drive.SpinPosition, Is.EqualTo(0));
+                Assert.That(block.IsDiskIICompatible, Is.True);
+            });
+
+            var presented = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(presented, Is.EqualTo(0xFF));
+                Assert.That(drive.WriteRequest, Is.True);
+                Assert.That(drive.IsTrackDirty, Is.True);
+                Assert.That(drive.SpinPosition, Is.EqualTo(1));
+                Assert.That(drive.CachedTrack![0], Is.EqualTo(0xD5));
+                Assert.That(drive.CachedTrack[1], Is.EqualTo(TrackByte(1)));
+            });
+
+            block.Reset();
+            block.BindClock(clock.Context);
+            block.Write(0x09, 0, in access);
+            block.Write(0x0F, 0, in access);
+            block.Read(0x0C, in access);
+            Assert.That(drive.CachedTrack![0], Is.EqualTo(0x00));
+        });
+    }
+
+    /// <summary>
+    /// Four 40-cycle <c>$FF</c> strobes insert one extra gap nibble. A 32-cycle field
+    /// byte occupies the next slot, and a two-byte gap skips one.
+    /// </summary>
+    [Test]
+    public void WriteStrobe_SelfSyncCarryAndGapSkip_MatchDiskIISlotRules()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            block.Write(0x0F, 0, in access);
+            block.Write(0x0D, GcrEncoder.GapByte, in access);
+
+            for (var strobe = 1; strobe <= 4; strobe++)
+            {
+                clock.Scheduler.Advance(new Cycle(40));
+                block.Write(0x0C, 0x00, in access);
+            }
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.CachedTrack![0], Is.EqualTo(GcrEncoder.GapByte));
+                Assert.That(drive.CachedTrack[1], Is.EqualTo(GcrEncoder.GapByte));
+                Assert.That(drive.CachedTrack[2], Is.EqualTo(GcrEncoder.GapByte));
+                Assert.That(drive.CachedTrack[3], Is.EqualTo(GcrEncoder.GapByte));
+                Assert.That(drive.CachedTrack[4], Is.EqualTo(GcrEncoder.GapByte));
+                Assert.That(drive.CachedTrack[5], Is.EqualTo(TrackByte(5)));
+                Assert.That(drive.SpinPosition, Is.EqualTo(5));
+            });
+
+            block.Write(0x0D, 0xD5, in access);
+            clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte));
+            block.Write(0x0C, 0x11, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.CachedTrack![5], Is.EqualTo(0xD5));
+                Assert.That(drive.CachedTrack[6], Is.EqualTo(TrackByte(6)));
+                Assert.That(drive.SpinPosition, Is.EqualTo(6));
+            });
+
+            clock.Scheduler.Advance(new Cycle(DiskIIController.CyclesPerByte * 2));
+            block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.CachedTrack![6], Is.EqualTo(TrackByte(6)));
+                Assert.That(drive.CachedTrack[7], Is.EqualTo(0xD5));
+                Assert.That(drive.SpinPosition, Is.EqualTo(8));
+            });
+        });
+    }
+
+    /// <summary>
+    /// A strobe inside the spin-up window leaves the track alone. The same loaded
+    /// nibble stores once the window has passed.
+    /// </summary>
+    [Test]
+    public void WriteDuringSettle_DoesNotStore()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        const int settle = 50;
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: settle);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            clock.Scheduler.Advance(new Cycle(10));
+            block.Write(0x0F, 0, in access);
+            block.Write(0x0D, 0xD5, in access);
+            block.Write(0x0C, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.IsTrackDirty, Is.False);
+                Assert.That(drive.SpinPosition, Is.EqualTo(0));
+                Assert.That(drive.CachedTrack, Is.Null);
+            });
+
+            clock.Scheduler.Advance(new Cycle(settle - 10));
+            block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.IsTrackDirty, Is.True);
+                Assert.That(drive.CachedTrack![0], Is.EqualTo(0xD5));
+                Assert.That(drive.SpinPosition, Is.EqualTo(1));
+            });
+        });
+    }
+
+    /// <summary>
+    /// Q6=1, Q7=0 returns <c>$80</c> or <c>$00</c> from the selected medium. A protected
+    /// drive accepts the strobe and leaves the image unchanged. The other drive can be written.
+    /// </summary>
+    [Test]
+    public void WriteProtectSense_ReturnsTheHighBit_AndAProtectedWriteDoesNotLand()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 2, protectFirst: true, drives =>
+        {
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+
+            block.Write(0x0D, 0, in access);
+            Assert.That(block.Read(0x0D, in access), Is.EqualTo(0x80));
+
+            block.Write(0x09, 0, in access);
+            block.Write(0x0F, 0, in access);
+            block.Write(0x0D, 0xD5, in access);
+            block.Write(0x0C, 0x00, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drives[0].WriteRequest, Is.True);
+                Assert.That(drives[0].IsTrackDirty, Is.False);
+                Assert.That(drives[0].SpinPosition, Is.EqualTo(0));
+            });
+            AssertTrackByte(drives[0], 0, TrackByte(0));
+
+            block.Write(0x0E, 0, in access);
+            block.Write(0x0B, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drives[0].WriteRequest, Is.False);
+                Assert.That(drives[1].WriteRequest, Is.False);
+                Assert.That(block.Read(0x0D, in access), Is.EqualTo(0x00));
+            });
+
+            block.Write(0x0F, 0, in access);
+            block.Write(0x0D, 0xD5, in access);
+            block.Write(0x0C, 0x55, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drives[1].WriteRequest, Is.True);
+                Assert.That(drives[1].IsTrackDirty, Is.True);
+                Assert.That(drives[1].SpinPosition, Is.EqualTo(1));
+                Assert.That(drives[1].CachedTrack![0], Is.EqualTo(0xD5));
+                Assert.That(drives[0].SpinPosition, Is.EqualTo(0));
+            });
+            AssertTrackByte(drives[0], 0, TrackByte(0));
+        });
+    }
+
+    /// <summary>
+    /// The write latch follows the controller. Selecting the other drive between the
+    /// load and the strobe ships the nibble to the drive that is selected at the strobe.
+    /// </summary>
+    [Test]
+    public void WriteStrobe_FollowsTheSelectedDrive()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 2, protectFirst: false, drives =>
+        {
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            block.Write(0x0F, 0, in access);
+            block.Write(0x0D, 0xD5, in access);
+            Assert.That(drives[0].WriteRequest, Is.True);
+
+            block.Write(0x0B, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drives[0].WriteRequest, Is.False);
+                Assert.That(drives[1].WriteRequest, Is.True);
+            });
+
+            block.Write(0x0C, 0x00, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drives[1].CachedTrack![0], Is.EqualTo(0xD5));
+                Assert.That(drives[1].SpinPosition, Is.EqualTo(1));
+                Assert.That(drives[0].IsTrackDirty, Is.False);
+                Assert.That(drives[0].SpinPosition, Is.EqualTo(0));
+            });
+            AssertTrackByte(drives[0], 0, TrackByte(0));
+        });
+    }
+
+    /// <summary>
+    /// An empty mechanism and a drive that was not supplied absorb the strobe.
+    /// Sense for both is <c>$00</c>.
+    /// </summary>
+    [Test]
+    public void WriteToAnEmptyOrUnsuppliedDrive_DoesNotThrowOrMoveTheHead()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        var drive = BareDrive(logger, 0);
+        var block = new IwmRegisterBlock(logger, motorSettleCycles: 0);
+        block.SupplyDrives([drive]);
+        block.Write(0x09, 0, in access);
+        block.Write(0x0F, 0, in access);
+        block.Write(0x0D, 0xD5, in access);
+        block.Write(0x0C, 0xAA, in access);
+        block.Write(0x0E, 0, in access);
+        Assert.Multiple(() =>
+        {
+            Assert.That(drive.Media, Is.Null);
+            Assert.That(drive.IsTrackDirty, Is.False);
+            Assert.That(drive.SpinPosition, Is.EqualTo(0));
+            Assert.That(block.Read(0x0D, in access), Is.EqualTo(0x00));
+        });
+
+        block.Write(0x0B, 0, in access);
+        block.Write(0x0F, 0, in access);
+        block.Write(0x0D, 0xAA, in access);
+        block.Read(0x0C, in access);
+        Assert.Multiple(() =>
+        {
+            Assert.That(drive.DriveEnable, Is.False);
+            Assert.That(drive.WriteRequest, Is.False);
+            Assert.That(drive.IsTrackDirty, Is.False);
+            Assert.That(drive.SpinPosition, Is.EqualTo(0));
+            Assert.That(block.Read(0x0E, in access), Is.EqualTo(0xFF));
+            Assert.That(block.Read(0x0D, in access), Is.EqualTo(0x00));
+        });
+    }
+
+    /// <summary>
+    /// A nibble loaded while the drive is enabled still shifts after enable drops.
+    /// A mode-register write in that state leaves the write latch in place.
+    /// </summary>
+    [Test]
+    public void WriteStrobe_WithTheMotorOff_ShipsTheLoadedNibble_ModeWriteKeepsTheLatch()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0, motorOffDelayCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            block.Write(0x0F, 0, in access);
+            block.Write(0x0D, 0xD5, in access);
+            block.Write(0x08, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(block.IsQ7High, Is.True);
+                Assert.That(drive.WriteRequest, Is.True);
+                Assert.That(drive.DriveEnable, Is.False);
+            });
+
+            block.Write(0x0F, (byte)IwmMode.FastBitCell, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.Mode, Is.EqualTo(IwmMode.FastBitCell));
+                Assert.That(drive.IsTrackDirty, Is.False);
+            });
+
+            block.Write(0x0C, (byte)IwmMode.FastBitCell, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.IsTrackDirty, Is.True);
+                Assert.That(drive.CachedTrack![0], Is.EqualTo(0xD5));
+                Assert.That(drive.SpinPosition, Is.EqualTo(1));
+            });
+        });
+    }
+
+    /// <summary>
+    /// Explicit flush commits a dirty track and leaves the medium mounted. Eject with
+    /// the motor on waits one cycle and keeps a nibble shifted in that window.
+    /// Eject with the motor off drops the medium on the call.
+    /// </summary>
+    [Test]
+    public void FlushAndEject_PersistADirtyWrite()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var media = drive.Media;
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0, motorOffDelayCycles: 0);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            block.Write(0x0F, 0, in access);
+            block.Write(0x0D, 0xD5, in access);
+            block.Read(0x0C, in access);
+            block.Flush(0);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.IsTrackDirty, Is.False);
+                Assert.That(drive.Media, Is.SameAs(media));
+            });
+            AssertTrackByte(drive, 0, 0xD5);
+
+            block.Write(0x0D, 0xAA, in access);
+            block.Write(0x0C, 0x00, in access);
+            Assert.That(block.Eject(0), Is.True);
+            Assert.That(drive.Media, Is.SameAs(media));
+            block.Write(0x0D, 0x96, in access);
+            block.Read(0x0C, in access);
+            clock.Scheduler.Advance(Cycle.One);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.Media, Is.Null);
+                Assert.That(drive.QuarterTrack, Is.EqualTo(0));
+                Assert.That(block.Eject(0), Is.False);
+            });
+            AssertMediaByte(media!, 0, 0xD5);
+            AssertMediaByte(media!, 1, 0xAA);
+            AssertMediaByte(media!, 2, 0x96);
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => block.Flush(2));
+            Assert.Throws<ArgumentOutOfRangeException>(() => block.Eject(-1));
+        });
+
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: 0, motorOffDelayCycles: 0);
+            var clock = NewClock();
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            block.Write(0x0F, 0, in access);
+            block.Write(0x0D, 0x96, in access);
+            block.Write(0x0C, 0, in access);
+            block.Write(0x08, 0, in access);
+            Assert.That(drive.IsTrackDirty, Is.False);
+            AssertTrackByte(drive, 0, 0x96);
+            Assert.That(block.Eject(0), Is.True);
+            Assert.That(drive.Media, Is.Null);
+        });
+    }
+
+    /// <summary>
+    /// A medium that refuses the write makes explicit flush throw and makes eject
+    /// return false with the disk still mounted. Motor-off uses the best-effort flush.
+    /// </summary>
+    [Test]
+    public void FlushAndEject_ReportAFailedWriteBack()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        var drive = BareDrive(logger, 0);
+        var media = new ThrowingWriteMedia();
+        drive.Media = media;
+        var block = new IwmRegisterBlock(logger, motorSettleCycles: 0, motorOffDelayCycles: 0);
+        block.SupplyDrives([drive]);
+        block.Write(0x09, 0, in access);
+        block.Write(0x0F, 0, in access);
+        block.Write(0x0D, 0xD5, in access);
+        block.Write(0x0C, 0, in access);
+        Assert.That(drive.IsTrackDirty, Is.True);
+
+        Assert.Throws<InvalidOperationException>(() => block.Flush(0));
+        Assert.Multiple(() =>
+        {
+            Assert.That(drive.IsTrackDirty, Is.True);
+            Assert.That(drive.Media, Is.SameAs(media));
+            Assert.That(block.Eject(0), Is.False);
+            Assert.That(drive.Media, Is.SameAs(media));
+            Assert.That(drive.IsTrackDirty, Is.True);
+        });
+
+        block.Write(0x08, 0, in access);
+        Assert.Multiple(() =>
+        {
+            Assert.That(block.IsMotorOn, Is.False);
+            Assert.That(drive.IsTrackDirty, Is.False);
+            Assert.That(drive.Media, Is.SameAs(media));
+        });
+    }
+
     private static void Pulse(IwmRegisterBlock block, Drive525 drive, int direction, in BusAccess access)
     {
         var current = (drive.QuarterTrack >> 1) & 3;
@@ -1329,9 +1772,12 @@ public class IwmRegisterBlockTests
     }
 
     private static void AssertTrackByte(Drive525 drive, int slot, byte expected)
+        => AssertMediaByte(drive.Media!, slot, expected);
+
+    private static void AssertMediaByte(I525Media media, int slot, byte expected)
     {
         var buffer = new byte[GcrEncoder.StandardTrackLength];
-        drive.Media!.ReadTrack(0, buffer);
+        media.ReadTrack(0, buffer);
         Assert.That(buffer[slot], Is.EqualTo(expected));
     }
 
@@ -1438,6 +1884,27 @@ public class IwmRegisterBlockTests
             }
 
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Writable medium whose track write always fails, so flush and eject can report a write-back error.
+    /// </summary>
+    private sealed class ThrowingWriteMedia : I525Media
+    {
+        public DiskGeometry Geometry => DiskGeometry.Standard525Dos;
+
+        public int OptimalTrackLength => GcrEncoder.StandardTrackLength;
+
+        public bool IsReadOnly => false;
+
+        public void ReadTrack(int quarterTrack, Span<byte> destination) => destination.Clear();
+
+        public void WriteTrack(int quarterTrack, ReadOnlySpan<byte> source)
+            => throw new InvalidOperationException("backing store rejected the write");
+
+        public void Flush()
+        {
         }
     }
 }
