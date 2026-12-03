@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Host;
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
@@ -126,6 +127,24 @@ public sealed partial class InProcessHostSession : IHostSession, IHostControl
     /// Gets or sets a callback invoked after a power-on snapshot is taken and before that snapshot is validated.
     /// </summary>
     internal Action? BeforeProfileValidation { get; set; }
+
+    /// <summary>
+    /// Gets or sets the timestamp source used by measured-speed sampling.
+    /// Tests can override this to make speed windows deterministic.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <see cref="Stopwatch.GetTimestamp"/>. The run loop paces with its own stopwatch and does not call this delegate.
+    /// </remarks>
+    internal Func<long> ReadSpeedTimestamp { get; set; } = Stopwatch.GetTimestamp;
+
+    /// <summary>
+    /// Gets or sets elapsed-time calculation used by measured-speed sampling.
+    /// Tests can override this to control the speed sample duration.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <see cref="Stopwatch.GetElapsedTime(long, long)"/>. Sampling reads it when a speed window is closed, not on each CPU cycle.
+    /// </remarks>
+    internal Func<long, long, TimeSpan> GetSpeedElapsedTime { get; set; } = Stopwatch.GetElapsedTime;
 
     /// <inheritdoc />
     public void Dispose()
