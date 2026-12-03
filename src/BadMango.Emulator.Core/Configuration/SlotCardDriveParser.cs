@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Core.Configuration;
 
 using System.Collections.Frozen;
+using System.Linq;
 using System.Text.Json;
 
 using BadMango.Emulator.Storage;
@@ -159,9 +160,8 @@ public static class SlotCardDriveParser
         var declarations = new List<DriveDeclaration>(drives.GetArrayLength());
         var units = new HashSet<int>();
         var floppy525Count = 0;
-        foreach (JsonElement entry in drives.EnumerateArray())
+        foreach (JsonElement drive in drives.EnumerateArray().Select(entry => RequireDriveObject(entry, card)))
         {
-            JsonElement drive = RequireDriveObject(entry, card);
             int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: 8);
             ValidateDriveKeys(drive, card, unit, BlockDriveKeys);
             EnsureUniqueUnit(units, unit, card);
