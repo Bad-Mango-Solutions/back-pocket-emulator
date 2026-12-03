@@ -1943,10 +1943,9 @@ public class DiskIIControllerTests
         var image = new byte[35 * 16 * 256];
         image.AsSpan().Fill(0x11);
         File.WriteAllBytes(path, image);
-        DiskImageOpenResult? open = null;
         try
         {
-            open = new DiskImageFactory().Open(path);
+            using var open = new DiskImageFactory().Open(path);
             var both = (Image525AndBlockResult)open;
             Assert.That(both.SectorImage, Is.Not.Null);
             var controller = new DiskIIController(NewLoggerMock().Object, motorSettleCycles: 0);
@@ -1997,7 +1996,6 @@ public class DiskIIControllerTests
         }
         finally
         {
-            open?.Dispose();
             if (File.Exists(path))
             {
                 File.Delete(path);
