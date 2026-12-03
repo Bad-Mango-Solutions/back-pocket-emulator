@@ -1888,7 +1888,7 @@ public class IwmRegisterBlockTests
     }
 
     /// <summary>
-    /// Medium whose track write always fails, so flush and eject can report it.
+    /// Writable medium whose track write always fails, so flush and eject can report a write-back error.
     /// </summary>
     private sealed class ThrowingWriteMedia : I525Media
     {
@@ -1901,7 +1901,7 @@ public class IwmRegisterBlockTests
         public void ReadTrack(int quarterTrack, Span<byte> destination) => destination.Clear();
 
         public void WriteTrack(int quarterTrack, ReadOnlySpan<byte> source)
-            => throw new InvalidOperationException("backing read-only");
+            => throw new InvalidOperationException("backing store rejected the write");
 
         public void Flush()
         {
