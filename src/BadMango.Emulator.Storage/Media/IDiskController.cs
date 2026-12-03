@@ -79,6 +79,28 @@ public interface IDiskController
     I525Media? GetMedia(int driveIndex);
 
     /// <summary>
+    /// Flushes a dirty cached track, then drops the cached track so the next access
+    /// reloads from the medium.
+    /// </summary>
+    /// <param name="driveIndex">Zero-based drive index.</param>
+    /// <remarks>
+    /// <para>
+    /// A dirty track is written with the same failure contract as <see cref="Flush"/>:
+    /// input/output and authorization errors propagate, and the cache is left in place
+    /// so the unflushed bytes are not discarded. A clean cache is dropped without writing.
+    /// </para>
+    /// <para>
+    /// Callers that update the underlying sector image directly must <see cref="Flush"/>
+    /// before those updates. Flushing inside this method would otherwise write the stale
+    /// cached track back over the new bytes.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="driveIndex"/> is outside the controller's drive range.
+    /// </exception>
+    void InvalidateTrackCache(int driveIndex);
+
+    /// <summary>
     /// Returns a snapshot of the controller's activity counters, including per-drive
     /// stream-observed address-field state.
     /// </summary>

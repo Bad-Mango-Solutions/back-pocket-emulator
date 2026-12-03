@@ -1325,6 +1325,539 @@ public sealed class DiskRuntimeCommandsTests
     }
 
     /// <summary>
+    /// <c>disk boot</c> updates a mounted block unit through live media so subsequent reads see new boot bytes immediately.
+    /// </summary>
+    [Test]
+    public void DiskBoot_MountedBlockUnit_WritesThroughLiveMedia()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media: null,
+            imagePath: null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var destinationPath = this.WriteBlankBlockImage(".po", 1600);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", destinationPath]).Success, Is.True);
+
+        var sourcePath = this.WriteBlankBlockImage(".po", 1600);
+        var source = File.ReadAllBytes(sourcePath);
+        source[0] = 0x01;
+        source[1] = 0x38;
+        source[2] = 0xB0;
+        source[3] = 0x03;
+        source.AsSpan(4, 508).Fill(0x31);
+        source.AsSpan(512, 512).Fill(0x32);
+        File.WriteAllBytes(sourcePath, source);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, ["5:1", "--from", sourcePath]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        var block0 = new byte[512];
+        var block1 = new byte[512];
+        card.GetMedia(0)!.ReadBlock(0, block0);
+        card.GetMedia(0)!.ReadBlock(1, block1);
+        Assert.Multiple(() =>
+        {
+            Assert.That(block0[0], Is.EqualTo(0x01));
+            Assert.That(block0[1], Is.EqualTo(0x38));
+            Assert.That(block0[2], Is.EqualTo(0xB0));
+            Assert.That(block0[3], Is.EqualTo(0x03));
+            Assert.That(block0.AsSpan(4).ToArray(), Is.All.EqualTo(0x31));
+            Assert.That(block1, Is.All.EqualTo(0x32));
+        });
+    }
+
+    /// <summary>
+    /// A mounted destination path routes through live media and does not reopen that destination image handle.
+    /// </summary>
+    [Test]
+    public void DiskBoot_MountedDestinationPath_RoutesThroughLiveMediaWithoutDestinationReopen()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media: null,
+            imagePath: null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var factory = new CountingDiskImageFactory();
+        this.debugContext.AttachDiskImageFactory(factory);
+
+        var destinationPath = this.WriteBlankBlockImage(".po", 1600);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", destinationPath]).Success, Is.True);
+        var opensAfterMount = factory.OpenCount;
+
+        var sourcePath = this.WriteBlankBlockImage(".po", 1600);
+        var source = File.ReadAllBytes(sourcePath);
+        source.AsSpan(0, 512).Fill(0x44);
+        source[0] = 0x01;
+        source[1] = 0x38;
+        source[2] = 0xB0;
+        source[3] = 0x03;
+        File.WriteAllBytes(sourcePath, source);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.That(result.Success, Is.True, result.Message);
+        Assert.That(factory.OpenCount, Is.EqualTo(opensAfterMount + 1), "Only the source image should be reopened.");
+    }
+
+    /// <summary>
+    /// Disk II boot copies flush dirty cache first, invalidate stale cache, and do not revert boot bytes on later flushes.
+    /// </summary>
+    [Test]
+    public void DiskBoot_MountedDiskIi_FlushesDirtyCacheAndDoesNotRevertOnLaterFlush()
+    {
+        var controller = new DiskIIController(this.logger, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(controller);
+
+        var destinationPath = this.WriteBlankSectorImage(".do");
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["6:1", destinationPath]).Success, Is.True);
+
+        DirtyDiskTrack(controller, marker: 0xD5, motorOn: false);
+        Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.True);
+
+        var sourcePath = this.WriteBlankSectorImage(".do");
+        var source = File.ReadAllBytes(sourcePath);
+        source.AsSpan(0, 256).Fill(0x5C);
+        source[0] = 0x01;
+        source[1] = 0xA5;
+        source[2] = 0x27;
+        source[3] = 0xC9;
+        source[4] = 0x09;
+        File.WriteAllBytes(sourcePath, source);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, ["6:1", "--from", sourcePath]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        DirtyDiskTrack(controller, marker: 0x99, motorOn: false);
+        Assert.That(new DiskFlushCommand().Execute(this.debugContext, ["6:1"]).Success, Is.True);
+
+        var updated = File.ReadAllBytes(destinationPath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(updated[0], Is.EqualTo(0x01));
+            Assert.That(updated[1], Is.EqualTo(0xA5));
+            Assert.That(updated[2], Is.EqualTo(0x27));
+            Assert.That(updated[3], Is.EqualTo(0xC9));
+            Assert.That(updated[4], Is.EqualTo(0x09));
+        });
+    }
+
+    /// <summary>
+    /// Write-protected mounted destinations are rejected by <c>disk boot</c>.
+    /// </summary>
+    [Test]
+    public void DiskBoot_WriteProtectedDestination_IsRejected()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media: null,
+            imagePath: null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        var destinationPath = this.WriteBlankBlockImage(".po", 1600);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", destinationPath, "--write-protect"]).Success, Is.True);
+
+        var sourcePath = this.WriteBlankBlockImage(".po", 1600);
+        var source = File.ReadAllBytes(sourcePath);
+        source[0] = 0x01;
+        source[1] = 0x38;
+        source[2] = 0xB0;
+        source[3] = 0x03;
+        File.WriteAllBytes(sourcePath, source);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, ["5:1", "--from", sourcePath]);
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("write-protected"));
+    }
+
+    /// <summary>
+    /// Forced <c>--blocks</c> on a mounted Disk II drive flushes a dirty track first,
+    /// writes through the live sector image, and does not let a later flush revert the boot blocks.
+    /// </summary>
+    [Test]
+    public void DiskBoot_MountedDiskIiBlocks_FlushesDirtyCacheAndDoesNotRevert()
+    {
+        var controller = new DiskIIController(this.logger, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(controller);
+
+        var destinationPath = this.WriteBlankSectorImage(".do");
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["6:1", destinationPath]).Success, Is.True);
+        this.WriteEncodedDirtyTrack(controller, this.EncodeFilledTrack(0xEE, prefix: null));
+        Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.True);
+
+        var sourcePath = this.WriteBlankBlockImage(".hdv", 4);
+        var source = File.ReadAllBytes(sourcePath);
+        source.AsSpan(0, 512).Fill(0x31);
+        source[0] = 0x01;
+        source[1] = 0x38;
+        source[2] = 0xB0;
+        source[3] = 0x03;
+        source.AsSpan(512, 512).Fill(0x32);
+        File.WriteAllBytes(sourcePath, source);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, ["6:1", "--from", sourcePath, "--blocks", "0-1"]);
+        Assert.That(result.Success, Is.True, result.Message);
+        controller.Flush(0);
+
+        Assert.That(this.debugContext.MountedDisks.TryGet(6, 0, out var mounted), Is.True);
+        var tracked = (Image525AndBlockResult)mounted!;
+        var block0 = new byte[512];
+        var block1 = new byte[512];
+        tracked.BlockMedia.ReadBlock(0, block0);
+        tracked.BlockMedia.ReadBlock(1, block1);
+        var markerSector = -1;
+        for (var physical = 0; physical < SectorSkew.SectorsPerTrack; physical++)
+        {
+            var used = false;
+            for (var logical = 0; logical < 4; logical++)
+            {
+                if (SectorSkew.LogicalToPhysical(SectorOrder.ProDos, logical) == physical)
+                {
+                    used = true;
+                }
+            }
+
+            if (!used)
+            {
+                markerSector = physical;
+                break;
+            }
+        }
+
+        var marker = new byte[256];
+        tracked.SectorImage!.ReadSectorPhysical(0, markerSector, marker);
+        Assert.Multiple(() =>
+        {
+            Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.False);
+            Assert.That(block0[0], Is.EqualTo(0x01));
+            Assert.That(block0[1], Is.EqualTo(0x38));
+            Assert.That(block0[2], Is.EqualTo(0xB0));
+            Assert.That(block0[3], Is.EqualTo(0x03));
+            Assert.That(block0.AsSpan(4).ToArray(), Is.All.EqualTo(0x31));
+            Assert.That(block1, Is.All.EqualTo(0x32));
+            Assert.That(marker, Is.All.EqualTo(0xEE));
+        });
+    }
+
+    /// <summary>A read of a mounted Disk II source includes bytes that were only in the dirty cache.</summary>
+    [Test]
+    public void DiskBoot_MountedDiskIiSource_FlushesDirtyCacheBeforeReading()
+    {
+        var controller = new DiskIIController(this.logger, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(controller);
+
+        var sourcePath = this.WriteBlankSectorImage(".do");
+        var onDisk = File.ReadAllBytes(sourcePath);
+        onDisk.AsSpan(0, 256).Fill(0x11);
+        onDisk[0] = 0x01;
+        onDisk[1] = 0xA5;
+        onDisk[2] = 0x27;
+        onDisk[3] = 0xC9;
+        onDisk[4] = 0x09;
+        File.WriteAllBytes(sourcePath, onDisk);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["6:1", sourcePath]).Success, Is.True);
+
+        var prefix = new byte[] { 0x01, 0xA5, 0x27, 0xC9, 0x09 };
+        this.WriteEncodedDirtyTrack(controller, this.EncodeFilledTrack(0x5A, prefix));
+        var destinationPath = this.WriteBlankSectorImage(".do");
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", "6:1", "--tracks", "0"]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        var copied = File.ReadAllBytes(destinationPath);
+        var flushed = this.ReadShared(sourcePath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(copied[0], Is.EqualTo(0x01));
+            Assert.That(copied[5], Is.EqualTo(0x5A));
+            Assert.That(flushed[5], Is.EqualTo(0x5A));
+        });
+    }
+
+    /// <summary><c>--dry-run</c> does not flush a dirty source track or write the destination.</summary>
+    [Test]
+    public void DiskBoot_DryRun_DoesNotFlushDirtySource()
+    {
+        var controller = new DiskIIController(this.logger, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(controller);
+
+        var sourcePath = this.WriteBlankSectorImage(".do");
+        var onDisk = File.ReadAllBytes(sourcePath);
+        onDisk.AsSpan(0, 256).Fill(0x11);
+        onDisk[0] = 0x01;
+        onDisk[1] = 0xA5;
+        onDisk[2] = 0x27;
+        onDisk[3] = 0xC9;
+        onDisk[4] = 0x09;
+        File.WriteAllBytes(sourcePath, onDisk);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["6:1", sourcePath]).Success, Is.True);
+        this.WriteEncodedDirtyTrack(controller, this.EncodeFilledTrack(0x5A, prefix: null));
+
+        var destinationPath = this.WriteBlankSectorImage(".do");
+        var before = File.ReadAllBytes(destinationPath);
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", "6:1", "--dry-run"]);
+        Assert.That(result.Success, Is.True, result.Message);
+        Assert.Multiple(() =>
+        {
+            Assert.That(this.outputWriter.ToString(), Does.Contain("did not flush"));
+            Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.True);
+            Assert.That(this.ReadShared(sourcePath)[5], Is.EqualTo(0x11));
+            Assert.That(File.ReadAllBytes(destinationPath), Is.EqualTo(before));
+        });
+    }
+
+    /// <summary>A Disk II drive mounted outside <c>disk insert</c> is refused and the file is left untouched.</summary>
+    [Test]
+    public void DiskBoot_UntrackedDiskIi_IsRejected()
+    {
+        var controller = new DiskIIController(this.logger, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(controller);
+        var destinationPath = this.WriteBlankSectorImage(".do");
+        var image = File.ReadAllBytes(destinationPath);
+        image.AsSpan().Fill(0x11);
+        File.WriteAllBytes(destinationPath, image);
+        using var open = new DiskImageFactory().Open(destinationPath);
+        controller.Mount(0, ((Image525AndBlockResult)open).TrackMedia, destinationPath);
+
+        var sourcePath = this.WriteBlankBlockImage(".hdv", 2);
+        var source = File.ReadAllBytes(sourcePath);
+        source[0] = 0x01;
+        source[1] = 0x38;
+        source[2] = 0xB0;
+        source[3] = 0x03;
+        File.WriteAllBytes(sourcePath, source);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, ["6:1", "--from", sourcePath, "--blocks", "0"]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain("not tracked").And.Contain("disk insert"));
+            Assert.That(this.ReadShared(destinationPath), Is.All.EqualTo(0x11));
+        });
+    }
+
+    /// <summary>An empty Disk II drive is refused.</summary>
+    [Test]
+    public void DiskBoot_EmptyDiskIi_IsRejected()
+    {
+        var controller = new DiskIIController(this.logger, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(controller);
+        var sourcePath = this.WriteBlankBlockImage(".hdv", 2);
+        var source = File.ReadAllBytes(sourcePath);
+        source[0] = 0x01;
+        source[1] = 0x38;
+        source[2] = 0xB0;
+        source[3] = 0x03;
+        File.WriteAllBytes(sourcePath, source);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, ["6:1", "--from", sourcePath]);
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("empty"));
+    }
+
+    /// <summary>A mounted nibble image is rejected.</summary>
+    [Test]
+    public void DiskBoot_MountedNibble_IsRejected()
+    {
+        var controller = new DiskIIController(this.logger, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(controller);
+        var nibblePath = this.WriteBlankNibbleImage();
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["6:1", nibblePath]).Success, Is.True);
+        var sourcePath = this.WriteBlankSectorImage(".do");
+        var source = File.ReadAllBytes(sourcePath);
+        source[0] = 0x01;
+        source[1] = 0xA5;
+        source[2] = 0x27;
+        source[3] = 0xC9;
+        source[4] = 0x09;
+        File.WriteAllBytes(sourcePath, source);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, ["6:1", "--from", sourcePath]);
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("nibble").IgnoreCase);
+    }
+
+    /// <summary>A write-protected Disk II mount is refused through <see cref="I525Media.IsReadOnly"/>.</summary>
+    [Test]
+    public void DiskBoot_WriteProtectedDiskIi_IsRejected()
+    {
+        var controller = new DiskIIController(this.logger, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(controller);
+        var destinationPath = this.WriteBlankSectorImage(".do");
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["6:1", destinationPath, "--write-protect"]).Success, Is.True);
+        var sourcePath = this.WriteBlankSectorImage(".do");
+        var source = File.ReadAllBytes(sourcePath);
+        source[0] = 0x01;
+        source[1] = 0xA5;
+        source[2] = 0x27;
+        source[3] = 0xC9;
+        source[4] = 0x09;
+        File.WriteAllBytes(sourcePath, source);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, ["6:1", "--from", sourcePath]);
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("write-protected"));
+    }
+
+    /// <summary>Copying a mounted unit onto itself keeps the live boot bytes.</summary>
+    [Test]
+    public void DiskBoot_SameMountedUnit_KeepsBootBytes()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media: null,
+            imagePath: null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+        var path = this.WriteBlankBlockImage(".po", 1600);
+        var image = File.ReadAllBytes(path);
+        image.AsSpan(0, 512).Fill(0x31);
+        image[0] = 0x01;
+        image[1] = 0x38;
+        image[2] = 0xB0;
+        image[3] = 0x03;
+        image.AsSpan(512, 512).Fill(0x32);
+        image.AsSpan(1024, 512).Fill(0x44);
+        File.WriteAllBytes(path, image);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]).Success, Is.True);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, ["5:1", "--from", "5:1"]);
+        Assert.That(result.Success, Is.True, result.Message);
+        var block2 = new byte[512];
+        card.GetMedia(0)!.ReadBlock(2, block2);
+        var block0 = new byte[512];
+        card.GetMedia(0)!.ReadBlock(0, block0);
+        Assert.Multiple(() =>
+        {
+            Assert.That(block0[3], Is.EqualTo(0x03));
+            Assert.That(block0.AsSpan(4).ToArray(), Is.All.EqualTo(0x31));
+            Assert.That(block2, Is.All.EqualTo(0x44));
+        });
+    }
+
+    /// <summary>Booting a mounted path onto itself does not reopen the image.</summary>
+    [Test]
+    public void DiskBoot_SameMountedPath_DoesNotReopen()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media: null,
+            imagePath: null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+        var factory = new CountingDiskImageFactory();
+        this.debugContext.AttachDiskImageFactory(factory);
+        var path = this.WriteBlankBlockImage(".po", 1600);
+        var image = File.ReadAllBytes(path);
+        image[0] = 0x01;
+        image[1] = 0x38;
+        image[2] = 0xB0;
+        image[3] = 0x03;
+        File.WriteAllBytes(path, image);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]).Success, Is.True);
+        var opensAfterMount = factory.OpenCount;
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [path, "--from", path]);
+        Assert.That(result.Success, Is.True, result.Message);
+        Assert.That(factory.OpenCount, Is.EqualTo(opensAfterMount));
+        Assert.That(this.outputWriter.ToString(), Does.Contain("writing through live media").And.Contain("reading through live media"));
+    }
+
+    /// <summary>A sharing violation on an untracked path names <c>slot:drive</c> and <c>disk insert</c>.</summary>
+    [Test]
+    public void DiskBoot_SharingViolation_ReportsUntrackedMount()
+    {
+        var destinationPath = this.WriteBlankBlockImage(".po", 8);
+        var before = File.ReadAllBytes(destinationPath);
+        var sourcePath = this.WriteBlankBlockImage(".hdv", 2);
+        var source = File.ReadAllBytes(sourcePath);
+        source[0] = 0x01;
+        source[1] = 0x38;
+        source[2] = 0xB0;
+        source[3] = 0x03;
+        File.WriteAllBytes(sourcePath, source);
+        this.debugContext.AttachDiskImageFactory(new SelectiveOpenFailureFactory(
+            destinationPath,
+            new IOException("sharing", unchecked((int)0x80070020))));
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain("not tracked").And.Contain("slot:drive").And.Contain("disk insert"));
+            Assert.That(File.ReadAllBytes(destinationPath), Is.EqualTo(before));
+        });
+    }
+
+    /// <summary>An ordinary I/O failure stays a generic open error.</summary>
+    [Test]
+    public void DiskBoot_OrdinaryIoFailure_IsNotReportedAsUntracked()
+    {
+        var destinationPath = this.WriteBlankBlockImage(".po", 8);
+        var sourcePath = this.WriteBlankBlockImage(".hdv", 2);
+        var source = File.ReadAllBytes(sourcePath);
+        source[0] = 0x01;
+        source[1] = 0x38;
+        source[2] = 0xB0;
+        source[3] = 0x03;
+        File.WriteAllBytes(sourcePath, source);
+        this.debugContext.AttachDiskImageFactory(new SelectiveOpenFailureFactory(
+            destinationPath,
+            new IOException("disk full", unchecked((int)0x80131620))));
+
+        var result = new DiskBootCommand().Execute(this.debugContext, [destinationPath, "--from", sourcePath]);
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.Message, Does.Contain("Cannot open").And.Contain("disk full"));
+        Assert.That(result.Message, Does.Not.Contain("not tracked"));
+    }
+
+    /// <summary>A later block failure restores blocks that were already written.</summary>
+    [Test]
+    public void DiskBoot_PartialBlockWrite_RestoresEarlierBlocks()
+    {
+        using var card = new SmartPortCard(this.logger);
+        var media = new FailSecondBlockMedia(800);
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false),
+            media,
+            "/tmp/partial.po");
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+        var sourcePath = this.WriteBlankBlockImage(".hdv", 2);
+        var source = File.ReadAllBytes(sourcePath);
+        source.AsSpan(0, 512).Fill(0x31);
+        source[0] = 0x01;
+        source[1] = 0x38;
+        source[2] = 0xB0;
+        source[3] = 0x03;
+        source.AsSpan(512, 512).Fill(0x32);
+        File.WriteAllBytes(sourcePath, source);
+
+        var result = new DiskBootCommand().Execute(this.debugContext, ["5:1", "--from", sourcePath]);
+        var block0 = new byte[512];
+        var block1 = new byte[512];
+        media.ReadBlock(0, block0);
+        media.ReadBlock(1, block1);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain("simulated block write failure"));
+            Assert.That(result.ExitCode, Is.EqualTo(1));
+            Assert.That(block0, Is.All.EqualTo(0xAB));
+            Assert.That(block1, Is.All.EqualTo(0xCD));
+        });
+    }
+
+    /// <summary>
     /// <c>disk info</c> reports a mounted image from the retained open result without reopening the file.
     /// </summary>
     [Test]
@@ -2133,6 +2666,44 @@ public sealed class DiskRuntimeCommandsTests
         return (controller, queued, state, scheduler);
     }
 
+    private void WriteEncodedDirtyTrack(DiskIIController controller, byte[] nibbles)
+    {
+        var dispatcher = new IOPageDispatcher();
+        dispatcher.InstallSlotHandlers(6, controller.IOHandlers!);
+        var access = new BusAccess(
+            Address: 0xC0E0,
+            Value: 0,
+            WidthBits: 8,
+            Mode: BusAccessMode.Decomposed,
+            EmulationFlag: true,
+            Intent: AccessIntent.DataRead,
+            SourceId: 0,
+            Cycle: 0,
+            Flags: AccessFlags.None);
+        _ = dispatcher.Read(0xEF, in access);
+        _ = dispatcher.Read(0xED, in access);
+        var write = access with { Intent = AccessIntent.DataWrite };
+        foreach (var nibble in nibbles)
+        {
+            dispatcher.Write(0xED, nibble, in write);
+            dispatcher.Write(0xEC, 0, in write);
+        }
+    }
+
+    private byte[] EncodeFilledTrack(byte fill, byte[]? prefix)
+    {
+        var sectors = new byte[SectorSkew.SectorsPerTrack * 256];
+        sectors.AsSpan().Fill(fill);
+        if (prefix is not null)
+        {
+            prefix.CopyTo(sectors, 0);
+        }
+
+        var nibbles = new byte[GcrEncoder.StandardTrackLength];
+        GcrEncoder.EncodeTrack(254, 0, sectors, nibbles);
+        return nibbles;
+    }
+
     private void DirtyDiskTrack(DiskIIController controller, byte marker, bool motorOn)
     {
         var dispatcher = new IOPageDispatcher();
@@ -2226,6 +2797,81 @@ public sealed class DiskRuntimeCommandsTests
     /// <summary>
     /// A <see cref="DiskImageFactory"/> that counts calls to <see cref="DiskImageFactory.Open"/>.
     /// </summary>
+    /// <summary>
+    /// Opens every path except one, which throws a chosen <see cref="IOException"/>.
+    /// </summary>
+    private sealed class SelectiveOpenFailureFactory : DiskImageFactory
+    {
+        private readonly string failingPath;
+        private readonly string failureMessage;
+        private readonly int failureHResult;
+
+        public SelectiveOpenFailureFactory(string failingPath, IOException failure)
+        {
+            this.failingPath = failingPath;
+            this.failureMessage = failure.Message;
+            this.failureHResult = failure.HResult;
+        }
+
+        /// <inheritdoc />
+        public override DiskImageOpenResult Open(string path, bool forceReadOnly = false)
+        {
+            if (string.Equals(path, this.failingPath, StringComparison.Ordinal))
+            {
+                throw new IOException(this.failureMessage, this.failureHResult);
+            }
+
+            return base.Open(path, forceReadOnly);
+        }
+    }
+
+    /// <summary>
+    /// Block media that accepts the first block write and rejects the first write of block 1.
+    /// Later writes, including a restore, succeed. Blocks 0 and 1 start as <c>0xAB</c> and <c>0xCD</c>.
+    /// </summary>
+    private sealed class FailSecondBlockMedia : IBlockMedia
+    {
+        private readonly byte[] data;
+        private bool rejectedBlock1;
+
+        public FailSecondBlockMedia(int blocks)
+        {
+            this.data = new byte[blocks * 512];
+            this.data.AsSpan(0, 512).Fill(0xAB);
+            this.data.AsSpan(512, 512).Fill(0xCD);
+        }
+
+        /// <inheritdoc />
+        public int BlockSize => 512;
+
+        /// <inheritdoc />
+        public int BlockCount => this.data.Length / 512;
+
+        /// <inheritdoc />
+        public bool IsReadOnly => false;
+
+        /// <inheritdoc />
+        public void ReadBlock(int blockIndex, Span<byte> destination)
+            => this.data.AsSpan(blockIndex * 512, 512).CopyTo(destination);
+
+        /// <inheritdoc />
+        public void WriteBlock(int blockIndex, ReadOnlySpan<byte> source)
+        {
+            if (blockIndex == 1 && !this.rejectedBlock1)
+            {
+                this.rejectedBlock1 = true;
+                throw new IOException("simulated block write failure");
+            }
+
+            source[..512].CopyTo(this.data.AsSpan(blockIndex * 512, 512));
+        }
+
+        /// <inheritdoc />
+        public void Flush()
+        {
+        }
+    }
+
     private sealed class CountingDiskImageFactory : DiskImageFactory
     {
         /// <summary>Gets the number of times <see cref="Open"/> has been called.</summary>

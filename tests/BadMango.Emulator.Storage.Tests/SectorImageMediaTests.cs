@@ -233,6 +233,27 @@ public class SectorImageMediaTests
     }
 
     /// <summary>
+    /// Physical-sector writes update the expected bytes and enforce read-only behavior.
+    /// </summary>
+    [Test]
+    public void WriteSectorPhysical_WritesAndHonorsReadOnly()
+    {
+        using var backend = new RamStorageBackend(ImageFixtures.FivePointTwoFiveBytes);
+        var media = new SectorImageMedia(backend, DiskGeometry.Standard525Dos);
+        var writeArray = new byte[256];
+        Span<byte> write = writeArray;
+        write.Fill(0x7B);
+        media.WriteSectorPhysical(track: 0, physicalSector: 0, write);
+
+        Span<byte> read = stackalloc byte[256];
+        media.ReadSectorPhysical(track: 0, physicalSector: 0, read);
+        Assert.That(read.ToArray(), Is.All.EqualTo(0x7B));
+
+        var readOnly = new SectorImageMedia(backend, DiskGeometry.Standard525Dos, writeProtected: true);
+        Assert.Throws<InvalidOperationException>(() => readOnly.WriteSectorPhysical(track: 0, physicalSector: 0, writeArray));
+    }
+
+    /// <summary>
     /// Constructor rejects geometries whose sector count or sector size differs from the
     /// 16 × 256 baseline that the GCR nibblizer and block view bake in.
     /// </summary>

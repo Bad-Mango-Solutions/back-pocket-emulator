@@ -1933,6 +1933,95 @@ public class DiskIIControllerTests
     }
 
     /// <summary>
+    /// <see cref="DiskIIController.InvalidateTrackCache"/> writes a dirty track back
+    /// before dropping it, and a clean cache is dropped without a write.
+    /// </summary>
+    [Test]
+    public void InvalidateTrackCache_FlushesDirtyTrackBeforeDroppingIt()
+    {
+        var path = Path.Join(Path.GetTempPath(), $"bms-cache-{Guid.NewGuid():N}.do");
+        var image = new byte[35 * 16 * 256];
+        image.AsSpan().Fill(0x11);
+        File.WriteAllBytes(path, image);
+        try
+        {
+            using var open = new DiskImageFactory().Open(path);
+            var both = (Image525AndBlockResult)open;
+            Assert.That(both.SectorImage, Is.Not.Null);
+            var controller = new DiskIIController(NewLoggerMock().Object, motorSettleCycles: 0);
+            controller.SlotNumber = 6;
+            controller.Mount(0, both.TrackMedia, path);
+
+            var sector = new byte[256];
+            both.SectorImage!.ReadSectorPhysical(0, 0, sector);
+            controller.InvalidateTrackCache(0);
+            both.SectorImage.ReadSectorPhysical(0, 0, sector);
+            Assert.That(sector, Is.All.EqualTo(0x11), "A clean cache must not rewrite the medium.");
+
+            var sectors = new byte[16 * 256];
+            sectors.AsSpan().Fill(0x5A);
+            var nibbles = new byte[GcrEncoder.StandardTrackLength];
+            GcrEncoder.EncodeTrack(254, 0, sectors, nibbles);
+            WriteControllerTrack(controller, nibbles);
+            Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.True);
+            both.SectorImage.ReadSectorPhysical(0, 0, sector);
+            Assert.That(sector, Is.All.EqualTo(0x11), "Dirty nibbles stay cached until invalidate flushes them.");
+
+            controller.InvalidateTrackCache(0);
+
+            var dispatcher = new IOPageDispatcher();
+            dispatcher.InstallSlotHandlers(6, controller.IOHandlers!);
+            var access = new BusAccess(
+                Address: 0xC0E0,
+                Value: 0,
+                WidthBits: 8,
+                Mode: BusAccessMode.Decomposed,
+                EmulationFlag: true,
+                Intent: AccessIntent.DataRead,
+                SourceId: 0,
+                Cycle: 0,
+                Flags: AccessFlags.None);
+            _ = dispatcher.Read(0xE9, in access);
+            _ = dispatcher.Read(0xEE, in access);
+            var loads = controller.GetActivitySnapshot().CacheLoadCount;
+            _ = dispatcher.Read(0xEC, in access);
+
+            both.SectorImage.ReadSectorPhysical(0, 0, sector);
+            Assert.Multiple(() =>
+            {
+                Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.False);
+                Assert.That(sector, Is.All.EqualTo(0x5A));
+                Assert.That(controller.GetActivitySnapshot().CacheLoadCount, Is.EqualTo(loads + 1));
+            });
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A flush failure leaves the dirty track cached so the bytes are not discarded.
+    /// </summary>
+    [Test]
+    public void InvalidateTrackCache_WhenFlushThrows_KeepsTheDirtyTrack()
+    {
+        var controller = new DiskIIController(NewLoggerMock().Object, motorSettleCycles: 0);
+        controller.SlotNumber = 6;
+        controller.Mount(0, new ThrowingWriteMedia());
+        WriteControllerTrack(controller, [0xD5, 0xAA]);
+        Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.True);
+
+        Assert.Throws<InvalidOperationException>(() => controller.InvalidateTrackCache(0));
+        Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.True);
+        Assert.Throws<InvalidOperationException>(() => controller.InvalidateTrackCache(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => controller.InvalidateTrackCache(2));
+    }
+
+    /// <summary>
     /// Encodes a full 6656-byte track with deterministic per-sector content so the
     /// standard 48 / 14 / 5 / 349 sector stride is laid down for the live stream
     /// parser tests to consume.
@@ -2059,8 +2148,34 @@ public class DiskIIControllerTests
     }
 
     /// <summary>
-    /// Loads the write latch and shifts one byte so the selected drive's track is dirty.
+    /// Shifts <paramref name="nibbles"/> onto drive 1 with no scheduler, so each byte lands in the next cache slot.
     /// </summary>
+    /// <param name="controller">The controller whose slot-6 handlers receive the writes.</param>
+    /// <param name="nibbles">The nibble bytes to shift, in order.</param>
+    private static void WriteControllerTrack(DiskIIController controller, ReadOnlySpan<byte> nibbles)
+    {
+        var dispatcher = new IOPageDispatcher();
+        dispatcher.InstallSlotHandlers(6, controller.IOHandlers!);
+        var access = new BusAccess(
+            Address: 0xC0E0,
+            Value: 0,
+            WidthBits: 8,
+            Mode: BusAccessMode.Decomposed,
+            EmulationFlag: true,
+            Intent: AccessIntent.DataRead,
+            SourceId: 0,
+            Cycle: 0,
+            Flags: AccessFlags.None);
+        _ = dispatcher.Read(0xEF, in access);
+        _ = dispatcher.Read(0xED, in access);
+        var write = access with { Intent = AccessIntent.DataWrite };
+        foreach (var nibble in nibbles)
+        {
+            dispatcher.Write(0xED, nibble, in write);
+            dispatcher.Write(0xEC, 0, in write);
+        }
+    }
+
     private static void DirtyCurrentTrack(IOPageDispatcher dispatcher, in BusAccess ctx)
     {
         _ = dispatcher.Read(0xEF, in ctx);

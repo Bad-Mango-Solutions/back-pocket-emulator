@@ -2697,6 +2697,15 @@ public class MachineBuilderTests
             return mounted[driveIndex];
         }
 
+        // No cached track, so the interface's flush-before-drop has nothing to preserve.
+        public void InvalidateTrackCache(int driveIndex)
+        {
+            if (driveIndex < 0 || driveIndex >= this.DriveCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(driveIndex));
+            }
+        }
+
         public DiskActivitySnapshot GetActivitySnapshot()
             => new(
                 dataReadCount: 0,
