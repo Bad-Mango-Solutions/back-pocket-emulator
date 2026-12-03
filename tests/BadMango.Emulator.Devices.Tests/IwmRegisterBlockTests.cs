@@ -1,0 +1,882 @@
+// <copyright file="IwmRegisterBlockTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Devices.Tests;
+
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core;
+using BadMango.Emulator.Core.Interfaces.Signaling;
+using BadMango.Emulator.Storage.Backends;
+using BadMango.Emulator.Storage.Formats;
+using BadMango.Emulator.Storage.Gcr;
+
+using Moq;
+
+using Serilog;
+
+/// <summary>
+/// Soft-switch, mode-register, and host-binding tests for <see cref="IwmRegisterBlock"/>.
+/// Media is a synthetic temp nibble image, created and removed in <c>try</c> / <c>finally</c>.
+/// </summary>
+[TestFixture]
+public class IwmRegisterBlockTests
+{
+    /// <summary>
+    /// Phase-on and phase-off accesses step one supplied drive and arm head settle.
+    /// </summary>
+    [Test]
+    public void PhaseStepping_OneDrive_MovesTheHeadThroughTheSoftSwitches()
+    {
+        using var logger = NewLogger();
+        var block = new IwmRegisterBlock(logger);
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            block.SupplyDrives(drives);
+            var drive = drives[0];
+
+            Pulse(block, drive, direction: 1, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.QuarterTrack, Is.EqualTo(2));
+                Assert.That(drive.PhaseLines, Is.EqualTo(1 << 1));
+                Assert.That(drive.SettleUntil, Is.EqualTo((Cycle)(ulong)DiskIIController.DefaultTrackStepSettleCycles));
+            });
+
+            Pulse(block, drive, direction: 1, in access);
+            Assert.That(drive.QuarterTrack, Is.EqualTo(4));
+
+            Pulse(block, drive, direction: -1, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.QuarterTrack, Is.EqualTo(2));
+                Assert.That(drive.PhaseLines, Is.EqualTo(1 << 1));
+            });
+        });
+    }
+
+    /// <summary>
+    /// With two drives, a phase access steps only the selected mechanism.
+    /// </summary>
+    [Test]
+    public void PhaseStepping_TwoDrives_StepsOnlyTheSelectedDrive()
+    {
+        using var logger = NewLogger();
+        var block = new IwmRegisterBlock(logger);
+        var access = Access();
+        WithDrives(logger, count: 2, protectFirst: false, drives =>
+        {
+            block.SupplyDrives(drives);
+            Pulse(block, drives[0], direction: 1, in access);
+            Pulse(block, drives[0], direction: 1, in access);
+            Assert.That(drives[0].QuarterTrack, Is.EqualTo(4));
+            Assert.That(drives[1].QuarterTrack, Is.EqualTo(0));
+
+            block.Write(0x0B, 0, in access);
+            Assert.That(block.SelectedDriveIndex, Is.EqualTo(1));
+            Pulse(block, drives[1], direction: 1, in access);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(drives[0].QuarterTrack, Is.EqualTo(4));
+                Assert.That(drives[0].PhaseLines, Is.EqualTo(1 << 2));
+                Assert.That(drives[1].QuarterTrack, Is.EqualTo(2));
+                Assert.That(drives[1].PhaseLines, Is.EqualTo(1 << 1));
+            });
+        });
+    }
+
+    /// <summary>
+    /// Motor enable follows the selected drive, and the sense line follows that drive's write-protect.
+    /// </summary>
+    [Test]
+    public void MotorAndDriveSelect_SteerEnableAndSense()
+    {
+        using var logger = NewLogger();
+        var block = new IwmRegisterBlock(logger);
+        var access = Access();
+        WithDrives(logger, count: 2, protectFirst: true, drives =>
+        {
+            block.SupplyDrives(drives);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.Sense, Is.True);
+                Assert.That(drives[0].DriveEnable, Is.False);
+                Assert.That(drives[1].DriveEnable, Is.False);
+            });
+
+            block.Write(0x09, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.True);
+                Assert.That(drives[0].DriveEnable, Is.True);
+                Assert.That(drives[1].DriveEnable, Is.False);
+                Assert.That(drives[0].SettleUntil, Is.EqualTo((Cycle)(ulong)DiskIIController.DefaultMotorSettleCycles));
+            });
+
+            block.Read(0x0B, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.SelectedDriveIndex, Is.EqualTo(1));
+                Assert.That(block.Sense, Is.False);
+                Assert.That(drives[0].DriveEnable, Is.False);
+                Assert.That(drives[1].DriveEnable, Is.True);
+            });
+
+            block.Write(0x0A, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.SelectedDriveIndex, Is.EqualTo(0));
+                Assert.That(block.Sense, Is.True);
+                Assert.That(drives[0].DriveEnable, Is.True);
+                Assert.That(drives[1].DriveEnable, Is.False);
+            });
+
+            block.Write(0x08, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(drives[0].DriveEnable, Is.False);
+                Assert.That(drives[1].DriveEnable, Is.False);
+            });
+        });
+    }
+
+    /// <summary>
+    /// Deselect and a completed motor-off flush the outgoing mechanism. Selecting the
+    /// current drive again does not.
+    /// </summary>
+    [Test]
+    public void DriveSelectAndMotorStop_FlushTheOutgoingDrive()
+    {
+        using var logger = NewLogger();
+        var block = new IwmRegisterBlock(logger);
+        var access = Access();
+        WithDrives(logger, count: 2, protectFirst: false, drives =>
+        {
+            block.SupplyDrives(drives);
+            var outgoing = drives[0];
+            var firstSlot = Dirty(outgoing, 0xD5);
+            block.Write(0x0A, 0, in access);
+            Assert.That(outgoing.IsTrackDirty, Is.True, "Selecting the drive that is already selected does not flush.");
+
+            block.Write(0x0B, 0, in access);
+            Assert.That(outgoing.IsTrackDirty, Is.False);
+            AssertTrackByte(outgoing, firstSlot, 0xD5);
+
+            block.Write(0x0A, 0, in access);
+            block.Write(0x09, 0, in access);
+            var secondSlot = Dirty(outgoing, 0xAA);
+            block.Write(0x08, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(outgoing.IsTrackDirty, Is.False);
+            });
+            AssertTrackByte(outgoing, secondSlot, 0xAA);
+        });
+    }
+
+    /// <summary>
+    /// Enable drops on the motor-off access when no clock is bound, when the hold is zero,
+    /// when the mode register disables the timer, and when the host rebinds the clock.
+    /// </summary>
+    [Test]
+    public void MotorOff_DropsEnableImmediatelyWhenTheHoldCannotRun()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var unclocked = new IwmRegisterBlock(logger);
+            unclocked.SupplyDrives(drives);
+            unclocked.Write(0x09, 0, in access);
+            unclocked.Write(0x08, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(unclocked.IsMotorOn, Is.False);
+                Assert.That(unclocked.IsMotorOffPending, Is.False);
+                Assert.That(drive.DriveEnable, Is.False);
+            });
+
+            var clock = NewClock();
+            var zeroHold = new IwmRegisterBlock(logger, motorOffDelayCycles: 0);
+            zeroHold.BindClock(clock.Context);
+            zeroHold.SupplyDrives(drives);
+            zeroHold.Write(0x09, 0, in access);
+            zeroHold.Write(0x08, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(zeroHold.IsMotorOn, Is.False);
+                Assert.That(drive.DriveEnable, Is.False);
+                Assert.That(clock.Scheduler.PendingEventCount, Is.Zero);
+            });
+
+            var disabled = new IwmRegisterBlock(logger, motorOffDelayCycles: 1000);
+            disabled.BindClock(clock.Context);
+            disabled.SupplyDrives(drives);
+            disabled.Write(0x0D, 0, in access);
+            disabled.Write(0x0F, (byte)IwmMode.TimerDisabled, in access);
+            Assert.That(disabled.IsDiskIICompatible, Is.False);
+            disabled.Write(0x09, 0, in access);
+            disabled.Write(0x08, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(disabled.Mode, Is.EqualTo(IwmMode.TimerDisabled));
+                Assert.That(disabled.IsMotorOn, Is.False);
+                Assert.That(drive.DriveEnable, Is.False);
+                Assert.That(clock.Scheduler.PendingEventCount, Is.Zero);
+            });
+
+            var held = new IwmRegisterBlock(logger, motorOffDelayCycles: 1000);
+            held.BindClock(clock.Context);
+            held.SupplyDrives(drives);
+            held.Write(0x09, 0, in access);
+            held.Write(0x08, 0, in access);
+            Assert.That(drive.DriveEnable, Is.True);
+            held.BindClock(null);
+            Assert.Multiple(() =>
+            {
+                Assert.That(held.IsMotorOn, Is.False);
+                Assert.That(held.IsMotorOffPending, Is.False);
+                Assert.That(drive.DriveEnable, Is.False);
+            });
+        });
+    }
+
+    /// <summary>
+    /// In Disk II-compatible mode the motor-off access holds enable until the deadline.
+    /// A motor-on access before then cancels the hold and does not arm a new spin-up.
+    /// </summary>
+    [Test]
+    public void MotorOffTimer_HoldsEnableUntilTheDeadline_AndMotorOnCancelsIt()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        const int delay = 80;
+        const int spinUp = 40;
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: spinUp, motorOffDelayCycles: delay);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+
+            block.Write(0x09, 0, in access);
+            Assert.That(drive.SettleUntil, Is.EqualTo(new Cycle(spinUp)));
+            clock.Scheduler.Advance(new Cycle(10));
+            block.Write(0x08, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.True);
+                Assert.That(block.IsMotorOffPending, Is.True);
+                Assert.That(drive.DriveEnable, Is.True);
+            });
+
+            clock.Scheduler.Advance(new Cycle(delay - 11));
+            Assert.That(drive.DriveEnable, Is.True, "The hold has not reached its deadline.");
+
+            block.Write(0x09, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOffPending, Is.False);
+                Assert.That(block.IsMotorOn, Is.True);
+                Assert.That(drive.DriveEnable, Is.True);
+                Assert.That(drive.SettleUntil, Is.EqualTo(new Cycle(spinUp)));
+            });
+
+            clock.Scheduler.Advance(new Cycle(delay));
+            Assert.That(drive.DriveEnable, Is.True, "Cancelling the hold leaves the platter spinning.");
+
+            block.Write(0x08, 0, in access);
+            clock.Scheduler.Advance(new Cycle(delay));
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(block.IsMotorOffPending, Is.False);
+                Assert.That(drive.DriveEnable, Is.False);
+            });
+        });
+    }
+
+    /// <summary>
+    /// While the hold is counting, selecting the other drive moves enable onto it and
+    /// arms that drive's spin-up. The original deadline still stops whichever drive is selected.
+    /// </summary>
+    [Test]
+    public void DriveSelect_DuringTheHold_SteersEnableAndSettle()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        const int delay = 80;
+        const int spinUp = 40;
+        WithDrives(logger, count: 2, protectFirst: false, drives =>
+        {
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorSettleCycles: spinUp, motorOffDelayCycles: delay);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            clock.Scheduler.Advance(new Cycle(10));
+            block.Write(0x08, 0, in access);
+            block.Write(0x0B, 0, in access);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(drives[0].DriveEnable, Is.False);
+                Assert.That(drives[1].DriveEnable, Is.True);
+                Assert.That(drives[1].SettleUntil, Is.EqualTo(new Cycle(10 + spinUp)));
+                Assert.That(drives[1].LastUpdateCycle, Is.EqualTo(new Cycle(10)));
+                Assert.That(block.IsMotorOffPending, Is.True);
+            });
+
+            clock.Scheduler.Advance(new Cycle(delay - 1));
+            Assert.That(drives[1].DriveEnable, Is.True);
+            clock.Scheduler.Advance(new Cycle(1));
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(drives[0].DriveEnable, Is.False);
+                Assert.That(drives[1].DriveEnable, Is.False);
+            });
+        });
+    }
+
+    /// <summary>
+    /// Q6 and Q7 accesses change latch state. Reads return the placeholder, not a nibble
+    /// and not the write-protect bit, and a write-load byte is not stored in the mode register.
+    /// </summary>
+    [Test]
+    public void Q6Q7_UpdateLatches_AndReadsReturnThePlaceholder()
+    {
+        using var logger = NewLogger();
+        var block = new IwmRegisterBlock(logger);
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: true, drives =>
+        {
+            var drive = drives[0];
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsQ6High, Is.False);
+                Assert.That(block.IsQ7High, Is.False);
+                Assert.That(block.IsDiskIICompatible, Is.True);
+            });
+
+            Assert.That(block.Read(0x0C, in access), Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+            Assert.That(block.IsQ6High, Is.False);
+
+            block.Write(0x0D, 0, in access);
+            Assert.That(block.IsQ6High, Is.True);
+            block.Write(0x0F, 0x3F, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsQ7High, Is.True);
+                Assert.That(block.IsDiskIICompatible, Is.True);
+                Assert.That(drive.WriteRequest, Is.False);
+            });
+
+            block.Write(0x0E, 0, in access);
+            Assert.That(block.IsQ7High, Is.False);
+            Assert.That(block.IsQ6High, Is.True);
+            var sensed = block.Read(0x0D, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.Sense, Is.True);
+                Assert.That(sensed, Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+                Assert.That(sensed, Is.Not.EqualTo(0x80));
+            });
+
+            block.Write(0x0C, 0, in access);
+            block.Write(0x0E, 0, in access);
+            var sample = drive.ReadData(null);
+            var dataPath = block.Read(0x0C, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsQ6High, Is.False);
+                Assert.That(block.IsQ7High, Is.False);
+                Assert.That(sample.Data, Is.EqualTo(0x80));
+                Assert.That(dataPath, Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+                Assert.That(dataPath, Is.Not.EqualTo(sample.Data));
+                Assert.That(drive.SpinPosition, Is.EqualTo(0));
+            });
+
+            var peek = Access(AccessFlags.NoSideEffects);
+            for (var offset = 0; offset < IwmRegisterBlock.RegisterCount; offset++)
+            {
+                Assert.That(block.Read((byte)offset, in peek), Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+            }
+
+            Assert.That(block.IsQ6High, Is.False);
+            Assert.That(drive.QuarterTrack, Is.EqualTo(0));
+        });
+    }
+
+    /// <summary>
+    /// The mode register loads from a Q6=1, Q7=1 write only while enable is clear.
+    /// Reset returns Disk II-compatible mode, including the motor-off hold, after that write.
+    /// </summary>
+    [Test]
+    public void ModeRegister_LoadsOnlyWhileEnableIsClear_AndResetRestoresDiskIIMode()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        const int delay = 50;
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorOffDelayCycles: delay);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            Assert.That(block.IsDiskIICompatible, Is.True);
+
+            block.Write(0x0D, 0x89, in access);
+            Assert.That(block.Read(0x0F, in access), Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsQ6High, Is.True);
+                Assert.That(block.IsQ7High, Is.True);
+                Assert.That(block.IsDiskIICompatible, Is.True);
+            });
+
+            block.Write(0x0F, 0x89, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That((byte)block.Mode, Is.EqualTo(0x89));
+                Assert.That(block.IsDiskIICompatible, Is.False);
+            });
+
+            Pulse(block, drive, direction: 1, in access);
+            block.Write(0x0B, 0, in access);
+            block.Write(0x09, 0, in access);
+            block.Write(0x0F, (byte)IwmMode.TimerDisabled, in access);
+            Assert.That((byte)block.Mode, Is.EqualTo(0x89), "Enable is asserted, so the byte is not a mode write.");
+
+            block.Reset();
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsDiskIICompatible, Is.True);
+                Assert.That(block.Mode, Is.EqualTo(IwmMode.None));
+                Assert.That(block.IsQ6High, Is.False);
+                Assert.That(block.IsQ7High, Is.False);
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(block.IsMotorOffPending, Is.False);
+                Assert.That(block.SelectedDriveIndex, Is.EqualTo(0));
+                Assert.That(drive.DriveEnable, Is.False);
+                Assert.That(drive.QuarterTrack, Is.EqualTo(0));
+                Assert.That(drive.PhaseLines, Is.EqualTo(0));
+            });
+
+            block.Write(0x09, 0, in access);
+            block.Write(0x08, 0, in access);
+            Assert.That(drive.DriveEnable, Is.True, "Reset restored the Disk II motor-off hold.");
+            clock.Scheduler.Advance(new Cycle(delay - 1));
+            Assert.That(drive.DriveEnable, Is.True);
+            clock.Scheduler.Advance(new Cycle(1));
+            Assert.That(drive.DriveEnable, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Test mode lets a mode write land while the motor-off timer is still holding enable.
+    /// Setting the timer-disabled bit then drops that hold.
+    /// </summary>
+    [Test]
+    public void TestMode_AllowsAModeWriteWhileTheTimerHoldsEnable()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        const int delay = 200;
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorOffDelayCycles: delay);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+
+            block.Write(0x0D, 0, in access);
+            block.Write(0x0F, (byte)IwmMode.TestMode, in access);
+            block.Write(0x09, 0, in access);
+            block.Write(0x08, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOffPending, Is.True);
+                Assert.That(drive.DriveEnable, Is.True);
+            });
+
+            // Test mode is already set, so this write is accepted while the hold still asserts enable.
+            block.Write(0x0F, (byte)(IwmMode.TestMode | IwmMode.TimerDisabled), in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.Mode, Is.EqualTo(IwmMode.TestMode | IwmMode.TimerDisabled));
+                Assert.That(block.IsDiskIICompatible, Is.False);
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(block.IsMotorOffPending, Is.False);
+                Assert.That(drive.DriveEnable, Is.False);
+            });
+
+            clock.Scheduler.Advance(new Cycle(delay));
+            Assert.That(drive.DriveEnable, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// A mode write that completes by raising Q6, rather than Q7, is stored the same way.
+    /// While the hold is counting and test mode is clear, the same shape is ignored.
+    /// </summary>
+    [Test]
+    public void ModeRegister_AlsoLoadsWhenQ6CompletesThePair_AndTheHoldBlocksIt()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var block = new IwmRegisterBlock(logger, motorOffDelayCycles: 100);
+            var clock = NewClock();
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+
+            block.Write(0x0F, (byte)IwmMode.FastBitCell, in access);
+            Assert.That(block.IsDiskIICompatible, Is.True, "Q7 alone does not select the mode register.");
+            block.Write(0x0D, (byte)IwmMode.FastBitCell, in access);
+            Assert.That(block.Mode, Is.EqualTo(IwmMode.FastBitCell));
+
+            block.Reset();
+            block.Write(0x09, 0, in access);
+            block.Write(0x08, 0, in access);
+            Assert.That(block.IsMotorOffPending, Is.True);
+            block.Write(0x0F, 0, in access);
+            block.Write(0x0D, (byte)IwmMode.FastBitCell, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsQ6High, Is.True);
+                Assert.That(block.IsQ7High, Is.True);
+                Assert.That(block.IsDiskIICompatible, Is.True);
+            });
+        });
+    }
+
+    /// <summary>
+    /// At most two drives. A third mechanism, a repeated instance, a null entry, and a
+    /// drive index outside 0..1 are rejected and leave the previous selection in place.
+    /// </summary>
+    [Test]
+    public void SupplyAndSelect_RejectMoreThanTwoDrives()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        var block = new IwmRegisterBlock(logger);
+        var first = BareDrive(logger, 0);
+        var second = BareDrive(logger, 1);
+        var extra = BareDrive(logger, 2);
+
+        block.Write(0x09, 0, in access);
+        block.SupplyDrives([first]);
+        Assert.That(first.DriveEnable, Is.True);
+
+        block.SupplyDrives([first, second]);
+        block.Write(0x0B, 0, in access);
+        Assert.Multiple(() =>
+        {
+            Assert.That(IwmRegisterBlock.DriveCountValue, Is.EqualTo(2));
+            Assert.That(block.SelectedDriveIndex, Is.EqualTo(1));
+            Assert.That(second.DriveEnable, Is.True);
+            Assert.That(first.DriveEnable, Is.False);
+        });
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => block.SupplyDrives([first, second, extra]));
+        Assert.Throws<ArgumentException>(() => block.SupplyDrives([first, first]));
+        Assert.Throws<ArgumentNullException>(() => block.SupplyDrives(null!));
+        Assert.Throws<ArgumentNullException>(() => block.SupplyDrives([first, null!]));
+        Assert.Multiple(() =>
+        {
+            Assert.That(second.DriveEnable, Is.True);
+            Assert.That(extra.DriveEnable, Is.False);
+            Assert.That(block.SelectedDriveIndex, Is.EqualTo(1));
+        });
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => block.SelectDrive(2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => block.SelectDrive(-1));
+        Assert.That(block.SelectedDriveIndex, Is.EqualTo(1));
+
+        block.SupplyDrives([]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(block.IsMotorOn, Is.True);
+            Assert.That(block.SelectedDriveIndex, Is.EqualTo(1));
+            Assert.That(second.DriveEnable, Is.False);
+            Assert.That(block.Sense, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// A side-effect-free read or write does not step, run the motor, or move Q6/Q7.
+    /// </summary>
+    [Test]
+    public void SideEffectFreeAccess_DoesNotChangeLatchesOrTheHead()
+    {
+        using var logger = NewLogger();
+        var block = new IwmRegisterBlock(logger);
+        var peek = Access(AccessFlags.NoSideEffects);
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            block.SupplyDrives(drives);
+            Assert.That(block.Read(0x03, in peek), Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+            block.Write(0x09, 0, in peek);
+            block.Write(0x0D, 0, in peek);
+            block.Write(0x0F, (byte)IwmMode.LatchMode, in peek);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(drive.QuarterTrack, Is.EqualTo(0));
+                Assert.That(drive.PhaseLines, Is.EqualTo(0));
+                Assert.That(drive.DriveEnable, Is.False);
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(block.IsQ6High, Is.False);
+                Assert.That(block.IsQ7High, Is.False);
+                Assert.That(block.IsDiskIICompatible, Is.True);
+            });
+        });
+    }
+
+    /// <summary>
+    /// The host installs the handlers. Slot 3 receives them; slot 6 is left alone.
+    /// </summary>
+    [Test]
+    public void AttachToIoPage_MapsTheBlockOntoTheHostSlot()
+    {
+        using var logger = NewLogger();
+        var block = new IwmRegisterBlock(logger);
+        var access = Access();
+        WithDrives(logger, count: 2, protectFirst: false, drives =>
+        {
+            block.SupplyDrives(drives);
+            var handlers = new SlotIOHandlers();
+            block.AttachToIoPage(handlers);
+            var dispatcher = new IOPageDispatcher();
+            dispatcher.InstallSlotHandlers(3, handlers);
+
+            Assert.That(dispatcher.Read(0xB9, in access), Is.EqualTo(IwmRegisterBlock.DataPathPlaceholder));
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.True);
+                Assert.That(drives[0].DriveEnable, Is.True);
+                Assert.That(drives[1].DriveEnable, Is.False);
+            });
+
+            dispatcher.Write(0xBB, 0, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.SelectedDriveIndex, Is.EqualTo(1));
+                Assert.That(drives[0].DriveEnable, Is.False);
+                Assert.That(drives[1].DriveEnable, Is.True);
+            });
+
+            var untouched = dispatcher.Read(0xE9, in access);
+            Assert.Multiple(() =>
+            {
+                Assert.That(untouched, Is.EqualTo(0xFF));
+                Assert.That(drives[1].DriveEnable, Is.True);
+                Assert.That(block.IsMotorOn, Is.True);
+            });
+        });
+    }
+
+    /// <summary>
+    /// RESET' restores Disk II-compatible mode and drops the switches without rewinding the head.
+    /// Power-on <see cref="IwmRegisterBlock.Reset"/> does rewind it.
+    /// </summary>
+    [Test]
+    public void OnResetAsserted_RestoresDiskIIMode_AndKeepsTheHead()
+    {
+        using var logger = NewLogger();
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            var clock = NewClock();
+            var block = new IwmRegisterBlock(logger, motorOffDelayCycles: 500);
+            block.BindClock(clock.Context);
+            block.SupplyDrives(drives);
+            Pulse(block, drive, direction: 1, in access);
+            block.Write(0x0D, 0, in access);
+            block.Write(0x0F, (byte)IwmMode.Asynchronous, in access);
+            block.Write(0x0B, 0, in access);
+            block.Write(0x09, 0, in access);
+            block.Write(0x08, 0, in access);
+            Assert.That(block.IsMotorOffPending, Is.True);
+            Assert.That(drive.QuarterTrack, Is.EqualTo(2));
+
+            block.OnResetAsserted(new Cycle(10));
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsDiskIICompatible, Is.True);
+                Assert.That(block.IsQ6High, Is.False);
+                Assert.That(block.IsQ7High, Is.False);
+                Assert.That(block.IsMotorOn, Is.False);
+                Assert.That(block.IsMotorOffPending, Is.False);
+                Assert.That(block.SelectedDriveIndex, Is.EqualTo(0));
+                Assert.That(drive.DriveEnable, Is.False);
+                Assert.That(drive.PhaseLines, Is.EqualTo(0));
+                Assert.That(drive.QuarterTrack, Is.EqualTo(2));
+            });
+
+            block.Write(0x09, 0, in access);
+            clock.Scheduler.Advance(new Cycle(500));
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsMotorOn, Is.True);
+                Assert.That(drive.DriveEnable, Is.True);
+            });
+
+            block.OnResetReleased(new Cycle(11));
+            Assert.That(drive.QuarterTrack, Is.EqualTo(2));
+            Assert.That(block.IsMotorOn, Is.True);
+
+            block.Reset();
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.IsDiskIICompatible, Is.True);
+                Assert.That(drive.QuarterTrack, Is.EqualTo(0));
+            });
+        });
+    }
+
+    /// <summary>
+    /// Selecting drive 2 when only drive 1 was supplied releases drive 1 and steps nothing.
+    /// </summary>
+    [Test]
+    public void SelectingAnUnsuppliedSecondDrive_ReleasesTheFirst()
+    {
+        using var logger = NewLogger();
+        var block = new IwmRegisterBlock(logger);
+        var access = Access();
+        WithDrives(logger, count: 1, protectFirst: false, drives =>
+        {
+            var drive = drives[0];
+            block.SupplyDrives(drives);
+            block.Write(0x09, 0, in access);
+            Pulse(block, drive, direction: 1, in access);
+            block.Write(0x0B, 0, in access);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(block.SelectedDriveIndex, Is.EqualTo(1));
+                Assert.That(block.IsMotorOn, Is.True);
+                Assert.That(drive.DriveEnable, Is.False);
+                Assert.That(drive.QuarterTrack, Is.EqualTo(2));
+                Assert.That(block.Sense, Is.False);
+            });
+
+            block.Read(0x03, in access);
+            Assert.That(drive.QuarterTrack, Is.EqualTo(2));
+            Assert.That(drive.PhaseLines, Is.EqualTo(1 << 1));
+        });
+    }
+
+    /// <summary>The constructor rejects a null logger and a negative settle or hold.</summary>
+    [Test]
+    public void Constructor_RejectsANullLoggerAndANegativeSettle()
+    {
+        using var logger = NewLogger();
+        Assert.Throws<ArgumentNullException>(() => new IwmRegisterBlock(null!));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new IwmRegisterBlock(logger, motorSettleCycles: -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new IwmRegisterBlock(logger, trackStepSettleCycles: -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new IwmRegisterBlock(logger, motorOffDelayCycles: -1));
+    }
+
+    private static void Pulse(IwmRegisterBlock block, Drive525 drive, int direction, in BusAccess access)
+    {
+        var current = (drive.QuarterTrack >> 1) & 3;
+        var next = (current + direction) & 3;
+        block.Write((byte)((next << 1) | 1), 0, in access);
+        _ = block.Read((byte)(current << 1), in access);
+    }
+
+    private static int Dirty(Drive525 drive, byte nibble)
+    {
+        var slot = drive.SpinPosition;
+        drive.SetWriteRequest(true);
+        var stored = drive.WriteData(nibble, null);
+        Assert.That(stored.Stored, Is.True);
+        drive.SetWriteRequest(false);
+        return slot;
+    }
+
+    private static void AssertTrackByte(Drive525 drive, int slot, byte expected)
+    {
+        var buffer = new byte[GcrEncoder.StandardTrackLength];
+        drive.Media!.ReadTrack(0, buffer);
+        Assert.That(buffer[slot], Is.EqualTo(expected));
+    }
+
+    private static Drive525 BareDrive(ILogger logger, int index)
+        => new(index, logger, static _ => { }, static (_, _, _) => { });
+
+    private static BusAccess Access(AccessFlags flags = AccessFlags.None) => new(
+        Address: 0,
+        Value: 0,
+        WidthBits: 8,
+        Mode: BusAccessMode.Decomposed,
+        EmulationFlag: true,
+        Intent: AccessIntent.DataRead,
+        SourceId: 0,
+        Cycle: 0,
+        Flags: flags);
+
+    private static (Scheduler Scheduler, IEventContext Context) NewClock()
+    {
+        var scheduler = new Scheduler();
+        var context = new EventContext(scheduler, new Mock<ISignalBus>().Object, new Mock<IMemoryBus>().Object);
+        scheduler.SetEventContext(context);
+        return (scheduler, context);
+    }
+
+    private static Serilog.Core.Logger NewLogger() => new LoggerConfiguration().CreateLogger();
+
+    private static void WithDrives(ILogger logger, int count, bool protectFirst, Action<Drive525[]> body)
+    {
+        var root = Path.Join(Path.GetTempPath(), "bpe-iwm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var backends = new List<FileStorageBackend>(count);
+        try
+        {
+            var drives = new Drive525[count];
+            for (var i = 0; i < count; i++)
+            {
+                var path = Path.Join(root, "disk" + i + ".nib");
+                var raw = new byte[35 * GcrEncoder.StandardTrackLength];
+                for (var nibble = 0; nibble < GcrEncoder.StandardTrackLength; nibble++)
+                {
+                    raw[nibble] = (byte)(0x80 | (nibble & 0x7F));
+                }
+
+                File.WriteAllBytes(path, raw);
+                var protect = protectFirst && i == 0;
+                var backend = new FileStorageBackend(path, readOnly: protect);
+                backends.Add(backend);
+                var drive = new Drive525(i, logger, static _ => { }, static (_, _, _) => { });
+                drive.Media = new NibbleImageMedia(backend, trackCount: 35, writeProtected: protect);
+                drives[i] = drive;
+            }
+
+            body(drives);
+        }
+        finally
+        {
+            for (var i = 0; i < backends.Count; i++)
+            {
+                backends[i].Dispose();
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+}
