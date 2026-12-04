@@ -325,7 +325,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             {
                 iwm.Flush(driveIndex);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
             {
                 logger.Warning(
                     ex,
