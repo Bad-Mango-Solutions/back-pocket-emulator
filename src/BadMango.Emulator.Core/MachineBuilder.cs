@@ -1324,7 +1324,7 @@ public sealed partial class MachineBuilder
                 var (ramMedia, resolvedImagePath) = BuildRamMedia(pathResolver, pendingMount.Slot, drive);
                 try
                 {
-                    InvokeAddUnit(storageCard, drive, ramMedia, resolvedImagePath, pendingMount.Slot);
+                    InvokeAddUnit(storageCard, drive, ramMedia, trackMedia: null, resolvedImagePath, pendingMount.Slot);
                 }
                 catch
                 {
@@ -1343,7 +1343,7 @@ public sealed partial class MachineBuilder
                         $"Slot {pendingMount.Slot} unit {drive.Unit} is non-removable but has no image.");
                 }
 
-                InvokeAddUnit(storageCard, drive, media: null, imagePath: null, pendingMount.Slot);
+                InvokeAddUnit(storageCard, drive, media: null, trackMedia: null, imagePath: null, pendingMount.Slot);
                 continue;
             }
 
@@ -1380,7 +1380,21 @@ public sealed partial class MachineBuilder
                 _ => null,
             };
 
-            if (media is null)
+            I525Media? trackMedia = open switch
+            {
+                Image525Result trackOnly => trackOnly.Media,
+                Image525AndBlockResult both => both.TrackMedia,
+                _ => null,
+            };
+
+            if (drive.Kind == VolumeKind.Floppy525 && trackMedia is null)
+            {
+                open.Dispose();
+                throw new InvalidOperationException(
+                    $"Slot {pendingMount.Slot} unit {drive.Unit} image '{imagePath}' has no 5.25\" track view required by driveport.");
+            }
+
+            if (drive.Kind != VolumeKind.Floppy525 && media is null)
             {
                 open.Dispose();
                 throw new InvalidOperationException(
@@ -1389,7 +1403,7 @@ public sealed partial class MachineBuilder
 
             try
             {
-                InvokeAddUnit(storageCard, drive, media, resolvedPath, pendingMount.Slot);
+                InvokeAddUnit(storageCard, drive, media, trackMedia, resolvedPath, pendingMount.Slot);
             }
             catch
             {
@@ -1536,10 +1550,22 @@ public sealed partial class MachineBuilder
         }
     }
 
-    private static void InvokeAddUnit(IProfileStorageCard storageCard, DriveDeclaration drive, IBlockMedia? media, string? imagePath, int slot)
+    private static void InvokeAddUnit(
+        IProfileStorageCard storageCard,
+        DriveDeclaration drive,
+        IBlockMedia? media,
+        I525Media? trackMedia,
+        string? imagePath,
+        int slot)
     {
         try
         {
+            if (storageCard is IProfileStorageCardWithTrackMedia storageCardWithTrackMedia)
+            {
+                storageCardWithTrackMedia.AddUnit(drive, media, trackMedia, imagePath);
+                return;
+            }
+
             storageCard.AddUnit(drive, media, imagePath);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
