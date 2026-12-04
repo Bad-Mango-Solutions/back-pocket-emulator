@@ -9,6 +9,7 @@ using System.Text.Json;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Emulation.Cpu;
 
@@ -23,6 +24,161 @@ public sealed class DrivePortCardTests
     private const ushort Program = 0x0300;
     private const ushort BlockBuffer = 0x2000;
     private const ushort ParameterList = 0x0400;
+
+    /// <summary>
+    /// Verifies the default DrivePort ROM publishes the clean-room block-device entries and metadata.
+    /// </summary>
+    [Test]
+    public void FirmwareRom_DefaultLayout_PublishesEntriesIdsAndTrapSentinels()
+    {
+        using IMachine machine = Build(
+            null,
+            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525" } ] }"""));
+        DrivePortCard card = CardIn(machine, 7);
+        ICpu cpu = machine.Cpu;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.ROMRegion, Is.Not.Null);
+            Assert.That(cpu.Read8(0xC701), Is.EqualTo(0x20));
+            Assert.That(cpu.Read8(0xC703), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8(0xC705), Is.EqualTo(0x03));
+            Assert.That(cpu.Read8(0xC707), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8(0xC708), Is.EqualTo(0x4C));
+            Assert.That(cpu.Read8(0xC709), Is.EqualTo(0x10));
+            Assert.That(cpu.Read8(0xC70A), Is.EqualTo(0xC7));
+            Assert.That(cpu.Read8(0xC780), Is.EqualTo(0xDB));
+            Assert.That(cpu.Read8(0xC783), Is.EqualTo(0xDB));
+            Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
+            Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(0x0F));
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+        });
+    }
+
+    /// <summary>
+    /// Verifies entering the empty card from <c>$Cn00</c> reaches the clean-room stub and halts.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_HaltsWithoutBootingForever()
+    {
+        using IMachine machine = Build(
+            null,
+            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525" } ] }"""));
+        Power(machine);
+        ICpu cpu = machine.Cpu;
+
+        cpu.SetPC(0xC700);
+        RunUntilHalt(machine);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Halted, Is.True);
+            Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
+            Assert.That(cpu.GetPC(), Is.EqualTo(0xC73Fu));
+            Assert.That(cpu.Read8(0xC73E), Is.EqualTo(0xDB));
+        });
+    }
+
+    /// <summary>
+    /// Verifies a profile-supplied ROM replaces the generated image without disabling routed calls.
+    /// </summary>
+    [Test]
+    public void FromProfile_ConfigRom_PreservesRomAndHostTraps()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x59, blocks: 2);
+            var romBytes = new byte[DiskIIBootRom.RomSize];
+            romBytes[0x00] = 0x4C;
+            romBytes[0x01] = 0xA5;
+            romBytes[0x80] = 0xEA;
+            romBytes[0x83] = 0xEA;
+            string romPath = Path.Join(root, "synthetic-p5a.rom");
+            File.WriteAllBytes(romPath, romBytes);
+            SlotCardProfile card = Card(
+                7,
+                """{ "rom": "driveport-p5a", "drives": [ { "unit": 1, "image": "disk.hdv" } ] }""");
+            using IMachine machine = BuildWithRom(root, card, romPath);
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            ITrapRegistry traps = machine.GetComponent<ITrapRegistry>()!;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(0xC700), Is.EqualTo(romBytes[0x00]));
+                Assert.That(cpu.Read8(0xC701), Is.EqualTo(romBytes[0x01]));
+                Assert.That(cpu.Read8(0xC780), Is.EqualTo(romBytes[0x80]));
+                Assert.That(cpu.Read8(0xC783), Is.EqualTo(romBytes[0x83]));
+                Assert.That(traps.HasTrap(0xC780), Is.True);
+                Assert.That(traps.HasTrap(0xC783), Is.True);
+            });
+
+            PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer, block: 0);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x59));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies the optional real P5A provisioning path when the user explicitly supplies one.
+    /// </summary>
+    [Test]
+    [Explicit("Requires a user-supplied 256-byte Disk II P5A image.")]
+    public void FromProfile_ConfigRom_UserSuppliedP5A_IsInstalled()
+    {
+        string romPath = Environment.GetEnvironmentVariable("DRIVEPORT_P5A_ROM") ?? string.Empty;
+        Assume.That(romPath, Is.Not.Empty, "Set DRIVEPORT_P5A_ROM to a user-supplied 256-byte P5A image.");
+        Assume.That(File.Exists(romPath), Is.True, "DRIVEPORT_P5A_ROM does not name an existing file.");
+        Assert.That(new FileInfo(romPath).Length, Is.EqualTo(DiskIIBootRom.RomSize));
+
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = BuildWithRom(
+                root,
+                Card(7, """{ "rom": "driveport-p5a" }"""),
+                Path.GetFullPath(romPath));
+            byte[] expected = File.ReadAllBytes(romPath);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Read8(0xC700), Is.EqualTo(expected[0x00]));
+                Assert.That(machine.Cpu.Read8(0xC780), Is.EqualTo(expected[0x80]));
+                Assert.That(machine.Cpu.Read8(0xC783), Is.EqualTo(expected[0x83]));
+                Assert.That(machine.Cpu.Read8(0xC7FF), Is.EqualTo(expected[0xFF]));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies direct boot-ROM loading preserves its 256-byte contract.
+    /// </summary>
+    [Test]
+    public void LoadBootRom_RejectsNullAndWrongSize()
+    {
+        using IMachine machine = Build(null, Card(7, """{}"""));
+        DrivePortCard card = CardIn(machine, 7);
+
+        Assert.Multiple(() =>
+        {
+            Assert.Throws<ArgumentNullException>(() => card.LoadBootRom(null!));
+            Assert.Throws<ArgumentException>(() => card.LoadBootRom(new byte[DiskIIBootRom.RomSize - 1]));
+            Assert.Throws<ArgumentException>(() => card.LoadBootRom(new byte[DiskIIBootRom.RomSize + 1]));
+        });
+    }
 
     /// <summary>
     /// Verifies SmartPort STATUS and DIB route only non-floppy525 units in profile order.
@@ -302,6 +458,27 @@ public sealed class DrivePortCardTests
         return builder.FromProfile(Profile(cards), Resolver(directory)).Build();
     }
 
+    private static IMachine BuildWithRom(string root, SlotCardProfile card, string romPath)
+    {
+        MachineProfile profile = Profile([card]);
+        profile.Memory.RomImages =
+        [
+            new RomImageProfile
+            {
+                Name = "driveport-p5a",
+                Source = romPath,
+                Size = "0x100",
+            },
+        ];
+
+        return new MachineBuilder()
+            .WithCpuFactory(context => new Cpu65C02(context))
+            .RegisterCompositeIOHandler()
+            .RegisterStandardDeviceFactories()
+            .FromProfile(profile, Resolver(root))
+            .Build();
+    }
+
     private static MachineProfile Profile(SlotCardProfile[] cards)
         => new()
         {
@@ -387,5 +564,16 @@ public sealed class DrivePortCardTests
         string root = Path.Join(Path.GetTempPath(), "bms-driveport-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         return root;
+    }
+
+    private static void RunUntilHalt(IMachine machine)
+    {
+        ICpu cpu = machine.Cpu;
+        for (int step = 0; step < 4096 && !cpu.Halted; step++)
+        {
+            machine.Step();
+        }
+
+        Assert.That(cpu.Halted, Is.True, "Expected the firmware to halt within 4096 steps.");
     }
 }
