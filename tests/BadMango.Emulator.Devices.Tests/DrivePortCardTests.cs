@@ -80,10 +80,11 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
-    /// Verifies a profile-supplied ROM replaces the generated image without disabling routed calls.
+    /// Verifies a profile-supplied P5A image replaces the whole clean-room slot page. The host
+    /// traps stay registered, but guest software no longer sees ProDOS / SmartPort entries.
     /// </summary>
     [Test]
-    public void FromProfile_ConfigRom_PreservesRomAndHostTraps()
+    public void FromProfile_ConfigRom_ReplacesSlotPageWithP5AImage()
     {
         string root = CreateTempRoot();
         try
@@ -114,6 +115,8 @@ public sealed class DrivePortCardTests
                 Assert.That(traps.HasTrap(0xC783), Is.True);
             });
 
+            // A synthetic direct JSR $C780 still hits the registered host trap. Real guest
+            // software would not make this call, because the P5A page publishes no ProDOS entry.
             PlantProdosRead(cpu, slot: 7, buffer: BlockBuffer, block: 0);
             RunPlantedCall(machine);
             Assert.Multiple(() =>

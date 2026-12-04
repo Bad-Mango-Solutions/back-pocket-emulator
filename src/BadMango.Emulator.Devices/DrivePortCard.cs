@@ -156,8 +156,17 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// </summary>
     /// <param name="bootRomBytes">The user-supplied P5A boot ROM bytes.</param>
     /// <remarks>
-    /// The P5A image replaces the default clean-room slot image. The ProDOS and SmartPort
-    /// host traps remain registered because they are slot-dependent services, not ROM bytes.
+    /// <para>
+    /// The P5A image is an optional Disk II-faithful override for software that depends on
+    /// exact Disk II ROM bytes, such as copy-protected titles. The clean-room image remains
+    /// the default when no image is loaded.
+    /// </para>
+    /// <para>
+    /// The image replaces the whole clean-room slot page, so the slot presents as a plain
+    /// Disk II. The ProDOS and SmartPort entries and ID bytes are gone, and block / SmartPort
+    /// units are not reachable from guest software while it is loaded. The host traps at
+    /// <c>$Cn80</c> and <c>$Cn83</c> remain registered, but nothing in the guest calls them.
+    /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="bootRomBytes"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when the P5A image is not exactly 256 bytes.</exception>
