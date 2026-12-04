@@ -4,37 +4,71 @@
 
 namespace BadMango.Emulator.Devices;
 
+using System.Linq;
 using System.Text.Json;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Drives;
+using BadMango.Emulator.Core.Interfaces;
+using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Storage.Media;
 
 using Serilog;
 
 /// <summary>
-/// Empty shell for the DrivePort slot card.
+/// DrivePort slot card that routes SmartPort calls to block units and $C0nX soft switches to IWM 5.25" drives.
 /// </summary>
-/// <remarks>
-/// This card currently stores validated profile unit declarations only.
-/// Unit routing, firmware, and IWM data-path behavior are implemented in a later slice.
-/// </remarks>
 [DeviceType("driveport")]
-public sealed class DrivePortCard : ISlotCard, IProfileStorageCard, IProfileIdentified
+public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetReceiver, IDisposable, IProfileStorageCardWithTrackMedia, IProfileIdentified
 {
-    private readonly Dictionary<int, ConfiguredUnit> units = new();
+    private const byte ProdosEntryOffset = 0x80;
+    private const byte SmartPortEntryOffset = 0x83;
+    private const int MaxFloppyUnits = 2;
+    private readonly SlotIOHandlers handlers = new();
+    private readonly ILogger logger;
+    private readonly BlockDeviceRuntime runtime;
+    private readonly IwmRegisterBlock iwm;
+    private readonly List<DriveDeclaration> blockDeclarationsInProfileOrder = [];
+    private readonly Dictionary<int, int> profileToSmartPortUnit = [];
+    private readonly Dictionary<int, int> smartPortToProfileUnit = [];
+    private readonly List<int> floppyProfileUnitsInOrder = [];
+    private readonly Dictionary<int, int> profileToFloppyDriveIndex = [];
+    private readonly Drive525[] floppyDrives = new Drive525[MaxFloppyUnits];
+    private IEventContext? eventContext;
+    private IBusTarget? romRegion;
     private string? profileId;
     private int slotNumber;
+    private bool trapsRegistered;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DrivePortCard"/> class.
     /// </summary>
     /// <param name="logger">The logger.</param>
     public DrivePortCard(ILogger logger)
+        : this(new BlockTimingOptions(), logger)
     {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DrivePortCard"/> class.
+    /// </summary>
+    /// <param name="timing">The runtime timing options.</param>
+    /// <param name="logger">The logger.</param>
+    public DrivePortCard(BlockTimingOptions timing, ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
+        this.logger = logger.ForContext<DrivePortCard>();
+        runtime = new BlockDeviceRuntime(timing, this.logger);
+        iwm = new IwmRegisterBlock(this.logger);
+        iwm.AttachToIoPage(handlers);
+        for (int driveIndex = 0; driveIndex < MaxFloppyUnits; driveIndex++)
+        {
+            floppyDrives[driveIndex] = new Drive525(driveIndex, this.logger, static _ => { }, static (_, _, _) => { });
+        }
     }
 
     /// <inheritdoc />
@@ -50,24 +84,59 @@ public sealed class DrivePortCard : ISlotCard, IProfileStorageCard, IProfileIden
     public int SlotNumber
     {
         get => slotNumber;
-        set => slotNumber = value;
+        set
+        {
+            slotNumber = value;
+            runtime.Slot = value;
+            RegenerateFirmwareRom();
+            RegisterTrapsIfReady();
+            DriveControllerRegistry.Sync(eventContext, this, slotNumber, profileId);
+        }
     }
 
     /// <inheritdoc />
     public string? ProfileId
     {
         get => profileId;
-        set => profileId = value;
+        set
+        {
+            profileId = value;
+            DriveControllerRegistry.Sync(eventContext, this, slotNumber, profileId);
+        }
     }
 
     /// <inheritdoc />
-    public SlotIOHandlers? IOHandlers => null;
+    public SlotIOHandlers? IOHandlers => handlers;
 
     /// <inheritdoc />
-    public IBusTarget? ROMRegion => null;
+    public IBusTarget? ROMRegion => romRegion;
 
     /// <inheritdoc />
     public IBusTarget? ExpansionROMRegion => null;
+
+    /// <inheritdoc />
+    public int UnitCount => runtime.UnitCount;
+
+    /// <inheritdoc />
+    public int HighestConfiguredUnit => runtime.HighestConfiguredUnit;
+
+    /// <inheritdoc />
+    public bool ExposesSmartPort => true;
+
+    /// <summary>
+    /// Gets the number of SmartPort-visible units configured on the block side.
+    /// </summary>
+    public int DriveCount => runtime.HighestConfiguredUnit;
+
+    /// <summary>
+    /// Gets the number of configured 5.25" units attached to the IWM path.
+    /// </summary>
+    public int FloppyDriveCount => floppyProfileUnitsInOrder.Count;
+
+    /// <summary>
+    /// Gets the currently selected IWM drive index.
+    /// </summary>
+    public int SelectedFloppyDriveIndex => iwm.SelectedDriveIndex;
 
     /// <summary>
     /// Creates a driveport card from profile configuration.
@@ -78,26 +147,154 @@ public sealed class DrivePortCard : ISlotCard, IProfileStorageCard, IProfileIden
     public static DrivePortCard FromProfileConfig(JsonElement? cardConfig, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(logger);
-        _ = cardConfig;
-        return new DrivePortCard(logger);
+        return new DrivePortCard(ParseTimingOptions(cardConfig), logger);
     }
 
     /// <inheritdoc />
     public void AddUnit(DriveDeclaration declaration, IBlockMedia? media, string? imagePath)
+        => AddUnit(declaration, media, trackMedia: null, imagePath);
+
+    /// <inheritdoc />
+    public void AddUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, I525Media? trackMedia, string? imagePath)
     {
         ArgumentNullException.ThrowIfNull(declaration);
-        units[declaration.Unit] = new ConfiguredUnit(declaration, media, imagePath);
+        if (declaration.Kind == VolumeKind.Floppy525)
+        {
+            AddFloppyUnit(declaration, blockMedia, trackMedia, imagePath);
+            return;
+        }
+
+        if (trackMedia is not null)
+        {
+            throw new ArgumentException("Only floppy525 units accept 5.25\" track media.", nameof(trackMedia));
+        }
+
+        AddSmartPortUnit(declaration, blockMedia, imagePath);
+    }
+
+    /// <inheritdoc />
+    public void Mount(int unitIndex, IBlockMedia media, string? imagePath, bool removable)
+    {
+        runtime.ValidateMount(unitIndex, media);
+        Post(() =>
+        {
+            runtime.Mount(unitIndex, media, imagePath, removable);
+            RegenerateFirmwareRomIfMachineOff();
+        });
+    }
+
+    /// <inheritdoc />
+    public bool Eject(int unitIndex, EjectKind kind)
+    {
+        bool eligible = runtime.ProbeEject(unitIndex, kind);
+        if (!eligible)
+        {
+            return false;
+        }
+
+        Post(() => runtime.FinishEject(unitIndex, kind, flushAgain: kind != EjectKind.Force));
+        return true;
+    }
+
+    /// <inheritdoc />
+    public void Flush(int unitIndex) => runtime.Flush(unitIndex);
+
+    /// <inheritdoc />
+    public BlockUnitSnapshot GetUnit(int unitIndex) => runtime.GetUnit(unitIndex);
+
+    /// <inheritdoc />
+    public BlockBootUnit GetBootUnit(int unitIndex)
+    {
+        BlockUnitSnapshot unit = GetUnit(unitIndex);
+        return new BlockBootUnit(unit.HasMedia, unit.Kind);
+    }
+
+    /// <inheritdoc />
+    public bool TryGetBootUnit(int unit, out BlockBootUnit bootUnit)
+    {
+        if (!runtime.TryGetUnit(unit, out BlockUnitSnapshot snapshot))
+        {
+            bootUnit = default;
+            return false;
+        }
+
+        bootUnit = new BlockBootUnit(snapshot.HasMedia, snapshot.Kind);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public void SetPendingBootUnit(int unit) => runtime.SetPendingBootUnit(unit);
+
+    /// <inheritdoc />
+    public void ClearPendingBootUnit() => runtime.ClearPendingBootUnit();
+
+    /// <inheritdoc />
+    public IBlockMedia? GetMedia(int unitIndex) => runtime.GetMedia(unitIndex);
+
+    /// <summary>
+    /// Attempts to map a SmartPort unit number to its profile unit id.
+    /// </summary>
+    /// <param name="smartPortUnit">The 1-based SmartPort unit number.</param>
+    /// <param name="profileUnit">The mapped profile unit id when found.</param>
+    /// <returns><see langword="true"/> when the mapping exists.</returns>
+    public bool TryGetProfileUnitForSmartPortUnit(int smartPortUnit, out int profileUnit)
+        => smartPortToProfileUnit.TryGetValue(smartPortUnit, out profileUnit);
+
+    /// <summary>
+    /// Attempts to map a profile unit id to its SmartPort unit number.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <param name="smartPortUnit">The mapped 1-based SmartPort unit number when found.</param>
+    /// <returns><see langword="true"/> when the mapping exists for a non-<c>floppy525</c> unit.</returns>
+    public bool TryGetSmartPortUnitForProfileUnit(int profileUnit, out int smartPortUnit)
+        => profileToSmartPortUnit.TryGetValue(profileUnit, out smartPortUnit);
+
+    /// <summary>
+    /// Gets the mounted 5.25" media for one IWM drive.
+    /// </summary>
+    /// <param name="driveIndex">Zero-based drive index (0 or 1).</param>
+    /// <returns>The mounted 5.25" media, or <see langword="null"/> when empty.</returns>
+    public I525Media? GetFloppyMedia(int driveIndex)
+    {
+        if ((uint)driveIndex >= MaxFloppyUnits)
+        {
+            throw new ArgumentOutOfRangeException(nameof(driveIndex), "Drive index must be 0 or 1.");
+        }
+
+        return floppyDrives[driveIndex].Media;
     }
 
     /// <inheritdoc />
     public void Initialize(IEventContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        eventContext = context;
+        iwm.BindClock(context);
+        RegisterTrapsIfReady();
+        DriveControllerRegistry.Sync(eventContext, this, slotNumber, profileId);
     }
 
     /// <inheritdoc />
     public void Reset()
     {
+        runtime.ClearBusyFlag();
+        runtime.ClearPendingBootUnit();
+        iwm.Reset();
+    }
+
+    /// <inheritdoc />
+    public void OnResetAsserted(Cycle cycle)
+    {
+        runtime.ClearBusyFlag();
+        runtime.ClearPendingBootUnit();
+        iwm.OnResetAsserted(cycle);
+    }
+
+    /// <inheritdoc />
+    public void OnResetReleased(Cycle cycle)
+    {
+        runtime.ClearBusyFlag();
+        runtime.ClearPendingBootUnit();
     }
 
     /// <inheritdoc />
@@ -110,5 +307,242 @@ public sealed class DrivePortCard : ISlotCard, IProfileStorageCard, IProfileIden
     {
     }
 
-    private sealed record ConfiguredUnit(DriveDeclaration Declaration, IBlockMedia? Media, string? ImagePath);
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        foreach (var failure in runtime.FlushAndDisposeRamUnits())
+        {
+            logger.Warning(
+                failure.Error,
+                "Failed to flush RAM save image for unit {Unit} while disposing DrivePort card in slot {Slot}.",
+                failure.Unit,
+                slotNumber);
+        }
+
+        for (int driveIndex = 0; driveIndex < MaxFloppyUnits; driveIndex++)
+        {
+            try
+            {
+                iwm.Flush(driveIndex);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+            {
+                logger.Warning(
+                    ex,
+                    "Failed to flush DrivePort 5.25\" drive {Drive} in slot {Slot} during dispose.",
+                    driveIndex + 1,
+                    slotNumber);
+            }
+        }
+
+        iwm.BindClock(null);
+        DriveControllerRegistry.Detach(eventContext, this);
+        trapsRegistered = false;
+        eventContext = null;
+    }
+
+    private static BlockTimingOptions ParseTimingOptions(JsonElement? cardConfig)
+    {
+        if (cardConfig is not { ValueKind: JsonValueKind.Object } config)
+        {
+            return new BlockTimingOptions();
+        }
+
+        BlockTimingMode mode = BlockTimingMode.Instant;
+        if (config.TryGetProperty("timing", out JsonElement timingValue))
+        {
+            if (timingValue.ValueKind != JsonValueKind.String)
+            {
+                throw new InvalidOperationException("config.timing must be \"instant\" or \"approximate\".");
+            }
+
+            mode = timingValue.GetString()?.ToLowerInvariant() switch
+            {
+                "instant" => BlockTimingMode.Instant,
+                "approximate" => BlockTimingMode.Approximate,
+                _ => throw new InvalidOperationException("config.timing must be \"instant\" or \"approximate\"."),
+            };
+        }
+
+        int cyclesPerBlock = 4096;
+        if (config.TryGetProperty("cyclesPerBlock", out JsonElement cyclesValue))
+        {
+            if (mode != BlockTimingMode.Approximate)
+            {
+                throw new InvalidOperationException("config.cyclesPerBlock requires config.timing \"approximate\".");
+            }
+
+            if (cyclesValue.ValueKind != JsonValueKind.Number || !cyclesValue.TryGetInt32(out cyclesPerBlock) || cyclesPerBlock <= 0)
+            {
+                throw new InvalidOperationException("config.cyclesPerBlock must be a positive integer.");
+            }
+        }
+
+        return new BlockTimingOptions(mode: mode, cyclesPerBlock: cyclesPerBlock);
+    }
+
+    private void AddSmartPortUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, string? imagePath)
+    {
+        if (declaration.Kind == VolumeKind.Floppy525)
+        {
+            throw new ArgumentException("floppy525 units cannot be routed through SmartPort.", nameof(declaration));
+        }
+
+        int smartPortUnit;
+        if (profileToSmartPortUnit.TryGetValue(declaration.Unit, out int existingSmartPortUnit))
+        {
+            smartPortUnit = existingSmartPortUnit;
+            int existingIndex = blockDeclarationsInProfileOrder.FindIndex(d => d.Unit == declaration.Unit);
+            if (existingIndex >= 0)
+            {
+                blockDeclarationsInProfileOrder[existingIndex] = declaration;
+            }
+        }
+        else
+        {
+            smartPortUnit = blockDeclarationsInProfileOrder.Count + 1;
+            profileToSmartPortUnit[declaration.Unit] = smartPortUnit;
+            smartPortToProfileUnit[smartPortUnit] = declaration.Unit;
+            blockDeclarationsInProfileOrder.Add(declaration);
+        }
+
+        DriveDeclaration remappedDeclaration = declaration with { Unit = smartPortUnit };
+        runtime.AddUnit(remappedDeclaration, blockMedia, imagePath);
+        RegenerateFirmwareRomIfMachineOff();
+    }
+
+    private void AddFloppyUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, I525Media? trackMedia, string? imagePath)
+    {
+        if (trackMedia is null && blockMedia is I525Media blockTrackMedia)
+        {
+            trackMedia = blockTrackMedia;
+        }
+
+        int driveIndex;
+        if (profileToFloppyDriveIndex.TryGetValue(declaration.Unit, out int existingDriveIndex))
+        {
+            driveIndex = existingDriveIndex;
+        }
+        else
+        {
+            if (floppyProfileUnitsInOrder.Count >= MaxFloppyUnits)
+            {
+                throw new ArgumentException("DrivePort supports at most two floppy525 units.", nameof(declaration));
+            }
+
+            driveIndex = floppyProfileUnitsInOrder.Count;
+            profileToFloppyDriveIndex[declaration.Unit] = driveIndex;
+            floppyProfileUnitsInOrder.Add(declaration.Unit);
+            iwm.SupplyDrives(floppyDrives.Take(floppyProfileUnitsInOrder.Count).ToArray());
+        }
+
+        Drive525 drive = floppyDrives[driveIndex];
+        drive.Media = trackMedia;
+        drive.ImagePath = imagePath;
+    }
+
+    private void RegisterTrapsIfReady()
+    {
+        if (trapsRegistered || slotNumber is < 1 or > 7 || eventContext is null)
+        {
+            return;
+        }
+
+        ITrapRegistry? registry = eventContext.GetComponent<ITrapRegistry>();
+        if (registry is null)
+        {
+            return;
+        }
+
+        Addr slotBase = 0xC000u + ((uint)slotNumber << 8);
+        registry.RegisterSlotDependent(
+            slotBase + ProdosEntryOffset,
+            slotNumber,
+            "DRIVEPORT_PRODOS",
+            TrapCategory.SlotFirmware,
+            HandleProdosTrap,
+            "DrivePort ProDOS block entry.");
+        registry.RegisterSlotDependent(
+            slotBase + SmartPortEntryOffset,
+            slotNumber,
+            "DRIVEPORT_SMARTPORT",
+            TrapCategory.SlotFirmware,
+            HandleSmartPortTrap,
+            "DrivePort SmartPort command entry.");
+        trapsRegistered = true;
+    }
+
+    private TrapResult HandleProdosTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentNullException.ThrowIfNull(bus);
+        ArgumentNullException.ThrowIfNull(context);
+        return runtime.HandleProdos(cpu, bus, context);
+    }
+
+    private TrapResult HandleSmartPortTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentNullException.ThrowIfNull(bus);
+        ArgumentNullException.ThrowIfNull(context);
+        return runtime.HandleSmartPort(cpu, bus, context);
+    }
+
+    private void RegenerateFirmwareRom()
+    {
+        if (slotNumber is < 1 or > 7)
+        {
+            return;
+        }
+
+        int romUnits = Math.Max(1, runtime.HighestConfiguredUnit);
+        romRegion = new FirmwareRom(BlockFirmwareImage.Create(slotNumber, romUnits, runtime.AnyRemovableConfiguredUnit));
+    }
+
+    private void RegenerateFirmwareRomIfMachineOff()
+    {
+        if (eventContext is IMachine machine && machine.State != MachineState.Off)
+        {
+            return;
+        }
+
+        RegenerateFirmwareRom();
+    }
+
+    private void Post(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (eventContext is IMachineDispatcher dispatcher)
+        {
+            dispatcher.Post(action);
+            return;
+        }
+
+        action();
+    }
+
+    private sealed class FirmwareRom : IBusTarget
+    {
+        private readonly byte[] romBytes;
+
+        public FirmwareRom(byte[] romBytes)
+        {
+            ArgumentNullException.ThrowIfNull(romBytes);
+            if (romBytes.Length != 256)
+            {
+                throw new ArgumentException("DrivePort firmware ROM must be exactly 256 bytes.", nameof(romBytes));
+            }
+
+            this.romBytes = romBytes;
+        }
+
+        public TargetCaps Capabilities => TargetCaps.SupportsPeek;
+
+        public byte Read8(uint offset, in BusAccess access)
+            => romBytes[offset & 0xFF];
+
+        public void Write8(uint offset, byte value, in BusAccess access)
+        {
+        }
+    }
 }
