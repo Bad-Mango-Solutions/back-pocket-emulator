@@ -37,6 +37,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private readonly List<int> floppyProfileUnitsInOrder = [];
     private readonly Dictionary<int, int> profileToFloppyDriveIndex = [];
     private readonly Drive525[] floppyDrives = new Drive525[MaxFloppyUnits];
+    private DiskIIBootRom? bootRom;
     private IEventContext? eventContext;
     private IBusTarget? romRegion;
     private string? profileId;
@@ -148,6 +149,32 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     {
         ArgumentNullException.ThrowIfNull(logger);
         return new DrivePortCard(ParseTimingOptions(cardConfig), logger);
+    }
+
+    /// <summary>
+    /// Loads an optional user-supplied 256-byte Disk II P5A boot ROM.
+    /// </summary>
+    /// <param name="bootRomBytes">The user-supplied P5A boot ROM bytes.</param>
+    /// <remarks>
+    /// <para>
+    /// The P5A image is an optional Disk II-faithful override for software that depends on
+    /// exact Disk II ROM bytes, such as copy-protected titles. The clean-room image remains
+    /// the default when no image is loaded.
+    /// </para>
+    /// <para>
+    /// The image replaces the whole clean-room slot page, so the slot presents as a plain
+    /// Disk II. The ProDOS and SmartPort entries and ID bytes are gone, and block / SmartPort
+    /// units are not reachable from guest software while it is loaded. The host traps at
+    /// <c>$Cn80</c> and <c>$Cn83</c> remain registered, but nothing in the guest calls them.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="bootRomBytes"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when the P5A image is not exactly 256 bytes.</exception>
+    public void LoadBootRom(byte[] bootRomBytes)
+    {
+        ArgumentNullException.ThrowIfNull(bootRomBytes);
+        bootRom = new DiskIIBootRom(bootRomBytes);
+        romRegion = bootRom;
     }
 
     /// <inheritdoc />
@@ -492,6 +519,12 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     {
         if (slotNumber is < 1 or > 7)
         {
+            return;
+        }
+
+        if (bootRom is not null)
+        {
+            romRegion = bootRom;
             return;
         }
 
