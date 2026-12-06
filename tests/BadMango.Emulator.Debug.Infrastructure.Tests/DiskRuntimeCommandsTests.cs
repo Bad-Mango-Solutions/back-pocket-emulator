@@ -10,6 +10,7 @@ using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces.Signaling;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure;
@@ -2558,6 +2559,174 @@ public sealed class DiskRuntimeCommandsTests
         var command = new DiskEjectCommand().Execute(this.debugContext, ["5:2"]);
         Assert.That(command.Success, Is.True, command.Message);
         Assert.That(card.GetUnit(1).HasMedia, Is.False);
+    }
+
+    /// <summary>
+    /// DrivePort runtime commands address profile units by slot or alias for both floppy525 and block units.
+    /// </summary>
+    [Test]
+    public void DrivePortCommands_ProfileUnitAddressing_CoversFloppyAndBlockUnits()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.HardDisk, VolumeBacking.Image, null, null, null, false, false), null, null, null);
+        card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false), null, null, null);
+        card.AddUnit(new DriveDeclaration(3, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        string floppyPath = this.WriteSizedImage(".do", 280);
+        string blockPath = this.WriteSizedImage(".dc42", 1600);
+
+        CommandResult insertFloppy = new DiskInsertCommand().Execute(this.debugContext, ["5:3", floppyPath]);
+        CommandResult flushFloppy = new DiskFlushCommand().Execute(this.debugContext, ["driveport:3"]);
+        CommandResult ejectFloppy = new DiskEjectCommand().Execute(this.debugContext, ["driveport:3"]);
+        CommandResult insertBlock = new DiskInsertCommand().Execute(this.debugContext, ["driveport:2", blockPath]);
+        CommandResult flushBlock = new DiskFlushCommand().Execute(this.debugContext, ["5:2"]);
+        CommandResult forceEjectBlock = new DiskForceEjectCommand().Execute(this.debugContext, ["5:2"]);
+        CommandResult rejectHardDiskEject = new DiskEjectCommand().Execute(this.debugContext, ["5:1"]);
+        CommandResult rejectHardDiskForce = new DiskForceEjectCommand().Execute(this.debugContext, ["driveport:1"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(insertFloppy.Success, Is.True, insertFloppy.Message);
+            Assert.That(flushFloppy.Success, Is.True, flushFloppy.Message);
+            Assert.That(ejectFloppy.Success, Is.True, ejectFloppy.Message);
+            Assert.That(insertBlock.Success, Is.True, insertBlock.Message);
+            Assert.That(flushBlock.Success, Is.True, flushBlock.Message);
+            Assert.That(forceEjectBlock.Success, Is.True, forceEjectBlock.Message);
+            Assert.That(rejectHardDiskEject.Success, Is.False);
+            Assert.That(rejectHardDiskEject.Message, Does.Contain("not removable").And.Contain("HardDisk"));
+            Assert.That(rejectHardDiskForce.Success, Is.False);
+            Assert.That(rejectHardDiskForce.Message, Does.Contain("not removable").And.Contain("HardDisk"));
+            Assert.That(card.GetFloppyMedia(0), Is.Null);
+            Assert.That(card.GetUnit(0).HasMedia, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// DrivePort listings expose profile units for addressing and SmartPort numbers only on non-5.25" rows.
+    /// </summary>
+    [Test]
+    public void DiskDrives_DrivePortMixedUnits_ListsProfileUnitsAndSmartPortNumbers()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false),
+            null,
+            new InMemoryMedia(new byte[GcrEncoder.StandardTrackLength], DiskGeometry.Standard525Dos, this.logger),
+            "/tmp/driveport-a.do");
+        card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false), null, null, null);
+        card.AddUnit(new DriveDeclaration(3, VolumeKind.HardDisk, VolumeBacking.Image, null, null, null, false, false), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        CommandResult result = new DiskDrivesCommand().Execute(this.debugContext, ["--json"]);
+
+        Assert.That(result.Success, Is.True, result.Message);
+        using JsonDocument json = JsonDocument.Parse(this.outputWriter.ToString());
+        JsonElement controller = json.RootElement.GetProperty("payload")[0];
+        JsonElement drives = controller.GetProperty("drives");
+        Assert.Multiple(() =>
+        {
+            Assert.That(controller.GetProperty("slot").GetInt32(), Is.EqualTo(5));
+            Assert.That(drives.GetArrayLength(), Is.EqualTo(3));
+            Assert.That(drives[0].GetProperty("drive").GetInt32(), Is.EqualTo(1));
+            Assert.That(drives[0].GetProperty("kind").GetString(), Is.EqualTo("floppy525"));
+            Assert.That(drives[0].TryGetProperty("smartPortUnit", out _), Is.False);
+            Assert.That(drives[1].GetProperty("drive").GetInt32(), Is.EqualTo(2));
+            Assert.That(drives[1].GetProperty("kind").GetString(), Is.EqualTo("floppy35"));
+            Assert.That(drives[1].GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(1));
+            Assert.That(drives[2].GetProperty("drive").GetInt32(), Is.EqualTo(3));
+            Assert.That(drives[2].GetProperty("kind").GetString(), Is.EqualTo("hardDisk"));
+            Assert.That(drives[2].GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(2));
+        });
+    }
+
+    /// <summary>
+    /// DrivePort diagnostics accept alias addressing on floppy525 units and reject non-5.25" units.
+    /// </summary>
+    [Test]
+    public void DiskDiagnostics_DrivePortAlias_FloppyOnly()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        byte[] sectors = new byte[16 * GcrEncoder.BytesPerSector];
+        byte[] nibbles = new byte[GcrEncoder.StandardTrackLength];
+        GcrEncoder.EncodeTrack(volume: 254, track: 0, sectors, nibbles);
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false), null, null, null);
+        card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false), null, new InMemoryMedia(nibbles, DiskGeometry.Standard525Dos, this.logger), null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        this.outputWriter.GetStringBuilder().Clear();
+        CommandResult dumpOk = new DiskDumpTrackCommand().Execute(this.debugContext, ["driveport:2", "--track", "0", "--length", "16"]);
+        CommandResult readOk = new DiskReadSectorCommand().Execute(this.debugContext, ["driveport:2", "0", "0"]);
+        CommandResult dumpBad = new DiskDumpTrackCommand().Execute(this.debugContext, ["driveport:1", "--track", "0"]);
+        CommandResult readBad = new DiskReadSectorCommand().Execute(this.debugContext, ["driveport:1", "0", "0"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(dumpOk.Success, Is.True, dumpOk.Message);
+            Assert.That(readOk.Success, Is.True, readOk.Message);
+            Assert.That(dumpBad.Success, Is.False);
+            Assert.That(dumpBad.Message, Does.Contain("does not expose a 5.25\" nibble stream").And.Contain("floppy35"));
+            Assert.That(readBad.Success, Is.False);
+            Assert.That(readBad.Message, Does.Contain("does not expose a 5.25\" nibble stream").And.Contain("floppy35"));
+        });
+    }
+
+    /// <summary>
+    /// Machine I/O session listing and mount flows see both DrivePort floppy and block profile units.
+    /// </summary>
+    [Test]
+    public void MachineIoSession_DrivePort_ListsAndMountsUnion()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false), null, null, null);
+        card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        var session = new MachineDebugSession(this.debugContext, this.logger);
+        IReadOnlyList<DiskControllerSnapshot> listed = session.ListDisks();
+        Assert.Multiple(() =>
+        {
+            Assert.That(FindDrive(listed, slot: 5, drive: 1).Kind, Is.EqualTo("floppy525"));
+            Assert.That(FindDrive(listed, slot: 5, drive: 2).Kind, Is.EqualTo("floppy35"));
+            Assert.That(FindDrive(listed, slot: 5, drive: 2).SmartPortUnit, Is.EqualTo(1));
+        });
+
+        string floppyPath = this.WriteSizedImage(".do", 280);
+        string blockPath = this.WriteSizedImage(".dc42", 1600);
+        session.MountDisk(new LogicalSlotAddress(5), 1, floppyPath);
+        session.MountDisk(new ProfileAliasAddress("driveport"), 2, blockPath);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.GetFloppyMedia(0), Is.Not.Null);
+            Assert.That(card.GetUnit(0).HasMedia, Is.True);
+            Assert.That(FindDrive(session.ListDisks(), 5, 1).MountedImagePath, Is.EqualTo(floppyPath));
+            Assert.That(FindDrive(session.ListDisks(), 5, 2).MountedImagePath, Is.EqualTo(blockPath));
+        });
+    }
+
+    private static void AttachRegistryBinding(Mock<ISlotManager> slotManager, Mock<IMachine> machine, ISlotCard card, int slot, string alias)
+    {
+        slotManager.Setup(m => m.GetCard(slot)).Returns(card);
+        var registry = new DriveControllerRegistry();
+        registry.Replace(card, card, card.Name, [slot], alias);
+        machine.Setup(m => m.GetComponent<IDriveControllerRegistry>()).Returns(registry);
     }
 
     private static DiskDriveSnapshot FindDrive(IReadOnlyList<DiskControllerSnapshot> controllers, int slot, int drive)

@@ -36,6 +36,9 @@ namespace BadMango.Emulator.Debug.Abstractions;
 /// Whether this drive holds the motor enable while the NE556 hold is still counting.
 /// Block rows are <see langword="false"/>.
 /// </param>
+/// <param name="SmartPortUnit">
+/// 1-based SmartPort unit number for non-<c>floppy525</c> units, or <see langword="null"/> when not applicable.
+/// </param>
 public sealed record DiskDriveSnapshot(
     int Drive,
     string Kind,
@@ -51,4 +54,5 @@ public sealed record DiskDriveSnapshot(
     int? BlockSize,
     int? BlockCount,
     string? Error = null,
-    bool MotorOffPending = false);
+    bool MotorOffPending = false,
+    int? SmartPortUnit = null);
