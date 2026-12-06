@@ -51,6 +51,38 @@ public sealed class MachineBuilderDrivePortTests
         });
     }
 
+    /// <summary>
+    /// Verifies driveport boot-order validation accepts configured profile units.
+    /// </summary>
+    [Test]
+    public void FromProfile_DrivePortBootOrder_UnitTargetsAreAccepted()
+    {
+        var cpu = new Mock<ICpu>();
+        cpu.Setup(core => core.Halted).Returns(false);
+        cpu.Setup(core => core.IsStopRequested).Returns(false);
+        cpu.Setup(core => core.Step()).Returns(new CpuStepResult(CpuRunState.Running, 1));
+
+        var slotManager = new SlotManager(new IOPageDispatcher());
+        MachineProfile profile = CreateDrivePortProfile();
+        profile.Boot = new BootProfile
+        {
+            SkipEmptyDrives = true,
+            RemovableMediaPrecedence = false,
+            BootOrder = ["5:1", "5:3"],
+        };
+
+        using IMachine machine = new MachineBuilder()
+            .WithCpuFactory(_ => cpu.Object)
+            .AddComponent(slotManager)
+            .RegisterStandardDeviceFactories()
+            .FromProfile(profile)
+            .Build();
+
+        BootScanTrapController? scan = machine.GetComponent<BootScanTrapController>();
+        Assert.That(scan, Is.Not.Null);
+        Assert.That(scan!.ConfiguredBootOrder, Is.EqualTo(new[] { "5:1", "5:3" }));
+    }
+
     private static MachineProfile CreateDrivePortProfile()
     {
         const string json =

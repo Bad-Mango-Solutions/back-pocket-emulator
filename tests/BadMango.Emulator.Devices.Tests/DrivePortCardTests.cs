@@ -6,12 +6,15 @@ namespace BadMango.Emulator.Devices.Tests;
 
 using System.Text.Json;
 
+using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Storage.Gcr;
+using BadMango.Emulator.Storage.Media;
 
 using Serilog;
 
@@ -123,6 +126,96 @@ public sealed class DrivePortCardTests
             {
                 Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
                 Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0x59));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies the <c>$Cn5C</c> and <c>$Cn83</c> traps are inert when a P5A override is loaded.
+    /// </summary>
+    [Test]
+    public void FromProfile_ConfigRom_P5AOverride_DoesNotHijackCn5COrCn83()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x59, blocks: 2);
+            var romBytes = new byte[DiskIIBootRom.RomSize];
+            romBytes[0x5C] = 0xA9;
+            romBytes[0x5D] = 0x5C;
+            romBytes[0x5E] = 0x8D;
+            romBytes[0x5F] = 0x40;
+            romBytes[0x60] = 0x02;
+            romBytes[0x61] = 0x4C;
+            romBytes[0x62] = 0x83;
+            romBytes[0x63] = 0xC7;
+            romBytes[0x83] = 0xA9;
+            romBytes[0x84] = 0x83;
+            romBytes[0x85] = 0x8D;
+            romBytes[0x86] = 0x41;
+            romBytes[0x87] = 0x02;
+            romBytes[0x88] = 0xDB;
+            string romPath = Path.Join(root, "synthetic-p5a.rom");
+            File.WriteAllBytes(romPath, romBytes);
+            SlotCardProfile card = Card(
+                7,
+                """{ "rom": "driveport-p5a", "drives": [ { "unit": 1, "image": "disk.hdv" } ] }""");
+            using IMachine machine = BuildWithRom(root, card, romPath);
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            cpu.SetPC(0xC75C);
+            RunUntilHalt(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(0x0240), Is.EqualTo(0x5C));
+                Assert.That(cpu.Read8(0x0241), Is.EqualTo(0x83));
+                Assert.That(cpu.Halted, Is.True);
+                Assert.That(cpu.GetPC(), Is.EqualTo(0xC789u));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies scan-armed 5.25" boot builds the decode table, loads T0S0, and serves the trapped <c>$Cn5C</c> callback.
+    /// </summary>
+    [Test]
+    public void ScanArmedFloppy525Boot_LoadsSectorAndCn5CCallback()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string diskPath = Path.Join(root, "boot.dsk");
+            WriteSyntheticBootDsk(diskPath, marker0: 0x33, marker1: 0x77);
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "image": "boot.dsk" } ] }"""));
+            DrivePortCard card = CardIn(machine, 7);
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            ((IProfileBootSurface)card).SetPendingBootProfileUnit(1);
+            cpu.SetPC(0xC700);
+            RunUntilHalt(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Peek8(0x0800), Is.EqualTo(0x01));
+                Assert.That(cpu.Peek8(0x0240), Is.EqualTo(0x33));
+                Assert.That(cpu.Peek8(0x0241), Is.EqualTo(0x77));
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0x70));
+                Assert.That(cpu.Peek8(0x002B), Is.EqualTo(0x70));
+                Assert.That(cpu.Peek8(0x036C), Is.EqualTo(0x00));
+                Assert.That(cpu.Peek8(0x03D5), Is.EqualTo(0x3F));
             });
         }
         finally
@@ -380,6 +473,87 @@ public sealed class DrivePortCardTests
         machine.Cpu.SetPC(Program);
         machine.Step();
         machine.Step();
+    }
+
+    private static void RunUntilHalt(IMachine machine, int maxSteps = 4096)
+    {
+        for (int step = 0; step < maxSteps; step++)
+        {
+            machine.Step();
+            if (machine.Cpu.Halted)
+            {
+                return;
+            }
+        }
+
+        Assert.Fail("Machine did not halt within the step budget.");
+    }
+
+    private static void WriteSyntheticBootDsk(string path, byte marker0, byte marker1)
+    {
+        const int tracks = 35;
+        const int sectorsPerTrack = 16;
+        const int bytesPerSector = 256;
+        byte[] image = new byte[tracks * sectorsPerTrack * bytesPerSector];
+
+        byte[] sector0 = new byte[bytesPerSector];
+        sector0[0x00] = 0x01;
+        sector0[0x01] = 0xA5; // LDA $3D
+        sector0[0x02] = 0x3D;
+        sector0[0x03] = 0xC9; // CMP #$01
+        sector0[0x04] = 0x01;
+        sector0[0x05] = 0xD0; // BNE done
+        sector0[0x06] = 0x1D;
+        sector0[0x07] = 0xA9; // LDA #marker0
+        sector0[0x08] = marker0;
+        sector0[0x09] = 0x8D; // STA $0240
+        sector0[0x0A] = 0x40;
+        sector0[0x0B] = 0x02;
+        sector0[0x0C] = 0xA9; // LDA #$00
+        sector0[0x0D] = 0x00;
+        sector0[0x0E] = 0x85; // STA $26
+        sector0[0x0F] = 0x26;
+        sector0[0x10] = 0xA9; // LDA #$09
+        sector0[0x11] = 0x09;
+        sector0[0x12] = 0x85; // STA $27
+        sector0[0x13] = 0x27;
+        sector0[0x14] = 0xA9; // LDA #$01
+        sector0[0x15] = 0x01;
+        sector0[0x16] = 0x85; // STA $3D
+        sector0[0x17] = 0x3D;
+        sector0[0x18] = 0xA9; // LDA #$00
+        sector0[0x19] = 0x00;
+        sector0[0x1A] = 0x85; // STA $41
+        sector0[0x1B] = 0x41;
+        sector0[0x1C] = 0xA9; // LDA #$C7
+        sector0[0x1D] = 0xC7;
+        sector0[0x1E] = 0x48; // PHA
+        sector0[0x1F] = 0xA9; // LDA #$5B
+        sector0[0x20] = 0x5B;
+        sector0[0x21] = 0x48; // PHA
+        sector0[0x22] = 0x60; // RTS -> $C75C
+        sector0[0x23] = 0xEA; // padding
+        sector0[0x24] = 0xAD; // done: LDA $0900
+        sector0[0x25] = 0x00;
+        sector0[0x26] = 0x09;
+        sector0[0x27] = 0x8D; // STA $0241
+        sector0[0x28] = 0x41;
+        sector0[0x29] = 0x02;
+        sector0[0x2A] = 0xDB; // STP
+
+        byte[] sector1 = new byte[bytesPerSector];
+        sector1[0x00] = marker1;
+
+        WritePhysicalSector(image, track: 0, sector: 0, sector0);
+        WritePhysicalSector(image, track: 0, sector: 1, sector1);
+        File.WriteAllBytes(path, image);
+
+        static void WritePhysicalSector(byte[] destination, int track, int sector, byte[] source)
+        {
+            int logical = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, sector);
+            int offset = ((track * 16) + logical) * GcrEncoder.BytesPerSector;
+            source.CopyTo(destination, offset);
+        }
     }
 
     private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer, ushort block)

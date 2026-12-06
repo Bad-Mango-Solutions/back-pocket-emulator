@@ -227,6 +227,18 @@ public sealed partial class MachineBuilder
             return;
         }
 
+        if (string.Equals(card.Type, "driveport", StringComparison.OrdinalIgnoreCase))
+        {
+            IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
+            if (declarations.Count != 0 && declarations.All(drive => drive.Unit != unit))
+            {
+                throw new InvalidOperationException(
+                    $"boot.bootOrder target '{token}' is invalid: unit {unit} is not configured in slot {card.Slot}.");
+            }
+
+            return;
+        }
+
         throw new InvalidOperationException(
             $"boot.bootOrder target '{token}' is invalid: slot {card.Slot} card type '{card.Type}' does not support selecting a boot unit.");
     }
