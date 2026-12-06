@@ -74,11 +74,10 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public string DetailedDescription =>
-        "Lists every installed disk controller (Disk II today; SmartPort 3.5\" later), one " +
-        "row per drive, showing the slot, drive number, mount state, write-protect flag, " +
-        "the path of the mounted image, the motor / quarter-track position, and the " +
-        "medium geometry where available. A drive that cannot be read is reported on its " +
-        "own row. Requires a running machine.";
+        "Lists every installed disk controller, one row per profile unit, showing mount " +
+        "state, drive kind, and image details. Non-5.25\" rows also include the mapped " +
+        "SmartPort unit number. A drive that cannot be read is reported on its own row. " +
+        "Requires a running machine.";
 
     /// <inheritdoc/>
     public IReadOnlyList<CommandOption> Options { get; } =
@@ -164,17 +163,21 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
                     continue;
                 }
 
+                string smartPortLabel = snap.SmartPortUnit is int smartPortUnit
+                    ? $" smartport-unit={smartPortUnit}"
+                    : string.Empty;
                 if (!snap.HasMedia)
                 {
                     text.AppendLine(string.Format(
                         CultureInfo.InvariantCulture,
-                        "    Drive {0}: empty (kind={1}, blocks={2}, selected={3}, motor={4}, quarter-track={5})",
+                        "    Drive {0}: empty (kind={1}{6}, blocks={2}, selected={3}, motor={4}, quarter-track={5})",
                         snap.Drive,
                         snap.Kind,
                         snap.BlockCount?.ToString(CultureInfo.InvariantCulture) ?? "-",
                         YesNo(snap.Selected),
                         YesNo(snap.MotorOn),
-                        snap.QuarterTrack));
+                        snap.QuarterTrack,
+                        smartPortLabel));
                     continue;
                 }
 
@@ -185,9 +188,10 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
                     snap.MountedImagePath ?? "<unknown>"));
                 text.AppendLine(string.Format(
                     CultureInfo.InvariantCulture,
-                    "      kind={0} blocks={1}",
+                    "      kind={0}{2} blocks={1}",
                     snap.Kind,
-                    snap.BlockCount?.ToString(CultureInfo.InvariantCulture) ?? "-"));
+                    snap.BlockCount?.ToString(CultureInfo.InvariantCulture) ?? "-",
+                    smartPortLabel));
                 text.AppendLine(string.Format(
                     CultureInfo.InvariantCulture,
                     "      write-protect={0} selected={1} motor={2} quarter-track={3}",

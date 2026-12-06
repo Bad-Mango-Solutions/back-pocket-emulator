@@ -8,6 +8,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Text;
 
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Gcr;
@@ -18,10 +19,10 @@ using BadMango.Emulator.Storage.Media;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Implements <c>disk read-sector &lt;slot&gt;:&lt;drive&gt; &lt;track&gt; &lt;sector&gt;
+/// Implements <c>disk read-sector &lt;slot|alias&gt;:&lt;unit&gt; &lt;track&gt; &lt;sector&gt;
 /// [--logical]</c>. Reads the requested track's raw nibble stream through
-/// <see cref="IDiskController.GetMedia"/>, runs it through <see cref="GcrEncoder.DecodeTrack"/>,
-/// and prints the requested sector as a hex+ASCII dump.
+/// <see cref="DiskRuntimeHelpers.TryResolveTrackMediaTarget"/>, runs it through
+/// <see cref="GcrEncoder.DecodeTrack"/>, and prints the requested sector as a hex+ASCII dump.
 /// </para>
 /// <para>
 /// By default <c>&lt;sector&gt;</c> is interpreted as a physical sector index (0..15) in
@@ -46,7 +47,7 @@ public sealed class DiskReadSectorCommand : CommandHandlerBase, ICommandHelp
     public override IReadOnlyList<string> Aliases { get; } = ["diskreadsector"];
 
     /// <inheritdoc/>
-    public override string Usage => "disk-read-sector <slot>:<drive> [<track> <sector>] [--logical] [--compare] [--volume]";
+    public override string Usage => "disk-read-sector <slot|alias>:<unit> [<track> <sector>] [--logical] [--compare] [--volume]";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -92,6 +93,7 @@ public sealed class DiskReadSectorCommand : CommandHandlerBase, ICommandHelp
     public IReadOnlyList<string> Examples { get; } =
     [
         "disk read-sector 6:1 0 0",
+        "disk read-sector driveport:3 0 0",
         "disk read-sector 6:1 17 0 --logical",
         "disk read-sector 6:1 0 0 --compare",
         "disk read-sector 6:1 --volume",
@@ -118,7 +120,8 @@ public sealed class DiskReadSectorCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("Usage: " + this.Usage);
         }
 
-        if (!DiskRuntimeHelpers.TryParseSlotDrive(args[0], out var slot, out var drive, out var parseError))
+        if (!DiskRuntimeHelpers.TryParseDriveTarget(args[0], out ControllerAddress? address, out int unit, out string? parseError)
+            || address is null)
         {
             return CommandResult.Error(parseError!);
         }
@@ -171,20 +174,18 @@ public sealed class DiskReadSectorCommand : CommandHandlerBase, ICommandHelp
             }
         }
 
-        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out var slotManager, out var managerError))
+        if (!DiskRuntimeHelpers.TryResolveTrackMediaTarget(
+                context,
+                address,
+                unit,
+                out string location,
+                out I525Media? media,
+                out _,
+                out int profileIndex,
+                out string? resolveError)
+            || media is null)
         {
-            return CommandResult.Error(managerError!);
-        }
-
-        if (!DiskRuntimeHelpers.TryGetController(slotManager!, slot, drive, out var controller, out var driveIndex, out var ctlError))
-        {
-            return CommandResult.Error(ctlError!);
-        }
-
-        var media = controller!.GetMedia(driveIndex);
-        if (media is null)
-        {
-            return CommandResult.Error($"Slot {slot} drive {drive} is empty; nothing to read.");
+            return CommandResult.Error(resolveError!);
         }
 
         var geometry = media.Geometry;
@@ -198,7 +199,7 @@ public sealed class DiskReadSectorCommand : CommandHandlerBase, ICommandHelp
         SectorImageMedia? sectorImage = null;
         if (compare || volume)
         {
-            if (!DiskRuntimeHelpers.TryGetSectorImage(context, slot, driveIndex, out sectorImage, out var imgError))
+            if (!DiskRuntimeHelpers.TryGetSectorImage(context, address, profileIndex, out sectorImage, out var imgError))
             {
                 return CommandResult.Error(imgError!);
             }
@@ -206,7 +207,7 @@ public sealed class DiskReadSectorCommand : CommandHandlerBase, ICommandHelp
 
         if (volume)
         {
-            return ExecuteVolumeCompare(context, slot, drive, media, sectorImage!, geometry, trackLength);
+            return ExecuteVolumeCompare(context, location, media, sectorImage!, geometry, trackLength);
         }
 
         if (track >= geometry.TrackCount)
@@ -245,8 +246,8 @@ public sealed class DiskReadSectorCommand : CommandHandlerBase, ICommandHelp
 
             var orderLabel = geometry.SectorOrder.ToString();
             var header = logical
-                ? $"Slot {slot} drive {drive}: track {track}, logical sector {sector} (physical {physicalSector}, {orderLabel}), {GcrEncoder.BytesPerSector} bytes"
-                : $"Slot {slot} drive {drive}: track {track}, physical sector {sector}, {GcrEncoder.BytesPerSector} bytes";
+                ? $"{location}: track {track}, logical sector {sector} (physical {physicalSector}, {orderLabel}), {GcrEncoder.BytesPerSector} bytes"
+                : $"{location}: track {track}, physical sector {sector}, {GcrEncoder.BytesPerSector} bytes";
             context.Output.WriteLine(header);
 
             var decoded = sectors.Slice(physicalSector * GcrEncoder.BytesPerSector, GcrEncoder.BytesPerSector);
@@ -280,8 +281,7 @@ public sealed class DiskReadSectorCommand : CommandHandlerBase, ICommandHelp
 
     private static CommandResult ExecuteVolumeCompare(
         ICommandContext context,
-        int slot,
-        int drive,
+        string location,
         I525Media media,
         SectorImageMedia sectorImage,
         DiskGeometry geometry,
@@ -292,7 +292,7 @@ public sealed class DiskReadSectorCommand : CommandHandlerBase, ICommandHelp
         try
         {
             context.Output.WriteLine(
-                $"Slot {slot} drive {drive}: comparing all {geometry.TrackCount} tracks x {geometry.SectorsPerTrack} sectors against mounted image...");
+                $"{location}: comparing all {geometry.TrackCount} tracks x {geometry.SectorsPerTrack} sectors against mounted image...");
 
             int decodeFailures = 0;
             int sectorMismatches = 0;

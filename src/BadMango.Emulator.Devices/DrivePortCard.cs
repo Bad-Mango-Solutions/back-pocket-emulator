@@ -277,6 +277,145 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         => profileToSmartPortUnit.TryGetValue(profileUnit, out smartPortUnit);
 
     /// <summary>
+    /// Gets every configured profile unit id on this card.
+    /// </summary>
+    /// <returns>The profile unit ids in ascending numeric order.</returns>
+    public IReadOnlyList<int> GetProfileUnits()
+    {
+        int[] profileUnits = [.. profileToSmartPortUnit.Keys.Concat(profileToFloppyDriveIndex.Keys).Distinct().OrderBy(unit => unit)];
+        return profileUnits;
+    }
+
+    /// <summary>
+    /// Attempts to map a profile unit id to its floppy drive index.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <param name="driveIndex">The mapped zero-based floppy drive index when found.</param>
+    /// <returns><see langword="true"/> when the mapping exists for a <c>floppy525</c> unit.</returns>
+    public bool TryGetFloppyDriveIndexForProfileUnit(int profileUnit, out int driveIndex)
+        => profileToFloppyDriveIndex.TryGetValue(profileUnit, out driveIndex);
+
+    /// <summary>
+    /// Attempts to map a floppy drive index to its profile unit id.
+    /// </summary>
+    /// <param name="driveIndex">Zero-based floppy drive index.</param>
+    /// <param name="profileUnit">The mapped profile unit id when found.</param>
+    /// <returns><see langword="true"/> when the drive index is configured.</returns>
+    public bool TryGetProfileUnitForFloppyDriveIndex(int driveIndex, out int profileUnit)
+    {
+        if ((uint)driveIndex >= (uint)floppyProfileUnitsInOrder.Count)
+        {
+            profileUnit = 0;
+            return false;
+        }
+
+        profileUnit = floppyProfileUnitsInOrder[driveIndex];
+        return true;
+    }
+
+    /// <summary>
+    /// Attempts to read the block-unit snapshot for one profile unit.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <param name="smartPortUnit">The mapped 1-based SmartPort unit number.</param>
+    /// <param name="snapshot">The current block-unit snapshot when found.</param>
+    /// <returns><see langword="true"/> when the profile unit maps to the block side.</returns>
+    public bool TryGetBlockUnitForProfileUnit(int profileUnit, out int smartPortUnit, out BlockUnitSnapshot snapshot)
+    {
+        if (!profileToSmartPortUnit.TryGetValue(profileUnit, out smartPortUnit))
+        {
+            snapshot = default;
+            return false;
+        }
+
+        snapshot = runtime.GetUnit(smartPortUnit - 1);
+        return true;
+    }
+
+    /// <summary>
+    /// Gets the current floppy-drive snapshot for one profile unit.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <param name="driveIndex">The mapped zero-based floppy drive index.</param>
+    /// <param name="snapshot">The current drive snapshot when found.</param>
+    /// <returns><see langword="true"/> when the profile unit maps to the floppy side.</returns>
+    public bool TryGetFloppyDriveSnapshotForProfileUnit(int profileUnit, out int driveIndex, out DriveSnapshot snapshot)
+    {
+        if (!profileToFloppyDriveIndex.TryGetValue(profileUnit, out driveIndex))
+        {
+            snapshot = default;
+            return false;
+        }
+
+        Drive525 drive = floppyDrives[driveIndex];
+        bool selected = iwm.SelectedDriveIndex == driveIndex;
+        bool motorOn = selected && iwm.IsMotorOn;
+        bool motorOffPending = selected && iwm.IsMotorOffPending;
+        I525Media? media = drive.Media;
+        snapshot = new DriveSnapshot(
+            Selected: selected,
+            MotorOn: motorOn,
+            PhaseLatch: drive.PhaseLines,
+            QuarterTrack: drive.QuarterTrack,
+            WriteProtect: media?.IsReadOnly == true,
+            HasMedia: media is not null,
+            MountedImagePath: drive.ImagePath,
+            Geometry: media?.Geometry,
+            UnflushedChanges: drive.IsTrackDirty,
+            MotorOffPending: motorOffPending);
+        return true;
+    }
+
+    /// <summary>
+    /// Mounts a 5.25" medium on the profile unit that routes through the IWM side.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <param name="media">The 5.25" medium to mount.</param>
+    /// <param name="imagePath">The mounted image path, or <see langword="null"/>.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="media"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
+    public void MountFloppyProfileUnit(int profileUnit, I525Media media, string? imagePath)
+    {
+        ArgumentNullException.ThrowIfNull(media);
+        int driveIndex = RequireFloppyDriveIndex(profileUnit);
+        Post(() =>
+        {
+            Drive525 drive = floppyDrives[driveIndex];
+            drive.Flush();
+            drive.ResetTransientState();
+            drive.Media = media;
+            drive.ImagePath = imagePath;
+        });
+    }
+
+    /// <summary>
+    /// Flushes one profile unit on the IWM side.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
+    /// <exception cref="InvalidOperationException">The medium rejected the write.</exception>
+    /// <exception cref="ArgumentException">The medium rejected the track address or buffer.</exception>
+    /// <exception cref="IOException">The backing store failed.</exception>
+    /// <exception cref="UnauthorizedAccessException">The host denied the write.</exception>
+    public void FlushFloppyProfileUnit(int profileUnit)
+    {
+        int driveIndex = RequireFloppyDriveIndex(profileUnit);
+        iwm.Flush(driveIndex);
+    }
+
+    /// <summary>
+    /// Ejects one profile unit on the IWM side.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <returns><see langword="true"/> when the eject was accepted.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
+    public bool EjectFloppyProfileUnit(int profileUnit)
+    {
+        int driveIndex = RequireFloppyDriveIndex(profileUnit);
+        return iwm.Eject(driveIndex);
+    }
+
+    /// <summary>
     /// Gets the mounted 5.25" media for one IWM drive.
     /// </summary>
     /// <param name="driveIndex">Zero-based drive index (0 or 1).</param>
@@ -466,6 +605,20 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         Drive525 drive = floppyDrives[driveIndex];
         drive.Media = trackMedia;
         drive.ImagePath = imagePath;
+    }
+
+    private int RequireFloppyDriveIndex(int profileUnit)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(profileUnit, 1);
+        if (!profileToFloppyDriveIndex.TryGetValue(profileUnit, out int driveIndex))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(profileUnit),
+                profileUnit,
+                "The profile unit is not a configured DrivePort floppy525 unit.");
+        }
+
+        return driveIndex;
     }
 
     private void RegisterTrapsIfReady()

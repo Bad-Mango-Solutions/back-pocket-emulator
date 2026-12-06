@@ -8,6 +8,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Text;
 
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Storage.Media;
 
@@ -16,14 +17,14 @@ using BadMango.Emulator.Storage.Media;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Implements <c>disk dump-track &lt;slot&gt;:&lt;drive&gt; [--track N | --quarter-track Q]
+/// Implements <c>disk dump-track &lt;slot|alias&gt;:&lt;unit&gt; [--track N | --quarter-track Q]
 /// [--length N] [--offset N]</c>. Reads the medium directly via
-/// <see cref="IDiskController.GetMedia"/> so the dump reflects exactly the nibble buffer
-/// the controller's read path would observe.
+/// <see cref="DiskRuntimeHelpers.TryResolveTrackMediaTarget"/> so the dump reflects exactly
+/// the nibble buffer the controller's read path would observe.
 /// </para>
 /// <para>
 /// When neither <c>--track</c> nor <c>--quarter-track</c> is supplied the command targets
-/// the drive's current head position from <see cref="IDiskController.GetDriveSnapshot"/>.
+/// the drive's current head position from the resolved 5.25" drive snapshot.
 /// Output is a standard 16-byte-per-line hex+ASCII dump, addresses anchored at 0.
 /// </para>
 /// </remarks>
@@ -43,7 +44,7 @@ public sealed class DiskDumpTrackCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public override string Usage =>
-        "disk-dump-track <slot>:<drive> [--track N | --quarter-track Q] [--offset N] [--length N]";
+        "disk-dump-track <slot|alias>:<unit> [--track N | --quarter-track Q] [--offset N] [--length N]";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -90,6 +91,7 @@ public sealed class DiskDumpTrackCommand : CommandHandlerBase, ICommandHelp
     public IReadOnlyList<string> Examples { get; } =
     [
         "disk dump-track 6:1",
+        "disk dump-track driveport:3",
         "disk dump-track 6:1 --track 0",
         "disk dump-track 6:1 --track 0 --length 64",
         "disk dump-track 6:1 --quarter-track 2 --offset 256 --length 128",
@@ -115,7 +117,8 @@ public sealed class DiskDumpTrackCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("Usage: " + this.Usage);
         }
 
-        if (!DiskRuntimeHelpers.TryParseSlotDrive(args[0], out var slot, out var drive, out var parseError))
+        if (!DiskRuntimeHelpers.TryParseDriveTarget(args[0], out ControllerAddress? address, out int unit, out string? parseError)
+            || address is null)
         {
             return CommandResult.Error(parseError!);
         }
@@ -167,24 +170,21 @@ public sealed class DiskDumpTrackCommand : CommandHandlerBase, ICommandHelp
             }
         }
 
-        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out var slotManager, out var managerError))
+        if (!DiskRuntimeHelpers.TryResolveTrackMediaTarget(
+                context,
+                address,
+                unit,
+                out string location,
+                out I525Media? media,
+                out DriveSnapshot snapshot,
+                out _,
+                out string? resolveError)
+            || media is null)
         {
-            return CommandResult.Error(managerError!);
-        }
-
-        if (!DiskRuntimeHelpers.TryGetController(slotManager!, slot, drive, out var controller, out var driveIndex, out var ctlError))
-        {
-            return CommandResult.Error(ctlError!);
-        }
-
-        var media = controller!.GetMedia(driveIndex);
-        if (media is null)
-        {
-            return CommandResult.Error($"Slot {slot} drive {drive} is empty; nothing to dump.");
+            return CommandResult.Error(resolveError!);
         }
 
         var geometry = media.Geometry;
-        var snapshot = controller.GetDriveSnapshot(driveIndex);
 
         int qt;
         if (quarterTrack is int qtSupplied)
@@ -226,8 +226,8 @@ public sealed class DiskDumpTrackCommand : CommandHandlerBase, ICommandHelp
             var wholeTrack = qt / 4;
             var quarterRemainder = qt % 4;
             var header = quarterRemainder == 0
-                ? $"Slot {slot} drive {drive}: track {wholeTrack} (quarter-track {qt}), {bytesToPrint}/{trackLength} bytes from offset 0x{offset:X4}"
-                : $"Slot {slot} drive {drive}: quarter-track {qt} (between tracks {wholeTrack} and {wholeTrack + 1}), {bytesToPrint}/{trackLength} bytes from offset 0x{offset:X4}";
+                ? $"{location}: track {wholeTrack} (quarter-track {qt}), {bytesToPrint}/{trackLength} bytes from offset 0x{offset:X4}"
+                : $"{location}: quarter-track {qt} (between tracks {wholeTrack} and {wholeTrack + 1}), {bytesToPrint}/{trackLength} bytes from offset 0x{offset:X4}";
             context.Output.WriteLine(header);
 
             if (bytesToPrint > 0)

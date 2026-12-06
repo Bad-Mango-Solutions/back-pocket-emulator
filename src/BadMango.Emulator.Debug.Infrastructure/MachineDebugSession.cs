@@ -723,6 +723,12 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             return;
         }
 
+        if (target.Binding.Controller is DrivePortCard drivePort)
+        {
+            MountOnDrivePortController(drivePort, target, resolvedPath, open);
+            return;
+        }
+
         if (target.Binding.Controller is IBlockDeviceController block)
         {
             MountOnBlockController(block, target, resolvedPath, open);
@@ -751,6 +757,11 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         if (target.Binding.Controller is IDiskController disk)
         {
             return EjectDiskController(disk, target, kind);
+        }
+
+        if (target.Binding.Controller is DrivePortCard drivePort)
+        {
+            return EjectDrivePortController(drivePort, target, kind);
         }
 
         if (target.Binding.Controller is IBlockDeviceController block)
@@ -806,6 +817,12 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             return;
         }
 
+        if (target.Binding.Controller is DrivePortCard drivePort)
+        {
+            FlushDrivePortController(drivePort, target);
+            return;
+        }
+
         if (target.Binding.Controller is IBlockDeviceController block)
         {
             FlushBlockController(block, target);
@@ -845,6 +862,12 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
                 if (card is IDiskController controller)
                 {
                     controllers.Add(ListDiskController(slot, card.Name, controller, alias: null));
+                    continue;
+                }
+
+                if (card is DrivePortCard drivePort)
+                {
+                    controllers.Add(ListDrivePortController(slot, card.Name, drivePort, alias: null));
                     continue;
                 }
 
@@ -1106,16 +1129,39 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
     private DriveTarget RequireDriveTarget(ControllerAddress address, int unit)
     {
+        if (!DriveControllerLookup.TryResolve(Machine, address, out DriveControllerBinding? binding, out string? error)
+            || binding is null)
+        {
+            throw new InvalidOperationException(error);
+        }
+
+        if (unit < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(unit), $"Drive must be a positive integer; got {unit}.");
+        }
+
+        if (binding.Controller is DrivePortCard drivePort)
+        {
+            if (!drivePort.TryGetFloppyDriveIndexForProfileUnit(unit, out _)
+                && !drivePort.TryGetSmartPortUnitForProfileUnit(unit, out _))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(unit),
+                    $"Drive {unit} is not configured for {address.PhraseLabel}.");
+            }
+
+            return new DriveTarget(address, binding, unit);
+        }
+
         if (!DriveControllerLookup.TryMatch(
                 Machine,
                 address,
                 unit,
                 out _,
                 out _,
-                out DriveControllerBinding? binding,
-                out string? error,
-                out bool rangeError)
-            || binding is null)
+                out _,
+                out error,
+                out bool rangeError))
         {
             if (rangeError)
             {
@@ -1202,7 +1248,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         BlockUnitSnapshot unit;
         try
         {
-            unit = block.GetUnit(target.Index);
+            unit = block.GetUnit(target.RuntimeIndex);
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -1241,7 +1287,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         {
             try
             {
-                block.Flush(target.Index);
+                block.Flush(target.RuntimeIndex);
             }
             catch (ObjectDisposedException ex)
             {
@@ -1265,7 +1311,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         try
         {
-            block.Mount(target.Index, media, resolvedPath, unit.Removable);
+            block.Mount(target.RuntimeIndex, media, resolvedPath, unit.Removable);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
@@ -1276,13 +1322,53 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         if (ShouldDeferMountedRegistryTransition())
         {
             QueueMountedRegistryFollowUp(
-                () => TrackMounted(target, open, () => block.Eject(target.Index, EjectKind.Force)),
+                () => TrackMounted(target, open, () => block.Eject(target.RuntimeIndex, EjectKind.Force)),
                 "mount tracking",
                 target);
             return;
         }
 
-        TrackMounted(target, open, () => block.Eject(target.Index, EjectKind.Force));
+        TrackMounted(target, open, () => block.Eject(target.RuntimeIndex, EjectKind.Force));
+    }
+
+    private void MountOnDrivePortController(DrivePortCard drivePort, DriveTarget target, string resolvedPath, DiskImageOpenResult open)
+    {
+        if (drivePort.TryGetFloppyDriveIndexForProfileUnit(target.Unit, out _))
+        {
+            I525Media? media = open switch
+            {
+                Image525AndBlockResult both => both.TrackMedia,
+                Image525Result trackOnly => trackOnly.Media,
+                _ => null,
+            };
+            if (media is null)
+            {
+                open.Dispose();
+                throw new InvalidOperationException(
+                    $"Image '{resolvedPath}' has no 5.25\" track view (format: {open.Format}); cannot mount on {target.Phrase} drive {target.Unit} (floppy525).");
+            }
+
+            try
+            {
+                drivePort.MountFloppyProfileUnit(target.Unit, media, resolvedPath);
+            }
+            catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
+            {
+                open.Dispose();
+                throw new InvalidOperationException($"Mount rejected: {ex.Message}", ex);
+            }
+
+            TrackMounted(target, open, () => drivePort.EjectFloppyProfileUnit(target.Unit));
+            return;
+        }
+
+        if (!drivePort.TryGetSmartPortUnitForProfileUnit(target.Unit, out int smartPortUnit))
+        {
+            open.Dispose();
+            throw new InvalidOperationException($"Drive {target.Unit} is not configured for {target.Phrase}.");
+        }
+
+        MountOnBlockController(drivePort, target with { SmartPortIndex = smartPortUnit - 1 }, resolvedPath, open);
     }
 
     private DiskEjectReceipt EjectDiskController(IDiskController disk, DriveTarget target, EjectKind kind)
@@ -1324,7 +1410,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         BlockUnitSnapshot before;
         try
         {
-            before = block.GetUnit(target.Index);
+            before = block.GetUnit(target.RuntimeIndex);
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -1346,7 +1432,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         bool ejected;
         try
         {
-            ejected = block.Eject(target.Index, applied);
+            ejected = block.Eject(target.RuntimeIndex, applied);
         }
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
         {
@@ -1362,7 +1448,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
             try
             {
-                block.Flush(target.Index);
+                block.Flush(target.RuntimeIndex);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -1390,6 +1476,40 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         return new DiskEjectReceipt(recoveryMessage);
     }
 
+    private DiskEjectReceipt EjectDrivePortController(DrivePortCard drivePort, DriveTarget target, EjectKind kind)
+    {
+        if (kind is not (EjectKind.Unmount or EjectKind.Soft or EjectKind.Force))
+        {
+            throw new ArgumentOutOfRangeException(nameof(kind), kind, "Eject kind is not a known value.");
+        }
+
+        if (drivePort.TryGetFloppyDriveIndexForProfileUnit(target.Unit, out _))
+        {
+            bool ejected = drivePort.EjectFloppyProfileUnit(target.Unit);
+            if (!ejected)
+            {
+                drivePort.TryGetFloppyDriveSnapshotForProfileUnit(target.Unit, out _, out DriveSnapshot snapshot);
+                if (snapshot.HasMedia)
+                {
+                    throw new InvalidOperationException(
+                        $"Eject of {target.Phrase} drive {target.Unit} rejected: flush failed (image remains mounted).");
+                }
+
+                throw new InvalidOperationException($"{target.Sentence} drive {target.Unit} is already empty.");
+            }
+
+            ReleaseMounted(target);
+            return DiskEjectReceipt.Completed;
+        }
+
+        if (!drivePort.TryGetSmartPortUnitForProfileUnit(target.Unit, out int smartPortUnit))
+        {
+            throw new InvalidOperationException($"Drive {target.Unit} is not configured for {target.Phrase}.");
+        }
+
+        return EjectBlockController(drivePort, target with { SmartPortIndex = smartPortUnit - 1 }, kind);
+    }
+
     private void TrackDiskIIMount(DriveTarget target, DiskImageOpenResult open, DiskIIController diskII)
     {
         if (!ShouldDeferMountedRegistryTransition())
@@ -1415,7 +1535,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
     private void FlushBlockController(IBlockDeviceController block, DriveTarget target)
     {
         const int MaxBlockUnits = 8;
-        if (target.Unit > MaxBlockUnits)
+        if (target.RuntimeIndex + 1 > MaxBlockUnits)
         {
             throw new InvalidOperationException($"Drive must be in 1..{MaxBlockUnits} for {target.Phrase}; got {target.Unit}.");
         }
@@ -1423,7 +1543,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         bool hasMedia;
         try
         {
-            hasMedia = block.GetUnit(target.Index).HasMedia;
+            hasMedia = block.GetUnit(target.RuntimeIndex).HasMedia;
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -1437,7 +1557,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         try
         {
-            block.Flush(target.Index);
+            block.Flush(target.RuntimeIndex);
         }
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
@@ -1445,11 +1565,46 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         }
     }
 
+    private void FlushDrivePortController(DrivePortCard drivePort, DriveTarget target)
+    {
+        if (drivePort.TryGetFloppyDriveIndexForProfileUnit(target.Unit, out _))
+        {
+            drivePort.TryGetFloppyDriveSnapshotForProfileUnit(target.Unit, out _, out DriveSnapshot snapshot);
+            if (!snapshot.HasMedia)
+            {
+                throw new InvalidOperationException($"{target.Sentence} drive {target.Unit} is empty; nothing to flush.");
+            }
+
+            try
+            {
+                drivePort.FlushFloppyProfileUnit(target.Unit);
+            }
+            catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException($"Flush failed for {target.Phrase} drive {target.Unit}: {ex.Message}", ex);
+            }
+
+            return;
+        }
+
+        if (!drivePort.TryGetSmartPortUnitForProfileUnit(target.Unit, out int smartPortUnit))
+        {
+            throw new InvalidOperationException($"Drive {target.Unit} is not configured for {target.Phrase}.");
+        }
+
+        FlushBlockController(drivePort, target with { SmartPortIndex = smartPortUnit - 1 });
+    }
+
     private DiskControllerSnapshot ListBinding(DriveControllerBinding binding)
     {
         if (binding.Controller is IDiskController disk)
         {
             return ListDiskController(binding.PrimarySlot, binding.Name, disk, binding.Alias);
+        }
+
+        if (binding.Controller is DrivePortCard drivePort)
+        {
+            return ListDrivePortController(binding.PrimarySlot, binding.Name, drivePort, binding.Alias);
         }
 
         if (binding.Controller is IBlockDeviceController block)
@@ -1477,6 +1632,38 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         }
 
         return new DiskControllerSnapshot(slot, name, controller.DriveCount, drives, alias);
+    }
+
+    private DiskControllerSnapshot ListDrivePortController(int slot, string name, DrivePortCard drivePort, string? alias)
+    {
+        IReadOnlyList<int> profileUnits = drivePort.GetProfileUnits();
+        var drives = new List<BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot>(profileUnits.Count);
+        foreach (int profileUnit in profileUnits)
+        {
+            try
+            {
+                if (drivePort.TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out _, out DriveSnapshot floppySnapshot))
+                {
+                    drives.Add(ToDriveSnapshot(profileUnit, floppySnapshot));
+                    continue;
+                }
+
+                if (drivePort.TryGetBlockUnitForProfileUnit(profileUnit, out int smartPortUnit, out BlockUnitSnapshot unit))
+                {
+                    drives.Add(ToBlockSnapshot([], profileUnit, unit, smartPortUnit));
+                    continue;
+                }
+
+                drives.Add(UnreadableDrive(profileUnit, "unknown", removable: false, blockSize: null, $"Drive {profileUnit} is not configured."));
+            }
+            catch (Exception ex) when (ex is ArgumentException or ArgumentOutOfRangeException or InvalidOperationException or NotSupportedException)
+            {
+                logger.Warning(ex, "Drive {Drive} on slot {Slot} could not be read.", profileUnit, slot);
+                drives.Add(UnreadableDrive(profileUnit, "unknown", removable: false, blockSize: null, ex.Message));
+            }
+        }
+
+        return new DiskControllerSnapshot(slot, name, profileUnits.Count, drives, alias);
     }
 
     private DiskControllerSnapshot ListBlockController(
@@ -1512,7 +1699,8 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
     private BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot ToBlockSnapshot(
         IReadOnlyList<ControllerAddress> addresses,
         int drive,
-        BlockUnitSnapshot unit)
+        BlockUnitSnapshot unit,
+        int? smartPortUnit = null)
     {
         return new(
             Drive: drive,
@@ -1528,7 +1716,8 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             Geometry: GeometryFromRegistry(addresses, drive - 1),
             BlockSize: BlockDriveMediaSizes.BlockSize,
             BlockCount: unit.BlockCount,
-            MotorOffPending: false);
+            MotorOffPending: false,
+            SmartPortUnit: smartPortUnit);
     }
 
     private DiskGeometrySnapshot? GeometryFromRegistry(IReadOnlyList<ControllerAddress> addresses, int driveIndex)
@@ -1689,7 +1878,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         try
         {
-            block.Flush(target.Index);
+            block.Flush(target.RuntimeIndex);
             return false;
         }
         catch (ObjectDisposedException ex)
@@ -1995,9 +2184,11 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         return executed;
     }
 
-    private readonly record struct DriveTarget(ControllerAddress Address, DriveControllerBinding Binding, int Unit)
+    private readonly record struct DriveTarget(ControllerAddress Address, DriveControllerBinding Binding, int Unit, int? SmartPortIndex = null)
     {
         public int Index => Unit - 1;
+
+        public int RuntimeIndex => SmartPortIndex ?? Index;
 
         public IReadOnlyList<ControllerAddress> Addresses => Binding.Addresses;
 

@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Debug.Infrastructure.Drives;
 using BadMango.Emulator.Devices;
@@ -258,6 +259,117 @@ internal static class DiskRuntimeHelpers
     }
 
     /// <summary>
+    /// Resolves a <c>disk dump-track</c> or <c>disk read-sector</c> target to a live 5.25" nibble medium.
+    /// </summary>
+    /// <param name="context">The command context.</param>
+    /// <param name="address">The parsed controller address.</param>
+    /// <param name="unit">The 1-based profile unit id.</param>
+    /// <param name="location">Human-readable location label.</param>
+    /// <param name="media">The mounted 5.25" medium when successful.</param>
+    /// <param name="snapshot">The drive snapshot for the resolved 5.25" unit.</param>
+    /// <param name="profileIndex">The zero-based profile unit index for mounted-image registry lookups.</param>
+    /// <param name="error">When unsuccessful, a clear error message.</param>
+    /// <returns><see langword="true"/> when the target resolves to a mounted 5.25" nibble medium.</returns>
+    public static bool TryResolveTrackMediaTarget(
+        ICommandContext context,
+        ControllerAddress address,
+        int unit,
+        out string location,
+        out I525Media? media,
+        out DriveSnapshot snapshot,
+        out int profileIndex,
+        out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(address);
+        location = $"{address.PhraseLabel} drive {unit}";
+        media = null;
+        snapshot = default;
+        profileIndex = unit - 1;
+        error = null;
+
+        if (context is not IDebugContext debugContext)
+        {
+            error = "Debug context required for this command.";
+            return false;
+        }
+
+        IMachine? machine = debugContext.Machine;
+        if (machine is null)
+        {
+            error = "No machine attached.";
+            return false;
+        }
+
+        if (!DriveControllerLookup.TryResolve(machine, address, out DriveControllerBinding? binding, out error) || binding is null)
+        {
+            return false;
+        }
+
+        if (binding.Controller is IDiskController disk)
+        {
+            if (unit < 1 || unit > disk.DriveCount)
+            {
+                error = $"Drive must be in 1..{disk.DriveCount} for {address.PhraseLabel}; got {unit}.";
+                return false;
+            }
+
+            int driveIndex = unit - 1;
+            snapshot = disk.GetDriveSnapshot(driveIndex);
+            media = disk.GetMedia(driveIndex);
+            if (media is null)
+            {
+                error = $"{address.SentenceLabel} drive {unit} is empty; nothing to read.";
+                return false;
+            }
+
+            return true;
+        }
+
+        if (binding.Controller is DrivePortCard drivePort)
+        {
+            if (drivePort.TryGetFloppyDriveSnapshotForProfileUnit(unit, out int driveIndex, out snapshot))
+            {
+                media = drivePort.GetFloppyMedia(driveIndex);
+                if (media is null)
+                {
+                    error = $"{address.SentenceLabel} drive {unit} is empty; nothing to read.";
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (drivePort.TryGetBlockUnitForProfileUnit(unit, out _, out BlockUnitSnapshot unitSnapshot))
+            {
+                error = $"{address.SentenceLabel} drive {unit} is '{KindName(unitSnapshot.Kind)}' and does not expose a 5.25\" nibble stream.";
+                return false;
+            }
+
+            error = $"Drive {unit} is not configured for {address.PhraseLabel}.";
+            return false;
+        }
+
+        if (binding.Controller is IBlockDeviceController block)
+        {
+            try
+            {
+                BlockUnitSnapshot unitSnapshot = block.GetUnit(unit - 1);
+                error = $"{address.SentenceLabel} drive {unit} is '{KindName(unitSnapshot.Kind)}' and does not expose a 5.25\" nibble stream.";
+                return false;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                error = $"Drive {unit} is not configured for {address.PhraseLabel}.";
+                return false;
+            }
+        }
+
+        error = $"{address.SentenceLabel} is not a disk controller.";
+        return false;
+    }
+
+    /// <summary>
     /// Resolves the <see cref="SectorImageMedia"/> backing the image currently mounted
     /// at <paramref name="slot"/> / <paramref name="driveIndex"/> by looking up the
     /// retained <see cref="DiskImageOpenResult"/> in <see cref="IDebugContext.MountedDisks"/>.
@@ -274,7 +386,25 @@ internal static class DiskRuntimeHelpers
         int driveIndex,
         out SectorImageMedia? sectorImage,
         out string? error)
+        => TryGetSectorImage(context, new LogicalSlotAddress(slot), driveIndex, out sectorImage, out error);
+
+    /// <summary>
+    /// Resolves the <see cref="SectorImageMedia"/> backing one mounted image by controller address.
+    /// </summary>
+    /// <param name="context">The command context (must be an <see cref="IDebugContext"/>).</param>
+    /// <param name="address">The controller address used to track the mount.</param>
+    /// <param name="driveIndex">Zero-based profile unit index.</param>
+    /// <param name="sectorImage">When successful, the backing sector image with direct-image read access.</param>
+    /// <param name="error">When unsuccessful, a human-readable error suitable for the console.</param>
+    /// <returns><see langword="true"/> when a sector image is available for the requested drive.</returns>
+    public static bool TryGetSectorImage(
+        ICommandContext context,
+        ControllerAddress address,
+        int driveIndex,
+        out SectorImageMedia? sectorImage,
+        out string? error)
     {
+        ArgumentNullException.ThrowIfNull(address);
         sectorImage = null;
         error = null;
 
@@ -284,19 +414,30 @@ internal static class DiskRuntimeHelpers
             return false;
         }
 
-        if (!debugContext.MountedDisks.TryGet(slot, driveIndex, out var open) || open is null)
+        if (!debugContext.MountedDisks.TryGet(address, driveIndex, out var open) || open is null)
         {
-            error = $"No tracked image for slot {slot} drive {driveIndex + 1}; direct-image access requires a debug-console mount.";
+            error = $"No tracked image for {address.PhraseLabel} drive {driveIndex + 1}; direct-image access requires a debug-console mount.";
             return false;
         }
 
         if (open is not Image525AndBlockResult sectorResult || sectorResult.SectorImage is null)
         {
-            error = $"Mounted image for slot {slot} drive {driveIndex + 1} is not a sector image; direct-image access is unavailable.";
+            error = $"Mounted image for {address.PhraseLabel} drive {driveIndex + 1} is not a sector image; direct-image access is unavailable.";
             return false;
         }
 
         sectorImage = sectorResult.SectorImage;
         return true;
     }
+
+    private static string KindName(VolumeKind kind)
+        => kind switch
+        {
+            VolumeKind.Floppy525 => "floppy525",
+            VolumeKind.Floppy35 => "floppy35",
+            VolumeKind.HardDisk => "hardDisk",
+            VolumeKind.Ram => "ram",
+            VolumeKind.Network => "network",
+            _ => kind.ToString(),
+        };
 }
