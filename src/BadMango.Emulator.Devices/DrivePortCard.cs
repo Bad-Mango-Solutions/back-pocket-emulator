@@ -372,16 +372,55 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <param name="profileUnit">The profile unit id.</param>
     /// <param name="media">The 5.25" medium to mount.</param>
     /// <param name="imagePath">The mounted image path, or <see langword="null"/>.</param>
+    /// <remarks>
+    /// Re-insert over a mounted disk flushes that disk before the swap is posted, matching
+    /// <see cref="DiskIIController.Mount(int, I525Media, string?)"/>. A failed write-back rejects
+    /// the mount and leaves the current disk in place. <see cref="Drive525.Flush"/> is not used:
+    /// it logs and drops the failure, and a queued swap cannot throw that failure back to the caller.
+    /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="media"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
+    /// <exception cref="InvalidOperationException">The mounted disk could not be flushed, so the new medium was not installed.</exception>
     public void MountFloppyProfileUnit(int profileUnit, I525Media media, string? imagePath)
     {
         ArgumentNullException.ThrowIfNull(media);
         int driveIndex = RequireFloppyDriveIndex(profileUnit);
+        Drive525 mounted = floppyDrives[driveIndex];
+        if (mounted.Media is not null)
+        {
+            try
+            {
+                mounted.FlushOrThrow();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+            {
+                logger.Warning(
+                    ex,
+                    "DrivePort (slot {Slot}): implicit eject of floppy525 unit {Unit} for re-insert rejected. Flush of the mounted disk failed.",
+                    slotNumber,
+                    profileUnit);
+                throw new InvalidOperationException(
+                    $"Cannot mount over existing disk in drive {profileUnit}: flush of currently mounted disk failed: {ex.Message}",
+                    ex);
+            }
+        }
+
         Post(() =>
         {
             Drive525 drive = floppyDrives[driveIndex];
-            drive.Flush();
+            try
+            {
+                drive.FlushOrThrow();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+            {
+                logger.Warning(
+                    ex,
+                    "DrivePort (slot {Slot}): deferred re-insert flush of floppy525 unit {Unit} failed. Data may be lost.",
+                    slotNumber,
+                    profileUnit);
+            }
+
             drive.ResetTransientState();
             drive.Media = media;
             drive.ImagePath = imagePath;
