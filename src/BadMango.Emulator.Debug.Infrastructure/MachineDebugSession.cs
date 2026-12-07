@@ -1399,7 +1399,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             EnsureDrivePortHostOperationReady(drivePort, target, "insert", force);
             try
             {
-                drivePort.MountFloppyProfileUnit(target.Unit, trackMedia, blockMedia, mediaFormat: null, resolvedPath);
+                drivePort.MountFloppyProfileUnit(target.Unit, trackMedia, blockMedia, ResolveMediaFormat(open), resolvedPath);
             }
             catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
             {
@@ -1870,6 +1870,21 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             VolumeKind.Network => "network",
             _ => kind.ToString(),
         };
+
+    private MediaFormat? ResolveMediaFormat(DiskImageOpenResult open)
+    {
+        ArgumentNullException.ThrowIfNull(open);
+        return open.Format switch
+        {
+            DiskImageFormat.Dos33SectorImage or
+            DiskImageFormat.ProDosSectorImage or
+            DiskImageFormat.NibbleImage or
+            DiskImageFormat.TwoImgDos or
+            DiskImageFormat.TwoImgProDos or
+            DiskImageFormat.TwoImgNibble => MediaFormats.Apple140K,
+            _ => null,
+        };
+    }
 
     private void TrackMounted(DriveTarget target, DiskImageOpenResult open, Func<bool> tryEject)
     {
