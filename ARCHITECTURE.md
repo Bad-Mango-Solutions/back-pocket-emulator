@@ -92,6 +92,7 @@ The child architecture pages are listed below with their issues and canonical fi
 | --- | --- | --- |
 | [#539](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/539) | [`specs/architecture/cpu.md`](specs/architecture/cpu.md) | landed |
 | [#540](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/540) | [`specs/architecture/cpu-65816.md`](specs/architecture/cpu-65816.md) | landed |
+| [#920](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/920) | [`specs/architecture/protected-65816.md`](specs/architecture/protected-65816.md) | design |
 | [#541](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/541) | [`specs/architecture/cpu-65832.md`](specs/architecture/cpu-65832.md) | landed |
 | [#542](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/542) | [`specs/architecture/bus-mmu.md`](specs/architecture/bus-mmu.md) | landed |
 | [#543](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/543) | [`specs/architecture/signals.md`](specs/architecture/signals.md) | landed |

@@ -1644,3 +1644,16 @@ Since you’re writing the emulator in C# (and maybe Rust for hot loops), the mo
 - **Access widths and atomicity rules** for DEV pages (and for normal memory): what happens on 16/32-bit accesses to a DEV page when the device only meaningfully supports 8-bit registers?
 
 If you tell me your preference (strict fault vs byte-split vs device-defined), I’ll freeze it into the spec in a way that stays teachable and hypervisor-friendly.
+
+# Privileged architecture spec v0.7 for 65832
+
+## Protected 65816 amendment (#920)
+
+The protected 65816 is a supported M1/K profile with a frozen feature set, and
+it is the 24-bit stepping stone for the 65832. The profile-enabled `$42`
+system encoding, stock-compatible reset policy, P816 VBAR layout, mode-clean
+M1 trap entry, compact 65816 frame, and numbered FSC contract are normative in
+[`specs/architecture/protected-65816.md`](../specs/architecture/protected-65816.md).
+Where that design disagrees with v0.1–v0.6, the #920 design wins. The
+remaining file-by-file compatibility sweep is tracked separately by #921; this
+delta does not rewrite the older text.

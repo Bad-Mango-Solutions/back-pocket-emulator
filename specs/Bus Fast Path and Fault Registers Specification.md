@@ -204,7 +204,13 @@ Cycle truth for an instruction is `Registers.TCU`. `FetchByte` adds 1. Opcode ha
 
 ### 9.1 Where they live
 
-The host-visible registers live on `MainBus`, which is the MMU. They are not 6502 registers. No 65C02, 65816, or 65832 instruction reads or writes them. `IMemoryBus` exposes them:
+The host-visible registers live on `MainBus`; `MainBus` is the host router, not
+the architectural PTE walker. For the protected 65816 and 65832, those
+registers mirror the MMU-owned FAR/FSC described in
+[`architecture/protected-65816.md`](architecture/protected-65816.md). They are
+not 6502 registers. No 65C02 instruction reads or writes them; K-only
+architectural access in an enabled protected profile is specified by that
+architecture page. `IMemoryBus` exposes them:
 
 | Register | Type | Model |
 |---|---|---|
