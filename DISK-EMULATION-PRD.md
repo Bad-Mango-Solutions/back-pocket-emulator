@@ -9,8 +9,9 @@
 | Baseline | `main` at `42540b7` (Apple ROMs and disk images removed). `IMachineIoSession` is specified from PR #435, branch `copilot/headless-host-session-api` at `83e98a1`, which is not on `main`. |
 | Supersedes | The May 2026 draft of this file, and [`DISK-IMPLEMENTATION-PLAN.md`](./DISK-IMPLEMENTATION-PLAN.md) (retired by this revision). |
 | Amendment | 2026-12-06: unit-0 STATUS and SmartPort STATUS/READ X/Y transferred-byte counts corrected in §13.5, §22, §23, and §25. |
+| Amendment | 2026-12-07: DrivePort `floppy525` sector mode (#931) is an opt-in RWTS-trap exception. The Disk II nibble contract stays trap-free. Disk II speed remains #443. See G1, §5, FR-D6, and §22.5. |
 | Related | `specs/os/Disk II Controller Device Specification.md`, `specs/os/SmartPort Specification.md` (corrections in §22), `specs/os/Disk Image Abstraction API Spec.md`, `KEYBOARD-SYSTEM-PRD.md`, `VIDEO-PIPELINE-PRD.md` |
-| Speed | Disk II acceleration while the motor is on is epic #443. This spec does not trap RWTS. |
+| Speed | Disk II acceleration while the motor is on is epic #443. `DiskIIController` does not trap RWTS. DrivePort `floppy525` sector mode (#931) is the opt-in exception. |
 | Test firmware | Homebrew machine ROM work is #437. A clean-room Apple-compatible system ROM is #438 and is out of scope here. |
 
 ---
@@ -21,7 +22,7 @@ Pocket2e already boots 5.25" DOS 3.3 and ProDOS images through a real Disk II ni
 
 Block devices (SmartPort hard disk, SCSI hard disk, 3.5" UniDisk, host-backed RAM volumes, and the Workstation Card) share one clean-room design. Each card carries a tiny slot ROM that we author. ProDOS and SmartPort enter that ROM with a `JSR`. A call trap on the entry address runs on the host. The host copies a 512-byte block to or from emulated memory through the CPU bus, sets A and carry, and returns. No Apple or third-party ROM is shipped, and the emulator does not have to bit-bang a controller for software that uses the published block API.
 
-DOS 3.3 stays on `DiskIIController`. Its RWTS loop keeps reading nibbles from `$C0nC`. Making that faster is #443 (run ahead while the motor is on), not a trap.
+DOS 3.3 on `DiskIIController` stays on the nibble path. Its RWTS loop keeps reading nibbles from `$C0nC`. Making that card faster is #443 (run ahead while the motor is on), not a trap. DrivePort `floppy525` sector mode (#931) is the exception: it may trap stock DOS 3.3 RWTS only when that code is recognized, and it falls back to the nibble path otherwise. The design is [`specs/architecture/devices.md`](specs/architecture/devices.md).
 
 Where this spec and an open sub-issue of #219 disagree, this spec wins. #219's sub-issues are rewritten or filed from Appendix A after review. This document does not itself edit those issues.
 
@@ -59,7 +60,7 @@ A handled trap adds `TrapResult.CyclesConsumed` to the CPU's cycle count. `TrapR
 
 | # | Goal | Acceptance |
 |---|---|---|
-| G1 | DOS 3.3 and ProDOS 5.25" keep booting through the Disk II nibble path. | Existing controller tests stay green. No RWTS trap is added. A synthetic image built in the test mounts from a profile and a small guest reader sees sector bytes. |
+| G1 | DOS 3.3 and ProDOS 5.25" keep booting through the Disk II nibble path. | Existing `DiskIIController` tests stay green. No RWTS trap is added to `DiskIIController`. DrivePort `floppy525` sector mode (#931) may trap RWTS only after stock RWTS is recognized, and otherwise uses the nibble path. Disk II speed remains #443. A synthetic image built in the test mounts from a profile and a small guest reader sees sector bytes. |
 | G2 | A profile that declares media mounts that media before the machine is returned. | A `drives[]` entry with an image is visible from `IDiskController` or `IBlockDeviceController` with no later `disk insert`. A missing image fails the build with a message that names the slot and the path. |
 | G3 | ProDOS block I/O works for a SmartPort hard disk, a SCSI hard disk, a 3.5" unit, and a host-backed RAM volume. | For each, a synthetic 512-byte block written by the host is read back by a `JSR` to the card's ProDOS entry, through the bus, into a buffer in main RAM, aux RAM, and language-card RAM. |
 | G4 | A hard disk boots a synthetic block 0 with no ProDOS image and no Apple ROM. | The clean-room `$Cn00` stub loads block 0 to `$0800` and enters `$0801` with X = `slot << 4`. The bytes at `$0801` were built in the test. |
@@ -71,7 +72,7 @@ A handled trap adds `TrapResult.CyclesConsumed` to the CPU's cycle count. `TrapR
 
 ## 5. Non-goals
 
-- Trapping DOS 3.3 RWTS, the IOB, or any other Disk II software entry. Speed for that path is #443.
+- Trapping DOS 3.3 RWTS, the IOB, or any other software entry on `DiskIIController`. Speed for that path is #443. DrivePort `floppy525` sector mode (#931) is the opt-in exception: the trap arms only when stock RWTS is recognized, and anything unrecognized stays on the nibble path. It does not change the Disk II contract.
 - Shipping Apple or third-party ROMs, boot disks, or ProDOS images. `pocket2-charset.rom` and the homebrew `boot.rom` from #437 remain the only ROM bytes the repository may contain.
 - A clean-room replacement for the Disk II P5A/P6A ROMs (#438 covers a system ROM, not this card). User-supplied P5A images still load through `config.rom`.
 - Register-level SmartPort, UniDisk packet, or NCR 5380 SCSI emulation. Section 11 states what those programs see instead.
@@ -178,6 +179,8 @@ flowchart LR
 | `IBlockMedia` | 512-byte blocks. | Know about slots, traps, or ProDOS. |
 | `DiskIIController` | Nibble path for 5.25" disks, including DOS 3.3. | Gain a RWTS trap. |
 
+`DiskIIController` is the row above. DrivePort `floppy525` sector mode (#931) is the FR-D6 exception, on that card only.
+
 `SmartPortCard`, `ScsiCard`, `WorkstationCard`, and a RAM unit are thin `ISlotCard` shells around one runtime. A 3.5" drive is a removable unit on a SmartPort card, not a second controller.
 
 ## 10. Disk II baseline
@@ -191,7 +194,7 @@ This section freezes the behavior new work must preserve.
 - **FR-D3** Writes hit the track cache and flush through `I525Media.WriteTrack` on motor-off, drive deselect, track change, eject, or `Flush`. A flush failure rejects eject and leaves the media mounted.
 - **FR-D4** While the motor is on, `Mount` and `Eject` schedule the swap with `ScheduleAfter(Cycle.One, DeferredWork)` on the machine thread. With the motor off, or with no event context, they apply immediately so a pre-boot mount is visible. `Eject` returns `false` when the drive is empty or the probe flush throws. It returns `true` once the swap has been applied or scheduled. It does not refuse because the motor is on.
 - **FR-D5** `LoadBootRom(byte[])` still installs a user-supplied 256-byte P5A image. With no ROM, `DiskIIBootRomStub` remains: ID bytes at `$05`, `$07`, `$0B`, `$0C`, and `RTS` at `$00`. That stub does not load a boot sector. Boot from a real P5A is opt-in.
-- **FR-D6** DOS 3.3 and any other software that talks to `$C0n0–$C0nF` keeps doing so. No trap is registered on RWTS, on `$B700`, or on the boot ROM.
+- **FR-D6** DOS 3.3 and any other software that talks to `$C0n0–$C0nF` on `DiskIIController` keeps doing so. No trap is registered on that card's RWTS, on `$B700`, or on the Disk II boot ROM. DrivePort `floppy525` sector mode (#931) is outside this requirement. It may register an RWTS call trap only after stock RWTS is recognized, and it falls back to the nibble path when recognition fails. Disk II acceleration stays #443.
 
 ### 10.2 Images
 
@@ -215,7 +218,7 @@ Anything that works was in scope. The alternatives below were rejected.
 | A mailbox in the card's `$C0nX` space, with a longer 6502 stub that stores the command there. | ProDOS `JSR`s the driver. A mailbox needs more stub code to marshal the same parameters the trap can read from zero page or the stack. |
 | A full 6502 driver that bit-bangs a fake controller. | More ROM to maintain, slower, and no gain for clients of the block API. |
 | Trap the ProDOS MLI entry globally and satisfy every MLI call on the host. | That couples the emulator to one operating system and would hide non-block MLI calls. The per-slot driver trap is the contract ProDOS already uses for every block card. |
-| Trap DOS 3.3 RWTS so 5.25" disks take the fast path too. | RWTS traps only help unmodified DOS 3.3. Custom loaders and copy protection would break silently. #443 accelerates the machine while the Disk II motor is on, which helps every loader. |
+| Trap DOS 3.3 RWTS on `DiskIIController` so 5.25" disks take the fast path too. | RWTS traps only help unmodified DOS 3.3. Custom loaders and copy protection would break silently. #443 accelerates the machine while the Disk II motor is on, which helps every loader. DrivePort `floppy525` sector mode (#931) is a later opt-in on that card only. It activates when stock RWTS is recognized and otherwise stays on the nibble path. It is not the Disk II default. |
 
 ### 11.2 Where the trap is not enough
 
@@ -795,6 +798,10 @@ Retired. It sequenced WOZ before a finished SmartPort, listed SCSI as out of sco
 
 The earlier text reduced unit-0 STATUS to one byte. That conflicts with Apple II Technical Note SmartPort #2 (September 1989) and the Apple IIgs Firmware Reference chapter 7, which define the 8-byte host status payload and state that X/Y return the transferred-byte count. Returning one byte leaves bytes 1–7 stale in caller buffers and leaves X/Y undefined for software that follows the published SmartPort convention.
 
+### 22.5 2026-12-07 DrivePort sector-mode exception
+
+G1, §5, and FR-D6 used to forbid every RWTS trap and send all DOS 3.3 speed work to #443. That still holds for `DiskIIController`. DrivePort `floppy525` sector mode (#931) is the exception: the trap is opt-in, it arms only when stock RWTS is recognized, and unrecognized callers stay on the nibble path. The design is [`specs/architecture/devices.md`](specs/architecture/devices.md). #443 remains the Disk II acceleration epic.
+
 ## 23. Decisions
 
 1. **`drives[]` for every storage card.** `drive1` / `drive2` fails the build. Checked-in profiles are migrated.
@@ -806,7 +813,7 @@ The earlier text reduced unit-0 STATUS to one byte. That conflicts with Apple II
 7. **Orphan `Devices.Interfaces` storage types are deleted.**
 8. **SmartPort unit-0 STATUS is the full 8-byte host status list, not a one-byte shortcut.** The one-byte wording is superseded because published SmartPort callers read interrupt/vendor/version bytes and rely on X/Y transferred-byte counts.
 9. **Synthetic CI, `Assert.Ignore` for user media.**
-10. **DOS 3.3 speed is #443.**
+10. **Disk II DOS 3.3 speed is #443.** `DiskIIController` does not trap RWTS. DrivePort `floppy525` sector mode (#931) is an opt-in exception: it traps stock RWTS only when that code is recognized, and it falls back to the nibble path. See G1, §5, and FR-D6.
 11. **`$CnFE` is the ProDOS status byte** from Technical Note #3, with bits 5–4 holding the volume count minus one (Technical Note #21). One non-removable unit is `$0F`. One removable unit is `$8F`. Bits 0 and 1 stay set.
 12. **Network boot v1 is a Workstation-Card-shaped block device over an image.** AppleTalk, the SCC, and AFP are a later epic. Josh, 2026-11-17.
 13. **ProDOS `/RAM` stays auxiliary memory.** RamWorks and slinky stay out of #219 and are a separate item later. Josh, 2026-11-17.
