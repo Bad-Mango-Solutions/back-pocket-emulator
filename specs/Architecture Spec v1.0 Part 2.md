@@ -1329,6 +1329,8 @@ public class DiskIIRWTSTrap : ITrapHandler
 }
 ```
 
+This sample is illustrative. The DrivePort `floppy525` sector-mode design is [devices.md](architecture/devices.md#sector-mode-dos-33-rwts-trap--aspirational). `DiskIIController` stays trap-free.
+
 **Registration pattern for expansion ROM traps**:
 
 ```csharp
@@ -1606,7 +1608,7 @@ public interface ITrapRegistry
 | $C800   | *varies*     | Expansion ROM base                | **Conditional** |
 | $CXxx   | RWTS-related | Read/write track/sector           | **Conditional** |
 
-**Note**: Disk II expansion ROM traps must verify `ActiveExpansionSlot == 6` before handling.
+**Note**: Disk II expansion ROM traps must verify `ActiveExpansionSlot == 6` before handling. This row is illustrative. `DiskIIController` stays trap-free. The DrivePort sector-mode design is [devices.md](architecture/devices.md#sector-mode-dos-33-rwts-trap--aspirational).
 
 #### 8.3.11 CPU Integration
 
