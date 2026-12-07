@@ -32,7 +32,7 @@ public sealed class DiskCopy42Image : IBlockMedia
     private const int EncodingOffset = 0x50;
     private const int FormatOffset = 0x51;
     private const int MagicOffset = 0x52;
-    private const ushort Magic = 0x0100;
+    private const ushort HeaderMagic = 0x0100;
     private const int TagBytesPerBlock = 12;
 
     private static readonly string[] ContainerExtensionValues = [".dc42", ".image", ".img"];
@@ -85,6 +85,22 @@ public sealed class DiskCopy42Image : IBlockMedia
     /// <summary>Gets the tag payload length, in bytes.</summary>
     /// <value>Zero when the image has no tags, otherwise 12 bytes per block.</value>
     public int TagSize => (int)tagSize;
+
+    /// <summary>Gets the data payload length stored in the header.</summary>
+    /// <value>The big-endian byte count at offset <c>$40</c>.</value>
+    public long DataSize => dataSize;
+
+    /// <summary>Gets the data checksum stored in the header.</summary>
+    /// <value>The 32-bit big-endian value at offset <c>$48</c>.</value>
+    public uint DataChecksum => BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(DataChecksumOffset, 4));
+
+    /// <summary>Gets the tag checksum stored in the header.</summary>
+    /// <value>The 32-bit big-endian value at offset <c>$4C</c>. Named apart from <see cref="TagChecksum(ReadOnlySpan{byte})"/>, which computes a checksum.</value>
+    public uint StoredTagChecksum => BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(TagChecksumOffset, 4));
+
+    /// <summary>Gets the magic word stored in the header.</summary>
+    /// <value>The big-endian word at offset <c>$52</c>. DiskCopy 4.2 stores <c>$0100</c>.</value>
+    public ushort Magic => BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(MagicOffset, 2));
 
     /// <inheritdoc />
     public int BlockSize => blocks.BlockSize;
@@ -176,7 +192,7 @@ public sealed class DiskCopy42Image : IBlockMedia
         uint dataBytes = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(DataSizeOffset, 4));
         uint tagBytes = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(TagSizeOffset, 4));
         ushort magic = BinaryPrimitives.ReadUInt16BigEndian(header.Slice(MagicOffset, 2));
-        if (magic != Magic || dataBytes == 0 || dataBytes % BlockDriveMediaSizes.BlockSize != 0)
+        if (magic != HeaderMagic || dataBytes == 0 || dataBytes % BlockDriveMediaSizes.BlockSize != 0)
         {
             return false;
         }
@@ -354,7 +370,7 @@ public sealed class DiskCopy42Image : IBlockMedia
         BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(TagChecksumOffset, 4), tagChecksum);
         destination[EncodingOffset] = encoding;
         destination[FormatOffset] = formatByte;
-        BinaryPrimitives.WriteUInt16BigEndian(destination.Slice(MagicOffset, 2), Magic);
+        BinaryPrimitives.WriteUInt16BigEndian(destination.Slice(MagicOffset, 2), HeaderMagic);
 
         static void WritePascalName(Span<byte> header, string volumeName)
         {

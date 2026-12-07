@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 
@@ -218,14 +219,31 @@ internal static class DiskFileSystemSupport
         {
             if (request.Image is not null)
             {
-                if (!TryOpenImage(context, request.Image, out owned, out location, out error))
+                if (!TryResolveImagePath(context, request.Image, out location, out error))
                 {
                     session = null;
                     return false;
                 }
 
-                owns = true;
-                source = "image";
+                if (TryGetTracked(context, location, out owned))
+                {
+                    source = "image";
+                    if (!TryFlushPath(context, location, logger, out error))
+                    {
+                        session = null;
+                        return false;
+                    }
+                }
+                else if (!TryOpenResolved(context, location, out owned, out error))
+                {
+                    session = null;
+                    return false;
+                }
+                else
+                {
+                    owns = true;
+                    source = "image";
+                }
             }
             else if (!TryOpenMounted(context, request.SlotDrive!, out owned, out location, out error))
             {
@@ -249,7 +267,7 @@ internal static class DiskFileSystemSupport
             }
 
             var detection = detector.Detect(fileSource!);
-            session = new VolumeSession(source, location, detection, owns ? owned : null);
+            session = new VolumeSession(source, location, detection, owned!, owns ? owned : null);
             owned = null;
             error = null;
             return true;
@@ -382,13 +400,18 @@ internal static class DiskFileSystemSupport
                 attempt.Reason);
         }
 
+        ReadIdentity(session.Media, selected, out var created, out var fileCount);
         return new DiskFileSystemInfoPayload(
             session.Source,
             session.Location,
             selected is not null,
             selected is null ? null : selected.Kind.ToString(),
             selected is null ? null : AppleCatalogName.EscapePlain(selected.VolumeName),
-            probes);
+            probes,
+            DescribeContainer(session.Media),
+            created,
+            fileCount,
+            DescribeSpace(selected));
     }
 
     /// <summary>Formats <c>disk fsinfo</c> text.</summary>
@@ -403,6 +426,7 @@ internal static class DiskFileSystemSupport
         text.Append("Location: ");
         text.Append(payload.Location);
         text.Append('\n');
+        AppendContainer(text, payload.Container);
         if (!payload.Recognized || payload.Kind is null)
         {
             text.Append("File system: unrecognized");
@@ -415,6 +439,32 @@ internal static class DiskFileSystemSupport
             text.Append('\n');
             text.Append("Volume: ");
             text.Append(payload.VolumeName);
+            text.Append('\n');
+            if (payload.Created is not null)
+            {
+                text.Append("Created: ");
+                text.Append(payload.Created);
+                text.Append('\n');
+            }
+
+            if (payload.FileCount is int fileCount)
+            {
+                text.Append("Files: ");
+                text.Append(fileCount.ToString(CultureInfo.InvariantCulture));
+                text.Append('\n');
+            }
+        }
+
+        if (payload.Space is DiskSpaceInfoPayload space)
+        {
+            text.Append("Used: ");
+            text.Append(space.Used);
+            text.Append('\n');
+            text.Append("Free: ");
+            text.Append(space.Free);
+            text.Append('\n');
+            text.Append("Total: ");
+            text.Append(space.Total);
             text.Append('\n');
         }
 
@@ -616,6 +666,359 @@ internal static class DiskFileSystemSupport
         nameof(AppleFileSystemKind.Pascal) => "Pascal",
         _ => kind,
     };
+
+    /// <summary>Formats a byte count as an integer <c>K</c> under 1024 KiB, otherwise <c>M</c> with one decimal.</summary>
+    /// <param name="bytes">The size in bytes. A negative value is treated as zero.</param>
+    /// <returns>A size such as <c>100K</c> or <c>1.4M</c>. One KiB is 1024 bytes. Halves round away from zero.</returns>
+    internal static string FormatByteSize(long bytes)
+    {
+        if (bytes < 0)
+        {
+            bytes = 0;
+        }
+
+        var kibibytes = bytes / 1024m;
+        if (kibibytes < 1024m)
+        {
+            var whole = decimal.Round(kibibytes, 0, MidpointRounding.AwayFromZero);
+            return whole.ToString("0", CultureInfo.InvariantCulture) + "K";
+        }
+
+        var mebibytes = decimal.Round(kibibytes / 1024m, 1, MidpointRounding.AwayFromZero);
+        return mebibytes.ToString("0.0", CultureInfo.InvariantCulture) + "M";
+    }
+
+    /// <summary>Formats a friendly size plus the byte count.</summary>
+    /// <param name="bytes">The size in bytes. A negative value is printed as zero.</param>
+    /// <returns>A size such as <c>140K (143360 bytes)</c>.</returns>
+    internal static string FormatByteCount(long bytes)
+    {
+        if (bytes < 0)
+        {
+            bytes = 0;
+        }
+
+        return string.Format(CultureInfo.InvariantCulture, "{0} ({1} bytes)", FormatByteSize(bytes), bytes);
+    }
+
+    /// <summary>Formats a friendly size plus a block or sector count.</summary>
+    /// <param name="units">The allocation count. A negative count is printed as zero.</param>
+    /// <param name="bytesPerUnit">512 for a block, 256 for a DOS 3.3 sector.</param>
+    /// <param name="unit">The singular unit name, <c>block</c> or <c>sector</c>.</param>
+    /// <returns>A size such as <c>100K (200 blocks)</c>.</returns>
+    internal static string FormatUnitCount(int units, int bytesPerUnit, string unit)
+    {
+        if (units < 0)
+        {
+            units = 0;
+        }
+
+        var noun = units == 1 ? unit : unit + "s";
+        var bytes = (long)units * bytesPerUnit;
+        return string.Format(CultureInfo.InvariantCulture, "{0} ({1} {2})", FormatByteSize(bytes), units, noun);
+    }
+
+    private static void AppendContainer(StringBuilder text, DiskContainerInfoPayload container)
+    {
+        text.Append("Container: ");
+        text.Append(container.Kind);
+        text.Append('\n');
+        text.Append("Size: ");
+        text.Append(container.Size);
+        text.Append('\n');
+        if (container.SectorOrder is not null)
+        {
+            text.Append("Sector order: ");
+            text.Append(container.SectorOrder);
+            text.Append('\n');
+        }
+
+        if (container.TwoImg is DiskTwoImgHeaderPayload header)
+        {
+            AppendTwoImg(text, header);
+        }
+
+        if (container.DiskCopy is DiskCopyHeaderPayload diskCopy)
+        {
+            AppendDiskCopy(text, diskCopy);
+        }
+    }
+
+    private static void AppendTwoImg(StringBuilder text, DiskTwoImgHeaderPayload header)
+    {
+        text.Append("Creator: ");
+        text.Append(header.Creator);
+        text.Append('\n');
+        text.Append("Version: ");
+        text.Append(header.Version.ToString(CultureInfo.InvariantCulture));
+        text.Append('\n');
+        text.Append("Format: ");
+        text.Append(header.Format.ToString(CultureInfo.InvariantCulture));
+        text.Append(" (");
+        text.Append(header.FormatName);
+        text.Append(")\n");
+        text.Append("Flags: 0x");
+        text.Append(header.Flags.ToString("X8", CultureInfo.InvariantCulture));
+        text.Append('\n');
+        text.Append("Locked: ");
+        text.Append(header.Locked ? "yes" : "no");
+        text.Append('\n');
+        if (header.DosVolume is int dosVolume)
+        {
+            text.Append("DOS volume: ");
+            text.Append(dosVolume.ToString(CultureInfo.InvariantCulture));
+            text.Append('\n');
+        }
+
+        text.Append("Block count: ");
+        text.Append(header.BlockCount.ToString(CultureInfo.InvariantCulture));
+        text.Append('\n');
+        text.Append("Data offset: ");
+        text.Append(header.DataOffset.ToString(CultureInfo.InvariantCulture));
+        text.Append('\n');
+        text.Append("Data length: ");
+        text.Append(header.DataLength.ToString(CultureInfo.InvariantCulture));
+        text.Append('\n');
+        AppendChunk(text, "Comment", header.CommentPresent, header.CommentLength, header.CommentOffset);
+        AppendChunk(text, "Creator-data", header.CreatorDataPresent, header.CreatorDataLength, header.CreatorDataOffset);
+    }
+
+    private static void AppendDiskCopy(StringBuilder text, DiskCopyHeaderPayload header)
+    {
+        text.Append("Name: ");
+        text.Append(header.Name);
+        text.Append('\n');
+        text.Append("Data size: ");
+        text.Append(header.DataSize.ToString(CultureInfo.InvariantCulture));
+        text.Append('\n');
+        text.Append("Tag size: ");
+        text.Append(header.TagSize.ToString(CultureInfo.InvariantCulture));
+        text.Append('\n');
+        text.Append("Data checksum: 0x");
+        text.Append(header.DataChecksum.ToString("X8", CultureInfo.InvariantCulture));
+        text.Append('\n');
+        text.Append("Tag checksum: 0x");
+        text.Append(header.TagChecksum.ToString("X8", CultureInfo.InvariantCulture));
+        text.Append('\n');
+        text.Append("Encoding: ");
+        text.Append(header.Encoding.ToString(CultureInfo.InvariantCulture));
+        text.Append(" (");
+        text.Append(header.EncodingDescription);
+        text.Append(")\n");
+        text.Append("Format byte: 0x");
+        text.Append(header.FormatByte.ToString("X2", CultureInfo.InvariantCulture));
+        text.Append('\n');
+        text.Append("Magic: 0x");
+        text.Append(header.Magic.ToString("X4", CultureInfo.InvariantCulture));
+        text.Append('\n');
+    }
+
+    private static void AppendChunk(StringBuilder text, string label, bool present, int length, int offset)
+    {
+        text.Append(label);
+        text.Append(": ");
+        if (!present)
+        {
+            text.Append("absent");
+        }
+        else
+        {
+            text.Append("present, ");
+            text.Append(length.ToString(CultureInfo.InvariantCulture));
+            text.Append(length == 1 ? " byte at offset " : " bytes at offset ");
+            text.Append(offset.ToString(CultureInfo.InvariantCulture));
+        }
+
+        text.Append('\n');
+    }
+
+    private static DiskContainerInfoPayload DescribeContainer(DiskImageOpenResult open)
+    {
+        var twoImg = TryReadTwoImg(open);
+        var diskCopy = open is ImageBlockResult block && block.Media is DiskCopy42Image copy ? copy : null;
+        var sectorOrder = twoImg is null && diskCopy is null && open is Image525AndBlockResult sector
+            ? (sector.SectorOrder == SectorOrder.ProDos ? "ProDOS" : "DOS 3.3")
+            : null;
+        var length = FileLength(open);
+        return new DiskContainerInfoPayload(
+            ContainerKind(open),
+            length,
+            FormatByteCount(length),
+            sectorOrder,
+            twoImg is null ? null : ToTwoImgPayload(twoImg.Value),
+            diskCopy is null ? null : ToDiskCopyPayload(diskCopy));
+    }
+
+    private static DiskTwoImgHeaderPayload ToTwoImgPayload(TwoImgHeader header) => new(
+        header.Creator,
+        header.Version,
+        header.Format,
+        TwoImgFormatName(header.Format),
+        header.Flags,
+        header.IsWriteProtected,
+        header.HasDosVolumeNumber ? header.DosVolumeNumber : null,
+        header.BlockCount,
+        header.DataOffset,
+        header.DataLength,
+        header.CommentLength > 0,
+        header.CommentOffset,
+        header.CommentLength,
+        header.CreatorDataLength > 0,
+        header.CreatorDataOffset,
+        header.CreatorDataLength);
+
+    private static DiskCopyHeaderPayload ToDiskCopyPayload(DiskCopy42Image image) => new(
+        image.Name,
+        image.DataSize,
+        image.TagSize,
+        image.DataChecksum,
+        image.StoredTagChecksum,
+        image.EncodingByte,
+        image.EncodingDescription,
+        image.FormatByte,
+        image.Magic);
+
+    private static string TwoImgFormatName(int format) => format switch
+    {
+        0 => "DOS order",
+        1 => "ProDOS order",
+        2 => "nibble",
+        _ => "unknown",
+    };
+
+    private static string ContainerKind(DiskImageOpenResult open) => open.Format switch
+    {
+        DiskImageFormat.TwoImgDos or DiskImageFormat.TwoImgProDos or DiskImageFormat.TwoImgNibble => "2IMG",
+        DiskImageFormat.DiskCopy42 => "DiskCopy 4.2",
+        DiskImageFormat.NibbleImage => "nibble",
+        _ => HeaderlessKind(open.Path),
+    };
+
+    private static string HeaderlessKind(string path)
+    {
+        var extension = Path.GetExtension(path);
+        if (extension.Equals(".po", StringComparison.OrdinalIgnoreCase))
+        {
+            return "PO";
+        }
+
+        if (extension.Equals(".do", StringComparison.OrdinalIgnoreCase))
+        {
+            return "DO";
+        }
+
+        if (extension.Equals(".dsk", StringComparison.OrdinalIgnoreCase))
+        {
+            return "DSK";
+        }
+
+        if (extension.Equals(".hdv", StringComparison.OrdinalIgnoreCase))
+        {
+            return "HDV";
+        }
+
+        if (extension.Equals(".nib", StringComparison.OrdinalIgnoreCase))
+        {
+            return "nibble";
+        }
+
+        return string.IsNullOrEmpty(extension) ? "headerless" : extension.TrimStart('.').ToUpperInvariant();
+    }
+
+    private static void ReadIdentity(DiskImageOpenResult open, IAppleFileSystem? fileSystem, out string? created, out int? fileCount)
+    {
+        created = null;
+        fileCount = null;
+        if (fileSystem is null)
+        {
+            return;
+        }
+
+        if (fileSystem.Kind == AppleFileSystemKind.Prodos)
+        {
+            if (!TryReadBlock(open, ProdosLayout.VolumeKeyBlock, out var block))
+            {
+                return;
+            }
+
+            var entry = block.AsSpan(ProdosLayout.Directory.FirstEntryOffset);
+            var date = BinaryPrimitives.ReadUInt16LittleEndian(entry.Slice(ProdosLayout.Entry.CreationDateOffset, 2));
+            var time = BinaryPrimitives.ReadUInt16LittleEndian(entry.Slice(ProdosLayout.Entry.CreationTimeOffset, 2));
+            created = ProdosTimestamp.Decode(date, time).ToCatalogText();
+            fileCount = BinaryPrimitives.ReadUInt16LittleEndian(entry.Slice(ProdosLayout.VolumeHeader.FileCountOffset, 2));
+            return;
+        }
+
+        if (fileSystem.Kind != AppleFileSystemKind.Pascal || !TryReadBlock(open, PascalLayout.DirectoryStartBlock, out var directory))
+        {
+            return;
+        }
+
+        fileCount = BinaryPrimitives.ReadUInt16LittleEndian(directory.AsSpan(PascalLayout.VolumeHeader.FileCountOffset, 2));
+    }
+
+    private static DiskSpaceInfoPayload? DescribeSpace(IAppleFileSystem? fileSystem)
+    {
+        if (fileSystem is null)
+        {
+            return null;
+        }
+
+        var allocation = fileSystem.Allocation;
+        var sectors = fileSystem.Kind == AppleFileSystemKind.Dos33;
+        var bytesPerUnit = sectors ? Dos33Layout.SectorSize : ProdosLayout.BlockSize;
+        var unit = sectors ? "sector" : "block";
+        return new DiskSpaceInfoPayload(
+            allocation.UsedUnits,
+            allocation.FreeUnits,
+            allocation.TotalUnits,
+            bytesPerUnit,
+            unit,
+            FormatUnitCount(allocation.UsedUnits, bytesPerUnit, unit),
+            FormatUnitCount(allocation.FreeUnits, bytesPerUnit, unit),
+            FormatUnitCount(allocation.TotalUnits, bytesPerUnit, unit));
+    }
+
+    private static bool TryReadBlock(DiskImageOpenResult open, int blockIndex, out byte[] block)
+    {
+        IBlockMedia? media = open switch
+        {
+            Image525AndBlockResult both => both.BlockMedia,
+            ImageBlockResult blockResult => blockResult.Media,
+            _ => null,
+        };
+        if (media is null || blockIndex < 0 || blockIndex >= media.BlockCount || media.BlockSize < 1)
+        {
+            block = [];
+            return false;
+        }
+
+        block = new byte[media.BlockSize];
+        media.ReadBlock(blockIndex, block);
+        return true;
+    }
+
+    private static TwoImgHeader? TryReadTwoImg(DiskImageOpenResult open) =>
+        open.Format is DiskImageFormat.TwoImgDos or DiskImageFormat.TwoImgProDos or DiskImageFormat.TwoImgNibble
+            ? open.TwoImg
+            : null;
+
+    private static long FileLength(DiskImageOpenResult open)
+    {
+        try
+        {
+            return new FileInfo(open.Path).Length;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return open switch
+            {
+                Image525AndBlockResult both => (long)both.BlockMedia.BlockCount * both.BlockMedia.BlockSize,
+                ImageBlockResult block => (long)block.Media.BlockCount * block.Media.BlockSize,
+                _ => 0,
+            };
+        }
+    }
 
     private static string FormatProdosCatalog(DiskCatalogPayload payload)
     {
@@ -843,17 +1246,15 @@ internal static class DiskFileSystemSupport
         return true;
     }
 
-    private static bool TryOpenImage(ICommandContext context, string rawPath, out DiskImageOpenResult? open, out string location, out string? error)
+    private static bool TryResolveImagePath(ICommandContext context, string rawPath, out string path, out string? error)
     {
-        open = null;
-        location = rawPath;
-        if (context is not IDebugContext debug || debug.DiskImageFactory is not DiskImageFactory factory)
+        path = rawPath;
+        if (context is not IDebugContext debug || debug.DiskImageFactory is not DiskImageFactory)
         {
             error = "DiskImageFactory not available on debug context.";
             return false;
         }
 
-        var path = rawPath;
         var resolver = debug.PathResolver;
         if (resolver is not null)
         {
@@ -866,10 +1267,30 @@ internal static class DiskFileSystemSupport
             path = resolved;
         }
 
-        location = path;
         if (!File.Exists(path))
         {
             error = $"File not found: '{path}'.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static bool TryGetTracked(ICommandContext context, string path, out DiskImageOpenResult? open)
+    {
+        open = null;
+        return context is IDebugContext debug
+            && debug.MountedDisks.TryGetByPath(path, out ControllerAddress? _, out int _, out open)
+            && open is not null;
+    }
+
+    private static bool TryOpenResolved(ICommandContext context, string path, out DiskImageOpenResult? open, out string? error)
+    {
+        open = null;
+        if (context is not IDebugContext debug || debug.DiskImageFactory is not DiskImageFactory factory)
+        {
+            error = "DiskImageFactory not available on debug context.";
             return false;
         }
 
@@ -1000,6 +1421,33 @@ internal static class DiskFileSystemSupport
             return false;
         }
 
+        return TryFlushDrive(debug, address, drive, slotDrive, logger, out error);
+    }
+
+    private static bool TryFlushPath(ICommandContext context, string path, ILogger logger, out string? error)
+    {
+        error = null;
+        if (context is not IDebugContext debug
+            || !debug.MountedDisks.TryGetByPath(path, out ControllerAddress? address, out int driveIndex, out _)
+            || address is null)
+        {
+            return true;
+        }
+
+        var slotDrive = address is LogicalSlotAddress logical
+            ? string.Create(CultureInfo.InvariantCulture, $"{logical.Slot}:{driveIndex + 1}")
+            : address.Display;
+        return TryFlushDrive(debug, address, driveIndex + 1, slotDrive, logger, out error);
+    }
+
+    private static bool TryFlushDrive(IDebugContext debug, ControllerAddress address, int drive, string slotDrive, ILogger logger, out string? error)
+    {
+        error = null;
+        if (debug.Machine is null)
+        {
+            return true;
+        }
+
         if (!DriveControllerLookup.TryMatch(debug.Machine, address, drive, out IDiskController? controller, out _, out _, out _, out _)
             || controller is null)
         {
@@ -1007,7 +1455,6 @@ internal static class DiskFileSystemSupport
         }
 
         int driveIndex = drive - 1;
-
         DriveSnapshot snapshot;
         try
         {
@@ -1253,14 +1700,20 @@ internal static class DiskFileSystemSupport
         /// <param name="source"><c>image</c> or <c>drive</c>.</param>
         /// <param name="location">The image path or <c>slot:drive</c>.</param>
         /// <param name="detection">The detector result.</param>
-        /// <param name="owned">An image this session must dispose, or <see langword="null"/> for a mounted drive.</param>
-        public VolumeSession(string source, string location, FileSystemDetectionResult detection, DiskImageOpenResult? owned)
+        /// <param name="media">The open image. A mounted drive is the tracked result.</param>
+        /// <param name="owned">An image this session must dispose, or <see langword="null"/> for mounted media (a drive or a mounted --image path).</param>
+        public VolumeSession(string source, string location, FileSystemDetectionResult detection, DiskImageOpenResult media, DiskImageOpenResult? owned)
         {
             this.Source = source;
             this.Location = location;
             this.Detection = detection;
+            this.Media = media;
             this.owned = owned;
         }
+
+        /// <summary>Gets the open image.</summary>
+        /// <value>The tracked or newly opened image. The session disposes it only when it opened the file.</value>
+        public DiskImageOpenResult Media { get; }
 
         /// <summary>Gets the source kind.</summary>
         /// <value><c>image</c> or <c>drive</c>.</value>

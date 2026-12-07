@@ -4,7 +4,9 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Tests;
 
+using System.Buffers.Binary;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 
 using Autofac;
@@ -124,6 +126,7 @@ public sealed class DiskFileSystemCommandsTests
     public void FsInfo_DosImage_PrintsTextAndJsonEnvelope()
     {
         var fixture = this.DosVolume();
+        var allocation = new Dos33FileSystem(fixture.CreateSectorReader(), this.logger).Allocation;
         var path = this.Write(fixture.Image, "dos.do");
         Assume.That(File.Exists(path), Is.True);
 
@@ -139,21 +142,37 @@ public sealed class DiskFileSystemCommandsTests
             Assert.That(text.Success, Is.True, text.Message);
             Assert.That(textOutput, Does.Contain("File system: DOS 3.3"));
             Assert.That(textOutput, Does.Contain("Volume: 254"));
+            Assert.That(textOutput, Does.Contain("Container: DO"));
+            Assert.That(textOutput, Does.Contain("Sector order: DOS 3.3"));
+            Assert.That(textOutput, Does.Contain("Used: " + DiskFileSystemSupport.FormatUnitCount(allocation.UsedUnits, Dos33Layout.SectorSize, "sector")));
+            Assert.That(textOutput, Does.Contain("Free: " + DiskFileSystemSupport.FormatUnitCount(allocation.FreeUnits, Dos33Layout.SectorSize, "sector")));
+            Assert.That(textOutput, Does.Contain("Total: " + DiskFileSystemSupport.FormatUnitCount(allocation.TotalUnits, Dos33Layout.SectorSize, "sector")));
             Assert.That(textOutput, Does.Not.Contain("emudbg/v1"));
             Assert.That(json.Success, Is.True, json.Message);
         });
 
         using var document = JsonDocument.Parse(this.output.ToString());
         var root = document.RootElement;
-        var probes = root.GetProperty("payload").GetProperty("probes");
+        var payload = root.GetProperty("payload");
+        var probes = payload.GetProperty("probes");
+        var space = payload.GetProperty("space");
         Assert.Multiple(() =>
         {
             Assert.That(root.GetProperty("schema").GetString(), Is.EqualTo("emudbg/v1"));
             Assert.That(root.GetProperty("timestamp").GetString(), Is.EqualTo("2020-01-02T03:04:05+00:00"));
-            Assert.That(root.GetProperty("payload").GetProperty("recognized").GetBoolean(), Is.True);
-            Assert.That(root.GetProperty("payload").GetProperty("kind").GetString(), Is.EqualTo("Dos33"));
-            Assert.That(root.GetProperty("payload").GetProperty("volumeName").GetString(), Is.EqualTo("254"));
-            Assert.That(root.GetProperty("payload").GetProperty("source").GetString(), Is.EqualTo("image"));
+            Assert.That(payload.GetProperty("recognized").GetBoolean(), Is.True);
+            Assert.That(payload.GetProperty("kind").GetString(), Is.EqualTo("Dos33"));
+            Assert.That(payload.GetProperty("volumeName").GetString(), Is.EqualTo("254"));
+            Assert.That(payload.GetProperty("source").GetString(), Is.EqualTo("image"));
+            Assert.That(payload.GetProperty("container").GetProperty("kind").GetString(), Is.EqualTo("DO"));
+            Assert.That(payload.TryGetProperty("created", out _), Is.False);
+            Assert.That(payload.TryGetProperty("fileCount", out _), Is.False);
+            Assert.That(space.GetProperty("unit").GetString(), Is.EqualTo("sector"));
+            Assert.That(space.GetProperty("bytesPerUnit").GetInt32(), Is.EqualTo(Dos33Layout.SectorSize));
+            Assert.That(space.GetProperty("usedUnits").GetInt32(), Is.EqualTo(allocation.UsedUnits));
+            Assert.That(space.GetProperty("freeUnits").GetInt32(), Is.EqualTo(allocation.FreeUnits));
+            Assert.That(space.GetProperty("totalUnits").GetInt32(), Is.EqualTo(allocation.TotalUnits));
+            Assert.That(space.GetProperty("used").GetString(), Does.Contain("sectors"));
             Assert.That(probes.GetArrayLength(), Is.EqualTo(3));
             Assert.That(probes[0].GetProperty("kind").GetString(), Is.EqualTo("Prodos"));
             Assert.That(probes[0].GetProperty("recognized").GetBoolean(), Is.False);
@@ -205,21 +224,302 @@ public sealed class DiskFileSystemCommandsTests
         });
     }
 
+    /// <summary>Friendly sizes use integer K under 1024 KiB and one-decimal M above that.</summary>
+    [Test]
+    public void FormatUnitCount_MatchesTheSizeRule()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(DiskFileSystemSupport.FormatUnitCount(200, 512, "block"), Is.EqualTo("100K (200 blocks)"));
+            Assert.That(DiskFileSystemSupport.FormatUnitCount(1600, 512, "block"), Is.EqualTo("800K (1600 blocks)"));
+            Assert.That(DiskFileSystemSupport.FormatUnitCount(2880, 512, "block"), Is.EqualTo("1.4M (2880 blocks)"));
+            Assert.That(DiskFileSystemSupport.FormatUnitCount(200, 256, "sector"), Is.EqualTo("50K (200 sectors)"));
+            Assert.That(DiskFileSystemSupport.FormatUnitCount(65535, 512, "block"), Is.EqualTo("32.0M (65535 blocks)"));
+            Assert.That(DiskFileSystemSupport.FormatUnitCount(1, 512, "block"), Is.EqualTo("1K (1 block)"));
+            Assert.That(DiskFileSystemSupport.FormatByteCount(143360), Is.EqualTo("140K (143360 bytes)"));
+            Assert.That(DiskFileSystemSupport.FormatByteCount(-1), Is.EqualTo("0K (0 bytes)"));
+            Assert.That(DiskFileSystemSupport.FormatUnitCount(-3, 512, "block"), Is.EqualTo("0K (0 blocks)"));
+        });
+    }
+
+    /// <summary>ProDOS <c>--image</c> reports the header date, file count, and bitmap space, and does not write the file.</summary>
+    [Test]
+    public void FsInfo_ProdosImage_ReportsIdentitySpaceAndLeavesTheFileUnchanged()
+    {
+        var builder = new ProdosImageBuilder(ProdosLayout.StandardFloppyBlocks, "SAMPLE");
+        builder.AddSeedling("NOTE", ProdosFileType.Text, 0, "Hi"u8.ToArray(), false);
+        var image = builder.Build().Image.ToArray();
+        var entry = (ProdosLayout.VolumeKeyBlock * ProdosLayout.BlockSize) + ProdosLayout.Directory.FirstEntryOffset;
+        image[entry + ProdosLayout.VolumeHeader.FileCountOffset] = 7;
+        var dated = (byte[])image.Clone();
+        var stamp = ProdosTimestamp.Encode(18, 2, 13, 9, 9);
+        BinaryPrimitives.WriteUInt16LittleEndian(dated.AsSpan(entry + ProdosLayout.Entry.CreationDateOffset), stamp.DateWord);
+        BinaryPrimitives.WriteUInt16LittleEndian(dated.AsSpan(entry + ProdosLayout.Entry.CreationTimeOffset), stamp.TimeWord);
+        var undatedPath = this.Write(image, "undated.po");
+        var datedPath = this.Write(dated, "dated.po");
+        var before = File.ReadAllBytes(datedPath);
+        var allocation = new ProdosFileSystem(
+            new MemoryBlockReader(dated, ProdosLayout.StandardFloppyBlocks, ProdosLayout.BlockSize),
+            this.logger).Allocation;
+
+        var undated = this.fsInfo.Execute(this.context, ["--image", undatedPath]);
+        var undatedText = this.output.ToString();
+        this.ClearOutput();
+        var result = this.fsInfo.Execute(this.context, ["--image", datedPath, "--json"]);
+        var after = File.ReadAllBytes(datedPath);
+        using var document = JsonDocument.Parse(this.output.ToString());
+        var payload = document.RootElement.GetProperty("payload");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(undated.Success, Is.True, undated.Message);
+            Assert.That(undatedText, Does.Contain("Volume: SAMPLE"));
+            Assert.That(undatedText, Does.Contain("Created: <NO DATE>"));
+            Assert.That(undatedText, Does.Contain("Files: 7"));
+            Assert.That(undatedText, Does.Contain("Container: PO"));
+            Assert.That(undatedText, Does.Contain("Sector order: ProDOS"));
+            Assert.That(undatedText, Does.Contain("Size: 140K (143360 bytes)"));
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(after, Is.EqualTo(before));
+            Assert.That(payload.GetProperty("volumeName").GetString(), Is.EqualTo("SAMPLE"));
+            Assert.That(payload.GetProperty("created").GetString(), Is.EqualTo(stamp.ToCatalogText()));
+            Assert.That(payload.GetProperty("fileCount").GetInt32(), Is.EqualTo(7));
+            Assert.That(payload.GetProperty("space").GetProperty("usedUnits").GetInt32(), Is.EqualTo(allocation.UsedUnits));
+            Assert.That(payload.GetProperty("space").GetProperty("freeUnits").GetInt32(), Is.EqualTo(allocation.FreeUnits));
+            Assert.That(payload.GetProperty("space").GetProperty("totalUnits").GetInt32(), Is.EqualTo(allocation.TotalUnits));
+            Assert.That(payload.GetProperty("space").GetProperty("unit").GetString(), Is.EqualTo("block"));
+            Assert.That(
+                payload.GetProperty("space").GetProperty("used").GetString(),
+                Is.EqualTo(DiskFileSystemSupport.FormatUnitCount(allocation.UsedUnits, ProdosLayout.BlockSize, "block")));
+        });
+    }
+
+    /// <summary>A format-1 2IMG report includes the stored header, including an absent comment.</summary>
+    [Test]
+    public void FsInfo_TwoImg_PrintsTheFullHeader()
+    {
+        var image = ProdosFixture.CreateBlank(ProdosLayout.StandardFloppyBlocks, "BLANK").Image.ToArray();
+        const uint flags = 0x800001FEu;
+        var rich = WrapTwoImg(image, flags, "note", [9, 8, 7, 6]);
+        var plain = WrapTwoImg(image, 0, string.Empty, []);
+        var richPath = this.Write(rich, "rich.2mg");
+        var plainPath = this.Write(plain, "plain.2img");
+
+        var richResult = this.fsInfo.Execute(this.context, ["--image", richPath]);
+        var richText = this.output.ToString();
+        this.ClearOutput();
+        var jsonResult = this.fsInfo.Execute(this.context, ["--image", richPath, "--json"]);
+        using var document = JsonDocument.Parse(this.output.ToString());
+        this.ClearOutput();
+        var plainResult = this.fsInfo.Execute(this.context, ["--image", plainPath]);
+        var plainText = this.output.ToString();
+        var header = document.RootElement.GetProperty("payload").GetProperty("container").GetProperty("twoImg");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(richResult.Success, Is.True, richResult.Message);
+            Assert.That(jsonResult.Success, Is.True, jsonResult.Message);
+            Assert.That(plainResult.Success, Is.True, plainResult.Message);
+            Assert.That(header.GetProperty("creator").GetString(), Is.EqualTo("BMSL"));
+            Assert.That(header.GetProperty("version").GetInt32(), Is.EqualTo(1));
+            Assert.That(header.GetProperty("format").GetInt32(), Is.EqualTo(1));
+            Assert.That(header.GetProperty("formatName").GetString(), Is.EqualTo("ProDOS order"));
+            Assert.That(header.GetProperty("flags").GetUInt32(), Is.EqualTo(flags));
+            Assert.That(header.GetProperty("locked").GetBoolean(), Is.True);
+            Assert.That(header.GetProperty("dosVolume").GetInt32(), Is.EqualTo(254));
+            Assert.That(header.GetProperty("blockCount").GetInt32(), Is.EqualTo(ProdosLayout.StandardFloppyBlocks));
+            Assert.That(header.GetProperty("dataOffset").GetInt32(), Is.EqualTo(72));
+            Assert.That(header.GetProperty("dataLength").GetInt32(), Is.EqualTo(image.Length));
+            Assert.That(header.GetProperty("commentPresent").GetBoolean(), Is.True);
+            Assert.That(header.GetProperty("commentLength").GetInt32(), Is.EqualTo(4));
+            Assert.That(header.GetProperty("commentOffset").GetInt32(), Is.EqualTo(64));
+            Assert.That(header.GetProperty("creatorDataPresent").GetBoolean(), Is.True);
+            Assert.That(header.GetProperty("creatorDataLength").GetInt32(), Is.EqualTo(4));
+            Assert.That(plainText, Does.Contain("Container: 2IMG"));
+            Assert.That(plainText, Does.Contain("Version: 1"));
+            Assert.That(plainText, Does.Contain("Format: 1 (ProDOS order)"));
+            Assert.That(plainText, Does.Contain("Locked: no"));
+            Assert.That(plainText, Does.Contain("Block count: 280"));
+            Assert.That(plainText, Does.Contain("Comment: absent"));
+            Assert.That(plainText, Does.Contain("Creator-data: absent"));
+            Assert.That(plainText, Does.Not.Contain("DOS volume:"));
+            Assert.That(richText, Does.Contain("Creator: BMSL"));
+            Assert.That(richText, Does.Contain("Flags: 0x800001FE"));
+            Assert.That(richText, Does.Contain("Locked: yes"));
+            Assert.That(richText, Does.Contain("DOS volume: 254"));
+            Assert.That(richText, Does.Contain("Comment: present, 4 bytes at offset 64"));
+            Assert.That(richText, Does.Contain("Creator-data: present, 4 bytes at offset 68"));
+        });
+    }
+
+    /// <summary>A mounted 2IMG image reports the header retained by the open result.</summary>
+    [Test]
+    public void FsInfo_MountedTwoImg_UsesTheRetainedHeader()
+    {
+        var image = ProdosFixture.CreateBlank(ProdosLayout.StandardFloppyBlocks, "BLANK").Image.ToArray();
+        var path = this.Write(this.WrapTwoImg(image, 0, string.Empty, []), "mounted.2mg");
+        var counting = new CountingDiskImageFactory();
+        this.context.AttachDiskImageFactory(counting);
+        var open = new DiskImageFactory().Open(path, forceReadOnly: true);
+        this.context.MountedDisks.Track(6, 0, open);
+        Assume.That(open.TwoImg, Is.Not.Null);
+
+        var drive = this.fsInfo.Execute(this.context, ["6:1"]);
+        var driveText = this.output.ToString();
+        this.ClearOutput();
+        var again = this.fsInfo.Execute(this.context, ["--image", path]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(drive.Success, Is.True, drive.Message);
+            Assert.That(driveText, Does.Contain("Container: 2IMG"));
+            Assert.That(driveText, Does.Contain("Creator: BMSL"));
+            Assert.That(driveText, Does.Contain("Version: 1"));
+            Assert.That(again.Success, Is.True, again.Message);
+            Assert.That(this.output.ToString(), Does.Contain("Creator: BMSL"));
+            Assert.That(counting.OpenCount, Is.EqualTo(0));
+        });
+    }
+
+    /// <summary>DiskCopy 4.2 <c>fsinfo</c> prints the header fields from the open image.</summary>
+    [Test]
+    public void FsInfo_DiskCopy_PrintsTheHeader()
+    {
+        var payload = this.PascalVolume().Image.ToArray();
+        var file = DiskCopy42Image.Compose(payload, "PASCAL");
+        var path = this.Write(file, "pascal.dc42");
+        var before = File.ReadAllBytes(path);
+        uint dataChecksum;
+        using (var open = (ImageBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true))
+        {
+            var media = (DiskCopy42Image)open.Media;
+            dataChecksum = media.DataChecksum;
+            Assume.That(dataChecksum, Is.EqualTo(DiskCopy42Image.Checksum(payload)));
+            Assume.That(media.Magic, Is.EqualTo((ushort)0x0100));
+        }
+
+        var result = this.fsInfo.Execute(this.context, ["--image", path]);
+        var text = this.output.ToString();
+        this.ClearOutput();
+        var json = this.fsInfo.Execute(this.context, ["--image", path, "--json"]);
+        using var document = JsonDocument.Parse(this.output.ToString());
+        var header = document.RootElement.GetProperty("payload").GetProperty("container").GetProperty("diskCopy");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(json.Success, Is.True, json.Message);
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            Assert.That(text, Does.Contain("Container: DiskCopy 4.2"));
+            Assert.That(text, Does.Contain("Name: PASCAL"));
+            Assert.That(text, Does.Contain("Data size: " + payload.Length.ToString(CultureInfo.InvariantCulture)));
+            Assert.That(text, Does.Contain("Tag size: 0"));
+            Assert.That(text, Does.Contain("Data checksum: 0x" + dataChecksum.ToString("X8", CultureInfo.InvariantCulture)));
+            Assert.That(text, Does.Contain("Tag checksum: 0x00000000"));
+            Assert.That(text, Does.Contain("Encoding: 1 (800K GCR)"));
+            Assert.That(text, Does.Contain("Format byte: 0x24"));
+            Assert.That(text, Does.Contain("Magic: 0x0100"));
+            Assert.That(header.GetProperty("name").GetString(), Is.EqualTo("PASCAL"));
+            Assert.That(header.GetProperty("dataSize").GetInt64(), Is.EqualTo(payload.Length));
+            Assert.That(header.GetProperty("tagSize").GetInt32(), Is.EqualTo(0));
+            Assert.That(header.GetProperty("dataChecksum").GetUInt32(), Is.EqualTo(dataChecksum));
+            Assert.That(header.GetProperty("tagChecksum").GetUInt32(), Is.EqualTo(0u));
+            Assert.That(header.GetProperty("encoding").GetInt32(), Is.EqualTo(1));
+            Assert.That(header.GetProperty("formatByte").GetInt32(), Is.EqualTo(0x24));
+            Assert.That(header.GetProperty("magic").GetInt32(), Is.EqualTo(0x0100));
+        });
+    }
+
+    /// <summary>Pascal <c>fsinfo</c> reports the volume name, header file count, and block space.</summary>
+    [Test]
+    public void FsInfo_PascalImage_ReportsNameFileCountAndBlockSpace()
+    {
+        var fixture = this.PascalVolume();
+        var allocation = new PascalFileSystem(
+            this.logger,
+            new MemoryBlockReader(fixture.Image, 8, PascalLayout.BlockSize)).Allocation;
+        var path = this.Write(fixture.Image, "pascal-info.hdv");
+
+        var result = this.fsInfo.Execute(this.context, ["--image", path]);
+        var text = this.output.ToString();
+        this.ClearOutput();
+        var json = this.fsInfo.Execute(this.context, ["--image", path, "--json"]);
+        using var document = JsonDocument.Parse(this.output.ToString());
+        var payload = document.RootElement.GetProperty("payload");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(json.Success, Is.True, json.Message);
+            Assert.That(text, Does.Contain("File system: Pascal"));
+            Assert.That(text, Does.Contain("Volume: PASCAL"));
+            Assert.That(text, Does.Contain("Files: 1"));
+            Assert.That(text, Does.Not.Contain("Created:"));
+            Assert.That(text, Does.Contain("Used: " + DiskFileSystemSupport.FormatUnitCount(allocation.UsedUnits, PascalLayout.BlockSize, "block")));
+            Assert.That(text, Does.Contain("Free: " + DiskFileSystemSupport.FormatUnitCount(allocation.FreeUnits, PascalLayout.BlockSize, "block")));
+            Assert.That(text, Does.Contain("Total: " + DiskFileSystemSupport.FormatUnitCount(allocation.TotalUnits, PascalLayout.BlockSize, "block")));
+            Assert.That(payload.GetProperty("recognized").GetBoolean(), Is.True);
+            Assert.That(payload.GetProperty("fileCount").GetInt32(), Is.EqualTo(1));
+            Assert.That(payload.GetProperty("space").GetProperty("unit").GetString(), Is.EqualTo("block"));
+            Assert.That(payload.GetProperty("space").GetProperty("totalUnits").GetInt32(), Is.EqualTo(allocation.TotalUnits));
+            Assert.That(payload.TryGetProperty("created", out _), Is.False);
+        });
+    }
+
+    /// <summary>A mounted drive and <c>--image</c> of that path both use the tracked open, not a second <c>Open</c>.</summary>
+    [Test]
+    public void FsInfo_MountedPath_DoesNotOpenTheFileAgain()
+    {
+        var path = this.Write(this.DosVolume().Image, "tracked.do");
+        var counting = new CountingDiskImageFactory();
+        this.context.AttachDiskImageFactory(counting);
+        var open = new DiskImageFactory().Open(path, forceReadOnly: true);
+        this.context.MountedDisks.Track(6, 0, open);
+        Assume.That(counting.OpenCount, Is.EqualTo(0));
+
+        var drive = this.fsInfo.Execute(this.context, ["6:1"]);
+        var driveText = this.output.ToString();
+        this.ClearOutput();
+        var image = this.fsInfo.Execute(this.context, ["--image", path]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(drive.Success, Is.True, drive.Message);
+            Assert.That(driveText, Does.Contain("Source: drive"));
+            Assert.That(driveText, Does.Contain("File system: DOS 3.3"));
+            Assert.That(image.Success, Is.True, image.Message);
+            Assert.That(this.output.ToString(), Does.Contain("Source: image"));
+            Assert.That(counting.OpenCount, Is.EqualTo(0));
+        });
+    }
+
     /// <summary>A blank block image is reported as unrecognized, and cat refuses it.</summary>
     [Test]
     public void UnrecognizedImage_FsInfoReportsProbes_CatFails()
     {
         var path = this.Write(new byte[8 * 512], "blank.hdv");
+        var textResult = this.fsInfo.Execute(this.context, ["--image", path]);
+        var text = this.output.ToString();
+        this.ClearOutput();
         var info = this.fsInfo.Execute(this.context, ["--image", path, "--json"]);
         using var document = JsonDocument.Parse(this.output.ToString());
-        Assume.That(document.RootElement.GetProperty("payload").GetProperty("recognized").GetBoolean(), Is.False);
+        var payload = document.RootElement.GetProperty("payload");
+        Assume.That(payload.GetProperty("recognized").GetBoolean(), Is.False);
         this.ClearOutput();
         var listed = this.catalog.Execute(this.context, ["--image", path]);
 
         Assert.Multiple(() =>
         {
+            Assert.That(textResult.Success, Is.True, textResult.Message);
+            Assert.That(text, Does.Contain("File system: unrecognized"));
+            Assert.That(text, Does.Contain("Container: HDV"));
+            Assert.That(text, Does.Contain("Probes:"));
+            Assert.That(text, Does.Not.Contain("Used:"));
+            Assert.That(text, Does.Not.Contain("Free:"));
             Assert.That(info.Success, Is.True, info.Message);
             Assert.That(document.RootElement.GetProperty("schema").GetString(), Is.EqualTo("emudbg/v1"));
+            Assert.That(payload.GetProperty("probes").GetArrayLength(), Is.EqualTo(3));
+            Assert.That(payload.TryGetProperty("space", out _), Is.False);
             Assert.That(listed.Success, Is.False);
             Assert.That(listed.Message, Is.EqualTo("No DOS 3.3, ProDOS, or Pascal volume was recognized."));
         });
@@ -1155,5 +1455,49 @@ public sealed class DiskFileSystemCommandsTests
         return path;
     }
 
+    private byte[] WrapTwoImg(byte[] payload, uint flags, string comment, byte[] creatorData)
+    {
+        var commentBytes = Encoding.ASCII.GetBytes(comment);
+        var dataOffset = 64 + commentBytes.Length + creatorData.Length;
+        var file = new byte[dataOffset + payload.Length];
+        "2IMG"u8.CopyTo(file);
+        Encoding.ASCII.GetBytes("BMSL").CopyTo(file.AsSpan(4));
+        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(8), 64);
+        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(0x0A), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x0C), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(0x10), flags);
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(0x14), (uint)(payload.Length / 512));
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x18), dataOffset);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x1C), payload.Length);
+        if (commentBytes.Length > 0)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x20), 64);
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x24), commentBytes.Length);
+            commentBytes.CopyTo(file.AsSpan(64));
+        }
+
+        if (creatorData.Length > 0)
+        {
+            var creatorOffset = 64 + commentBytes.Length;
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x28), creatorOffset);
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x2C), creatorData.Length);
+            creatorData.CopyTo(file.AsSpan(creatorOffset));
+        }
+
+        payload.CopyTo(file.AsSpan(dataOffset));
+        return file;
+    }
+
     private void ClearOutput() => this.output.GetStringBuilder().Clear();
+
+    private sealed class CountingDiskImageFactory : DiskImageFactory
+    {
+        public int OpenCount { get; private set; }
+
+        public override DiskImageOpenResult Open(string path, bool forceReadOnly = false)
+        {
+            this.OpenCount++;
+            return base.Open(path, forceReadOnly);
+        }
+    }
 }
