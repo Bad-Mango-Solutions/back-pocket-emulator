@@ -53,10 +53,11 @@ using Serilog.Events;
 /// state (FR-R3); mid-motor insertion resets the settling timer (FR-R4).</description></item>
 /// </list>
 /// <para>
-/// Each mechanism is a <see cref="Drive525"/> driven through <see cref="IDriveLines"/>:
-/// phase lines, drive enable, write request, write data, read data, and write-protect
-/// sense. This card still owns the soft switches, the Q6/Q7 latches, the NE556 motor
-/// timer, and drive select.
+/// Each mechanism is a <see cref="Drive525"/> driven through <see cref="IDriveLines"/>.
+/// An <see cref="IwmRegisterBlock"/> locked in Disk II mode owns the soft switches, the
+/// Q6/Q7 latches, the NE556 motor timer, drive select, and the drift event. This card
+/// keeps the slot ROM, the <c>disk-ii-compatible</c> registration, and the
+/// <see cref="IDiskController"/> surface.
 /// </para>
 /// <para>
 /// The class is annotated with <see cref="DeviceTypeAttribute"/> so the auto-discovery
@@ -96,7 +97,6 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     public const int DefaultMotorOffDelayCycles = 1_000_000;
 
     private const int DriveCountValue = 2;
-    private const byte FloatingByte = 0xFF;
 
     /// <summary>
     /// Number of bytes captured after a data-field prologue: 343 6-and-2 encoded
@@ -117,15 +117,8 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     private readonly Drive525[] drives = new Drive525[DriveCountValue];
     private readonly IBusTarget expansionRomRegion;
     private readonly int motorSettleCycles;
-    private readonly int trackStepSettleCycles;
-    private readonly int motorOffDelayCycles;
     private readonly ILogger logger;
-
-    /// <summary>
-    /// Cached motor-off callback. Scheduling and cancelling the NE556 event must not
-    /// allocate a closure; the nibble path while the delay is running is the motor-on path.
-    /// </summary>
-    private readonly Action<IEventContext> motorOffDue;
+    private readonly IwmRegisterBlock registers;
 
     /// <summary>
     /// One delegate shared by both drives. A dirty-track flush calls it with the drive index.
@@ -141,42 +134,13 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
     private IBusTarget? romRegion;
 
-    // Controller-level state
-    private int currentDrive;          // 0 or 1
-    private bool motorOn;
-    private bool q6High;
-    private bool q7High;
-    private byte dataLatch;            // last byte returned to / received from CPU
-    private bool dataLatchValid;       // true once the head has produced (or written) a byte
-    private byte writeShift;           // staged byte for write-load (Q6=1,Q7=1)
-    private int lastReadSpinPosition = -1; // SpinPosition observed at the previous data-read; used to gate the byte-ready high bit
-
     private IEventContext? evtContext;
     private int slotNumber;
     private string? profileId;
-    private EventHandle driftHandle;
-    private bool driftScheduled;
-    private EventHandle motorOffHandle;
-    private bool motorOffPending;
 
-    // ─── Activity counters (FR-D10 diagnostic surface) ──────────────────
-    // These are intentionally raw long fields rather than properties to keep the
-    // per-access hot path branch-free; GetActivitySnapshot reads them under no
-    // lock because the controller is single-threaded with respect to the bus.
-    private long dataReadCount;
-    private long freshByteCount;
-    private long settleSuppressedReadCount;
-    private long staleByteCount;
-    private long dataWriteCount;
+    // Sectors the track encoder could not decode on a dirty-track write. The latch
+    // block does not own the drive callback that reports them.
     private long writeTrackUndecodedSectorCount;
-    private long phasePulseCount;
-    private long phaseNoOpCount;
-    private long trackChangeCount;
-    private long motorOnCount;
-    private long motorOffCount;
-    private long driveSelectCount;
-    private long cacheLoadCount;
-    private long cacheFlushCount;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DiskIIController"/> class.
@@ -217,10 +181,14 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         this.logger = logger.ForContext<DiskIIController>();
         this.motorSettleCycles = motorSettleCycles;
-        this.trackStepSettleCycles = trackStepSettleCycles;
-        this.motorOffDelayCycles = motorOffDelayCycles;
-        motorOffDue = OnMotorOffDue;
         notifyWritten = NotifyVolumeWritten;
+        registers = new IwmRegisterBlock(
+            this.logger,
+            motorSettleCycles,
+            trackStepSettleCycles,
+            motorOffDelayCycles,
+            diskIILocked: true,
+            ObserveStreamByte);
         romRegion = bootRom;
         expansionRomRegion = new DiskIIExpansionRomStub();
 
@@ -229,22 +197,8 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             drives[i] = new Drive525(i, this.logger, notifyWritten, ReportUndecodedTrackSectors);
         }
 
-        handlers.Set(0x00, PhaseAccess, PhaseAccessWrite);
-        handlers.Set(0x01, PhaseAccess, PhaseAccessWrite);
-        handlers.Set(0x02, PhaseAccess, PhaseAccessWrite);
-        handlers.Set(0x03, PhaseAccess, PhaseAccessWrite);
-        handlers.Set(0x04, PhaseAccess, PhaseAccessWrite);
-        handlers.Set(0x05, PhaseAccess, PhaseAccessWrite);
-        handlers.Set(0x06, PhaseAccess, PhaseAccessWrite);
-        handlers.Set(0x07, PhaseAccess, PhaseAccessWrite);
-        handlers.Set(0x08, MotorOffAccess, MotorOffAccessWrite);
-        handlers.Set(0x09, MotorOnAccess, MotorOnAccessWrite);
-        handlers.Set(0x0A, SelectDrive1Access, SelectDrive1AccessWrite);
-        handlers.Set(0x0B, SelectDrive2Access, SelectDrive2AccessWrite);
-        handlers.Set(0x0C, Q6LAccess, Q6LAccessWrite);
-        handlers.Set(0x0D, Q6HAccess, Q6HAccessWrite);
-        handlers.Set(0x0E, Q7LAccess, Q7LAccessWrite);
-        handlers.Set(0x0F, Q7HAccess, Q7HAccessWrite);
+        registers.SupplyDrives(drives);
+        registers.AttachToIoPage(handlers);
     }
 
     /// <inheritdoc />
@@ -263,6 +217,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         set
         {
             slotNumber = value;
+            registers.DiagnosticSlot = value;
             DriveControllerRegistry.Sync(evtContext, this, slotNumber, profileId);
         }
     }
@@ -297,31 +252,32 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     /// <see langword="true"/> while the platter is spinning, including spin-up settle and the
     /// NE556 motor-off delay.
     /// </value>
-    public bool IsMotorOn => motorOn;
+    public bool IsMotorOn => registers.IsMotorOn;
 
     /// <summary>
     /// Gets the zero-based index of the currently selected drive (<c>0</c> = drive 1, <c>1</c> = drive 2).
     /// </summary>
     /// <value>The selected drive index.</value>
-    public int SelectedDriveIndex => currentDrive;
+    public int SelectedDriveIndex => registers.SelectedDriveIndex;
 
     /// <summary>
     /// Gets a value indicating whether the Q6 latch is high.
     /// </summary>
     /// <value><see langword="true"/> when Q6 is high.</value>
-    public bool IsQ6High => q6High;
+    public bool IsQ6High => registers.IsQ6High;
 
     /// <summary>
     /// Gets a value indicating whether the Q7 latch is high.
     /// </summary>
     /// <value><see langword="true"/> when Q7 is high.</value>
-    public bool IsQ7High => q7High;
+    public bool IsQ7High => registers.IsQ7High;
 
     /// <inheritdoc />
     public void Initialize(IEventContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         evtContext = context;
+        registers.BindClock(context);
 
         // FR-D9: if no user-supplied boot ROM was provided, peek at $Cn00 to see if
         // another card has already populated the slot ROM space. If it's still $FF
@@ -393,29 +349,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     }
 
     /// <inheritdoc />
-    public void Reset()
-    {
-        // Flush any pending writes for both drives so a reset never silently drops data.
-        FlushAllDrives();
-
-        currentDrive = 0;
-        motorOn = false;
-        q6High = false;
-        q7High = false;
-        dataLatch = 0;
-        dataLatchValid = false;
-        writeShift = 0;
-        lastReadSpinPosition = -1;
-        CancelDriftEvent();
-        CancelPendingMotorOff();
-
-        for (var i = 0; i < drives.Length; i++)
-        {
-            drives[i].SetDriveEnable(false);
-            drives[i].SetWriteRequest(false);
-            drives[i].ResetTransientState();
-        }
-    }
+    public void Reset() => registers.Reset();
 
     /// <inheritdoc />
     /// <remarks>
@@ -436,24 +370,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     /// (<see cref="Reset"/>) also stops the motor on the call and cancels a pending delay.
     /// </para>
     /// </remarks>
-    public void OnResetAsserted(Cycle cycle)
-    {
-        driftScheduled = false;
-        motorOffPending = false;
-        FlushAllDrives();
-
-        currentDrive = 0;
-        motorOn = false;
-        q6High = false;
-        q7High = false;
-
-        for (var i = 0; i < drives.Length; i++)
-        {
-            drives[i].SetDriveEnable(false);
-            drives[i].SetWriteRequest(false);
-            drives[i].SetPhaseLines(0);
-        }
-    }
+    public void OnResetAsserted(Cycle cycle) => registers.OnResetAsserted(cycle);
 
     /// <inheritdoc />
     public void OnResetReleased(Cycle cycle)
@@ -536,7 +453,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         // so a mount from the host never races the CPU or the scheduler.
         OnMachineThread(() =>
         {
-            if (evtContext is null || !motorOn)
+            if (evtContext is null || !registers.IsMotorOn)
             {
                 ApplyMount(driveIndex, media, imagePath, afterApplied);
                 return;
@@ -592,7 +509,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         OnMachineThread(() =>
         {
-            if (evtContext is null || !motorOn)
+            if (evtContext is null || !registers.IsMotorOn)
             {
                 ApplyEject(driveIndex, afterApplied);
                 return;
@@ -623,9 +540,10 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     {
         ValidateDriveIndex(driveIndex);
         var drive = drives[driveIndex];
+        var selected = registers.SelectedDriveIndex;
         return new DriveSnapshot(
-            Selected: driveIndex == currentDrive,
-            MotorOn: motorOn && driveIndex == currentDrive,
+            Selected: driveIndex == selected,
+            MotorOn: registers.IsMotorOn && driveIndex == selected,
             PhaseLatch: drive.PhaseLines,
             QuarterTrack: drive.QuarterTrack,
             WriteProtect: drive.Sense,
@@ -633,7 +551,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             MountedImagePath: drive.ImagePath,
             Geometry: drive.Media?.Geometry,
             UnflushedChanges: drive.IsTrackDirty,
-            MotorOffPending: motorOffPending && driveIndex == currentDrive);
+            MotorOffPending: registers.IsMotorOffPending && driveIndex == selected);
     }
 
     /// <inheritdoc />
@@ -651,9 +569,9 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         // A failed write leaves the track dirty; the cache is dropped only after a successful flush.
         drive.InvalidateTrackCache();
-        if (driveIndex == currentDrive)
+        if (driveIndex == registers.SelectedDriveIndex)
         {
-            lastReadSpinPosition = -1;
+            registers.InvalidateByteReady();
         }
     }
 
@@ -683,21 +601,22 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
                 MaxDataPrologueGapBytes: d.HasMeasuredDataPrologueGap ? d.MaxDataPrologueGapBytes : null);
         }
 
+        var counts = registers.LatchCounts;
         return new DiskActivitySnapshot(
-            dataReadCount: dataReadCount,
-            freshByteCount: freshByteCount,
-            settleSuppressedReadCount: settleSuppressedReadCount,
-            staleByteCount: staleByteCount,
-            dataWriteCount: dataWriteCount,
-            phasePulseCount: phasePulseCount,
-            phaseNoOpCount: phaseNoOpCount,
-            trackChangeCount: trackChangeCount,
-            motorOnCount: motorOnCount,
-            motorOffCount: motorOffCount,
-            driveSelectCount: driveSelectCount,
-            cacheLoadCount: cacheLoadCount,
-            cacheFlushCount: cacheFlushCount,
-            motorOffPending: motorOffPending,
+            dataReadCount: counts.DataReadCount,
+            freshByteCount: counts.FreshByteCount,
+            settleSuppressedReadCount: counts.SettleSuppressedReadCount,
+            staleByteCount: counts.StaleByteCount,
+            dataWriteCount: counts.DataWriteCount,
+            phasePulseCount: counts.PhasePulseCount,
+            phaseNoOpCount: counts.PhaseNoOpCount,
+            trackChangeCount: counts.TrackChangeCount,
+            motorOnCount: counts.MotorOnCount,
+            motorOffCount: counts.MotorOffCount,
+            driveSelectCount: counts.DriveSelectCount,
+            cacheLoadCount: counts.CacheLoadCount,
+            cacheFlushCount: counts.CacheFlushCount,
+            motorOffPending: registers.IsMotorOffPending,
             drives: perDrive,
             writeTrackUndecodedSectorCount: writeTrackUndecodedSectorCount);
     }
@@ -708,527 +627,6 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         {
             throw new ArgumentOutOfRangeException(nameof(driveIndex), driveIndex, $"Drive index must be 0..{DriveCountValue - 1}.");
         }
-    }
-
-    // ─── Phase stepper ─────────────────────────────────────────────────
-    private byte PhaseAccess(byte offset, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            UpdatePhase((byte)(offset & 0x0F));
-        }
-
-        return ReadDataPath(ctx);
-    }
-
-    private void PhaseAccessWrite(byte offset, byte value, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            UpdatePhase((byte)(offset & 0x0F));
-        }
-    }
-
-    private void UpdatePhase(byte relativeOffset)
-    {
-        // Even offsets de-energize the phase, odd offsets energize it.
-        // The mechanism owns the stepper; this card counts pulses and arms head settle.
-        int phase = relativeOffset >> 1;
-        bool turnOn = (relativeOffset & 1) != 0;
-        var drive = drives[currentDrive];
-        var newLatch = turnOn ? drive.PhaseLines | (1 << phase) : drive.PhaseLines & ~(1 << phase);
-        var step = drive.SetPhaseLines(newLatch);
-        switch (step.Kind)
-        {
-            case DriveStepKind.Ignored:
-                return;
-            case DriveStepKind.NoMovement:
-                phaseNoOpCount++;
-                return;
-            case DriveStepKind.Moved:
-                if (step.Flushed)
-                {
-                    cacheFlushCount++;
-                }
-
-                phasePulseCount++;
-                trackChangeCount++;
-                ScheduleTrackStepSettle(drive);
-                if (logger.IsEnabled(LogEventLevel.Verbose))
-                {
-                    logger.Verbose(
-                        "DiskII (slot {Slot}): drive {Drive} track step qt={OldQuarterTrack}→{NewQuarterTrack} (delta {Delta}).",
-                        SlotNumber,
-                        currentDrive + 1,
-                        step.OldQuarterTrack,
-                        step.NewQuarterTrack,
-                        step.Delta);
-                }
-
-                return;
-        }
-    }
-
-    private void ScheduleTrackStepSettle(Drive525 drive)
-    {
-        if (evtContext is null)
-        {
-            drive.SettleUntil = (Cycle)(ulong)trackStepSettleCycles;
-            return;
-        }
-
-        drive.SettleUntil = evtContext.Now + (Cycle)(ulong)trackStepSettleCycles;
-    }
-
-    // ─── Motor / drive select ───────────────────────────────────────────
-    private byte MotorOffAccess(byte offset, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            SetMotor(false);
-        }
-
-        return ReadDataPath(ctx);
-    }
-
-    private void MotorOffAccessWrite(byte offset, byte value, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            SetMotor(false);
-        }
-    }
-
-    private byte MotorOnAccess(byte offset, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            SetMotor(true);
-        }
-
-        return ReadDataPath(ctx);
-    }
-
-    private void MotorOnAccessWrite(byte offset, byte value, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            SetMotor(true);
-        }
-    }
-
-    private void SetMotor(bool on)
-    {
-        if (on)
-        {
-            // $C089,X while the NE556 is counting: cancel the stop. The platter never
-            // stopped, so this is not a new motor-on and does not arm spin-up settle.
-            CancelPendingMotorOff();
-            if (motorOn)
-            {
-                return;
-            }
-
-            // A real off→on transition restarts the byte-ready record.
-            lastReadSpinPosition = -1;
-            motorOn = true;
-            motorOnCount++;
-            var drive = drives[currentDrive];
-            drive.SetDriveEnable(true);
-            if (evtContext is not null)
-            {
-                drive.SettleUntil = evtContext.Now + (Cycle)(ulong)motorSettleCycles;
-                drive.LastUpdateCycle = evtContext.Now;
-                ScheduleDriftEvent(drive);
-            }
-            else
-            {
-                drive.SettleUntil = (Cycle)(ulong)motorSettleCycles;
-            }
-
-            if (logger.IsEnabled(LogEventLevel.Verbose))
-            {
-                logger.Verbose(
-                    "DiskII (slot {Slot}): motor ON (active drive {Drive}, qt={QuarterTrack}, settle={SettleCycles} cycles).",
-                    SlotNumber,
-                    currentDrive + 1,
-                    drive.QuarterTrack,
-                    motorSettleCycles);
-            }
-
-            return;
-        }
-
-        if (!motorOn)
-        {
-            return;
-        }
-
-        // Zero keeps the historical immediate stop. With no scheduler there is nowhere
-        // to park the NE556 event, so the stop is immediate there too.
-        if (motorOffDelayCycles == 0 || evtContext is null)
-        {
-            StopMotor();
-            return;
-        }
-
-        ArmMotorOffDelay();
-    }
-
-    /// <summary>
-    /// Schedules the NE556 stop at <c>now + motorOffDelayCycles</c>. A later
-    /// <c>$C088,X</c> while the timer is already running restarts it from that access:
-    /// Sather describes the hold as one second after a reference to <c>$C088,X</c>.
-    /// </summary>
-    private void ArmMotorOffDelay()
-    {
-        if (evtContext is null)
-        {
-            StopMotor();
-            return;
-        }
-
-        if (motorOffPending)
-        {
-            evtContext.Scheduler.Cancel(motorOffHandle);
-        }
-
-        motorOffHandle = evtContext.Scheduler.ScheduleAfter(
-            (Cycle)(ulong)motorOffDelayCycles,
-            ScheduledEventKind.DeviceTimer,
-            priority: 0,
-            callback: motorOffDue,
-            tag: this);
-        motorOffPending = true;
-    }
-
-    private void OnMotorOffDue(IEventContext context)
-    {
-        motorOffPending = false;
-        if (!motorOn)
-        {
-            return;
-        }
-
-        StopMotor();
-    }
-
-    private void StopMotor()
-    {
-        // FR-D8: flush when the platter actually stops, not when $C088,X is touched.
-        if (drives[currentDrive].Flush())
-        {
-            cacheFlushCount++;
-        }
-
-        motorOn = false;
-        drives[currentDrive].SetDriveEnable(false);
-        motorOffCount++;
-        lastReadSpinPosition = -1;
-        CancelDriftEvent();
-
-        if (logger.IsEnabled(LogEventLevel.Verbose))
-        {
-            logger.Verbose(
-                "DiskII (slot {Slot}): motor OFF (active drive {Drive}, qt={QuarterTrack}).",
-                SlotNumber,
-                currentDrive + 1,
-                drives[currentDrive].QuarterTrack);
-        }
-    }
-
-    private void CancelPendingMotorOff()
-    {
-        if (!motorOffPending)
-        {
-            return;
-        }
-
-        if (evtContext is not null)
-        {
-            evtContext.Scheduler.Cancel(motorOffHandle);
-        }
-
-        motorOffPending = false;
-    }
-
-    private byte SelectDrive1Access(byte offset, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            SelectDrive(0);
-        }
-
-        return ReadDataPath(ctx);
-    }
-
-    private void SelectDrive1AccessWrite(byte offset, byte value, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            SelectDrive(0);
-        }
-    }
-
-    private byte SelectDrive2Access(byte offset, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            SelectDrive(1);
-        }
-
-        return ReadDataPath(ctx);
-    }
-
-    private void SelectDrive2AccessWrite(byte offset, byte value, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            SelectDrive(1);
-        }
-    }
-
-    private void SelectDrive(int index)
-    {
-        if (currentDrive == index)
-        {
-            return;
-        }
-
-        // FR-D8: drive deselect flushes the outgoing drive.
-        if (drives[currentDrive].Flush())
-        {
-            cacheFlushCount++;
-        }
-
-        var oldDrive = currentDrive;
-        drives[oldDrive].SetDriveEnable(false);
-        drives[oldDrive].SetWriteRequest(false);
-        currentDrive = index;
-        drives[currentDrive].SetDriveEnable(motorOn);
-        drives[currentDrive].SetWriteRequest(q7High);
-        driveSelectCount++;
-
-        // Changing drives invalidates the spin-position recorded for byte-ready gating:
-        // the new drive's position has no relation to the old one.
-        lastReadSpinPosition = -1;
-
-        if (motorOn && evtContext is not null)
-        {
-            var incoming = drives[currentDrive];
-            incoming.LastUpdateCycle = evtContext.Now;
-
-            // ENABLE' is still asserted while the NE556 counts, so the select steers it
-            // onto a drive that was stopped (Sather, pp. 9-12 to 9-13). That drive spins
-            // up through the normal settle window. The pending stop stays armed at its
-            // original deadline and drops whichever drive is selected when it fires.
-            if (motorOffPending)
-            {
-                incoming.SettleUntil = evtContext.Now + (Cycle)(ulong)motorSettleCycles;
-            }
-        }
-
-        if (logger.IsEnabled(LogEventLevel.Verbose))
-        {
-            logger.Verbose(
-                "DiskII (slot {Slot}): drive select {OldDrive}→{NewDrive} (qt={QuarterTrack}).",
-                SlotNumber,
-                oldDrive + 1,
-                currentDrive + 1,
-                drives[currentDrive].QuarterTrack);
-        }
-    }
-
-    // ─── Q6/Q7 + data path ──────────────────────────────────────────────
-    private byte Q6LAccess(byte offset, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            // $C0nC: Q6 → 0. With Q7=0 this is the data-read address; with Q7=1 it
-            // shifts the prepared write byte onto the track.
-            if (q7High)
-            {
-                ShiftWriteByte();
-            }
-
-            q6High = false;
-            AdvanceSpinAndLatch();
-        }
-
-        return ReadDataPath(ctx);
-    }
-
-    private void Q6LAccessWrite(byte offset, byte value, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            // On real Disk II hardware, writing to $C0EC with Q7 high simply clocks
-            // the *already-latched* byte (loaded via Q6=1,Q7=1) out to the head; the
-            // value of the STA itself is ignored on the data path. Reusing it here
-            // would silently corrupt the on-disk contents.
-            if (q7High)
-            {
-                ShiftWriteByte();
-            }
-
-            q6High = false;
-            AdvanceSpinAndLatch();
-        }
-    }
-
-    private byte Q6HAccess(byte offset, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            q6High = true;
-        }
-
-        return ReadDataPath(ctx);
-    }
-
-    private void Q6HAccessWrite(byte offset, byte value, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            // Q6=1, Q7=1: load write latch with shift-register contents.
-            if (q7High)
-            {
-                writeShift = value;
-            }
-
-            q6High = true;
-        }
-    }
-
-    private byte Q7LAccess(byte offset, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            // On a true high→low transition (entering read mode), invalidate the
-            // byte-ready spin-position record so the first data-read after a write
-            // session is not suppressed by a stale value. The guard is intentionally
-            // checked before clearing q7High so that it tests the *previous* state.
-            if (q7High)
-            {
-                lastReadSpinPosition = -1;
-            }
-
-            q7High = false;
-            drives[currentDrive].SetWriteRequest(false);
-        }
-
-        return ReadDataPath(ctx);
-    }
-
-    private void Q7LAccessWrite(byte offset, byte value, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            // Same high→low transition guard as Q7LAccess.
-            if (q7High)
-            {
-                lastReadSpinPosition = -1;
-            }
-
-            q7High = false;
-            drives[currentDrive].SetWriteRequest(false);
-        }
-    }
-
-    private byte Q7HAccess(byte offset, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            q7High = true;
-            drives[currentDrive].SetWriteRequest(true);
-        }
-
-        return ReadDataPath(ctx);
-    }
-
-    private void Q7HAccessWrite(byte offset, byte value, in BusAccess ctx)
-    {
-        if (!ctx.IsSideEffectFree)
-        {
-            q7High = true;
-            drives[currentDrive].SetWriteRequest(true);
-
-            // Q6=1, Q7=1 is the "load write latch" path (FR-D5).
-            if (q6High)
-            {
-                writeShift = value;
-            }
-        }
-    }
-
-    private byte ReadDataPath(in BusAccess ctx)
-    {
-        // The data path returns the current latch byte for any soft-switch read.
-        // Q6=1, Q7=0 returns the write-protect status (high bit).
-        if (q6High && !q7High)
-        {
-            return drives[currentDrive].Sense ? (byte)0x80 : (byte)0x00;
-        }
-
-        if (!motorOn)
-        {
-            return FloatingByte;
-        }
-
-        var current = drives[currentDrive];
-        if (evtContext is not null && current.SettleUntil > evtContext.Now)
-        {
-            // During settling (motor warm-up or post-step head settling), real
-            // Disk II hardware does not produce a stable byte-ready signal: the
-            // head may be over track gaps or unstable nibbles. Model this by
-            // clearing bit 7 of whatever is currently on the data latch so that
-            // DOS RWTS's `LDA $C08C,X / BPL *-3` polling loop spins waiting for
-            // a fresh byte instead of immediately consuming the stale latch
-            // contents. This is essential for multi-track loads: a track step
-            // sets SettleUntil = now + trackStepSettleCycles (~30 ms), and RWTS
-            // begins polling for address prologues almost immediately afterward;
-            // returning the latched byte with bit 7 set would cause RWTS to read
-            // the same non-$D5 nibble thousands of times per settle window,
-            // burning its 48-retry budget and producing a spurious "I/O ERROR"
-            // on any file that crosses tracks. FR-D7.
-            if (!ctx.IsSideEffectFree && !q6High && !q7High)
-            {
-                dataReadCount++;
-                settleSuppressedReadCount++;
-            }
-
-            return (byte)(LatchedOrFloating() & 0x7F);
-        }
-
-        // Model the Disk II shift-register byte-ready behavior in read mode
-        // (Q6=0, Q7=0). On real hardware the data register's high bit is set only
-        // when a complete nibble has just been clocked in; consecutive reads
-        // between byte boundaries see bit 7 cleared because the next byte is
-        // still shifting in. The P5A boot ROM relies on this with its
-        // `LDA $C08C,X / BPL *-3` timing loop. We approximate this by tracking
-        // whether SpinPosition advanced since the previous read: when it did,
-        // the byte is "fresh" and bit 7 reflects the actual nibble (every GCR
-        // nibble has bit 7 set); when it didn't, the firmware is polling faster
-        // than bytes arrive and we report bit 7 cleared so the BPL loop spins.
-        if (!q6High && !q7High && dataLatchValid && !ctx.IsSideEffectFree)
-        {
-            dataReadCount++;
-            if (current.SpinPosition == lastReadSpinPosition)
-            {
-                staleByteCount++;
-                return (byte)(dataLatch & 0x7F);
-            }
-
-            lastReadSpinPosition = current.SpinPosition;
-            freshByteCount++;
-            current.BytesServedOnCurrentTrack++;
-            ObserveStreamByte(current, dataLatch);
-            return dataLatch;
-        }
-
-        // For non-data-read modes (write enable, write load), reads return whatever
-        // is on the floating bus; we return the last latched byte for determinism.
-        return LatchedOrFloating();
     }
 
     /// <summary>
@@ -1308,7 +706,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
                     logger.Verbose(
                         "DiskII (slot {Slot}): drive {Drive} qt={QuarterTrack} address field vol=${Volume:X2} trk=${Track:X2} sec=${Sector:X2} chk=${Checksum:X2} ({ChecksumStatus}).",
                         SlotNumber,
-                        currentDrive + 1,
+                        registers.SelectedDriveIndex + 1,
                         drive.QuarterTrack,
                         vol,
                         trk,
@@ -1410,7 +808,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
                     logger.Verbose(
                         "DiskII (slot {Slot}): drive {Drive} qt={QuarterTrack} data field after vol=${Volume:X2} trk=${Track:X2} sec=${Sector:X2} → DECODE-ERROR (invalid nibble ${BadNibble:X2} at offset {Offset}).",
                         SlotNumber,
-                        currentDrive + 1,
+                        registers.SelectedDriveIndex + 1,
                         drive.QuarterTrack,
                         drive.LastObservedVolume,
                         drive.LastObservedTrack,
@@ -1440,7 +838,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             drive.ObservedDataFieldDecodeSuccesses++;
             if (decodedReads is not null)
             {
-                decodedReads.OnDecodedSector(SlotNumber, currentDrive, drive.LastObservedTrack, drive.LastObservedSector);
+                decodedReads.OnDecodedSector(SlotNumber, registers.SelectedDriveIndex, drive.LastObservedTrack, drive.LastObservedSector);
             }
         }
         else
@@ -1462,7 +860,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             logger.Verbose(
                 "DiskII (slot {Slot}): drive {Drive} qt={QuarterTrack} data field after vol=${Volume:X2} trk=${Track:X2} sec=${Sector:X2} → {Outcome} (epilogue ${EpilogueByte0:X2} ${EpilogueByte1:X2}).",
                 SlotNumber,
-                currentDrive + 1,
+                registers.SelectedDriveIndex + 1,
                 drive.QuarterTrack,
                 drive.LastObservedVolume,
                 drive.LastObservedTrack,
@@ -1471,101 +869,6 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
                 buf[343],
                 buf[344]);
         }
-    }
-
-    private byte LatchedOrFloating() => dataLatchValid ? dataLatch : FloatingByte;
-
-    private void AdvanceSpinAndLatch()
-    {
-        if (!motorOn || q7High)
-        {
-            return;
-        }
-
-        var drive = drives[currentDrive];
-        var now = evtContext is null ? (Cycle?)null : evtContext.Now;
-        var sample = drive.ReadData(now);
-        if (sample.Kind == DriveReadKind.NoMedia)
-        {
-            dataLatch = FloatingByte;
-            dataLatchValid = true;
-            return;
-        }
-
-        if (sample.Kind != DriveReadKind.Data)
-        {
-            // Settling, or enable not asserted: the data latch keeps the previous byte.
-            return;
-        }
-
-        if (sample.TrackLoaded)
-        {
-            cacheLoadCount++;
-        }
-
-        dataLatch = sample.Data;
-        dataLatchValid = true;
-        ScheduleDriftEvent(drive);
-    }
-
-    private void ShiftWriteByte()
-    {
-        var drive = drives[currentDrive];
-        var now = evtContext is null ? (Cycle?)null : evtContext.Now;
-        var written = drive.WriteData(writeShift, now);
-        if (written.TrackLoaded)
-        {
-            cacheLoadCount++;
-        }
-
-        if (written.Stored)
-        {
-            dataWriteCount++;
-        }
-    }
-
-    private void ScheduleDriftEvent(Drive525 drive)
-    {
-        if (evtContext is null || driftScheduled)
-        {
-            return;
-        }
-
-        // FR-D6: a single rescheduling event prevents drift while the CPU is halted.
-        // Schedule one event one full track ahead so we recompute even if the CPU
-        // never touches $C0nC for a long period.
-        var trackBytes = drive.CachedTrack?.Length ?? GcrEncoder.StandardTrackLength;
-        driftHandle = evtContext.Scheduler.ScheduleAfter(
-            (Cycle)(ulong)(trackBytes * CyclesPerByte),
-            ScheduledEventKind.DeviceTimer,
-            priority: 0,
-            callback: DriftRecompute,
-            tag: this);
-        driftScheduled = true;
-    }
-
-    private void DriftRecompute(IEventContext ctx)
-    {
-        driftScheduled = false;
-        if (!motorOn)
-        {
-            return;
-        }
-
-        var drive = drives[currentDrive];
-        if (drive.Media is null || drive.CachedTrack is null)
-        {
-            return;
-        }
-
-        if (q7High)
-        {
-            ScheduleDriftEvent(drive);
-            return;
-        }
-
-        drive.AdvanceSpin(ctx.Now);
-        ScheduleDriftEvent(drive);
     }
 
     /// <summary>
@@ -1586,31 +889,6 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         }
     }
 
-    private void FlushAllDrives()
-    {
-        for (var i = 0; i < drives.Length; i++)
-        {
-            try
-            {
-                drives[i].Flush();
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or IOException)
-            {
-                logger.Warning(ex, "DiskII (slot {Slot}): drive {Drive} flush during reset failed.", SlotNumber, i + 1);
-            }
-        }
-    }
-
-    private void CancelDriftEvent()
-    {
-        if (driftScheduled && evtContext is not null)
-        {
-            evtContext.Scheduler.Cancel(driftHandle);
-        }
-
-        driftScheduled = false;
-    }
-
     private void ApplyMount(int driveIndex, I525Media media, string? imagePath, Action? afterApplied = null)
     {
         var drive = drives[driveIndex];
@@ -1623,13 +901,13 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         // Reset byte-ready gating: the new disk's spin position has no relation
         // to what was recorded for the previous disk or drive session.
-        if (driveIndex == currentDrive)
+        if (driveIndex == registers.SelectedDriveIndex)
         {
-            lastReadSpinPosition = -1;
+            registers.InvalidateByteReady();
         }
 
         // FR-R4: insertion during an active motor cycle resets the settling timer.
-        if (motorOn && driveIndex == currentDrive && evtContext is not null)
+        if (registers.IsMotorOn && driveIndex == registers.SelectedDriveIndex && evtContext is not null)
         {
             drive.SettleUntil = evtContext.Now + (Cycle)(ulong)motorSettleCycles;
             drive.LastUpdateCycle = evtContext.Now;
@@ -1692,9 +970,9 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         drive.ImagePath = null;
 
         // Reset byte-ready gating for the now-empty drive.
-        if (driveIndex == currentDrive)
+        if (driveIndex == registers.SelectedDriveIndex)
         {
-            lastReadSpinPosition = -1;
+            registers.InvalidateByteReady();
         }
 
         NotifyVolumeChanged(driveIndex);

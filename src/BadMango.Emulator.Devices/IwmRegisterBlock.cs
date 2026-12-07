@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Devices;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
+using BadMango.Emulator.Storage.Gcr;
 
 using Serilog;
 using Serilog.Events;
@@ -20,8 +21,9 @@ using Serilog.Events;
 /// The block is not a slot card. It has no <see cref="DeviceTypeAttribute"/>, no profile
 /// type, and no <see cref="DeviceFactoryRegistry"/> entry, and it does not map IIgs
 /// <c>$C031</c>. A host calls <see cref="IIwmHostBinding"/> to place the handlers on an
-/// I/O page and to supply the drives. <see cref="DiskIIController"/> remains the classic
-/// card and does not delegate to this type.
+/// I/O page and to supply the drives. <see cref="DrivePortCard"/> hosts an unlocked block.
+/// <see cref="DiskIIController"/> hosts one that is locked in Disk II mode
+/// (<see cref="IsDiskIILocked"/>).
 /// </para>
 /// <para>
 /// In <see cref="IwmMode.None"/> the phase lines, motor enable, and drive select follow
@@ -39,6 +41,13 @@ using Serilog.Events;
 /// data latch, or the floating bus when the motor is off. Latch mode, the asynchronous
 /// handshake, and fast bit cells are stored and do not change this strobe. At most two
 /// 5.25" drives are attached.
+/// </para>
+/// <para>
+/// Disk II-locked mode keeps the mode register at <see cref="IwmMode.None"/>. A Q6=1, Q7=1
+/// access always loads the write latch, and the one-second motor timer cannot be disabled.
+/// While the motor is on, one rescheduling event advances the platter if the CPU does not
+/// strobe offset <c>$C</c>, matching the Disk II card. The unlocked block does not arm that
+/// event and still accepts mode-register writes.
 /// </para>
 /// </remarks>
 public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
@@ -76,6 +85,12 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
     private readonly Action<IEventContext> motorOffDue;
 
+    private readonly Action<IEventContext> driftDue;
+
+    private readonly bool diskIILocked;
+
+    private readonly Action<Drive525, byte>? freshByteObserver;
+
     private IEventContext? evtContext;
 
     private EventHandle motorOffHandle;
@@ -105,6 +120,40 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
     private byte modeRegister;
 
+    private int diagnosticSlot;
+
+    private EventHandle driftHandle;
+
+    private bool driftScheduled;
+
+    // Disk II card diagnostics. They stay at zero on an unlocked block, so the
+    // DrivePort path does not publish them.
+    private long dataReadCount;
+
+    private long freshByteCount;
+
+    private long settleSuppressedReadCount;
+
+    private long staleByteCount;
+
+    private long dataWriteCount;
+
+    private long phasePulseCount;
+
+    private long phaseNoOpCount;
+
+    private long trackChangeCount;
+
+    private long motorOnCount;
+
+    private long motorOffCount;
+
+    private long driveSelectCount;
+
+    private long cacheLoadCount;
+
+    private long cacheFlushCount;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="IwmRegisterBlock"/> class in Disk II-compatible mode.
     /// </summary>
@@ -124,22 +173,58 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="logger"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A cycle count is negative.</exception>
+    /// <remarks>
+    /// This constructor leaves the block unlocked. <see cref="DiskIIController"/> uses the
+    /// internal overload that locks Disk II mode.
+    /// </remarks>
     public IwmRegisterBlock(
         ILogger logger,
         int motorSettleCycles = DiskIIController.DefaultMotorSettleCycles,
         int trackStepSettleCycles = DiskIIController.DefaultTrackStepSettleCycles,
         int motorOffDelayCycles = DiskIIController.DefaultMotorOffDelayCycles)
+        : this(logger, motorSettleCycles, trackStepSettleCycles, motorOffDelayCycles, diskIILocked: false, freshByteObserver: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="IwmRegisterBlock"/> class.
+    /// </summary>
+    /// <param name="logger">Logger for motor, step, and mode-register transitions. The caller owns it.</param>
+    /// <param name="motorSettleCycles">Cycles of spin-up settle after a real motor-on.</param>
+    /// <param name="trackStepSettleCycles">Cycles of head settle after a quarter-track step.</param>
+    /// <param name="motorOffDelayCycles">Cycles of the motor-off hold. Zero stops the motor on the access.</param>
+    /// <param name="diskIILocked">
+    /// <see langword="true"/> to keep the mode register at <see cref="IwmMode.None"/>, arm the Disk II
+    /// drift event, and count Disk II diagnostics. <see langword="false"/> is the DrivePort block.
+    /// </param>
+    /// <param name="freshByteObserver">
+    /// Called with the drive and the nibble when a locked read serves a fresh byte.
+    /// Ignored when <paramref name="diskIILocked"/> is <see langword="false"/>.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A cycle count is negative.</exception>
+    internal IwmRegisterBlock(
+        ILogger logger,
+        int motorSettleCycles,
+        int trackStepSettleCycles,
+        int motorOffDelayCycles,
+        bool diskIILocked,
+        Action<Drive525, byte>? freshByteObserver)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentOutOfRangeException.ThrowIfNegative(motorSettleCycles);
         ArgumentOutOfRangeException.ThrowIfNegative(trackStepSettleCycles);
         ArgumentOutOfRangeException.ThrowIfNegative(motorOffDelayCycles);
 
-        this.logger = logger.ForContext<IwmRegisterBlock>();
+        // Locked mode keeps the caller's source context so Disk II traces stay on DiskIIController.
+        this.logger = diskIILocked ? logger : logger.ForContext<IwmRegisterBlock>();
         this.motorSettleCycles = motorSettleCycles;
         this.trackStepSettleCycles = trackStepSettleCycles;
         this.motorOffDelayCycles = motorOffDelayCycles;
+        this.diskIILocked = diskIILocked;
+        this.freshByteObserver = freshByteObserver;
         motorOffDue = OnMotorOffDue;
+        driftDue = DriftRecompute;
     }
 
     /// <summary>
@@ -186,6 +271,15 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     public bool IsDiskIICompatible => modeRegister == (byte)IwmMode.None;
 
     /// <summary>
+    /// Gets a value indicating whether this block is locked in Disk II mode.
+    /// </summary>
+    /// <value>
+    /// <see langword="true"/> when the mode register cannot be written, the motor-off timer
+    /// cannot be disabled, and the Disk II drift event is armed while the motor is on.
+    /// </value>
+    public bool IsDiskIILocked => diskIILocked;
+
+    /// <summary>
     /// Gets the sense line of the selected mechanism.
     /// </summary>
     /// <value>
@@ -198,9 +292,39 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// </remarks>
     public bool Sense => mechanisms[currentDrive]?.Sense == true;
 
+    /// <summary>
+    /// Gets or sets the slot number included in Disk II-locked diagnostic traces.
+    /// </summary>
+    /// <value>The host slot, or <c>0</c> before the card is placed.</value>
+    /// <remarks>Unlocked traces do not read this value.</remarks>
+    internal int DiagnosticSlot
+    {
+        get => diagnosticSlot;
+        set => diagnosticSlot = value;
+    }
+
+    /// <summary>
+    /// Gets the Disk II diagnostic counters. They stay at zero when <see cref="IsDiskIILocked"/> is false.
+    /// </summary>
+    /// <value>The counters accumulated since construction.</value>
+    internal LatchCountSnapshot LatchCounts => new(
+        dataReadCount,
+        freshByteCount,
+        settleSuppressedReadCount,
+        staleByteCount,
+        dataWriteCount,
+        phasePulseCount,
+        phaseNoOpCount,
+        trackChangeCount,
+        motorOnCount,
+        motorOffCount,
+        driveSelectCount,
+        cacheLoadCount,
+        cacheFlushCount);
+
     private bool TimerDisabled => (modeRegister & (byte)IwmMode.TimerDisabled) != 0;
 
-    private bool ModeRegisterWritable => !motorOn || (modeRegister & (byte)IwmMode.TestMode) != 0;
+    private bool ModeRegisterWritable => !diskIILocked && (!motorOn || (modeRegister & (byte)IwmMode.TestMode) != 0);
 
     /// <inheritdoc />
     public void AttachToIoPage(SlotIOHandlers handlers)
@@ -256,6 +380,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     public void Reset()
     {
         CancelPendingMotorOff();
+        CancelDriftEvent();
         FlushSupplied();
         ClearLatches();
         ClearReadLatch();
@@ -339,7 +464,12 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
         var oldDrive = currentDrive;
         var outgoing = mechanisms[oldDrive];
-        outgoing?.Flush();
+        var flushed = outgoing?.Flush() == true;
+        if (diskIILocked && flushed)
+        {
+            cacheFlushCount++;
+        }
+
         outgoing?.SetDriveEnable(false);
         outgoing?.SetWriteRequest(false);
         currentDrive = driveIndex;
@@ -357,12 +487,29 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
             }
         }
 
+        if (diskIILocked)
+        {
+            driveSelectCount++;
+        }
+
         if (logger.IsEnabled(LogEventLevel.Verbose))
         {
-            logger.Verbose(
-                "IWM: drive select {OldDrive} to {NewDrive}.",
-                oldDrive + 1,
-                currentDrive + 1);
+            if (diskIILocked)
+            {
+                logger.Verbose(
+                    "DiskII (slot {Slot}): drive select {OldDrive}→{NewDrive} (qt={QuarterTrack}).",
+                    diagnosticSlot,
+                    oldDrive + 1,
+                    currentDrive + 1,
+                    incoming?.QuarterTrack ?? 0);
+            }
+            else
+            {
+                logger.Verbose(
+                    "IWM: drive select {OldDrive} to {NewDrive}.",
+                    oldDrive + 1,
+                    currentDrive + 1);
+            }
         }
     }
 
@@ -382,7 +529,19 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// </remarks>
     public void OnResetAsserted(Cycle cycle)
     {
-        CancelPendingMotorOff();
+        // The Disk II machine flushes the scheduler before RESET', so the drift callback
+        // and the motor-off callback are already gone. Forget them instead of cancelling
+        // a handle the flush dropped. An unlocked block still cancels a live hold.
+        driftScheduled = false;
+        if (diskIILocked)
+        {
+            motorOffPending = false;
+        }
+        else
+        {
+            CancelPendingMotorOff();
+        }
+
         FlushSupplied();
         ClearLatches();
         for (var i = 0; i < mechanisms.Length; i++)
@@ -489,6 +648,16 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         // Rising edge: OnResetAsserted already forced Disk II-compatible mode.
     }
 
+    /// <summary>
+    /// Forgets the byte-ready spin position so the next data read is fresh.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="DiskIIController"/> calls this on mount, eject, and track-cache invalidation
+    /// of the selected drive. Drive select, a real motor transition, and Q7 falling already
+    /// do the same inside the block.
+    /// </remarks>
+    internal void InvalidateByteReady() => lastReadSpinPosition = -1;
+
     private static int ValidateDriveIndex(int driveIndex)
     {
         if ((uint)driveIndex >= DriveCountValue)
@@ -592,6 +761,12 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         // matching DiskIIController before Initialize.
         if (evtContext is not null && drive is not null && drive.SettleUntil > evtContext.Now)
         {
+            if (diskIILocked && !context.IsSideEffectFree && !q6High && !q7High)
+            {
+                dataReadCount++;
+                settleSuppressedReadCount++;
+            }
+
             return (byte)(LatchedOrFloating() & 0x7F);
         }
 
@@ -599,16 +774,35 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         // without consuming the fresh-byte record.
         if (!q6High && !q7High && dataLatchValid && !context.IsSideEffectFree)
         {
+            if (diskIILocked)
+            {
+                dataReadCount++;
+            }
+
             var spin = drive?.SpinPosition ?? 0;
             if (spin == lastReadSpinPosition)
             {
+                if (diskIILocked)
+                {
+                    staleByteCount++;
+                }
+
                 return (byte)(dataLatch & 0x7F);
             }
 
             lastReadSpinPosition = spin;
+            if (diskIILocked)
+            {
+                freshByteCount++;
+            }
+
             if (drive is not null)
             {
                 drive.BytesServedOnCurrentTrack++;
+                if (diskIILocked)
+                {
+                    freshByteObserver?.Invoke(drive, dataLatch);
+                }
             }
 
             return dataLatch;
@@ -651,8 +845,17 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
             return;
         }
 
+        if (diskIILocked && sample.TrackLoaded)
+        {
+            cacheLoadCount++;
+        }
+
         dataLatch = sample.Data;
         dataLatchValid = true;
+        if (diskIILocked)
+        {
+            ScheduleDriftEvent(drive);
+        }
     }
 
     private void ShiftWriteByte()
@@ -664,7 +867,21 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         }
 
         var now = evtContext is null ? (Cycle?)null : evtContext.Now;
-        drive.WriteData(writeShift, now);
+        var written = drive.WriteData(writeShift, now);
+        if (!diskIILocked)
+        {
+            return;
+        }
+
+        if (written.TrackLoaded)
+        {
+            cacheLoadCount++;
+        }
+
+        if (written.Stored)
+        {
+            dataWriteCount++;
+        }
     }
 
     private void WriteSwitch(byte offset, byte value, in BusAccess context)
@@ -727,20 +944,54 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         bool turnOn = (relativeOffset & 1) != 0;
         var newLatch = turnOn ? drive.PhaseLines | (1 << phase) : drive.PhaseLines & ~(1 << phase);
         var step = drive.SetPhaseLines(newLatch);
-        if (step.Kind != DriveStepKind.Moved)
+        if (step.Kind == DriveStepKind.Ignored)
         {
             return;
+        }
+
+        if (step.Kind != DriveStepKind.Moved)
+        {
+            if (diskIILocked)
+            {
+                phaseNoOpCount++;
+            }
+
+            return;
+        }
+
+        if (diskIILocked)
+        {
+            if (step.Flushed)
+            {
+                cacheFlushCount++;
+            }
+
+            phasePulseCount++;
+            trackChangeCount++;
         }
 
         ArmSettle(drive, trackStepSettleCycles);
         if (logger.IsEnabled(LogEventLevel.Verbose))
         {
-            logger.Verbose(
-                "IWM: drive {Drive} track step qt={OldQuarterTrack} to {NewQuarterTrack} (delta {Delta}).",
-                currentDrive + 1,
-                step.OldQuarterTrack,
-                step.NewQuarterTrack,
-                step.Delta);
+            if (diskIILocked)
+            {
+                logger.Verbose(
+                    "DiskII (slot {Slot}): drive {Drive} track step qt={OldQuarterTrack}→{NewQuarterTrack} (delta {Delta}).",
+                    diagnosticSlot,
+                    currentDrive + 1,
+                    step.OldQuarterTrack,
+                    step.NewQuarterTrack,
+                    step.Delta);
+            }
+            else
+            {
+                logger.Verbose(
+                    "IWM: drive {Drive} track step qt={OldQuarterTrack} to {NewQuarterTrack} (delta {Delta}).",
+                    currentDrive + 1,
+                    step.OldQuarterTrack,
+                    step.NewQuarterTrack,
+                    step.Delta);
+            }
         }
     }
 
@@ -771,12 +1022,33 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
                 }
             }
 
+            if (diskIILocked)
+            {
+                motorOnCount++;
+                if (drive is not null && evtContext is not null)
+                {
+                    ScheduleDriftEvent(drive);
+                }
+            }
+
             if (logger.IsEnabled(LogEventLevel.Verbose))
             {
-                logger.Verbose(
-                    "IWM: motor ON (drive {Drive}, settle={SettleCycles}).",
-                    currentDrive + 1,
-                    motorSettleCycles);
+                if (diskIILocked)
+                {
+                    logger.Verbose(
+                        "DiskII (slot {Slot}): motor ON (active drive {Drive}, qt={QuarterTrack}, settle={SettleCycles} cycles).",
+                        diagnosticSlot,
+                        currentDrive + 1,
+                        drive?.QuarterTrack ?? 0,
+                        motorSettleCycles);
+                }
+                else
+                {
+                    logger.Verbose(
+                        "IWM: motor ON (drive {Drive}, settle={SettleCycles}).",
+                        currentDrive + 1,
+                        motorSettleCycles);
+                }
             }
 
             return;
@@ -833,13 +1105,36 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
     private void StopMotor()
     {
-        mechanisms[currentDrive]?.Flush();
+        var drive = mechanisms[currentDrive];
+        var flushed = drive?.Flush() == true;
+        if (diskIILocked && flushed)
+        {
+            cacheFlushCount++;
+        }
+
         motorOn = false;
-        mechanisms[currentDrive]?.SetDriveEnable(false);
+        drive?.SetDriveEnable(false);
+        if (diskIILocked)
+        {
+            motorOffCount++;
+        }
+
         lastReadSpinPosition = -1;
+        CancelDriftEvent();
         if (logger.IsEnabled(LogEventLevel.Verbose))
         {
-            logger.Verbose("IWM: motor OFF (drive {Drive}).", currentDrive + 1);
+            if (diskIILocked)
+            {
+                logger.Verbose(
+                    "DiskII (slot {Slot}): motor OFF (active drive {Drive}, qt={QuarterTrack}).",
+                    diagnosticSlot,
+                    currentDrive + 1,
+                    drive?.QuarterTrack ?? 0);
+            }
+            else
+            {
+                logger.Verbose("IWM: motor OFF (drive {Drive}).", currentDrive + 1);
+            }
         }
     }
 
@@ -852,6 +1147,59 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
         evtContext?.Scheduler.Cancel(motorOffHandle);
         motorOffPending = false;
+    }
+
+    private void ScheduleDriftEvent(Drive525 drive)
+    {
+        if (evtContext is null || driftScheduled)
+        {
+            return;
+        }
+
+        // One event a full track ahead recomputes the spin position while the CPU is halted.
+        var trackBytes = drive.CachedTrack?.Length ?? GcrEncoder.StandardTrackLength;
+        driftHandle = evtContext.Scheduler.ScheduleAfter(
+            (Cycle)(ulong)(trackBytes * DiskIIController.CyclesPerByte),
+            ScheduledEventKind.DeviceTimer,
+            priority: 0,
+            callback: driftDue,
+            tag: this);
+        driftScheduled = true;
+    }
+
+    private void DriftRecompute(IEventContext ctx)
+    {
+        driftScheduled = false;
+        if (!motorOn)
+        {
+            return;
+        }
+
+        var drive = mechanisms[currentDrive];
+        if (drive is null || drive.Media is null || drive.CachedTrack is null)
+        {
+            return;
+        }
+
+        if (q7High)
+        {
+            ScheduleDriftEvent(drive);
+            return;
+        }
+
+        drive.AdvanceSpin(ctx.Now);
+        ScheduleDriftEvent(drive);
+    }
+
+    private void CancelDriftEvent()
+    {
+        if (!driftScheduled)
+        {
+            return;
+        }
+
+        evtContext?.Scheduler.Cancel(driftHandle);
+        driftScheduled = false;
     }
 
     private void SetQ6(bool high, byte value, bool isWrite)
@@ -970,4 +1318,35 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
             mechanisms[i] = null;
         }
     }
+
+    /// <summary>
+    /// Disk II diagnostic counters. Zero on an unlocked block.
+    /// </summary>
+    /// <param name="DataReadCount">Reads of the data path in read mode.</param>
+    /// <param name="FreshByteCount">Reads that served a new nibble.</param>
+    /// <param name="SettleSuppressedReadCount">Reads with bit 7 cleared because the head was settling.</param>
+    /// <param name="StaleByteCount">Reads where the CPU polled before the next nibble.</param>
+    /// <param name="DataWriteCount">Write strobes that stored a byte.</param>
+    /// <param name="PhasePulseCount">Phase accesses that moved the head.</param>
+    /// <param name="PhaseNoOpCount">Phase accesses that did not move the head.</param>
+    /// <param name="TrackChangeCount">Quarter-track changes.</param>
+    /// <param name="MotorOnCount">Real motor-on transitions.</param>
+    /// <param name="MotorOffCount">Motor-off transitions that stopped the platter.</param>
+    /// <param name="DriveSelectCount">Drive-select changes.</param>
+    /// <param name="CacheLoadCount">Quarter-track loads into the nibble cache.</param>
+    /// <param name="CacheFlushCount">Dirty tracks written back to the medium.</param>
+    internal readonly record struct LatchCountSnapshot(
+        long DataReadCount,
+        long FreshByteCount,
+        long SettleSuppressedReadCount,
+        long StaleByteCount,
+        long DataWriteCount,
+        long PhasePulseCount,
+        long PhaseNoOpCount,
+        long TrackChangeCount,
+        long MotorOnCount,
+        long MotorOffCount,
+        long DriveSelectCount,
+        long CacheLoadCount,
+        long CacheFlushCount);
 }
