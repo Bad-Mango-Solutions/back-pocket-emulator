@@ -88,7 +88,6 @@ public class MediaFormatFactoryTests
     [TestCase(".po", 720, "PC 360K")]
     [TestCase(".po", 2400, "PC 1.2MB")]
     [TestCase(".po", 2048, "Linear(2048)")]
-    [TestCase(".po", 320, null)]
     [TestCase(".hdv", 280, "Apple 140K")]
     [TestCase(".hdv", 1024, "Linear(1024)")]
     [TestCase(".dsk", 1600, "Apple 800K")]

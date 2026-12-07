@@ -65,20 +65,29 @@ public sealed class Drive525 : IDriveLines
     /// Called when a whole-track write reports sectors that did not decode, with the unit token,
     /// the whole-track number, and the physical sector list.
     /// </param>
+    /// <param name="maximumTrackCount">Maximum whole-track position the mechanism can reach.</param>
     /// <exception cref="ArgumentNullException">A delegate or <paramref name="logger"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="driveIndex"/> is negative.</exception>
-    public Drive525(int driveIndex, ILogger logger, Action<int> written, Action<int, int, IReadOnlyList<int>> undecoded)
+    public Drive525(int driveIndex, ILogger logger, Action<int> written, Action<int, int, IReadOnlyList<int>> undecoded, int maximumTrackCount = 40)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(driveIndex);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(written);
         ArgumentNullException.ThrowIfNull(undecoded);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumTrackCount);
 
         this.index = driveIndex;
         this.logger = logger;
         this.onWritten = written;
         this.onUndecoded = undecoded;
+        this.MaximumTrackCount = maximumTrackCount;
     }
+
+    /// <summary>
+    /// Gets the maximum track count the mechanical mechanism can reach.
+    /// </summary>
+    /// <value>The configured capability, defaulting to 40 tracks.</value>
+    public int MaximumTrackCount { get; }
 
     /// <inheritdoc />
     public int PhaseLines { get; private set; }
@@ -245,8 +254,9 @@ public sealed class Drive525 : IDriveLines
         // clamped at 2 * trackCount - 2, which stopped the head at qt=68 (track $11) and made
         // every later track a permanent I/O ERROR: RWTS read the address field of the clamp
         // position instead of the requested track.
-        var qtCount = Media is not null ? Media.Geometry.QuarterTrackCount : EmptyDriveQuarterTracks;
-        var maxQuarter = qtCount - 4;
+        var mediaTrackCount = Media is not null ? Media.Geometry.TrackCount : EmptyDriveQuarterTracks / 4;
+        var effectiveTrackCount = Math.Min(mediaTrackCount, this.MaximumTrackCount);
+        var maxQuarter = (effectiveTrackCount * 4) - 4;
         var stepped = QuarterTrack + delta;
         var newQuarter = stepped < 0 ? 0 : (stepped > maxQuarter ? maxQuarter : stepped);
         if (newQuarter == QuarterTrack)

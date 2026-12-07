@@ -18,13 +18,13 @@ using BadMango.Emulator.Storage.Media;
 /// magic-byte sniffing for headered formats:
 /// </para>
 /// <list type="bullet">
-/// <item><description><c>.dsk</c> — sector image; ordering sniffed per §10 decision 5. Accepts both the standard 35-track and the occasional 36-track (extra outer cylinder) payload.</description></item>
-/// <item><description><c>.do</c> — DOS 3.3 sector image (35- or 36-track).</description></item>
-/// <item><description><c>.po</c> — ProDOS sector image (35- or 36-track), or a headerless ProDOS-order block image when the payload is a non-5.25" whole-block size.</description></item>
+/// <item><description><c>.dsk</c> — sector image; ordering sniffed per §10 decision 5. Accepts 35-, 36-, and 40-track 16-sector payloads.</description></item>
+/// <item><description><c>.do</c> — DOS 3.3 sector image (35-, 36-, or 40-track).</description></item>
+/// <item><description><c>.po</c> — ProDOS sector image (35-, 36-, or 40-track), or a headerless ProDOS-order block image when the payload is a non-5.25" whole-block size.</description></item>
 /// <item><description><c>.2mg</c>/<c>.2img</c> — 2MG-wrapped DOS / ProDOS / nibble payload.</description></item>
 /// <item><description><c>.nib</c> — raw nibble image.</description></item>
 /// <item><description><c>.hdv</c> — raw 512-byte block image (hard disk).</description></item>
-/// <item><description><c>.dc42</c> / <c>.image</c> / <c>.img</c> — one open path. DiskCopy 4.2 when the 84-byte header validates. A 143360- or 147456-byte <c>.img</c> stays a 5.25" sector image. Any other file that is not DiskCopy 4.2 is a headerless block image. <c>disk create</c> writes DiskCopy 4.2 for all three extensions.</description></item>
+/// <item><description><c>.dc42</c> / <c>.image</c> / <c>.img</c> — one open path. DiskCopy 4.2 when the 84-byte header validates. A 35-, 36-, or 40-track <c>.img</c> stays a 5.25" sector image. Any other file that is not DiskCopy 4.2 is a headerless block image. <c>disk create</c> writes DiskCopy 4.2 for all three extensions.</description></item>
 /// <item><description><c>.d13</c> — recognised and refused with a clear error.</description></item>
 /// <item><description><c>.woz</c> — out of scope here (PRD row 14).</description></item>
 /// </list>
@@ -129,7 +129,8 @@ public class DiskImageFactory
             return this.OpenDsk(path, forceReadOnly);
         }
 
-        if (length == NibStandardBytes)
+        if (length == NibStandardBytes
+            || length == (long)MediaFormats.Apple160K.Cylinders * GcrEncoder.StandardTrackLength)
         {
             return this.OpenNib(path, forceReadOnly);
         }
@@ -155,13 +156,14 @@ public class DiskImageFactory
         {
             FivePointTwoFiveStandardBytes => StandardTrackCount,
             FivePointTwoFiveExtraTrackBytes => ExtraTrackCount,
+            var apple160KBytes when apple160KBytes == MediaFormats.Apple160K.TotalBytes => MediaFormats.Apple160K.Cylinders,
             _ => -1,
         };
         if (trackCount < 0)
         {
             backend.Dispose();
             throw new InvalidDataException(
-                $"5.25\" sector image must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes; '{path}' is {length}.");
+                $"5.25\" sector image must be {FivePointTwoFiveStandardBytes}, {FivePointTwoFiveExtraTrackBytes}, or {MediaFormats.Apple160K.TotalBytes} bytes; '{path}' is {length}.");
         }
 
         var mediaFormat = MediaFormats.ResolveGcr62(trackCount);
@@ -179,9 +181,8 @@ public class DiskImageFactory
 
     private DiskImageOpenResult OpenDsk(string path, bool forceReadOnly)
     {
-        // .dsk: ambiguous order; sniff first. Accept both the standard 35-track
-        // size and the occasional 36-track payload (an extra outer cylinder, used
-        // by a handful of period images and copy-protection schemes).
+        // .dsk: ambiguous order; sniff first. Accept standard 35-track,
+        // occasional 36-track, and 40-track 16-sector payloads.
         var fileLength = new FileInfo(path).Length;
         if (!IsFivePointTwoFiveLength(fileLength))
         {
@@ -196,13 +197,14 @@ public class DiskImageFactory
             }
 
             throw new InvalidDataException(
-                $"5.25\" .dsk must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes, or a headerless block image in 1..{BlockVolumeLimits.MaxBlocks} blocks; '{path}' is {fileLength}.");
+                $"5.25\" .dsk must be {FivePointTwoFiveStandardBytes}, {FivePointTwoFiveExtraTrackBytes}, or {MediaFormats.Apple160K.TotalBytes} bytes, or a headerless block image in 1..{BlockVolumeLimits.MaxBlocks} blocks; '{path}' is {fileLength}.");
         }
 
         var previewLength = fileLength switch
         {
             FivePointTwoFiveStandardBytes => FivePointTwoFiveStandardBytes,
             FivePointTwoFiveExtraTrackBytes => FivePointTwoFiveExtraTrackBytes,
+            var apple160KBytes when apple160KBytes == MediaFormats.Apple160K.TotalBytes => (int)MediaFormats.Apple160K.TotalBytes,
             _ => 0,
         };
 
@@ -236,7 +238,7 @@ public class DiskImageFactory
         }
 
         throw new InvalidDataException(
-            $"5.25\" .po must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes, or a headerless block image in 1..{BlockVolumeLimits.MaxBlocks} blocks; '{path}' is {fileLength}.");
+            $"5.25\" .po must be {FivePointTwoFiveStandardBytes}, {FivePointTwoFiveExtraTrackBytes}, or {MediaFormats.Apple160K.TotalBytes} bytes, or a headerless block image in 1..{BlockVolumeLimits.MaxBlocks} blocks; '{path}' is {fileLength}.");
     }
 
     private DiskImageOpenResult OpenNib(string path, bool forceReadOnly)
@@ -297,7 +299,9 @@ public class DiskImageFactory
     }
 
     private bool IsFivePointTwoFiveLength(long length)
-        => length == FivePointTwoFiveStandardBytes || length == FivePointTwoFiveExtraTrackBytes;
+        => length == FivePointTwoFiveStandardBytes
+            || length == FivePointTwoFiveExtraTrackBytes
+            || length == MediaFormats.Apple160K.TotalBytes;
 
     private DiskImageOpenResult OpenDiskCopyOrHeaderless(string path, bool forceReadOnly)
     {

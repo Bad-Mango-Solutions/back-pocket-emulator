@@ -1459,6 +1459,48 @@ public sealed class DiskCommandsTests
         Assert.That(open.BlockMedia.BlockCount, Is.EqualTo(280));
     }
 
+    /// <summary><c>--size 160K</c> creates 40-track sector containers and 320-block volumes.</summary>
+    /// <param name="extension">Container extension.</param>
+    /// <param name="format">Filesystem format to author.</param>
+    [TestCase(".dsk", "raw")]
+    [TestCase(".do", "dos33")]
+    [TestCase(".po", "prodos")]
+    [TestCase(".2mg", "prodos")]
+    public void DiskCreate_Size160K_ProducesFortyTrackImage(string extension, string format)
+    {
+        var path = this.TempPath(extension);
+        var args = extension == ".po"
+            ? new[] { path, "--size", "160K", "--format", format, "--volume-name", "BLANK" }
+            : new[] { path, "--size", "160K", "--format", format };
+        var result = new DiskCreateCommand().Execute(this.debugContext, args);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        var open = (Image525AndBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
+        Assert.Multiple(() =>
+        {
+            Assert.That(new FileInfo(path).Length, Is.EqualTo(format == "raw" ? 163840 : (extension == ".2mg" ? 163904 : 163840)));
+            Assert.That(open.TrackMedia.Geometry.TrackCount, Is.EqualTo(40));
+            Assert.That(open.BlockMedia.BlockCount, Is.EqualTo(320));
+        });
+    }
+
+    /// <summary>DOS 3.3 VTOC metadata uses 40 tracks for a 160K DOS image.</summary>
+    [Test]
+    public void DiskCreate_Size160K_Dos33WritesFortyTrackVtoc()
+    {
+        var path = this.TempPath(".do");
+        var result = new DiskCreateCommand().Execute(this.debugContext, [path, "--size", "160K", "--format", "dos33"]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        var payload = File.ReadAllBytes(path);
+        var vtocOffset = (17 * 16) * 256;
+        Assert.Multiple(() =>
+        {
+            Assert.That(payload[vtocOffset + 0x34], Is.EqualTo(40));
+            Assert.That(payload[vtocOffset + 0x38 + (39 * 4)], Is.Not.EqualTo(0));
+        });
+    }
+
     /// <summary><c>--size 800K</c> (case-insensitive) produces an 800K (1600 block) image.</summary>
     /// <param name="sizeArg">The case-variant 800K alias to pass via <c>--size</c>.</param>
     [TestCase("800K")]

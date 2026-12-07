@@ -221,6 +221,40 @@ public class DiskImageFactoryTests
         });
     }
 
+    /// <summary>40-track DOS-, ProDOS-, and extension-less sector images open with 320-block geometry.</summary>
+    /// <param name="extension">Target extension.</param>
+    /// <param name="expectedOrder">Expected sector order.</param>
+    [TestCase(".do", SectorOrder.Dos33)]
+    [TestCase(".po", SectorOrder.ProDos)]
+    [TestCase(".dsk", SectorOrder.Dos33)]
+    [TestCase(".img", SectorOrder.Dos33)]
+    public void Open_FortyTrackSectorPayload_Produces320BlockGeometry(string extension, SectorOrder expectedOrder)
+    {
+        var payload = ImageFixtures.Random525FortyTrackPayload(160);
+        if (extension == ".dsk" || extension == ".img")
+        {
+            ImageFixtures.WriteDosVtoc(payload);
+        }
+
+        var path = this.Temp(payload, extension);
+        var result = (Image525AndBlockResult)new DiskImageFactory().Open(path);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.TrackMedia.Geometry.TrackCount, Is.EqualTo(40));
+            Assert.That(result.TrackMedia.Geometry.QuarterTrackCount, Is.EqualTo(160));
+            Assert.That(result.BlockMedia.BlockCount, Is.EqualTo(320));
+            Assert.That(result.SectorOrder, Is.EqualTo(expectedOrder));
+        });
+
+        var firstTrack = new byte[GcrEncoder.StandardTrackLength];
+        var lastTrack = new byte[GcrEncoder.StandardTrackLength];
+        result.TrackMedia.ReadTrack(0, firstTrack);
+        result.TrackMedia.ReadTrack(156, lastTrack);
+        Assert.That(firstTrack, Has.Length.EqualTo(GcrEncoder.StandardTrackLength));
+        Assert.That(lastTrack, Has.Length.EqualTo(GcrEncoder.StandardTrackLength));
+    }
+
     /// <summary>
     /// A 36-track <c>.dsk</c> with a DOS 3.3 VTOC at track 17 sniffs as DOS-ordered
     /// and reports a 36-track geometry.
@@ -290,6 +324,24 @@ public class DiskImageFactoryTests
         var track = (Image525Result)result;
         Assert.That(track.Format, Is.EqualTo(DiskImageFormat.NibbleImage));
         Assert.That(track.Media.OptimalTrackLength, Is.EqualTo(GcrEncoder.StandardTrackLength));
+    }
+
+    /// <summary>A 40-track nibble payload opens with track 39 addressable.</summary>
+    [Test]
+    public void Open_FortyTrackNibFile_Produces40TrackGeometry()
+    {
+        var payload = new byte[40 * GcrEncoder.StandardTrackLength];
+        var path = this.Temp(payload, ".nib");
+
+        var result = (Image525Result)new DiskImageFactory().Open(path);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Format, Is.EqualTo(DiskImageFormat.NibbleImage));
+            Assert.That(result.Media.Geometry.TrackCount, Is.EqualTo(40));
+            Assert.That(result.Media.Geometry.QuarterTrackCount, Is.EqualTo(160));
+            Assert.That(result.MediaFormat, Is.SameAs(MediaFormats.Apple160K));
+        });
     }
 
     /// <summary>
