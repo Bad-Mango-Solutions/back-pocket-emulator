@@ -14,11 +14,14 @@ using BadMango.Emulator.Core.Configuration;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Descriptors stay in profile order. SmartPort numbers go to units whose kind is not
-/// <see cref="VolumeKind.Floppy525"/>, in that order, starting at 1. <see cref="VolumeKind.Floppy525"/>
-/// units receive drive indexes 0 and 1 in profile order and no SmartPort number. At most two
-/// 5.25" units are accepted. Numbers are fixed for the life of a table: a reset that keeps the
-/// same declarations builds the same numbers, and replacing a unit's backing does not move them.
+/// Descriptors stay in profile order. SmartPort numbers first go to units whose kind is not
+/// <see cref="VolumeKind.Floppy525"/>, in profile order, starting at 1. Then any
+/// <see cref="VolumeKind.Floppy525"/> unit whose declaration mode is not
+/// <see cref="Floppy525Mode.Nibble"/> receives a SmartPort number, in profile order, appended
+/// after non-5.25&quot; units. Every <see cref="VolumeKind.Floppy525"/> unit receives drive indexes
+/// 0 and 1 in profile order. At most two 5.25" units are accepted. Numbers are fixed for the life
+/// of a table: a reset that keeps the same declarations builds the same numbers, and replacing a
+/// unit's backing does not move them.
 /// </para>
 /// <para>
 /// A profile unit outside 1..8 or a duplicate profile unit throws
@@ -58,6 +61,7 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
         var byProfile = new Dictionary<int, int>(declarations.Count);
         var bySmartPort = new Dictionary<int, int>();
         var byFloppy = new Dictionary<int, int>();
+        var smartPortFloppyOrders = new List<int>(declarations.Count);
         int nextSmartPort = 0;
         int nextFloppy = 0;
         for (int index = 0; index < declarations.Count; index++)
@@ -83,6 +87,10 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
                 floppyDriveIndex = allocated;
                 byFloppy.Add(allocated, index);
                 nextFloppy++;
+                if (declaration.Mode is Floppy525Mode.Block or Floppy525Mode.Auto)
+                {
+                    smartPortFloppyOrders.Add(index);
+                }
             }
             else
             {
@@ -92,6 +100,15 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
             }
 
             built[index] = new UnitDescriptor(declaration, smartPortNumber, floppyDriveIndex);
+        }
+
+        for (int pendingIndex = 0; pendingIndex < smartPortFloppyOrders.Count; pendingIndex++)
+        {
+            int order = smartPortFloppyOrders[pendingIndex];
+            UnitDescriptor pending = built[order];
+            nextSmartPort++;
+            built[order] = new UnitDescriptor(pending.Declaration, nextSmartPort, pending.FloppyDriveIndex);
+            bySmartPort.Add(nextSmartPort, order);
         }
 
         units = built;
@@ -165,6 +182,14 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
             {
                 throw new ArgumentException(
                     $"Profile unit {declaration.Unit} is already configured and its kind cannot change.",
+                    nameof(declaration));
+            }
+
+            if (existing.Kind == VolumeKind.Floppy525
+                && (existing.Mode == Floppy525Mode.Nibble) != (declaration.Mode == Floppy525Mode.Nibble))
+            {
+                throw new ArgumentException(
+                    $"Profile unit {declaration.Unit} is already configured and its floppy525 mode cannot change between nibble and block/auto.",
                     nameof(declaration));
             }
 

@@ -17,6 +17,7 @@ public interface IProfileStorageCardWithTrackMedia : IProfileStorageCard
     /// <param name="declaration">The drive declaration.</param>
     /// <param name="blockMedia">The mounted block media, if any.</param>
     /// <param name="trackMedia">The mounted 5.25" track media, if any.</param>
+    /// <param name="mediaFormat">The mounted media format descriptor, if available.</param>
     /// <param name="imagePath">The resolved image path, if any.</param>
-    void AddUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, I525Media? trackMedia, string? imagePath);
+    void AddUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, I525Media? trackMedia, MediaFormat? mediaFormat, string? imagePath);
 }

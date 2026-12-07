@@ -198,15 +198,25 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
     /// <inheritdoc />
     public void AddUnit(DriveDeclaration declaration, IBlockMedia? media, string? imagePath)
-        => AddUnit(declaration, media, trackMedia: null, imagePath);
+        => AddUnit(declaration, media, trackMedia: null, mediaFormat: null, imagePath);
+
+    /// <summary>
+    /// Adds or replaces one configured unit with optional block and track views.
+    /// </summary>
+    /// <param name="declaration">The drive declaration.</param>
+    /// <param name="blockMedia">The block media, if any.</param>
+    /// <param name="trackMedia">The 5.25&quot; track media, if any.</param>
+    /// <param name="imagePath">The mounted image path, if any.</param>
+    public void AddUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, I525Media? trackMedia, string? imagePath)
+        => AddUnit(declaration, blockMedia, trackMedia, mediaFormat: null, imagePath);
 
     /// <inheritdoc />
-    public void AddUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, I525Media? trackMedia, string? imagePath)
+    public void AddUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, I525Media? trackMedia, MediaFormat? mediaFormat, string? imagePath)
     {
         ArgumentNullException.ThrowIfNull(declaration);
         if (declaration.Kind == VolumeKind.Floppy525)
         {
-            AddFloppyUnit(declaration, blockMedia, trackMedia, imagePath);
+            AddFloppyUnit(declaration, blockMedia, trackMedia, mediaFormat, imagePath);
             return;
         }
 
@@ -338,17 +348,33 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         {
             if (descriptor.Kind == VolumeKind.Floppy525)
             {
-                if (TryGetFloppyDriveSnapshotForProfileUnit(descriptor.ProfileUnit, out _, out DriveSnapshot drive))
+                if (!TryGetFloppyDriveSnapshotForProfileUnit(descriptor.ProfileUnit, out _, out DriveSnapshot drive))
                 {
-                    candidates.Add(new BootableUnit(descriptor.ProfileUnit, drive.HasMedia, VolumeKind.Floppy525, AccessFor(descriptor.Kind)));
+                    continue;
                 }
 
+                if (descriptor.SmartPortNumber is not int)
+                {
+                    candidates.Add(new BootableUnit(descriptor.ProfileUnit, drive.HasMedia, VolumeKind.Floppy525, BootAccessPath.Nibble));
+                    continue;
+                }
+
+                if (!TryGetBlockUnitForProfileUnit(descriptor.ProfileUnit, out _, out BlockUnitSnapshot block))
+                {
+                    candidates.Add(new BootableUnit(descriptor.ProfileUnit, drive.HasMedia, VolumeKind.Floppy525, BootAccessPath.Nibble));
+                    continue;
+                }
+
+                bool hasBlockMedia = block.HasMedia;
+                bool hasNibbleMedia = drive.HasMedia;
+                BootAccessPath access = hasBlockMedia ? BootAccessPath.Block : BootAccessPath.Nibble;
+                candidates.Add(new BootableUnit(descriptor.ProfileUnit, hasBlockMedia || hasNibbleMedia, VolumeKind.Floppy525, access));
                 continue;
             }
 
             if (TryGetBlockUnitForProfileUnit(descriptor.ProfileUnit, out _, out BlockUnitSnapshot unit))
             {
-                candidates.Add(new BootableUnit(descriptor.ProfileUnit, unit.HasMedia, unit.Kind, AccessFor(descriptor.Kind)));
+                candidates.Add(new BootableUnit(descriptor.ProfileUnit, unit.HasMedia, unit.Kind, BootAccessPath.Block));
             }
         }
 
@@ -732,7 +758,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         RegenerateFirmwareRomIfMachineOff();
     }
 
-    private void AddFloppyUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, I525Media? trackMedia, string? imagePath)
+    private void AddFloppyUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, I525Media? trackMedia, MediaFormat? mediaFormat, string? imagePath)
     {
         if (trackMedia is null && blockMedia is I525Media blockTrackMedia)
         {
@@ -751,9 +777,38 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             iwm.SupplyDrives(floppyDrives.Take(unitTable.FloppyDriveCount).ToArray());
         }
 
+        Floppy525Mode mountedMode = Floppy525UnitPolicy.ResolveMountedMode(
+            declaration,
+            hasTrackView: trackMedia is not null,
+            hasBlockView: blockMedia is not null,
+            mediaFormat,
+            trackMedia?.Geometry,
+            p5aOverride: bootRom is not null,
+            slot: slotNumber,
+            cardType: DeviceType,
+            imagePath);
+
         Drive525 drive = floppyDrives[driveIndex];
-        drive.Media = trackMedia;
-        drive.ImagePath = imagePath;
+        if (mountedMode == Floppy525Mode.Nibble)
+        {
+            drive.Media = trackMedia;
+            drive.ImagePath = imagePath;
+        }
+        else
+        {
+            drive.Media = null;
+            drive.ImagePath = null;
+        }
+
+        if (descriptor.SmartPortNumber is int smartPortUnit)
+        {
+            IBlockMedia? mountedBlockMedia = mountedMode == Floppy525Mode.Block ? blockMedia : null;
+            runtime.AddUnit(
+                declaration with { Unit = smartPortUnit },
+                mountedBlockMedia,
+                mountedMode == Floppy525Mode.Block ? imagePath : null);
+            RegenerateFirmwareRomIfMachineOff();
+        }
     }
 
     private UnitDescriptor Remember(DriveDeclaration declaration)
@@ -1079,10 +1134,6 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         activeFloppyScanBootProfileUnit = null;
         return true;
     }
-
-    // Block-mode floppy525 boot will report BootAccessPath.Block from here once that mode exists.
-    private BootAccessPath AccessFor(VolumeKind kind)
-        => kind == VolumeKind.Floppy525 ? BootAccessPath.Nibble : BootAccessPath.Block;
 
     private bool IsDiskIiGeometry(DiskGeometry geometry)
         => geometry.SectorsPerTrack == SectorSkew.SectorsPerTrack

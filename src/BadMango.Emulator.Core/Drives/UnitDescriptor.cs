@@ -41,6 +41,11 @@ public sealed class UnitDescriptor
     public VolumeKind Kind => Declaration.Kind;
 
     /// <summary>
+    /// Gets the declared DrivePort mode.
+    /// </summary>
+    public Floppy525Mode Mode => Declaration.Mode;
+
+    /// <summary>
     /// Gets the 1-based SmartPort unit number, or <see langword="null"/> when this unit is not on the SmartPort bus.
     /// </summary>
     /// <remarks>SmartPort unit 0 is the bus itself and is never a descriptor.</remarks>

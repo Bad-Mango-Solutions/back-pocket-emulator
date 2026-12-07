@@ -40,6 +40,7 @@ public sealed class SlotCardDriveParserDrivePortTests
             Assert.That(declarations, Has.Count.EqualTo(3));
             Assert.That(declarations[0].Unit, Is.EqualTo(4));
             Assert.That(declarations[0].Kind, Is.EqualTo(VolumeKind.Floppy525));
+            Assert.That(declarations[0].Mode, Is.EqualTo(Floppy525Mode.Auto));
             Assert.That(declarations[0].Image, Is.Null);
             Assert.That(declarations[1].Unit, Is.EqualTo(1));
             Assert.That(declarations[1].Kind, Is.EqualTo(VolumeKind.HardDisk));
@@ -195,6 +196,91 @@ public sealed class SlotCardDriveParserDrivePortTests
         InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
 
         Assert.That(error.Message, Does.Contain("does not support blocks"));
+    }
+
+    /// <summary>
+    /// Verifies floppy525 mode parses and defaults to auto.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_ParsesFloppy525Mode()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "floppy525", "mode": "nibble" },
+                { "unit": 2, "kind": "floppy525", "mode": "block" },
+                { "unit": 3, "kind": "floppy525" }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+        Assert.That(error.Message, Does.Contain("more than two floppy525 units"));
+
+        SlotCardProfile twoDrives = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "floppy525", "mode": "nibble" },
+                { "unit": 2, "kind": "floppy525" }
+              ]
+            }
+            """);
+
+        IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(twoDrives);
+        Assert.Multiple(() =>
+        {
+            Assert.That(declarations[0].Mode, Is.EqualTo(Floppy525Mode.Nibble));
+            Assert.That(declarations[1].Mode, Is.EqualTo(Floppy525Mode.Auto));
+        });
+    }
+
+    /// <summary>
+    /// Verifies mode is rejected when kind is not floppy525.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_RejectsModeOnNonFloppy525()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "harddisk", "mode": "block" }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+        Assert.That(error.Message, Does.Contain("mode is supported only for kind 'floppy525'"));
+    }
+
+    /// <summary>
+    /// Verifies block mode is rejected when config.rom enables P5A override.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_RejectsBlockModeWhenP5aOverrideIsEnabled()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "rom": "driveport-p5a",
+              "drives": [
+                { "unit": 1, "kind": "floppy525", "mode": "block" }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+        Assert.That(error.Message, Does.Contain("mode 'block' is not allowed"));
     }
 
     /// <summary>
