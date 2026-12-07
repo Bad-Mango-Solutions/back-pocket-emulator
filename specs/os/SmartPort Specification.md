@@ -201,8 +201,23 @@ Offset  Size  Description
 +1      3     Number of blocks (little-endian, 24-bit; extended STATUS returns 4 bytes)
 ```
 
-**Bus Status (Unit 0)**: When unit 0 is specified, returns number of devices
-connected to the SmartPort bus in the first byte.
+**Bus Status (Unit 0, Status Code $00)**: When unit 0 is specified with status code
+$00, returns this 8-byte host status list:
+
+```
+Offset  Size  Description
++0      1     Highest configured unit number
++1      1     Interrupt status ($40 = no device interrupting)
++2      2     Vendor ID (little-endian; $0000)
++4      2     SmartPort interface version (little-endian; $1000 = version 1.00)
++6      2     Reserved ($0000)
+```
+
+Any nonzero status code on unit 0 returns bad command ($01) and leaves the caller's
+buffer untouched.
+
+On successful STATUS and READ calls, X returns the low byte and Y returns the high
+byte of the number of bytes written to the caller's buffer.
 
 **Device Information Block (Status Code $03)**:
 ```

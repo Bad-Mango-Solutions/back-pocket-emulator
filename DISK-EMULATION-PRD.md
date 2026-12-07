@@ -8,6 +8,7 @@
 | Epic | #219 |
 | Baseline | `main` at `42540b7` (Apple ROMs and disk images removed). `IMachineIoSession` is specified from PR #435, branch `copilot/headless-host-session-api` at `83e98a1`, which is not on `main`. |
 | Supersedes | The May 2026 draft of this file, and [`DISK-IMPLEMENTATION-PLAN.md`](./DISK-IMPLEMENTATION-PLAN.md) (retired by this revision). |
+| Amendment | 2026-12-06: unit-0 STATUS and SmartPort STATUS/READ X/Y transferred-byte counts corrected in §13.5, §22, §23, and §25. |
 | Related | `specs/os/Disk II Controller Device Specification.md`, `specs/os/SmartPort Specification.md` (corrections in §22), `specs/os/Disk Image Abstraction API Spec.md`, `KEYBOARD-SYSTEM-PRD.md`, `VIDEO-PIPELINE-PRD.md` |
 | Speed | Disk II acceleration while the motor is on is epic #443. This spec does not trap RWTS. |
 | Test firmware | Homebrew machine ROM work is #437. A clean-room Apple-compatible system ROM is #438 and is out of scope here. |
@@ -492,7 +493,7 @@ Block size is 512. Block count MUST be in 1..65535 at mount. Mount outside that 
 
 | Command | Behavior |
 |---|---|
-| Status, unit 0 | Writes the configured unit count (including empty removable bays) to the first byte of the status buffer. A = 0, carry clear. Does not report how many have media. |
+| Status, unit 0 | Status code `$00` writes an 8-byte host status list: byte 0 = highest configured unit number (including empty removable bays; equals the configured count when units are dense), byte 1 = `$40` (no device interrupting), bytes 2–3 = `$0000` vendor ID, bytes 4–5 = `$1000` interface version (1.00), bytes 6–7 = `$0000` reserved. Standard and extended STATUS return this same 8-byte payload. |
 | Status, unit 1–8, code `$00` | Four-byte device status from the SmartPort spec's status byte, then the block count. Standard status uses 24-bit count; extended status uses 32-bit count. Offline (no media) returns `$2F` and does not write the buffer. |
 | Status code `$03` | Device information block. Type and subtype come from §14.0. ID string is an ASCII name we choose (`SMARTPORT`, `SCSI`, `RAM`, `UNIDISK`, `WORKSTATION`), space-padded to 16, length set honestly. Firmware version is `$0100`. On an empty removable bay this status still returns DIB data (not `$2F`). |
 | Status code `$01` or `$02` | Bad command. We have no vendor DCB and no character device. |
@@ -503,6 +504,17 @@ Block size is 512. Block count MUST be in 1..65535 at mount. Mount outside that 
 | Control `$04` | Soft eject of a removable unit (§15). Non-removable returns bad command. |
 | Control `$01`, `$02`, `$03`, `$05` | Bad command. |
 | Init | Same as control `$00`. |
+
+Transferred-byte count for `$Cn83` SmartPort calls:
+
+| Call | Success X/Y | Error X/Y |
+|---|---|---|
+| STATUS unit 0 | 8 (`X=$08`, `Y=$00`) | `X=$00`, `Y=$00` |
+| STATUS device status `$00` | 4 standard, 5 extended | `X=$00`, `Y=$00` |
+| STATUS DIB `$03` | 25 standard, 26 extended | `X=$00`, `Y=$00` |
+| READ BLOCK | 512 (`X=$00`, `Y=$02`) | `X=$00`, `Y=$00` |
+
+Unit-0 status codes other than `$00` return bad command (`$01`) and leave the caller's buffer untouched. This avoids introducing `$21` for v1.
 
 Error codes are the SmartPort spec §6 values: `$00` ok, `$01` bad command, `$04` bad parameter count, `$11` bad unit, `$27` I/O error, `$28` no device, `$2B` write protected, `$2D` bad block, `$2E` disk switched, `$2F` offline. `$30` is used as the first device-specific code for unsupported non-bank-0 pointers. `$21` is reserved for bad control code and remains unused in v1.
 
@@ -779,6 +791,10 @@ Removed as a draft. In particular: SCSI is in scope; network boot is in scope; W
 
 Retired. It sequenced WOZ before a finished SmartPort, listed SCSI as out of scope, and described the same trap that does not exist.
 
+### 22.4 2026-12-06 SmartPort unit-0 STATUS and X/Y count amendment
+
+The earlier text reduced unit-0 STATUS to one byte. That conflicts with Apple II Technical Note SmartPort #2 (September 1989) and the Apple IIgs Firmware Reference chapter 7, which define the 8-byte host status payload and state that X/Y return the transferred-byte count. Returning one byte leaves bytes 1–7 stale in caller buffers and leaves X/Y undefined for software that follows the published SmartPort convention.
+
 ## 23. Decisions
 
 1. **`drives[]` for every storage card.** `drive1` / `drive2` fails the build. Checked-in profiles are migrated.
@@ -788,11 +804,12 @@ Retired. It sequenced WOZ before a finished SmartPort, listed SCSI as out of sco
 5. **`instant` timing by default.** `approximate` is opt-in and still deterministic.
 6. **Disk II eject is unmount.** 3.5" adds soft and force. Force on Disk II is unmount.
 7. **Orphan `Devices.Interfaces` storage types are deleted.**
-8. **Synthetic CI, `Assert.Ignore` for user media.**
-9. **DOS 3.3 speed is #443.**
-10. **`$CnFE` is the ProDOS status byte** from Technical Note #3, with bits 5–4 holding the volume count minus one (Technical Note #21). One non-removable unit is `$0F`. One removable unit is `$8F`. Bits 0 and 1 stay set.
-11. **Network boot v1 is a Workstation-Card-shaped block device over an image.** AppleTalk, the SCC, and AFP are a later epic. Josh, 2026-11-17.
-12. **ProDOS `/RAM` stays auxiliary memory.** RamWorks and slinky stay out of #219 and are a separate item later. Josh, 2026-11-17.
+8. **SmartPort unit-0 STATUS is the full 8-byte host status list, not a one-byte shortcut.** The one-byte wording is superseded because published SmartPort callers read interrupt/vendor/version bytes and rely on X/Y transferred-byte counts.
+9. **Synthetic CI, `Assert.Ignore` for user media.**
+10. **DOS 3.3 speed is #443.**
+11. **`$CnFE` is the ProDOS status byte** from Technical Note #3, with bits 5–4 holding the volume count minus one (Technical Note #21). One non-removable unit is `$0F`. One removable unit is `$8F`. Bits 0 and 1 stay set.
+12. **Network boot v1 is a Workstation-Card-shaped block device over an image.** AppleTalk, the SCC, and AFP are a later epic. Josh, 2026-11-17.
+13. **ProDOS `/RAM` stays auxiliary memory.** RamWorks and slinky stay out of #219 and are a separate item later. Josh, 2026-11-17.
 
 ## 24. Open questions
 
@@ -817,6 +834,7 @@ None. The two questions that were here are decisions 11 and 12.
 - ProDOS 8 Technical Note #21, "Identifying ProDOS Devices": bits 5–4 of `$CnFE` are the volume count minus one.
 - SmartPort Technical Note #4, "SmartPort Device Types" (Matt Deatherage, November 1988): type bytes. Apple IIgs Technical Note #25 points the Firmware Reference at this list.
 - SmartPort Technical Note #7, "SmartPort Subtype Codes" (November 1988): subtype bits, citing the Apple IIgs Firmware Reference.
+- Apple II Technical Note SmartPort #2, "SmartPort Bus Status" (September 1989): unit-0 host-status payload and status layout.
 - UniDisk 3.5 Technical Note on signature bytes: type `$01` subtype `$00` for a UniDisk 3.5, type `$01` subtype `$C0` for an Apple 3.5 Drive.
 
 ## Appendix A. Proposed sub-issue breakdown

@@ -276,6 +276,48 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Verifies DrivePort unit-0 STATUS returns the full host status list and transferred-byte count.
+    /// </summary>
+    [Test]
+    public void SmartPortStatus_UnitZero_ReturnsHostStatusListAndByteCount()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x41, blocks: 2);
+            using IMachine machine = Build(
+                root,
+                Card(7, """
+                {
+                  "drives": [
+                    { "unit": 1, "image": "disk.hdv" },
+                    { "unit": 3, "kind": "floppy35" }
+                  ]
+                }
+                """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 10, 0xA5);
+
+            PlantStandardStatus(cpu, unit: 0, buffer: BlockBuffer, statusCode: 0x00);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(8));
+                Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+                Assert.That(ReadGuest(cpu, BlockBuffer, 8), Is.EqualTo(new byte[] { 2, 0x40, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00 }));
+                Assert.That(ReadGuest(cpu, (ushort)(BlockBuffer + 8), 2), Is.EqualTo(new byte[] { 0xA5, 0xA5 }));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies hard disks reject guest soft-eject and out-of-range SmartPort units fail.
     /// </summary>
     [Test]
@@ -420,6 +462,25 @@ public sealed class DrivePortCardTests
         cpu.Poke8(ParameterList + 2, (byte)buffer);
         cpu.Poke8(ParameterList + 3, (byte)(buffer >> 8));
         cpu.Poke8(ParameterList + 4, statusCode);
+    }
+
+    private static void FillGuest(ICpu cpu, ushort address, int length, byte value)
+    {
+        for (int index = 0; index < length; index++)
+        {
+            cpu.Poke8((ushort)(address + index), value);
+        }
+    }
+
+    private static byte[] ReadGuest(ICpu cpu, ushort address, int length)
+    {
+        var bytes = new byte[length];
+        for (int index = 0; index < length; index++)
+        {
+            bytes[index] = cpu.Peek8((ushort)(address + index));
+        }
+
+        return bytes;
     }
 
     private static void WriteExtendedControlList(ICpu cpu, byte unit, byte controlCode)

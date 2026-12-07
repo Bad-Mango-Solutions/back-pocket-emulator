@@ -1645,7 +1645,7 @@ public sealed class BlockDeviceRuntimeTests
         runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 0x0210), "/tmp/status-layout.po");
         runtime.AddUnit(CreateDeclaration(unit: 2, removable: true), media: null, imagePath: null);
 
-        cpu.FillMain(buffer, 4, 0xFF);
+        cpu.FillMain(buffer, 8, 0xFF);
         PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
         WriteStatusParameters(cpu, list, unit: 0, buffer, statusCode: 0x00);
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
@@ -1653,9 +1653,13 @@ public sealed class BlockDeviceRuntimeTests
         Assert.Multiple(() =>
         {
             Assert.That(cpu.Read8(buffer), Is.EqualTo(2));
-            Assert.That(cpu.Read8((ushort)(buffer + 1)), Is.EqualTo(0xFF));
-            Assert.That(cpu.Read8((ushort)(buffer + 2)), Is.EqualTo(0xFF));
-            Assert.That(cpu.Read8((ushort)(buffer + 3)), Is.EqualTo(0xFF));
+            Assert.That(cpu.Read8((ushort)(buffer + 1)), Is.EqualTo(0x40));
+            Assert.That(cpu.Read8((ushort)(buffer + 2)), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8((ushort)(buffer + 3)), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8((ushort)(buffer + 4)), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8((ushort)(buffer + 5)), Is.EqualTo(0x10));
+            Assert.That(cpu.Read8((ushort)(buffer + 6)), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8((ushort)(buffer + 7)), Is.EqualTo(0x00));
         });
 
         PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
@@ -1686,6 +1690,172 @@ public sealed class BlockDeviceRuntimeTests
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
         AssertFailure(cpu, SmartPortError.Offline);
         Assert.That(cpu.GetMainSlice(buffer, 4), Is.All.EqualTo(0x5A));
+    }
+
+    /// <summary>
+    /// Verifies unit-0 STATUS returns the full host status list in standard and extended forms.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_StatusUnitZero_ReturnsHostStatusListForStandardAndExtended()
+    {
+        const ushort list = 0x3000;
+        const ushort buffer = 0x4200;
+        var standardCpu = new FakeCpu();
+        var standardRuntime = CreateRuntime();
+        standardRuntime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 2), "/tmp/unit-zero-standard.po");
+        standardRuntime.AddUnit(CreateDeclaration(unit: 8, removable: true), media: null, imagePath: null);
+        standardCpu.FillMain(buffer, 10, 0xA7);
+        PrepareSmartPortCall(standardCpu, SmartPortCommand.Status, list);
+        WriteStatusParameters(standardCpu, list, unit: 0, buffer, statusCode: 0x00);
+        standardRuntime.HandleSmartPort(standardCpu, CreateBus(), CreateContext());
+        AssertSuccess(standardCpu);
+        Assert.Multiple(() =>
+        {
+            Assert.That(standardCpu.GetMainSlice(buffer, 8), Is.EqualTo(new byte[] { 8, 0x40, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00 }));
+            Assert.That(standardCpu.Read8((ushort)(buffer + 8)), Is.EqualTo(0xA7));
+            Assert.That(standardCpu.Read8((ushort)(buffer + 9)), Is.EqualTo(0xA7));
+            Assert.That(standardCpu.Registers.X.GetByte(), Is.EqualTo(8));
+            Assert.That(standardCpu.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
+
+        var extendedCpu = new FakeCpu();
+        var extendedRuntime = CreateRuntime();
+        extendedRuntime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 2), "/tmp/unit-zero-extended.po");
+        extendedRuntime.AddUnit(CreateDeclaration(unit: 8, removable: true), media: null, imagePath: null);
+        extendedCpu.FillMain(buffer, 10, 0x5A);
+        PrepareSmartPortCall(extendedCpu, SmartPortCommand.ExtendedStatus, list, isExtended: true);
+        WriteExtendedStatusParameters(extendedCpu, list, unit: 0, buffer, statusCode: 0x00);
+        extendedRuntime.HandleSmartPort(extendedCpu, CreateBus(), CreateContext());
+        AssertSuccess(extendedCpu);
+        Assert.Multiple(() =>
+        {
+            Assert.That(extendedCpu.GetMainSlice(buffer, 8), Is.EqualTo(new byte[] { 8, 0x40, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00 }));
+            Assert.That(extendedCpu.Read8((ushort)(buffer + 8)), Is.EqualTo(0x5A));
+            Assert.That(extendedCpu.Read8((ushort)(buffer + 9)), Is.EqualTo(0x5A));
+            Assert.That(extendedCpu.Registers.X.GetByte(), Is.EqualTo(8));
+            Assert.That(extendedCpu.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
+    }
+
+    /// <summary>
+    /// Verifies unit-0 STATUS rejects nonzero status codes and leaves the buffer untouched.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_StatusUnitZero_NonZeroStatusCodeReturnsBadCommandAndLeavesBufferUntouched()
+    {
+        const ushort list = 0x3000;
+        const ushort buffer = 0x4300;
+        var cpu = new FakeCpu();
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1), new FakeBlockMedia(blockCount: 4), "/tmp/unit-zero-badcmd.po");
+        cpu.FillMain(buffer, 8, 0xCC);
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
+        WriteStatusParameters(cpu, list, unit: 0, buffer, statusCode: 0x03);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+
+        Assert.Multiple(() =>
+        {
+            AssertFailure(cpu, SmartPortError.BadCommand);
+            Assert.That(cpu.GetMainSlice(buffer, 8), Is.All.EqualTo(0xCC));
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0));
+            Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
+    }
+
+    /// <summary>
+    /// Verifies SmartPort STATUS and READ report transferred-byte counts in X/Y and clear them on errors.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_StatusAndRead_ReturnTransferredByteCountInXY()
+    {
+        const ushort list = 0x3000;
+        const ushort buffer = 0x4400;
+        var cpu = new FakeCpu();
+        var runtime = CreateRuntime();
+        var media = new FakeBlockMedia(blockCount: 4);
+        media.SetBlock(0, CreatePattern(0x21));
+        runtime.AddUnit(CreateDeclaration(unit: 1), media, "/tmp/xy-counts.po");
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
+        WriteStatusParameters(cpu, list, unit: 0, buffer, statusCode: 0x00);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(8));
+            Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
+        WriteStatusParameters(cpu, list, unit: 1, buffer, statusCode: 0x00);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(4));
+            Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.ExtendedStatus, list, isExtended: true);
+        WriteExtendedStatusParameters(cpu, list, unit: 1, buffer, statusCode: 0x00);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(5));
+            Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
+        WriteStatusParameters(cpu, list, unit: 1, buffer, statusCode: 0x03);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(25));
+            Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.ExtendedStatus, list, isExtended: true);
+        WriteExtendedStatusParameters(cpu, list, unit: 1, buffer, statusCode: 0x03);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(26));
+            Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(cpu, list, unit: 1, buffer, block: 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertSuccess(cpu);
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0x00));
+            Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0x02));
+        });
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
+        WriteStatusParameters(cpu, list, unit: 1, buffer, statusCode: 0x01);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertFailure(cpu, SmartPortError.BadCommand);
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0));
+            Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(cpu, list, unit: 1, buffer, block: 9);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        Assert.Multiple(() =>
+        {
+            AssertFailure(cpu, SmartPortError.BadBlock);
+            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0));
+            Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+        });
     }
 
     /// <summary>

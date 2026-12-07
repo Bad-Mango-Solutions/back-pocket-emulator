@@ -69,6 +69,9 @@ public sealed class BlockDeviceRuntime
     private const byte SmartPortInitParameterCount = 1;
     private const byte SmartPortStatusCodeDevice = 0;
     private const byte SmartPortStatusCodeDib = 3;
+    private const byte SmartPortHostStatusInterruptNone = 0x40;
+    private const int SmartPortHostStatusLength = 8;
+    private const ushort SmartPortInterfaceVersion = 0x1000;
     private const byte SmartPortControlCodeClearDiskSwitched = 0;
     private const byte SmartPortControlCodeSoftEject = 4;
     private const ushort DibFirmwareVersion = 0x0100;
@@ -524,18 +527,20 @@ public sealed class BlockDeviceRuntime
             {
                 CommandKind unsupportedAddressKind = ResolveCommandKind(baseCommand);
                 LogRejectedSmartPortPointer(command);
+                WriteSmartPortTransferredByteCount(cpu, bytesTransferred: 0);
                 SetResult(cpu, SmartPortError.UnsupportedAddress);
                 return TrapResult.Success(GetCycles(unsupportedAddressKind, blocksTransferred: 0));
             }
 
             CommandKind commandKind;
             int blocksTransferred = 0;
+            int bytesTransferred = 0;
 
             byte resultCode = isExtendedCommand
                 ? baseCommand switch
                 {
-                    SmartPortCommand.Status => ExecuteSmartPortStatusExtended(cpu, parameterListAddress, out commandKind),
-                    SmartPortCommand.Read => ExecuteSmartPortReadExtended(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Status => ExecuteSmartPortStatusExtended(cpu, parameterListAddress, out commandKind, out bytesTransferred),
+                    SmartPortCommand.Read => ExecuteSmartPortReadExtended(cpu, parameterListAddress, out commandKind, out bytesTransferred),
                     SmartPortCommand.Write => ExecuteSmartPortWriteExtended(cpu, parameterListAddress, out commandKind),
                     SmartPortCommand.Format => ExecuteSmartPortFormat(cpu, parameterListAddress, out commandKind),
                     SmartPortCommand.Control => ExecuteSmartPortControlExtended(cpu, parameterListAddress, out commandKind),
@@ -544,8 +549,8 @@ public sealed class BlockDeviceRuntime
                 }
                 : baseCommand switch
                 {
-                    SmartPortCommand.Status => ExecuteSmartPortStatus(cpu, parameterListAddress, out commandKind),
-                    SmartPortCommand.Read => ExecuteSmartPortRead(cpu, parameterListAddress, out commandKind),
+                    SmartPortCommand.Status => ExecuteSmartPortStatus(cpu, parameterListAddress, out commandKind, out bytesTransferred),
+                    SmartPortCommand.Read => ExecuteSmartPortRead(cpu, parameterListAddress, out commandKind, out bytesTransferred),
                     SmartPortCommand.Write => ExecuteSmartPortWrite(cpu, parameterListAddress, out commandKind),
                     SmartPortCommand.Format => ExecuteSmartPortFormat(cpu, parameterListAddress, out commandKind),
                     SmartPortCommand.Control => ExecuteSmartPortControl(cpu, parameterListAddress, out commandKind),
@@ -559,6 +564,7 @@ public sealed class BlockDeviceRuntime
             }
 
             LogSmartPort(cpu, command, parameterListAddress, resultCode);
+            WriteSmartPortTransferredByteCount(cpu, resultCode == SmartPortError.Ok ? bytesTransferred : 0);
             SetResult(cpu, resultCode);
             return TrapResult.Success(GetCycles(commandKind, blocksTransferred));
         }
@@ -840,6 +846,32 @@ public sealed class BlockDeviceRuntime
         cpu.Registers.P.SetCarry(resultCode != SmartPortError.Ok);
     }
 
+    private static void WriteSmartPortTransferredByteCount(ICpu cpu, int bytesTransferred)
+    {
+        cpu.Registers.X.SetByte((byte)(bytesTransferred & 0xFF));
+        cpu.Registers.Y.SetByte((byte)((bytesTransferred >> 8) & 0xFF));
+    }
+
+    private static int ResolveSmartPortStatusTransferredBytes(byte statusCode, bool extendedLayout)
+        => statusCode switch
+        {
+            SmartPortStatusCodeDevice => extendedLayout ? 5 : 4,
+            SmartPortStatusCodeDib => extendedLayout ? 26 : 25,
+            _ => 0,
+        };
+
+    private static void WriteUnitZeroSmartPortStatus(ICpu cpu, ushort statusBufferAddress, int highestConfiguredUnit)
+    {
+        cpu.Write8(statusBufferAddress, (byte)highestConfiguredUnit);
+        cpu.Write8((ushort)(statusBufferAddress + 1), SmartPortHostStatusInterruptNone);
+        cpu.Write8((ushort)(statusBufferAddress + 2), 0x00);
+        cpu.Write8((ushort)(statusBufferAddress + 3), 0x00);
+        cpu.Write8((ushort)(statusBufferAddress + 4), (byte)(SmartPortInterfaceVersion & 0xFF));
+        cpu.Write8((ushort)(statusBufferAddress + 5), (byte)((SmartPortInterfaceVersion >> 8) & 0xFF));
+        cpu.Write8((ushort)(statusBufferAddress + 6), 0x00);
+        cpu.Write8((ushort)(statusBufferAddress + 7), 0x00);
+    }
+
     private static bool IsWriteProtected(UnitState unit, IBlockMedia media)
         => unit.Declaration.WriteProtect || media.IsReadOnly;
 
@@ -1002,15 +1034,16 @@ public sealed class BlockDeviceRuntime
             _ => logicalUnit,
         };
 
-    private byte ExecuteSmartPortStatus(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
-        => ExecuteSmartPortStatusCore(cpu, parameterListAddress, out commandKind, extendedLayout: false);
+    private byte ExecuteSmartPortStatus(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, out int bytesTransferred)
+        => ExecuteSmartPortStatusCore(cpu, parameterListAddress, out commandKind, out bytesTransferred, extendedLayout: false);
 
-    private byte ExecuteSmartPortStatusExtended(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
-        => ExecuteSmartPortStatusCore(cpu, parameterListAddress, out commandKind, extendedLayout: true);
+    private byte ExecuteSmartPortStatusExtended(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, out int bytesTransferred)
+        => ExecuteSmartPortStatusCore(cpu, parameterListAddress, out commandKind, out bytesTransferred, extendedLayout: true);
 
-    private byte ExecuteSmartPortStatusCore(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, bool extendedLayout)
+    private byte ExecuteSmartPortStatusCore(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, out int bytesTransferred, bool extendedLayout)
     {
         commandKind = CommandKind.Status;
+        bytesTransferred = 0;
         if (cpu.Read8(parameterListAddress) != SmartPortStatusParameterCount)
         {
             return SmartPortError.BadParamCount;
@@ -1027,7 +1060,13 @@ public sealed class BlockDeviceRuntime
 
         if (unitNumber == 0)
         {
-            cpu.Write8(statusBufferAddress, (byte)HighestConfiguredUnit);
+            if (statusCode != SmartPortStatusCodeDevice)
+            {
+                return SmartPortError.BadCommand;
+            }
+
+            WriteUnitZeroSmartPortStatus(cpu, statusBufferAddress, HighestConfiguredUnit);
+            bytesTransferred = SmartPortHostStatusLength;
             return SmartPortError.Ok;
         }
 
@@ -1041,18 +1080,25 @@ public sealed class BlockDeviceRuntime
             return SmartPortError.NoDevice;
         }
 
-        return ExecuteStatus(unitState, cpu, statusBufferAddress, statusCode, out commandKind, extendedLayout);
+        byte resultCode = ExecuteStatus(unitState, cpu, statusBufferAddress, statusCode, out commandKind, extendedLayout);
+        if (resultCode == SmartPortError.Ok)
+        {
+            bytesTransferred = ResolveSmartPortStatusTransferredBytes(statusCode, extendedLayout);
+        }
+
+        return resultCode;
     }
 
-    private byte ExecuteSmartPortRead(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
-        => ExecuteSmartPortReadCore(cpu, parameterListAddress, out commandKind, extendedLayout: false);
+    private byte ExecuteSmartPortRead(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, out int bytesTransferred)
+        => ExecuteSmartPortReadCore(cpu, parameterListAddress, out commandKind, out bytesTransferred, extendedLayout: false);
 
-    private byte ExecuteSmartPortReadExtended(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)
-        => ExecuteSmartPortReadCore(cpu, parameterListAddress, out commandKind, extendedLayout: true);
+    private byte ExecuteSmartPortReadExtended(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, out int bytesTransferred)
+        => ExecuteSmartPortReadCore(cpu, parameterListAddress, out commandKind, out bytesTransferred, extendedLayout: true);
 
-    private byte ExecuteSmartPortReadCore(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, bool extendedLayout)
+    private byte ExecuteSmartPortReadCore(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind, out int bytesTransferred, bool extendedLayout)
     {
         commandKind = CommandKind.Read;
+        bytesTransferred = 0;
         if (cpu.Read8(parameterListAddress) != SmartPortReadWriteParameterCount)
         {
             return SmartPortError.BadParamCount;
@@ -1079,7 +1125,13 @@ public sealed class BlockDeviceRuntime
             ? ReadUInt32(cpu, (ushort)(parameterListAddress + 6))
             : ReadUInt24(cpu, (ushort)(parameterListAddress + 4));
 
-        return ExecuteRead(unitState, cpu, bufferAddress, blockNumber, out commandKind);
+        byte resultCode = ExecuteRead(unitState, cpu, bufferAddress, blockNumber, out commandKind);
+        if (resultCode == SmartPortError.Ok)
+        {
+            bytesTransferred = BlockSize;
+        }
+
+        return resultCode;
     }
 
     private byte ExecuteSmartPortWrite(ICpu cpu, ushort parameterListAddress, out CommandKind commandKind)

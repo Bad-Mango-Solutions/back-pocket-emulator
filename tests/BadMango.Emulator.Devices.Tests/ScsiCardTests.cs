@@ -82,6 +82,48 @@ public sealed class ScsiCardTests
     }
 
     /// <summary>
+    /// Verifies SCSI unit-0 STATUS returns the full host status list and transferred-byte count.
+    /// </summary>
+    [Test]
+    public void ScsiStatus_UnitZero_ReturnsHostStatusListAndByteCount()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x2C, blocks: 2);
+            using IMachine machine = Build(
+                root,
+                Card(7, """
+                {
+                  "drives": [
+                    { "unit": 1, "image": "disk.hdv" },
+                    { "unit": 3, "kind": "ram", "backing": "ram", "blocks": 2 }
+                  ]
+                }
+                """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            FillGuest(cpu, BlockBuffer, 10, 0xA5);
+
+            PlantStandardStatus(cpu, unit: 0, buffer: BlockBuffer, statusCode: 0x00);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(8));
+                Assert.That(cpu.Registers.Y.GetByte(), Is.EqualTo(0));
+                Assert.That(ReadGuest(cpu, BlockBuffer, 8), Is.EqualTo(new byte[] { 3, 0x40, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00 }));
+                Assert.That(ReadGuest(cpu, (ushort)(BlockBuffer + 8), 2), Is.EqualTo(new byte[] { 0xA5, 0xA5 }));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies ProDOS and SmartPort extended calls move 512-byte blocks through the CPU path.
     /// </summary>
     [Test]
