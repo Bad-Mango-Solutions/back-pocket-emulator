@@ -186,11 +186,24 @@ internal static class DiskHeaderInspector
         }
 
         CheckContainerSize(header, findings);
-        if (header.Format is not (0 or 1))
+        if (header.Format == 1)
         {
-            return;
+            CheckProdosBlockCount(view, header, past, findings, edits);
         }
 
+        if (header.Format is 0 or 1)
+        {
+            CheckFormatOrder(view, header, past, findings);
+        }
+    }
+
+    private static void CheckProdosBlockCount(
+        DiskHeaderView view,
+        TwoImgHeader header,
+        bool past,
+        List<DiskHeaderFindingPayload> findings,
+        List<DiskHeaderEdit> edits)
+    {
         var wholeBlocks = header.DataLength > 0 && header.DataLength % ProdosLayout.BlockSize == 0;
         var expected = wholeBlocks ? header.DataLength / ProdosLayout.BlockSize : 0;
         if (header.BlockCount == 0 && header.DataLength > 0)
@@ -217,8 +230,6 @@ internal static class DiskHeaderInspector
             BinaryPrimitives.WriteUInt32LittleEndian(updated, (uint)expected);
             TryAddAbsolute(view, TwoMgBlockCountOffset, updated, FormattableString.Invariant($"Set the 2MG block count to {expected}."), edits);
         }
-
-        CheckFormatOrder(view, header, past, findings);
     }
 
     private static void CheckContainerSize(TwoImgHeader header, List<DiskHeaderFindingPayload> findings)
@@ -497,29 +508,32 @@ internal static class DiskHeaderInspector
         }
 
         var canReadBitmap = walkOk && !pointerOutside && !pointerInDirectory && bitmap > ProdosLayout.VolumeKeyBlock;
-        var pastEnd = canReadBitmap ? CountPastEnd(view, bitmap, Math.Max(claimedBitmap, mediaBitmap)) : 0;
+        var pastEnd = canReadBitmap ? CountPastEnd(view, bitmap, mediaBitmap) : 0;
         if (pastEnd > 0)
         {
             var pastMessage = FormattableString.Invariant($"ProDOS bitmap marks {pastEnd} blocks at or past the media end as free.");
             var pastFix = total > media
-                ? FormattableString.Invariant($"Clear every bitmap bit at or past {media} when total_blocks is shrunk.")
+                ? FormattableString.Invariant($"Clear bitmap bits at or past {media} in the {mediaBitmap} bitmap block(s) ProDOS reads after the shrink.")
                 : "Report only. Bitmap bits are cleared only while shrinking an oversized total_blocks.";
             findings.Add(Finding(ProdosBitmapPastEnd, Error, pastMessage, pastFix, bitmap, null));
         }
 
         if (total > media && media is > 0 and <= ushort.MaxValue)
         {
-            var shrunk = new byte[2];
-            BinaryPrimitives.WriteUInt16LittleEndian(shrunk, (ushort)media);
-            TryAddBlock(view, ProdosLayout.VolumeKeyBlock, TotalOffset, shrunk, FormattableString.Invariant($"Set ProDOS total_blocks to {media}."), edits, notes);
-            if (canReadBitmap)
+            if (!canReadBitmap)
             {
-                ClearBitsPast(view, bitmap, Math.Max(claimedBitmap, mediaBitmap), media, edits, notes);
-                NoteSpareBitmap(bitmap, claimedBitmap, mediaBitmap, media, notes);
+                var reason = walkOk
+                    ? "the bitmap pointer is not a bitmap block inside the media"
+                    : "the directory chain is broken";
+                notes.Add(FormattableString.Invariant($"total_blocks was not changed because {reason}."));
             }
             else
             {
-                notes.Add("Bitmap bits were not cleared because the bitmap pointer is not a bitmap block inside the media.");
+                var shrunk = new byte[2];
+                BinaryPrimitives.WriteUInt16LittleEndian(shrunk, (ushort)media);
+                TryAddBlock(view, ProdosLayout.VolumeKeyBlock, TotalOffset, shrunk, FormattableString.Invariant($"Set ProDOS total_blocks to {media}."), edits, notes);
+                ClearBitsPast(view, bitmap, mediaBitmap, media, edits, notes);
+                NoteSpareBitmap(bitmap, claimedBitmap, mediaBitmap, media, notes);
             }
         }
 
@@ -655,7 +669,7 @@ internal static class DiskHeaderInspector
     private static int CountPastEnd(DiskHeaderView view, int bitmap, int bitmapBlocks)
     {
         var past = 0;
-        var scan = Math.Max(bitmapBlocks, 1);
+        var scan = bitmapBlocks;
         for (var index = 0; index < scan; index++)
         {
             var blockIndex = bitmap + index;
@@ -687,7 +701,7 @@ internal static class DiskHeaderInspector
         List<DiskHeaderEdit> edits,
         List<string> notes)
     {
-        var scan = Math.Max(bitmapBlocks, 1);
+        var scan = bitmapBlocks;
         for (var index = 0; index < scan; index++)
         {
             var blockIndex = bitmap + index;

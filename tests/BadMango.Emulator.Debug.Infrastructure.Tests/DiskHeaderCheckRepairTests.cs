@@ -9,11 +9,16 @@ using System.Text.Json;
 
 using Autofac;
 
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 using BadMango.Emulator.Storage.FileSystems;
 using BadMango.Emulator.Storage.Formats;
+using BadMango.Emulator.Storage.Media;
 using BadMango.Emulator.Storage.Tests.FileSystems;
+
+using Moq;
 
 using Serilog;
 
@@ -60,7 +65,9 @@ public sealed class DiskHeaderCheckRepairTests
             Assert.That(check.Usage, Does.Contain("slot:drive"));
             Assert.That(check.DetailedDescription, Does.Contain("$EAEA"));
             Assert.That(check.DetailedDescription, Does.Contain("60138"));
-            Assert.That(check.SideEffects, Does.Contain("read-only"));
+            Assert.That(check.SideEffects, Does.Contain("Read-only"));
+            Assert.That(check.SideEffects, Does.Contain("flushed"));
+            Assert.That(repair.SideEffects, Does.Contain("Unmount"));
             Assert.That(repair.Usage, Does.Contain("--dry-run"));
             Assert.That(repair.Usage, Does.Contain("--in-place"));
             Assert.That(repair.Usage, Does.Contain("--to"));
@@ -637,14 +644,14 @@ public sealed class DiskHeaderCheckRepairTests
             {
                 Assert.That(result.Success, Is.False);
                 Assert.That(result.Message, Does.Contain("mounted drive"));
-                Assert.That(result.Message, Does.Contain("--in-place"));
+                Assert.That(result.Message, Does.Contain("Unmount"));
             });
         });
     }
 
-    /// <summary>A mounted image is refused unless <c>--in-place</c> or <c>--dry-run</c> is passed.</summary>
+    /// <summary>A mounted image is refused for a copy, <c>--dry-run</c>, and <c>--in-place</c>.</summary>
     [Test]
-    public void Repair_MountedImage_RequiresInPlaceOrDryRun()
+    public void Repair_MountedImage_IsRefusedUntilUnmounted()
     {
         this.Run(harness =>
         {
@@ -653,21 +660,179 @@ public sealed class DiskHeaderCheckRepairTests
             var before = File.ReadAllBytes(path);
             var open = new DiskImageFactory().Open(path, forceReadOnly: true);
             harness.Context.MountedDisks.Track(6, 0, open);
-            var refused = harness.Disk.Execute(harness.Context, ["repair", path]);
+            var copy = harness.Disk.Execute(harness.Context, ["repair", path]);
             var dry = harness.Disk.Execute(harness.Context, ["repair", path, "--dry-run"]);
-            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
-            harness.Clear();
             var inPlace = harness.Disk.Execute(harness.Context, ["repair", path, "--in-place"]);
 
             Assert.Multiple(() =>
             {
-                Assert.That(refused.Success, Is.False);
-                Assert.That(refused.Message, Does.Contain("mounted"));
-                Assert.That(refused.Message, Does.Contain("--in-place"));
-                Assert.That(dry.Success, Is.True, dry.Message);
-                Assert.That(inPlace.Success, Is.True, inPlace.Message);
-                Assert.That(TwoImgHeader.Parse(File.ReadAllBytes(path).AsSpan(0, 64)).BlockCount, Is.EqualTo(16));
+                Assert.That(copy.Success, Is.False);
+                Assert.That(copy.Message, Does.Contain("Unmount"));
+                Assert.That(dry.Success, Is.False);
+                Assert.That(dry.Message, Does.Contain("Unmount"));
+                Assert.That(inPlace.Success, Is.False);
+                Assert.That(inPlace.Message, Does.Contain("Unmount"));
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+                Assert.That(File.Exists(Path.Join(harness.Root, "mounted.repaired.2mg")), Is.False);
             });
+        });
+    }
+
+    /// <summary>File bytes after the single media bitmap block survive an <c>$EAEA</c> repair.</summary>
+    [Test]
+    public void Repair_Eaea_LeavesBlocksAfterTheMediaBitmap()
+    {
+        this.Run(harness =>
+        {
+            var image = ProdosFixture.CreateBlank(2880, "BLANK").Image.ToArray();
+            for (var block = 7; block <= 12; block++)
+            {
+                image.AsSpan(block * ProdosLayout.BlockSize, ProdosLayout.BlockSize).Fill(0xA5);
+            }
+
+            WriteU16(image, ProdosField(ProdosLayout.VolumeHeader.TotalBlocksOffset), EaeaTotalBlocks);
+            for (var block = 2880; block < ProdosLayout.BitsPerBitmapBlock; block++)
+            {
+                SetFree(image, 6, block);
+            }
+
+            var path = harness.Write(image, "keep.hdv");
+            var result = harness.Disk.Execute(harness.Context, ["repair", path]);
+            var repaired = File.ReadAllBytes(Path.Join(harness.Root, "keep.repaired.hdv"));
+
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.Multiple(() =>
+            {
+                Assert.That(ReadU16(repaired, ProdosField(ProdosLayout.VolumeHeader.TotalBlocksOffset)), Is.EqualTo(2880));
+                Assert.That(harness.Text, Does.Contain("152 bytes changed"));
+                for (var block = 7; block <= 12; block++)
+                {
+                    Assert.That(repaired.AsSpan(block * ProdosLayout.BlockSize, ProdosLayout.BlockSize).ContainsAnyExcept((byte)0xA5), Is.False, $"Block {block} was modified.");
+                }
+            });
+        });
+    }
+
+    /// <summary>A DOS-order 2MG with block count 0 is not an error and is not patched.</summary>
+    [Test]
+    public void CheckAndRepair_DosOrderTwoMgBlockCountZero_IsNotPatched()
+    {
+        this.Run(harness =>
+        {
+            var payload = Dos33Fixture.CreateBlank(trackCount: 35).Image.ToArray();
+            var path = harness.Write(Wrap2Mg(payload, format: 0, blockCount: 0), "dos.2mg");
+            var before = File.ReadAllBytes(path);
+            var check = harness.Disk.Execute(harness.Context, ["check", path]);
+            var checkText = harness.Text;
+            harness.Clear();
+            var repair = harness.Disk.Execute(harness.Context, ["repair", "--dry-run", path]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(check.Success, Is.True, check.Message);
+                Assert.That(checkText, Does.Not.Contain("error twomg-block-count"));
+                Assert.That(repair.Success, Is.True, repair.Message);
+                Assert.That(harness.Text, Does.Contain("No data-safe byte patches"));
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+                Assert.That(File.Exists(Path.Join(harness.Root, "dos.repaired.2mg")), Is.False);
+            });
+        });
+    }
+
+    /// <summary>Bitmap length is reported for a non-<c>$EAEA</c> total that needs more bitmap blocks than the media.</summary>
+    [Test]
+    public void Check_ProdosBitmapLength_NonEaeaMismatch()
+    {
+        this.Run(harness =>
+        {
+            var image = ProdosFixture.CreateBlank(280, "BLANK").Image.ToArray();
+            WriteU16(image, ProdosField(ProdosLayout.VolumeHeader.TotalBlocksOffset), 5000);
+            var path = harness.Write(image, "length.hdv");
+            var result = harness.Disk.Execute(harness.Context, ["check", path]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.True, result.Message);
+                Assert.That(harness.Text, Does.Contain("error prodos-bitmap-length:"));
+                Assert.That(harness.Text, Does.Contain("2 blocks"));
+                Assert.That(harness.Text, Does.Not.Contain("prodos-eaea-signature"));
+            });
+        });
+    }
+
+    /// <summary>Bitmap length is reported on its own when a smaller total still names fewer bitmap blocks than the media.</summary>
+    [Test]
+    public void Check_ProdosBitmapLength_StandaloneWhenTotalIsSmaller()
+    {
+        this.Run(harness =>
+        {
+            var image = ProdosFixture.CreateBlank(4100, "BLANK").Image.ToArray();
+            WriteU16(image, ProdosField(ProdosLayout.VolumeHeader.TotalBlocksOffset), 100);
+            var path = harness.Write(image, "length-small.hdv");
+            var result = harness.Disk.Execute(harness.Context, ["check", path]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.True, result.Message);
+                Assert.That(harness.Text, Does.Contain("error prodos-bitmap-length:"));
+                Assert.That(harness.Text, Does.Contain("warning prodos-total-blocks-smaller:"));
+                Assert.That(harness.Text, Does.Not.Contain("prodos-eaea-signature"));
+                Assert.That(harness.Text, Does.Not.Contain("prodos-total-blocks-larger"));
+            });
+        });
+    }
+
+    /// <summary>A broken directory chain skips the <c>total_blocks</c> patch.</summary>
+    [Test]
+    public void Repair_BrokenDirectory_DoesNotPatchTotalBlocks()
+    {
+        this.Run(harness =>
+        {
+            var image = ProdosFixture.CreateBlank(280, "BLANK").Image.ToArray();
+            WriteU16(image, ProdosField(ProdosLayout.VolumeHeader.TotalBlocksOffset), 5000);
+            WriteU16(image, (ProdosLayout.VolumeKeyBlock * ProdosLayout.BlockSize) + 2, 2000);
+            var path = harness.Write(image, "broken.hdv");
+            var before = File.ReadAllBytes(path);
+            var result = harness.Disk.Execute(harness.Context, ["repair", "--dry-run", path]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.True, result.Message);
+                Assert.That(harness.Text, Does.Contain("error prodos-directory-links:"));
+                Assert.That(harness.Text, Does.Contain("total_blocks was not changed because the directory chain is broken"));
+                Assert.That(harness.Text, Does.Not.Contain("block 2 offset $29"));
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            });
+        });
+    }
+
+    /// <summary><c>disk check slot:drive</c> flushes a dirty mounted drive before reading.</summary>
+    [Test]
+    public void Check_MountedDrive_FlushesDirtyMediaFirst()
+    {
+        this.Run(harness =>
+        {
+            var path = harness.Write(ProdosFixture.CreateBlank(280, "BLANK").Image.ToArray(), "dirty.hdv");
+            var controller = this.TrackDirtyDrive(harness, path, writeProtect: false);
+            var result = harness.Disk.Execute(harness.Context, ["check", "6:1"]);
+
+            Assert.That(result.Success, Is.True, result.Message);
+            controller.Verify(item => item.Flush(0), Times.Once);
+        });
+    }
+
+    /// <summary><c>disk check --image</c> flushes when that path is mounted and dirty.</summary>
+    [Test]
+    public void Check_MountedImagePath_FlushesDirtyMediaFirst()
+    {
+        this.Run(harness =>
+        {
+            var path = harness.Write(ProdosFixture.CreateBlank(280, "BLANK").Image.ToArray(), "dirty-path.hdv");
+            var controller = this.TrackDirtyDrive(harness, path, writeProtect: false);
+            var result = harness.Disk.Execute(harness.Context, ["check", "--image", path]);
+
+            Assert.That(result.Success, Is.True, result.Message);
+            controller.Verify(item => item.Flush(0), Times.Once);
         });
     }
 
@@ -812,6 +977,30 @@ public sealed class DiskHeaderCheckRepairTests
         }
 
         return count;
+    }
+
+    private Mock<IDiskController> TrackDirtyDrive(Harness harness, string path, bool writeProtect)
+    {
+        harness.Context.MountedDisks.Track(6, 0, new DiskImageFactory().Open(path, forceReadOnly: true));
+        var card = new Mock<ISlotCard>();
+        var controller = card.As<IDiskController>();
+        card.SetupGet(item => item.Name).Returns("Disk II Controller");
+        controller.SetupGet(item => item.DriveCount).Returns(1);
+        controller.Setup(item => item.GetDriveSnapshot(0)).Returns(new DriveSnapshot(
+            Selected: true,
+            MotorOn: false,
+            PhaseLatch: 0,
+            QuarterTrack: 0,
+            WriteProtect: writeProtect,
+            HasMedia: true,
+            MountedImagePath: path,
+            UnflushedChanges: true));
+        var slots = new Mock<ISlotManager>();
+        slots.Setup(item => item.GetCard(6)).Returns(card.Object);
+        var machine = new Mock<IMachine>();
+        machine.Setup(item => item.GetComponent<ISlotManager>()).Returns(slots.Object);
+        harness.Context.AttachMachine(machine.Object);
+        return controller;
     }
 
     private void Run(Action<Harness> body)

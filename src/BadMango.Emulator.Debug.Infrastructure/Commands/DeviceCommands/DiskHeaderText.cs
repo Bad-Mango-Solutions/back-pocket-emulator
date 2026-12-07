@@ -133,7 +133,10 @@ internal static class DiskHeaderText
         var where = patch.Block is int block
             ? FormattableString.Invariant($"block {block} offset ${patch.Offset:X}")
             : FormattableString.Invariant($"2MG header offset ${patch.Offset:X}");
-        return FormattableString.Invariant($"{where}: {SpaceHex(patch.OldHex)} → {SpaceHex(patch.NewHex)}");
+        var count = patch.NewHex.Length / 2;
+        return count > 8
+            ? FormattableString.Invariant($"{where}: {count} bytes changed")
+            : FormattableString.Invariant($"{where}: {SpaceHex(patch.OldHex)} → {SpaceHex(patch.NewHex)}");
     }
 
     private static void AppendFinding(StringBuilder text, DiskHeaderFindingPayload finding)

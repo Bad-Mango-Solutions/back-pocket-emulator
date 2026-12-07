@@ -47,6 +47,7 @@ public sealed class DiskCheckCommand : CommandHandlerBase, ICommandHelp
         "without writing. Each finding has a severity (error, warning, or info) and a suggested fix. " +
         "The #861 total_blocks value $EAEA (60138) is reported as prodos-eaea-signature. " +
         "The source is a mounted slot:drive or an image path. --image selects a file. " +
+        "A mounted drive or a mounted image path is flushed first when it has unflushed changes. " +
         "--json writes one emudbg/v1 envelope. This command does not repair anything.";
 
     /// <inheritdoc/>
@@ -66,7 +67,9 @@ public sealed class DiskCheckCommand : CommandHandlerBase, ICommandHelp
     ];
 
     /// <inheritdoc/>
-    public string? SideEffects => "None. The image is opened read-only and is not mounted or modified.";
+    public string? SideEffects =>
+        "Read-only. The image is not mounted or modified. A mounted drive, or an image path that is " +
+        "already mounted, is flushed first when the drive has unflushed changes.";
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } = ["disk", "disk-repair", "disk-fsinfo", "disk-info"];
@@ -107,6 +110,11 @@ public sealed class DiskCheckCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error($"No tracked image for {slotDrive}. Mount it with disk insert, or pass the image path.");
         }
 
+        if (!DiskHeaderAccess.TryFlushMounted(debug, address, unit, this.logger, out var flushError))
+        {
+            return CommandResult.Error(flushError ?? "Cannot flush the mounted drive.");
+        }
+
         if (!DiskHeaderAccess.TryReadFile(open.Path, out var file, out var readError))
         {
             this.LogReadFailure(open.Path, readError);
@@ -133,6 +141,11 @@ public sealed class DiskCheckCommand : CommandHandlerBase, ICommandHelp
         if (!File.Exists(path))
         {
             return CommandResult.Error($"File not found: '{path}'.");
+        }
+
+        if (!DiskHeaderAccess.TryFlushMountedPath(debug, path, this.logger, out var flushError))
+        {
+            return CommandResult.Error(flushError ?? "Cannot flush the mounted drive.");
         }
 
         if (!DiskHeaderAccess.TryReadFile(path, out var file, out var readError))

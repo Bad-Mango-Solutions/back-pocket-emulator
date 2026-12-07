@@ -50,14 +50,15 @@ public sealed class DiskRepairCommand : CommandHandlerBase, ICommandHelp
         "Bitmap blocks the old total reserved stay allocated. A 2MG block count is recomputed from the data length. " +
         "file_count is recomputed from the live directory entries. Every other finding is report-only. " +
         "Without --in-place the original is not modified: the result is --to, or <name>.repaired.<ext> beside the original. " +
-        "--dry-run prints each byte patch as block, offset, and old → new and writes nothing. " +
-        "A slot:drive target is refused. A mounted image path is refused unless --in-place or --dry-run is passed. " +
+        "--dry-run prints each short byte patch as block, offset, and old → new. A patch longer than 8 bytes " +
+        "is summarized as the offset and the number of bytes changed. --dry-run writes nothing. " +
+        "A slot:drive target is refused. A mounted image path is refused, including --in-place and --dry-run: unmount it first. " +
         "--json writes one emudbg/v1 envelope.";
 
     /// <inheritdoc/>
     public IReadOnlyList<CommandOption> Options { get; } =
     [
-        new("--in-place", null, "flag", "Patch the original image path, including when that path is mounted.", null),
+        new("--in-place", null, "flag", "Patch the original image path. Refused while that path is mounted.", null),
         new("--to", null, "path", "Write the repaired image to this path. The original is not modified.", null),
         new("--dry-run", null, "flag", "Print the byte patches and write nothing.", null),
         new("--json", null, "flag", "Emit an emudbg/v1 JSON envelope.", null),
@@ -77,7 +78,7 @@ public sealed class DiskRepairCommand : CommandHandlerBase, ICommandHelp
     public string? SideEffects =>
         "Without --in-place, writes a new file at --to or <name>.repaired.<ext> and does not modify the original. " +
         "--in-place writes the patches into the original file. --dry-run writes nothing. " +
-        "A mounted drive target is refused. A mounted image is refused unless --in-place or --dry-run is set.";
+        "A mounted drive or a mounted image path is refused, including --in-place and --dry-run. Unmount the image first.";
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } = ["disk", "disk-check", "disk-fsinfo", "disk-cat", "disk-read"];
@@ -105,7 +106,7 @@ public sealed class DiskRepairCommand : CommandHandlerBase, ICommandHelp
         if (DiskRuntimeHelpers.TryParseDriveTarget(rawPath, out _, out _, out _))
         {
             return CommandResult.Error(
-                "disk repair does not modify a mounted drive. Eject it and pass the image path, or pass --in-place with that image path.");
+                "disk repair does not modify a mounted drive. Unmount it and pass the image path.");
         }
 
         if (!DiskHeaderAccess.TryResolve(debug, rawPath, out var path, out var resolveError))
@@ -118,9 +119,9 @@ public sealed class DiskRepairCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error($"File not found: '{path}'.");
         }
 
-        if (this.IsMounted(debug, path) && !inPlace && !dryRun)
+        if (this.IsMounted(debug, path))
         {
-            return CommandResult.Error($"'{path}' is mounted. Eject it, or pass --in-place to patch that image path.");
+            return CommandResult.Error($"'{path}' is mounted. Unmount it before disk repair.");
         }
 
         string? destination = null;

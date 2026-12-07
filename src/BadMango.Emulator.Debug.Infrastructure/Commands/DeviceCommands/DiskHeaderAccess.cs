@@ -4,8 +4,12 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
+using BadMango.Emulator.Core.Drives;
+using BadMango.Emulator.Debug.Infrastructure.Drives;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
+
+using Serilog;
 
 /// <summary>
 /// Reads an image file and builds the view the header checker uses.
@@ -134,6 +138,84 @@ internal static class DiskHeaderAccess
             UnitFor(path, open, container),
             open is not null,
             index => ReadBlock(file, payloadOffset, blockSize, blockCount, media, index));
+    }
+
+    /// <summary>
+    /// Flushes a mounted drive when the machine reports unflushed changes.
+    /// </summary>
+    /// <param name="debug">The command context. A missing machine is not an error.</param>
+    /// <param name="address">The controller address.</param>
+    /// <param name="unit">The 1-based profile unit.</param>
+    /// <param name="logger">Logger for snapshot and flush failures.</param>
+    /// <param name="error">The error when the method returns <see langword="false"/>.</param>
+    /// <returns><see langword="false"/> when the drive is dirty and the flush fails.</returns>
+    internal static bool TryFlushMounted(IDebugContext debug, ControllerAddress address, int unit, ILogger logger, out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(debug);
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentNullException.ThrowIfNull(logger);
+        error = null;
+        if (debug.Machine is null)
+        {
+            return true;
+        }
+
+        if (!DriveControllerLookup.TryMatch(debug.Machine, address, unit, out IDiskController? controller, out _, out _, out _, out _)
+            || controller is null)
+        {
+            return true;
+        }
+
+        var driveIndex = unit - 1;
+        DriveSnapshot snapshot;
+        try
+        {
+            snapshot = controller.GetDriveSnapshot(driveIndex);
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException)
+        {
+            logger.Warning(ex, "Drive snapshot failed for {Address} unit {Unit}", address.PhraseLabel, unit);
+            error = $"Cannot read drive state for {address.PhraseLabel} drive {unit}: {ex.Message}";
+            return false;
+        }
+
+        if (snapshot.WriteProtect || !snapshot.UnflushedChanges)
+        {
+            return true;
+        }
+
+        try
+        {
+            controller.Flush(driveIndex);
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            logger.Warning(ex, "Flush failed for {Address} unit {Unit}", address.PhraseLabel, unit);
+            error = $"{address.SentenceLabel} drive {unit} has unflushed changes and flush failed: {ex.Message}";
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Flushes the drive that has <paramref name="path"/> mounted, when that drive is dirty.
+    /// </summary>
+    /// <param name="debug">The command context.</param>
+    /// <param name="path">The resolved image path.</param>
+    /// <param name="logger">Logger for snapshot and flush failures.</param>
+    /// <param name="error">The error when the method returns <see langword="false"/>.</param>
+    /// <returns><see langword="false"/> when the mounted drive is dirty and the flush fails.</returns>
+    internal static bool TryFlushMountedPath(IDebugContext debug, string path, ILogger logger, out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(debug);
+        error = null;
+        if (!debug.MountedDisks.TryGetByPath(path, out ControllerAddress? address, out int driveIndex, out _) || address is null)
+        {
+            return true;
+        }
+
+        return TryFlushMounted(debug, address, driveIndex + 1, logger, out error);
     }
 
     /// <summary>Verifies each patch against the file, then writes the new bytes.</summary>

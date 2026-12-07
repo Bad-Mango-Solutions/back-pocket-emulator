@@ -139,7 +139,8 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
         "'disk boot' writes only the selected destination boot region and flushes live media. " +
         "'disk eject', 'disk force-eject', and 'disk flush' write any dirty cached tracks back to the underlying file. " +
         "'disk repair' writes <name>.repaired.<ext> or --to, or the original when --in-place is passed. " +
-        "--dry-run lists byte patches and writes nothing. A mounted drive is refused.";
+        "--dry-run lists byte patches and writes nothing. A mounted drive or mounted image is refused until it is unmounted. " +
+        "'disk check' flushes a dirty mounted drive before it reads.";
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } =
