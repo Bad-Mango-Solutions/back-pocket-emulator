@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Devices;
 
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Text.Json;
 
@@ -15,6 +16,8 @@ using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Storage;
+using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
 
@@ -24,7 +27,7 @@ using Serilog;
 /// DrivePort slot card that routes SmartPort calls to block units and $C0nX soft switches to IWM 5.25" drives.
 /// </summary>
 [DeviceType("driveport")]
-public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetReceiver, IDisposable, IProfileStorageCardWithTrackMedia, IProfileIdentified, IBootableStorageSurface
+public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetReceiver, IDisposable, IProfileStorageCardWithTrackMedia, IProfileIdentified, IBootableStorageSurface, IStorageController
 {
     private const byte BootEntryOffset = 0x10;
     private const byte ProdosEntryOffset = 0x80;
@@ -158,6 +161,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// Gets the currently selected IWM drive index.
     /// </summary>
     public int SelectedFloppyDriveIndex => iwm.SelectedDriveIndex;
+
+    /// <inheritdoc />
+    public UnitTable UnitTable => unitTable;
 
     /// <summary>
     /// Creates a driveport card from profile configuration.
@@ -578,6 +584,10 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// </summary>
     /// <param name="profileUnit">The profile unit id.</param>
     /// <param name="mode">The requested runtime mode.</param>
+    /// <param name="force">
+    /// <see langword="true"/> to flush a busy unit and then switch.
+    /// <see langword="false"/> to reject the switch while the unit is busy.
+    /// </param>
     /// <returns>The resolved active mode after the switch.</returns>
     /// <remarks>
     /// Profile-unit lookup, mode resolution, and block-mount validation finish before this
@@ -586,9 +596,10 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
     /// <exception cref="ArgumentException">Thrown when block mode rejects the mounted block media.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when the requested mode cannot be applied to the mounted media.</exception>
-    public Floppy525Mode SetFloppyProfileUnitMode(int profileUnit, Floppy525Mode mode)
+    /// <exception cref="InvalidOperationException">Thrown when the requested mode cannot be applied, or the unit is busy and <paramref name="force"/> is <see langword="false"/>.</exception>
+    public Floppy525Mode SetFloppyProfileUnitMode(int profileUnit, Floppy525Mode mode, bool force = false)
     {
+        EnsureFloppyHostReady(profileUnit, "mode switch", force);
         FloppyRuntimeState state = GetFloppyRuntimeState(profileUnit);
         return ApplyFloppyRouting(
             profileUnit,
@@ -703,6 +714,237 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     {
         int driveIndex = RequireFloppyDriveIndex(profileUnit);
         return iwm.Eject(driveIndex);
+    }
+
+    /// <inheritdoc />
+    public void Mount(int profileUnit, DiskImageOpenResult openResult, string resolvedPath)
+        => Mount(profileUnit, openResult, resolvedPath, StorageMountOptions.Normal);
+
+    /// <inheritdoc />
+    public void Mount(int profileUnit, DiskImageOpenResult openResult, string resolvedPath, StorageMountOptions options)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(profileUnit, UnitTable.MinimumProfileUnit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(profileUnit, UnitTable.MaximumProfileUnit);
+        ArgumentNullException.ThrowIfNull(openResult);
+        ArgumentException.ThrowIfNullOrWhiteSpace(resolvedPath);
+        if (!unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor))
+        {
+            throw new ArgumentOutOfRangeException(nameof(profileUnit), profileUnit, $"Drive {profileUnit} is not configured.");
+        }
+
+        IBlockMedia? blockMedia = openResult switch
+        {
+            Image525AndBlockResult both => both.BlockMedia,
+            ImageBlockResult blockOnly => blockOnly.Media,
+            _ => null,
+        };
+        if (descriptor.Kind == VolumeKind.Floppy525)
+        {
+            EnsureFloppyHostReady(profileUnit, "insert", options.Force);
+            I525Media? trackMedia = openResult switch
+            {
+                Image525AndBlockResult both => both.TrackMedia,
+                Image525Result trackOnly => trackOnly.Media,
+                _ => null,
+            };
+            if (trackMedia is null)
+            {
+                throw new InvalidOperationException(
+                    $"Image '{resolvedPath}' has no 5.25\" track view (format: {openResult.Format}); cannot mount on drive {profileUnit} (floppy525).");
+            }
+
+            MountFloppyProfileUnit(profileUnit, trackMedia, blockMedia, openResult.MediaFormat, resolvedPath);
+            return;
+        }
+
+        if (descriptor.SmartPortNumber is not int smartPortUnit)
+        {
+            throw new InvalidOperationException($"Drive {profileUnit} is not configured.");
+        }
+
+        BlockUnitSnapshot unit = runtime.GetUnit(smartPortUnit - 1);
+        if (!unit.Removable)
+        {
+            throw new InvalidOperationException($"Drive {profileUnit} is not removable (kind: {unit.Kind}).");
+        }
+
+        if (blockMedia is null)
+        {
+            throw new InvalidOperationException(
+                $"Image '{resolvedPath}' has no block view (format: {openResult.Format}); cannot mount on drive {profileUnit} ({unit.Kind}).");
+        }
+
+        if (BlockDriveMediaSizes.HasCompatibilityList(unit.Kind.ToString())
+            && !BlockDriveMediaSizes.IsAllowed(unit.Kind.ToString(), blockMedia.BlockCount))
+        {
+            throw new InvalidOperationException(
+                "Mount rejected: " + BlockDriveMediaSizes.FormatMountRejection("Drive", profileUnit, unit.Kind.ToString(), blockMedia.BlockCount));
+        }
+
+        if (unit.HasMedia)
+        {
+            Flush(smartPortUnit - 1);
+        }
+
+        Mount(smartPortUnit - 1, blockMedia, resolvedPath, removable: true);
+    }
+
+    /// <inheritdoc />
+    public StorageEjectReceipt Eject(int profileUnit, StorageEjectOptions options)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(profileUnit, UnitTable.MinimumProfileUnit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(profileUnit, UnitTable.MaximumProfileUnit);
+        if (!unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor))
+        {
+            throw new ArgumentOutOfRangeException(nameof(profileUnit), profileUnit, $"Drive {profileUnit} is not configured.");
+        }
+
+        if (descriptor.Kind == VolumeKind.Floppy525)
+        {
+            EnsureFloppyHostReady(profileUnit, "eject", options.Kind == StorageEjectKind.Force);
+            if (!IsFloppyBlockRouted(profileUnit))
+            {
+                bool ejected = EjectFloppyProfileUnit(profileUnit);
+                if (ejected)
+                {
+                    return StorageEjectReceipt.Completed;
+                }
+
+                _ = TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out _, out DriveSnapshot snapshot);
+                throw snapshot.HasMedia
+                    ? new InvalidOperationException($"Eject of drive {profileUnit} rejected: flush failed (image remains mounted).")
+                    : new InvalidOperationException($"Drive {profileUnit} is already empty.");
+            }
+        }
+
+        if (descriptor.SmartPortNumber is not int smartPortUnit)
+        {
+            throw new InvalidOperationException($"Drive {profileUnit} is not configured.");
+        }
+
+        BlockUnitSnapshot unit = runtime.GetUnit(smartPortUnit - 1);
+        if (!unit.Removable)
+        {
+            throw new InvalidOperationException($"Drive {profileUnit} is not removable (kind: {unit.Kind}).");
+        }
+
+        if (!unit.HasMedia)
+        {
+            throw new InvalidOperationException($"Drive {profileUnit} is already empty.");
+        }
+
+        EjectKind kind = options.Kind == StorageEjectKind.Force ? EjectKind.Force : EjectKind.Soft;
+        bool blockEjected = Eject(smartPortUnit - 1, kind);
+        if (!blockEjected)
+        {
+            throw new InvalidOperationException($"Eject of drive {profileUnit} rejected.");
+        }
+
+        return StorageEjectReceipt.Completed;
+    }
+
+    /// <inheritdoc />
+    void IStorageController.Flush(int profileUnit)
+    {
+        if (TryGetFloppyDriveIndexForProfileUnit(profileUnit, out _))
+        {
+            FlushFloppyHostUnit(profileUnit);
+            return;
+        }
+
+        if (!TryGetSmartPortUnitForProfileUnit(profileUnit, out int smartPortUnit))
+        {
+            throw new ArgumentOutOfRangeException(nameof(profileUnit), profileUnit, $"Drive {profileUnit} is not configured.");
+        }
+
+        runtime.Flush(smartPortUnit - 1);
+    }
+
+    /// <inheritdoc />
+    public StorageUnitSnapshot GetUnitSnapshot(int profileUnit)
+    {
+        if (!unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor))
+        {
+            throw new ArgumentOutOfRangeException(nameof(profileUnit), profileUnit, $"Drive {profileUnit} is not configured.");
+        }
+
+        if (descriptor.Kind == VolumeKind.Floppy525)
+        {
+            if (IsFloppyBlockRouted(profileUnit) && descriptor.SmartPortNumber is int blockSmartPortUnit)
+            {
+                BlockUnitSnapshot blockUnit = runtime.GetUnit(blockSmartPortUnit - 1);
+                return new StorageUnitSnapshot(
+                    Kind: VolumeKind.Floppy525,
+                    Removable: true,
+                    HasMedia: blockUnit.HasMedia,
+                    WriteProtect: blockUnit.WriteProtect,
+                    MountedImagePath: blockUnit.ImagePath,
+                    Geometry: null,
+                    BlockCount: blockUnit.HasMedia ? blockUnit.BlockCount : null,
+                    Selected: false,
+                    MotorOn: false,
+                    PhaseLatch: 0,
+                    QuarterTrack: 0,
+                    MotorOffPending: false,
+                    SmartPortUnit: null);
+            }
+
+            _ = TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out _, out DriveSnapshot snapshot);
+            return new StorageUnitSnapshot(
+                Kind: VolumeKind.Floppy525,
+                Removable: true,
+                HasMedia: snapshot.HasMedia,
+                WriteProtect: snapshot.WriteProtect,
+                MountedImagePath: snapshot.MountedImagePath,
+                Geometry: snapshot.Geometry,
+                BlockCount: null,
+                Selected: snapshot.Selected,
+                MotorOn: snapshot.MotorOn,
+                PhaseLatch: (byte)snapshot.PhaseLatch,
+                QuarterTrack: snapshot.QuarterTrack,
+                MotorOffPending: snapshot.MotorOffPending,
+                SmartPortUnit: null);
+        }
+
+        if (descriptor.SmartPortNumber is not int smartPortUnit)
+        {
+            throw new InvalidOperationException($"Drive {profileUnit} is not configured.");
+        }
+
+        BlockUnitSnapshot unit = runtime.GetUnit(smartPortUnit - 1);
+        return new StorageUnitSnapshot(
+            Kind: unit.Kind,
+            Removable: unit.Removable,
+            HasMedia: unit.HasMedia,
+            WriteProtect: unit.WriteProtect,
+            MountedImagePath: unit.ImagePath,
+            Geometry: null,
+            BlockCount: unit.HasMedia ? unit.BlockCount : null,
+            Selected: false,
+            MotorOn: false,
+            PhaseLatch: 0,
+            QuarterTrack: 0,
+            MotorOffPending: false,
+            SmartPortUnit: descriptor.Kind == VolumeKind.Floppy525 ? null : smartPortUnit);
+    }
+
+    /// <inheritdoc />
+    public bool TryGetTrackAccess(int profileUnit, [NotNullWhen(true)] out StorageTrackAccess? trackAccess)
+    {
+        trackAccess = null;
+        if (!TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out int driveIndex, out DriveSnapshot snapshot))
+        {
+            return false;
+        }
+
+        I525Media? media = GetFloppyMedia(driveIndex);
+        if (media is null)
+        {
+            return false;
+        }
+
+        trackAccess = new StorageTrackAccess(media, snapshot);
+        return true;
     }
 
     /// <summary>
@@ -1039,6 +1281,50 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         return resolved;
+    }
+
+    private bool IsFloppyBlockRouted(int profileUnit)
+        => TryGetFloppyProfileUnitMode(profileUnit, out Floppy525Mode mode) && mode == Floppy525Mode.Block;
+
+    private void EnsureFloppyHostReady(int profileUnit, string operation, bool force)
+    {
+        if (!TryGetFloppyProfileUnitBusyReason(profileUnit, out string? reason) || string.IsNullOrWhiteSpace(reason))
+        {
+            return;
+        }
+
+        string op = char.ToUpperInvariant(operation[0]) + operation[1..];
+        if (!force)
+        {
+            throw new InvalidOperationException($"{op} of drive {profileUnit} rejected: unit is busy ({reason}).");
+        }
+
+        try
+        {
+            FlushFloppyHostUnit(profileUnit);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException(
+                $"{op} of drive {profileUnit} failed: forced flush failed ({ex.Message}).",
+                ex);
+        }
+    }
+
+    private void FlushFloppyHostUnit(int profileUnit)
+    {
+        if (IsFloppyBlockRouted(profileUnit))
+        {
+            if (!TryGetSmartPortUnitForProfileUnit(profileUnit, out int smartPortUnit))
+            {
+                throw new InvalidOperationException($"Drive {profileUnit} is not configured.");
+            }
+
+            runtime.Flush(smartPortUnit - 1);
+            return;
+        }
+
+        FlushFloppyProfileUnit(profileUnit);
     }
 
     private Floppy525Mode ApplyFloppyRouting(

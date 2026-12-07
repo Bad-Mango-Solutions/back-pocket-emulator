@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Devices.Tests;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.Backends;
 using BadMango.Emulator.Storage.Formats;
@@ -118,6 +119,81 @@ public sealed class DrivePortFloppyMountTests
             });
             AssertTrackByte(mounted, 0, WrittenNibble);
             AssertTrackByte(mounted, 1, 0x81);
+        });
+    }
+
+    /// <summary>
+    /// <see cref="IStorageController.Mount(int, DiskImageOpenResult, string, StorageMountOptions)"/> posts the routing swap and the deferred re-insert flush.
+    /// </summary>
+    [Test]
+    public void StorageMount_WithDispatcher_QueuesRoutingAndDeferredFlush()
+    {
+        WithTempFloppy((card, backend, mounted, _, mountedPath, replacementPath) =>
+        {
+            DirtySelectedTrack(card);
+            List<Action> queued = InstallQueue(card);
+            using DiskImageOpenResult open = new DiskImageFactory().Open(replacementPath, forceReadOnly: false);
+            int persistedAfterProbe = backend.PersistCount;
+            IStorageController storage = card;
+
+            storage.Mount(ProfileUnit, open, replacementPath, new StorageMountOptions(Force: true));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(queued, Has.Count.EqualTo(1));
+                Assert.That(backend.PersistCount, Is.GreaterThan(0));
+                Assert.That(card.GetFloppyMedia(0), Is.SameAs(mounted));
+                Assert.That(Snapshot(card).MountedImagePath, Is.EqualTo(mountedPath));
+            });
+
+            DirtySelectedTrack(card, LateNibble);
+            queued[0]();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(backend.PersistCount, Is.GreaterThan(persistedAfterProbe));
+                Assert.That(TrackContains(mounted, LateNibble), Is.True);
+                Assert.That(Snapshot(card).MountedImagePath, Is.EqualTo(replacementPath));
+                Assert.That(card.GetFloppyMedia(0), Is.Not.SameAs(mounted));
+            });
+        });
+    }
+
+    /// <summary>
+    /// A dirty nibble unit rejects storage mount and eject until <see cref="StorageMountOptions.Force"/> or a force eject.
+    /// </summary>
+    [Test]
+    public void StorageMountAndEject_WhenTrackDirty_RejectsUntilForced()
+    {
+        WithTempFloppy((card, _, mounted, _, mountedPath, replacementPath) =>
+        {
+            DirtySelectedTrack(card);
+            using DiskImageOpenResult open = new DiskImageFactory().Open(replacementPath, forceReadOnly: false);
+            IStorageController storage = card;
+
+            Assert.That(
+                () => storage.Mount(ProfileUnit, open, replacementPath),
+                Throws.TypeOf<InvalidOperationException>().With.Message.EqualTo(
+                    "Insert of drive 1 rejected: unit is busy (motor is on)."));
+            Assert.That(
+                () => storage.Eject(ProfileUnit, new StorageEjectOptions(StorageEjectKind.Soft)),
+                Throws.TypeOf<InvalidOperationException>().With.Message.EqualTo(
+                    "Eject of drive 1 rejected: unit is busy (motor is on)."));
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.GetFloppyMedia(0), Is.SameAs(mounted));
+                Assert.That(Snapshot(card).MountedImagePath, Is.EqualTo(mountedPath));
+                Assert.That(Snapshot(card).UnflushedChanges, Is.True);
+            });
+
+            storage.Mount(ProfileUnit, open, replacementPath, new StorageMountOptions(Force: true));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Snapshot(card).MountedImagePath, Is.EqualTo(replacementPath));
+                Assert.That(Snapshot(card).UnflushedChanges, Is.False);
+            });
+            AssertTrackByte(mounted, 0, WrittenNibble);
         });
     }
 
