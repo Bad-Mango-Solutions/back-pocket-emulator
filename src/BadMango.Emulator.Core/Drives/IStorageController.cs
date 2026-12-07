@@ -28,6 +28,20 @@ public interface IStorageController
     void Mount(int profileUnit, DiskImageOpenResult openResult, string resolvedPath);
 
     /// <summary>
+    /// Mounts an opened image on one profile unit.
+    /// </summary>
+    /// <param name="profileUnit">The 1-based profile unit id.</param>
+    /// <param name="openResult">The opened image result.</param>
+    /// <param name="resolvedPath">The resolved image path for display and snapshots.</param>
+    /// <param name="options">Whether a busy unit is flushed and replaced or the mount is rejected.</param>
+    /// <remarks>
+    /// The default calls <see cref="Mount(int, DiskImageOpenResult, string)"/> and ignores <paramref name="options"/>.
+    /// A controller that can be busy overrides this method.
+    /// </remarks>
+    void Mount(int profileUnit, DiskImageOpenResult openResult, string resolvedPath, StorageMountOptions options)
+        => Mount(profileUnit, openResult, resolvedPath);
+
+    /// <summary>
     /// Ejects one profile unit.
     /// </summary>
     /// <param name="profileUnit">The 1-based profile unit id.</param>

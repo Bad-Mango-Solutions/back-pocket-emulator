@@ -35,7 +35,7 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
     public override IReadOnlyList<string> Aliases { get; } = ["diskeject"];
 
     /// <inheritdoc/>
-    public override string Usage => "disk-eject <slot|alias>:<unit>";
+    public override string Usage => "disk-eject <slot|alias>:<unit> [--force]";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -48,13 +48,22 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
         "or when the unit is non-removable (e.g. a hard-disk volume).";
 
     /// <inheritdoc/>
-    public IReadOnlyList<CommandOption> Options { get; } = [];
+    public IReadOnlyList<CommandOption> Options { get; } =
+    [
+        new CommandOption(
+            "--force",
+            null,
+            "flag",
+            "Override DrivePort busy-lock checks. A forced eject flushes first.",
+            null),
+    ];
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Examples { get; } =
     [
         "disk-eject 6:1",
         "disk eject 6:2",
+        "disk eject driveport:1 --force",
     ];
 
     /// <inheritdoc/>
@@ -71,9 +80,20 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
 
-        if (args.Length != 1)
+        if (args.Length is < 1 or > 2)
         {
             return CommandResult.Error("Usage: " + this.Usage);
+        }
+
+        bool force = false;
+        if (args.Length == 2)
+        {
+            if (!string.Equals(args[1], "--force", StringComparison.OrdinalIgnoreCase))
+            {
+                return CommandResult.Error($"Unknown option: '{args[1]}'.");
+            }
+
+            force = true;
         }
 
         if (!DiskRuntimeHelpers.TryParseDriveTarget(args[0], out ControllerAddress? address, out int drive, out string? parseError)
@@ -95,7 +115,7 @@ public sealed class DiskEjectCommand : CommandHandlerBase, ICommandHelp
         DiskEjectReceipt receipt;
         try
         {
-            receipt = session.EjectDisk(address, drive);
+            receipt = session.EjectDisk(address, drive, force ? EjectKind.Force : EjectKind.Unmount);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or IOException or UnauthorizedAccessException)
         {

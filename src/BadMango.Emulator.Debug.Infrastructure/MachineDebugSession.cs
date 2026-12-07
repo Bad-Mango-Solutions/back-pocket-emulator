@@ -683,11 +683,24 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
         ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
-        MountDisk(new LogicalSlotAddress(slot), drive, path, writeProtect);
+        MountDisk(new LogicalSlotAddress(slot), drive, path, writeProtect, force: false);
+    }
+
+    /// <inheritdoc />
+    public void MountDisk(int slot, int drive, string path, bool writeProtect, bool force)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
+        ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
+        MountDisk(new LogicalSlotAddress(slot), drive, path, writeProtect, force);
     }
 
     /// <inheritdoc />
     public void MountDisk(ControllerAddress address, int unit, string path, bool writeProtect = false)
+        => MountDisk(address, unit, path, writeProtect, force: false);
+
+    /// <inheritdoc />
+    public void MountDisk(ControllerAddress address, int unit, string path, bool writeProtect, bool force)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
@@ -725,7 +738,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         if (target.Binding.Controller is IStorageController storage)
         {
-            MountOnStorageController(storage, target, resolvedPath, open);
+            MountOnStorageController(storage, target, resolvedPath, open, force);
             return;
         }
 
@@ -879,6 +892,41 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         }
 
         return controllers;
+    }
+
+    /// <inheritdoc />
+    public Floppy525Mode SetDiskMode(int slot, int drive, Floppy525Mode mode, bool force = false)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
+        ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
+        return SetDiskMode(new LogicalSlotAddress(slot), drive, mode, force);
+    }
+
+    /// <inheritdoc />
+    public Floppy525Mode SetDiskMode(ControllerAddress address, int unit, Floppy525Mode mode, bool force = false)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
+        DriveTarget target = RequireDriveTarget(address, unit);
+        if (target.Binding.Controller is not DrivePortCard drivePort)
+        {
+            throw new InvalidOperationException($"{address.SentenceLabel} is not a DrivePort controller.");
+        }
+
+        if (!drivePort.TryGetFloppyDriveIndexForProfileUnit(unit, out _))
+        {
+            throw new InvalidOperationException($"{target.Sentence} drive {target.Unit} is not a floppy525 profile unit.");
+        }
+
+        try
+        {
+            return drivePort.SetFloppyProfileUnitMode(unit, mode, force);
+        }
+        catch (InvalidOperationException ex) when (IsStorageHostLockMessage(ex.Message))
+        {
+            throw new InvalidOperationException(WithControllerPhrase(ex.Message, target), ex);
+        }
     }
 
     /// <inheritdoc />
@@ -1341,7 +1389,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         TrackMounted(target, open, () => block.Eject(runtimeIndex, EjectKind.Force));
     }
 
-    private void MountOnStorageController(IStorageController storage, DriveTarget target, string resolvedPath, DiskImageOpenResult open)
+    private void MountOnStorageController(IStorageController storage, DriveTarget target, string resolvedPath, DiskImageOpenResult open, bool force)
     {
         if (!storage.UnitTable.TryGetByProfileUnit(target.Unit, out UnitDescriptor? descriptor))
         {
@@ -1351,13 +1399,13 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         if (descriptor.Kind == VolumeKind.Floppy525)
         {
-            I525Media? media = open switch
+            I525Media? trackMedia = open switch
             {
                 Image525AndBlockResult both => both.TrackMedia,
                 Image525Result trackOnly => trackOnly.Media,
                 _ => null,
             };
-            if (media is null)
+            if (trackMedia is null)
             {
                 open.Dispose();
                 throw new InvalidOperationException(
@@ -1366,12 +1414,15 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
             try
             {
-                storage.Mount(target.Unit, open, resolvedPath);
+                storage.Mount(target.Unit, open, resolvedPath, new StorageMountOptions(force));
             }
             catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
             {
                 open.Dispose();
-                throw new InvalidOperationException($"Mount rejected: {ex.Message}", ex);
+                string message = IsStorageHostLockMessage(ex.Message)
+                    ? WithControllerPhrase(ex.Message, target)
+                    : $"Mount rejected: {ex.Message}";
+                throw new InvalidOperationException(message, ex);
             }
 
             TrackMounted(
@@ -1532,10 +1583,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             }
             catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
             {
-                string message = ex.Message
-                    .Replace($"drive {target.Unit}", $"{target.Phrase} drive {target.Unit}", StringComparison.OrdinalIgnoreCase)
-                    .Replace($"Drive {target.Unit}", $"{target.Phrase} drive {target.Unit}", StringComparison.Ordinal);
-                throw new InvalidOperationException(message, ex);
+                throw new InvalidOperationException(WithControllerPhrase(ex.Message, target), ex);
             }
 
             ReleaseMounted(target);
@@ -1641,6 +1689,15 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         FlushBlockController(block, target, smartPortUnit - 1);
     }
+
+    private bool IsStorageHostLockMessage(string message)
+        => message.Contains("unit is busy", StringComparison.Ordinal)
+            || message.Contains("forced flush failed", StringComparison.Ordinal);
+
+    private string WithControllerPhrase(string message, DriveTarget target)
+        => message
+            .Replace($"drive {target.Unit}", $"{target.Phrase} drive {target.Unit}", StringComparison.OrdinalIgnoreCase)
+            .Replace($"Drive {target.Unit}", $"{target.Phrase} drive {target.Unit}", StringComparison.Ordinal);
 
     private DiskControllerSnapshot ListBinding(DriveControllerBinding binding)
     {
