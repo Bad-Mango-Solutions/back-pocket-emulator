@@ -322,6 +322,161 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Verifies a targeted boot of an empty unit gives up at <c>$FABA</c> and does not boot another unit.
+    /// </summary>
+    [Test]
+    public void TargetedBoot_EmptyUnit_GivesUpWithoutBootingAnotherUnit()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x59, blocks: 2);
+            using IMachine machine = Build(
+                root,
+                Card(
+                    7,
+                    """
+                    {
+                      "drives": [
+                        { "unit": 1, "kind": "floppy525" },
+                        { "unit": 2, "image": "disk.hdv" }
+                      ]
+                    }
+                    """));
+            DrivePortCard card = CardIn(machine, 7);
+            Power(machine);
+            ArmScanEntry(machine.Cpu, slotPage: 0xC7);
+            ((IBootableStorageSurface)card).SetPendingBootCandidate(1);
+            machine.Cpu.SetPC(0xC700);
+            RunUntilPc(machine, 0xFABA);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(0xFABAu));
+                Assert.That(machine.Cpu.Peek8(0x0800), Is.EqualTo(0xFF));
+                Assert.That(machine.Cpu.Peek8(0x09FF), Is.Not.EqualTo(0x59));
+                Assert.That(machine.Cpu.Peek8(0x0042), Is.EqualTo(0x00));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a targeted boot of unreadable 5.25" media gives up instead of falling through.
+    /// </summary>
+    [Test]
+    public void TargetedBoot_UnreadableMedia_GivesUpWithoutBootingAnotherUnit()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x59, blocks: 2);
+            WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77);
+            using IMachine machine = Build(
+                root,
+                Card(
+                    7,
+                    """
+                    {
+                      "drives": [
+                        { "unit": 1, "kind": "floppy525", "image": "boot.dsk" },
+                        { "unit": 2, "image": "disk.hdv" }
+                      ]
+                    }
+                    """));
+            DrivePortCard card = CardIn(machine, 7);
+            Power(machine);
+            card.GetFloppyDrive(0).Media = new GapTrackMedia();
+            ArmScanEntry(machine.Cpu, slotPage: 0xC7);
+            ((IBootableStorageSurface)card).SetPendingBootCandidate(1);
+            machine.Cpu.SetPC(0xC700);
+            RunUntilPc(machine, 0xFABA);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(0xFABAu));
+                Assert.That(machine.Cpu.Peek8(0x0800), Is.EqualTo(0xFF));
+                Assert.That(machine.Cpu.Peek8(0x09FF), Is.Not.EqualTo(0x59));
+                Assert.That(machine.Cpu.Peek8(0x0042), Is.EqualTo(0x00));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies an untargeted scan that finds no bootable unit also gives up at <c>$FABA</c>.
+    /// </summary>
+    [Test]
+    public void UntargetedBoot_NoBootableUnit_GivesUpWithoutSlotStub()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525" } ] }"""));
+            DrivePortCard card = CardIn(machine, 7);
+            Power(machine);
+            ArmScanEntry(machine.Cpu, slotPage: 0xC7);
+            ((IBootableStorageSurface)card).SetPendingBootCandidate(null);
+            machine.Cpu.SetPC(0xC700);
+            RunUntilPc(machine, 0xFABA);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.GetPC(), Is.EqualTo(0xFABAu));
+                Assert.That(machine.Cpu.Peek8(0x0042), Is.EqualTo(0x00));
+                Assert.That(machine.Cpu.Peek8(0x0800), Is.EqualTo(0xFF));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies the boot loop reads the sector count stored in the boot sector at <c>$0800</c>.
+    /// </summary>
+    /// <param name="sectorCount">The count byte written at the start of physical sector 0.</param>
+    [TestCase((byte)1)]
+    [TestCase((byte)3)]
+    public void ScanArmedFloppy525Boot_SectorCountControlsHowManySectorsLoad(byte sectorCount)
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteCountedBootDsk(Path.Join(root, "boot.dsk"), sectorCount);
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "image": "boot.dsk" } ] }"""));
+            DrivePortCard card = CardIn(machine, 7);
+            Power(machine);
+            ((IBootableStorageSurface)card).SetPendingBootCandidate(1);
+            machine.Cpu.SetPC(0xC700);
+            RunUntilHalt(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(0x0800), Is.EqualTo(sectorCount));
+                Assert.That(machine.Cpu.Peek8(0x0801), Is.EqualTo(0xDB));
+                Assert.That(machine.Cpu.Peek8(0x0900), Is.EqualTo(sectorCount >= 2 ? 0xB1 : 0xFF));
+                Assert.That(machine.Cpu.Peek8(0x0A00), Is.EqualTo(sectorCount >= 3 ? 0xB2 : 0xFF));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies the optional real P5A provisioning path when the user explicitly supplies one.
     /// </summary>
     [Test]
@@ -603,6 +758,25 @@ public sealed class DrivePortCardTests
         File.WriteAllBytes(path, image);
     }
 
+    private static void WriteCountedBootDsk(string path, byte sectorCount)
+    {
+        const int tracks = 35;
+        const int sectorsPerTrack = 16;
+        const int bytesPerSector = 256;
+        byte[] image = new byte[tracks * sectorsPerTrack * bytesPerSector];
+        byte[] sector0 = new byte[bytesPerSector];
+        sector0[0x00] = sectorCount;
+        sector0[0x01] = 0xDB;
+        byte[] sector1 = new byte[bytesPerSector];
+        sector1[0x00] = 0xB1;
+        byte[] sector2 = new byte[bytesPerSector];
+        sector2[0x00] = 0xB2;
+        WritePhysicalSector(image, track: 0, sector: 0, sector0);
+        WritePhysicalSector(image, track: 0, sector: 1, sector1);
+        WritePhysicalSector(image, track: 0, sector: 2, sector2);
+        File.WriteAllBytes(path, image);
+    }
+
     private static byte[] EncodeBootTrack(byte marker0, byte marker1)
     {
         byte[] sectors = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
@@ -863,5 +1037,66 @@ public sealed class DrivePortCardTests
         }
 
         Assert.That(cpu.Halted, Is.True, "Expected the firmware to halt within 4096 steps.");
+    }
+
+    private static void ArmScanEntry(ICpu cpu, byte slotPage)
+    {
+        cpu.Poke8(0x0000, 0x00);
+        cpu.Poke8(0x0001, slotPage);
+    }
+
+    private static void RunUntilPc(IMachine machine, ushort address)
+    {
+        ICpu cpu = machine.Cpu;
+        for (int step = 0; step < 4096 && cpu.GetPC() != address; step++)
+        {
+            machine.Step();
+        }
+
+        Assert.That(cpu.GetPC(), Is.EqualTo(address), $"PC ${cpu.GetPC():X4} did not reach ${address:X4}.");
+    }
+
+    private sealed class GapTrackMedia : I525Media
+    {
+        private readonly byte[] track = new byte[GcrEncoder.StandardTrackLength];
+
+        public GapTrackMedia()
+        {
+            Array.Fill(track, GcrEncoder.GapByte);
+        }
+
+        public DiskGeometry Geometry => DiskGeometry.Standard525Dos;
+
+        public int OptimalTrackLength => track.Length;
+
+        public bool IsReadOnly => false;
+
+        public void ReadTrack(int quarterTrack, Span<byte> destination)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(quarterTrack);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(quarterTrack, Geometry.QuarterTrackCount);
+            if (destination.Length != track.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(destination), $"Destination must be exactly {track.Length} bytes.");
+            }
+
+            track.CopyTo(destination);
+        }
+
+        public void WriteTrack(int quarterTrack, ReadOnlySpan<byte> source)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(quarterTrack);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(quarterTrack, Geometry.QuarterTrackCount);
+            if (source.Length != track.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(source), $"Source must be exactly {track.Length} bytes.");
+            }
+
+            source.CopyTo(track);
+        }
+
+        public void Flush()
+        {
+        }
     }
 }

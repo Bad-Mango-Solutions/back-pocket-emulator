@@ -40,6 +40,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private const Addr TrackAddress = 0x0041;
     private const Addr BootBlockAddress = 0x0800;
     private const Addr BootEntryAddress = 0x0801;
+    private const Addr ScanGiveUpAddress = 0xFABA;
     private const int BootPageSize = 256;
     private const int BootBlockSize = 512;
     private const int MaxFloppyUnits = 2;
@@ -642,6 +643,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         return floppyDrives[driveIndex];
     }
 
+    private static TrapResult GiveUpScan()
+        => TrapResult.SuccessWithRedirect(new Cycle(3), ScanGiveUpAddress);
+
     private static BlockTimingOptions ParseTimingOptions(JsonElement? cardConfig)
     {
         if (cardConfig is not { ValueKind: JsonValueKind.Object } config)
@@ -751,18 +755,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     }
 
     private int CountBlockDeclarations()
-    {
-        int count = 0;
-        foreach (DriveDeclaration declaration in declarationsInCardOrder)
-        {
-            if (declaration.Kind != VolumeKind.Floppy525)
-            {
-                count++;
-            }
-        }
-
-        return count;
-    }
+        => declarationsInCardOrder.Count(declaration => declaration.Kind != VolumeKind.Floppy525);
 
     private int RequireFloppyDriveIndex(int profileUnit)
     {
@@ -846,7 +839,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 return TrapResult.SuccessWithRedirect(new Cycle(8), BootEntryAddress);
             }
 
-            return TrapResult.NotHandled;
+            // The $Cn10 stub would boot the card's default block unit. JMP $FABA
+            // returns the scan to the next target instead.
+            return GiveUpScan();
         }
 
         foreach (BootableUnit candidate in OrderedScanCandidates(skipEmpty: true))
@@ -859,7 +854,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             return TrapResult.SuccessWithRedirect(new Cycle(8), BootEntryAddress);
         }
 
-        return TrapResult.NotHandled;
+        // Every candidate was skipped or failed. The stub can still boot a unit
+        // that loop did not select, so exhaustion uses the same give-up.
+        return GiveUpScan();
     }
 
     private TrapResult HandleProdosTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
