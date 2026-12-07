@@ -51,7 +51,6 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
     private const int BlockSize = 512;
     private const int FivePointTwoFiveBlocks = FivePointTwoFiveBytes / BlockSize; // 280
     private const int ThreePointFiveBlocks = 1600; // 800K
-    private const int ThirtyTwoMBlocks = 65535; // ProDOS volume max
     private const int TwoImgHeaderLength = 64;
 
     /// <summary>
@@ -452,9 +451,9 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
             && megabytes is >= 1 and <= 32)
         {
             var blocksFromMb = megabytes * (1024 * 1024 / BlockSize);
-            if (blocksFromMb > ThirtyTwoMBlocks)
+            if (blocksFromMb > BlockVolumeLimits.MaxBlocks)
             {
-                blocksFromMb = ThirtyTwoMBlocks;
+                blocksFromMb = BlockVolumeLimits.MaxBlocks;
             }
 
             return (null, blocksFromMb, null);
@@ -462,12 +461,12 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
 
         if (int.TryParse(sizeArg, NumberStyles.Integer, CultureInfo.InvariantCulture, out var blocks)
             && blocks > 0
-            && blocks <= ThirtyTwoMBlocks)
+            && blocks <= BlockVolumeLimits.MaxBlocks)
         {
             return (null, blocks, null);
         }
 
-        return (null, 0, $"--size must be one of '5.25'/'140K', '400K', '720K', '3.5'/'800K', '1.44MB', '1M'..'32M' (case-insensitive) or a block count in 1..{ThirtyTwoMBlocks}; got '{sizeArg}'.");
+        return (null, 0, $"--size must be one of '5.25'/'140K', '400K', '720K', '3.5'/'800K', '1.44MB', '1M'..'32M' (case-insensitive) or a block count in 1..{BlockVolumeLimits.MaxBlocks}; got '{sizeArg}'.");
     }
 
     private static string? ValidateCompatibility(ContainerKind container, FormatKind format, DiskGeometry? geom, int blockCount)

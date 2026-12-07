@@ -47,7 +47,6 @@ using Interfaces;
 public sealed partial class MachineBuilder
 {
     private const long DefaultProfileCpuClockHz = 1_000_000;
-    private const int MaxBlockCount = 65535;
 
     private readonly List<object> components = [];
     private readonly List<IScheduledDevice> scheduledDevices = [];
@@ -1479,10 +1478,10 @@ public sealed partial class MachineBuilder
 
     private static void ValidateBlockDeclaration(int slot, DriveDeclaration drive, int? actualBlockCount)
     {
-        if (drive.Blocks.HasValue && drive.Blocks.Value is < 1 or > MaxBlockCount)
+        if (drive.Blocks.HasValue && drive.Blocks.Value is < 1 or > BlockVolumeLimits.MaxBlocks)
         {
             throw new InvalidOperationException(
-                $"Slot {slot} unit {drive.Unit} mount failed: blocks {drive.Blocks.Value} is out of range (1..{MaxBlockCount}).");
+                $"Slot {slot} unit {drive.Unit} mount failed: blocks {drive.Blocks.Value} is out of range (1..{BlockVolumeLimits.MaxBlocks}).");
         }
 
         if (actualBlockCount.HasValue && drive.Blocks.HasValue && drive.Blocks.Value != actualBlockCount.Value)

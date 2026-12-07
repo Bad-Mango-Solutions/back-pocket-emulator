@@ -25,7 +25,6 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
 {
     private const int BlockSizeBytes = 512;
     private const int MinTwoImgHeaderLength = 64;
-    private const int MaxBlockCount = 65535;
     private const int TwoImgProDosFormat = 1;
     private const int TwoImgVersion = 1;
     private const uint TwoImgLockedFlag = 0x8000_0000;
@@ -48,7 +47,7 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
     /// <summary>
     /// Initializes a new instance of the <see cref="RamVolumeMedia"/> class.
     /// </summary>
-    /// <param name="blockCount">The number of 512-byte blocks. Must be in <c>1..65535</c>.</param>
+    /// <param name="blockCount">The number of 512-byte blocks, from 1 through <see cref="BlockVolumeLimits.MaxBlocks"/>.</param>
     /// <param name="writeProtected">Whether guest writes are rejected.</param>
     /// <param name="saveImagePath">The optional resolved save-image path.</param>
     public RamVolumeMedia(int blockCount, bool writeProtected, string? saveImagePath)
@@ -68,7 +67,7 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
         string? sourceHeaderlessPath = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(blockCount);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(blockCount, MaxBlockCount);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(blockCount, BlockVolumeLimits.MaxBlocks);
         backend = new RamStorageBackend((long)blockCount * BlockSizeBytes);
         blockMedia = new BlockImageMedia(backend, blockCount, BlockSizeBytes, writeProtected: writeProtected);
         this.saveImagePath = string.IsNullOrWhiteSpace(saveImagePath) ? null : saveImagePath;
@@ -227,9 +226,9 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
         }
 
         long blocks = (long)dataSize / BlockSizeBytes;
-        if (blocks is < 1 or > MaxBlockCount)
+        if (blocks is < 1 or > BlockVolumeLimits.MaxBlocks)
         {
-            throw InvalidImage(imagePath, $"block count {blocks} is out of range (1..{MaxBlockCount}).");
+            throw InvalidImage(imagePath, $"block count {blocks} is out of range (1..{BlockVolumeLimits.MaxBlocks}).");
         }
 
         int blockCount = checked((int)blocks);
@@ -290,9 +289,9 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
         }
 
         long blockCount = length / BlockSizeBytes;
-        if (blockCount is < 1 or > MaxBlockCount)
+        if (blockCount is < 1 or > BlockVolumeLimits.MaxBlocks)
         {
-            throw InvalidImage(imagePath, $"block count {blockCount} is out of range (1..{MaxBlockCount}).");
+            throw InvalidImage(imagePath, $"block count {blockCount} is out of range (1..{BlockVolumeLimits.MaxBlocks}).");
         }
 
         var media = new RamVolumeMedia(
@@ -407,9 +406,9 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
                 $"has inconsistent 2IMG geometry: data offset {header.DataOffset} is smaller than the header length {header.HeaderLength}.");
         }
 
-        if (header.BlockCount is < 1 or > MaxBlockCount)
+        if (header.BlockCount is < 1 or > BlockVolumeLimits.MaxBlocks)
         {
-            throw InvalidImage(imagePath, $"block count {header.BlockCount} is out of range (1..{MaxBlockCount}).");
+            throw InvalidImage(imagePath, $"block count {header.BlockCount} is out of range (1..{BlockVolumeLimits.MaxBlocks}).");
         }
 
         long expectedLength = header.BlockCount * BlockSizeBytes;

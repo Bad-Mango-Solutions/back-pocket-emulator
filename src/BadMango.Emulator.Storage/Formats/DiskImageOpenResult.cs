@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Storage.Formats;
 
+using BadMango.Emulator.Storage.Media;
+
 /// <summary>
 /// Pattern-matchable result returned by <see cref="DiskImageFactory.Open"/>.
 /// </summary>
@@ -50,6 +52,13 @@ public abstract record DiskImageOpenResult : IDisposable
     /// <summary>Gets a value indicating whether the image was opened read-only.</summary>
     /// <value><see langword="true"/> if writes are rejected at the media level.</value>
     public bool IsReadOnly { get; }
+
+    /// <summary>Gets the physical disk layout, when the container and the length agree on one format.</summary>
+    /// <value>
+    /// The resolved <see cref="MediaFormat"/>, or <see langword="null"/> when the byte length matches
+    /// more than one registered format. This is not <see cref="Format"/>, which is the container.
+    /// </value>
+    public MediaFormat? MediaFormat { get; init; }
 
     /// <summary>
     /// Releases the underlying storage backend (and therefore the open file handle)

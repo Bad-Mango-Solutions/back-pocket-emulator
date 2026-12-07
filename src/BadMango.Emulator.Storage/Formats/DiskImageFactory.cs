@@ -38,7 +38,6 @@ public class DiskImageFactory
     private const int FivePointTwoFiveExtraTrackBytes = ExtraTrackCount * TrackBytes;   // 147456
     private const int D13StandardBytes = 35 * 13 * GcrEncoder.BytesPerSector; // 116480
     private const int NibStandardBytes = 35 * GcrEncoder.StandardTrackLength; // 232960
-    private const int MaxHeaderlessBlocks = 65535;
 
     /// <summary>
     /// Opens the supplied image file.
@@ -165,9 +164,15 @@ public class DiskImageFactory
                 $"5.25\" sector image must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes; '{path}' is {length}.");
         }
 
-        var geometry = new DiskGeometry(trackCount, SectorSkew.SectorsPerTrack, GcrEncoder.BytesPerSector, order);
+        var mediaFormat = MediaFormats.ResolveGcr62(trackCount);
+        var geometry = mediaFormat is not null
+            ? mediaFormat.ToDiskGeometry(order)
+            : new DiskGeometry(trackCount, SectorSkew.SectorsPerTrack, GcrEncoder.BytesPerSector, order);
         var media = new SectorImageMedia(backend, geometry, backingOffset: 0, writeProtected: forceReadOnly);
-        var result = new Image525AndBlockResult(media.As525Media(), media.AsBlockMedia(), order, sniffed, format, path, media.IsReadOnly, media);
+        var result = new Image525AndBlockResult(media.As525Media(), media.AsBlockMedia(), order, sniffed, format, path, media.IsReadOnly, media)
+        {
+            MediaFormat = mediaFormat,
+        };
         result.AttachBackend(backend);
         return result;
     }
@@ -191,7 +196,7 @@ public class DiskImageFactory
             }
 
             throw new InvalidDataException(
-                $"5.25\" .dsk must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes, or a headerless block image in 1..{MaxHeaderlessBlocks} blocks; '{path}' is {fileLength}.");
+                $"5.25\" .dsk must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes, or a headerless block image in 1..{BlockVolumeLimits.MaxBlocks} blocks; '{path}' is {fileLength}.");
         }
 
         var previewLength = fileLength switch
@@ -231,7 +236,7 @@ public class DiskImageFactory
         }
 
         throw new InvalidDataException(
-            $"5.25\" .po must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes, or a headerless block image in 1..{MaxHeaderlessBlocks} blocks; '{path}' is {fileLength}.");
+            $"5.25\" .po must be {FivePointTwoFiveStandardBytes} or {FivePointTwoFiveExtraTrackBytes} bytes, or a headerless block image in 1..{BlockVolumeLimits.MaxBlocks} blocks; '{path}' is {fileLength}.");
     }
 
     private DiskImageOpenResult OpenNib(string path, bool forceReadOnly)
@@ -245,7 +250,10 @@ public class DiskImageFactory
 
         var trackCount = (int)(backend.Length / GcrEncoder.StandardTrackLength);
         var media = new NibbleImageMedia(backend, trackCount, backingOffset: 0, writeProtected: forceReadOnly);
-        var result = new Image525Result(media, DiskImageFormat.NibbleImage, path, media.IsReadOnly);
+        var result = new Image525Result(media, DiskImageFormat.NibbleImage, path, media.IsReadOnly)
+        {
+            MediaFormat = MediaFormats.ResolveGcr62(trackCount),
+        };
         result.AttachBackend(backend);
         return result;
     }
@@ -261,7 +269,10 @@ public class DiskImageFactory
 
         var blockCount = (int)(backend.Length / 512);
         var media = new BlockImageMedia(backend, blockCount, blockSize: 512, backingOffset: 0, writeProtected: forceReadOnly);
-        var result = new ImageBlockResult(media, DiskImageFormat.HdvBlockImage, path, media.IsReadOnly);
+        var result = new ImageBlockResult(media, DiskImageFormat.HdvBlockImage, path, media.IsReadOnly)
+        {
+            MediaFormat = MediaFormats.ResolveBlockCount(blockCount),
+        };
         result.AttachBackend(backend);
         return result;
     }
@@ -273,11 +284,14 @@ public class DiskImageFactory
         {
             backend.Dispose();
             throw new InvalidDataException(
-                $"{extension} block image length must be a positive multiple of 512 in 1..{MaxHeaderlessBlocks} blocks; '{path}' is {backend.Length} bytes.");
+                $"{extension} block image length must be a positive multiple of 512 in 1..{BlockVolumeLimits.MaxBlocks} blocks; '{path}' is {backend.Length} bytes.");
         }
 
         var media = new BlockImageMedia(backend, blockCount, blockSize: 512, backingOffset: 0, writeProtected: forceReadOnly);
-        var result = new ImageBlockResult(media, DiskImageFormat.HdvBlockImage, path, media.IsReadOnly);
+        var result = new ImageBlockResult(media, DiskImageFormat.HdvBlockImage, path, media.IsReadOnly)
+        {
+            MediaFormat = MediaFormats.ResolveBlockCount(blockCount),
+        };
         result.AttachBackend(backend);
         return result;
     }
@@ -304,7 +318,7 @@ public class DiskImageFactory
         }
 
         throw new InvalidDataException(
-            $"'{path}' is not a DiskCopy 4.2 image and is not a headerless block image in 1..{MaxHeaderlessBlocks} blocks ({length} bytes).");
+            $"'{path}' is not a DiskCopy 4.2 image and is not a headerless block image in 1..{BlockVolumeLimits.MaxBlocks} blocks ({length} bytes).");
     }
 
     private bool TryOpenDiskCopy(string path, long length, bool forceReadOnly, out DiskImageOpenResult? result)
@@ -331,7 +345,10 @@ public class DiskImageFactory
         try
         {
             var media = DiskCopy42Image.Open(backend, path, forceReadOnly);
-            var result = new ImageBlockResult(media, DiskImageFormat.DiskCopy42, path, media.IsReadOnly);
+            var result = new ImageBlockResult(media, DiskImageFormat.DiskCopy42, path, media.IsReadOnly)
+            {
+                MediaFormat = MediaFormats.ResolveDiskCopy(media.EncodingByte, media.BlockCount),
+            };
             result.AttachBackend(backend);
             return result;
         }
@@ -351,7 +368,7 @@ public class DiskImageFactory
         }
 
         var blocks = length / 512;
-        if (blocks is < 1 or > MaxHeaderlessBlocks)
+        if (blocks is < 1 or > BlockVolumeLimits.MaxBlocks)
         {
             return false;
         }
@@ -391,7 +408,7 @@ public class DiskImageFactory
 
         var readOnly = forceReadOnly || header.IsWriteProtected;
         var backend = this.OpenBackend(path, readOnly);
-
+        var opened = false;
         try
         {
             if (header.DataOffset + (long)header.DataLength > backend.Length)
@@ -424,10 +441,17 @@ public class DiskImageFactory
                             && header.DataLength % trackBytes == 0)
                         {
                             var trackCount = header.DataLength / trackBytes;
-                            var geometry = new DiskGeometry(trackCount, sectorsPerTrack, GcrEncoder.BytesPerSector, order);
+                            var mediaFormat = MediaFormats.ResolveGcr62(trackCount);
+                            var geometry = mediaFormat is not null
+                                ? mediaFormat.ToDiskGeometry(order)
+                                : new DiskGeometry(trackCount, sectorsPerTrack, GcrEncoder.BytesPerSector, order);
                             var media = new SectorImageMedia(backend, geometry, backingOffset: header.DataOffset, writeProtected: readOnly, volume: header.DosVolumeNumber);
-                            var result = new Image525AndBlockResult(media.As525Media(), media.AsBlockMedia(), order, false, fmt, path, media.IsReadOnly, media);
+                            var result = new Image525AndBlockResult(media.As525Media(), media.AsBlockMedia(), order, false, fmt, path, media.IsReadOnly, media)
+                            {
+                                MediaFormat = mediaFormat,
+                            };
                             result.AttachBackend(backend);
+                            opened = true;
                             return result;
                         }
 
@@ -447,8 +471,12 @@ public class DiskImageFactory
 
                         var blockCount = header.DataLength / 512;
                         var blockMedia = new BlockImageMedia(backend, blockCount, blockSize: 512, backingOffset: header.DataOffset, writeProtected: readOnly);
-                        var blockResult = new ImageBlockResult(blockMedia, fmt, path, blockMedia.IsReadOnly);
+                        var blockResult = new ImageBlockResult(blockMedia, fmt, path, blockMedia.IsReadOnly)
+                        {
+                            MediaFormat = MediaFormats.ResolveBlockCount(blockCount),
+                        };
                         blockResult.AttachBackend(backend);
+                        opened = true;
                         return blockResult;
                     }
 
@@ -461,8 +489,12 @@ public class DiskImageFactory
 
                         var trackCount = header.DataLength / GcrEncoder.StandardTrackLength;
                         var media = new NibbleImageMedia(backend, trackCount, backingOffset: header.DataOffset, writeProtected: readOnly);
-                        var result = new Image525Result(media, DiskImageFormat.TwoImgNibble, path, media.IsReadOnly);
+                        var result = new Image525Result(media, DiskImageFormat.TwoImgNibble, path, media.IsReadOnly)
+                        {
+                            MediaFormat = MediaFormats.ResolveGcr62(trackCount),
+                        };
                         result.AttachBackend(backend);
+                        opened = true;
                         return result;
                     }
 
@@ -470,10 +502,12 @@ public class DiskImageFactory
                     throw new InvalidDataException($"Unknown 2MG format code {header.Format}.");
             }
         }
-        catch
+        finally
         {
-            backend.Dispose();
-            throw;
+            if (!opened)
+            {
+                backend.Dispose();
+            }
         }
     }
 }

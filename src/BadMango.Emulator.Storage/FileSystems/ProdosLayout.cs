@@ -59,8 +59,8 @@ public static class ProdosLayout
     /// <summary>Blocks on an 800K disk.</summary>
     public const int Floppy800KBlocks = 1600;
 
-    /// <summary>Largest block count the block-device runtime mounts.</summary>
-    public const int MaxBlockCount = 65535;
+    /// <summary>Largest block count a ProDOS volume uses. Aliases <see cref="BlockVolumeLimits.MaxBlocks"/>.</summary>
+    public const int MaxBlockCount = BlockVolumeLimits.MaxBlocks;
 
     /// <summary>Directory blocks a standard floppy-or-larger volume uses.</summary>
     public const int StandardDirectoryBlocks = 4;
