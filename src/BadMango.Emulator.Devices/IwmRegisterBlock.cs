@@ -85,6 +85,8 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
     private readonly Action<IEventContext> motorOffDue;
 
+    private readonly Action<IEventContext> driftDue;
+
     private readonly bool diskIILocked;
 
     private readonly Action<Drive525, byte>? freshByteObserver;
@@ -222,6 +224,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         this.diskIILocked = diskIILocked;
         this.freshByteObserver = freshByteObserver;
         motorOffDue = OnMotorOffDue;
+        driftDue = DriftRecompute;
     }
 
     /// <summary>
@@ -1159,7 +1162,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
             (Cycle)(ulong)(trackBytes * DiskIIController.CyclesPerByte),
             ScheduledEventKind.DeviceTimer,
             priority: 0,
-            callback: DriftRecompute,
+            callback: driftDue,
             tag: this);
         driftScheduled = true;
     }
