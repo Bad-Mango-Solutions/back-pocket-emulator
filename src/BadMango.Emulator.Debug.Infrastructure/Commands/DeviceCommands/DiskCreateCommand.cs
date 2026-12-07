@@ -19,7 +19,7 @@ using BadMango.Emulator.Storage.Media;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Implements <c>disk create &lt;path&gt; [--size 5.25|140K|3.5|800K|1M..32M|&lt;blocks&gt;]
+/// Implements <c>disk create &lt;path&gt; [--size 5.25|140K|160K|3.5|800K|1M..32M|&lt;blocks&gt;]
 /// [--format raw|dos33|prodos] [--bootable &lt;bootimage&gt;] [--volume-name &lt;name&gt;]
 /// [--volume-number &lt;n&gt;] [--only-uppercase]</c>.
 /// </para>
@@ -32,7 +32,7 @@ using BadMango.Emulator.Storage.Media;
 /// <para>
 /// The <c>raw</c> format produces a zero-filled image at the requested geometry.
 /// The <c>dos33</c> format additionally writes a DOS 3.3 VTOC and an empty catalog
-/// track on a 35-track 5.25" image. The <c>prodos</c> format writes a ProDOS volume
+/// track on a 35- or 40-track 5.25" image. The <c>prodos</c> format writes a ProDOS volume
 /// directory plus the volume bitmap sized for the chosen geometry.
 /// </para>
 /// <para>
@@ -84,7 +84,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public override string Usage =>
-        "disk-create <path> [--size 5.25|140K|400K|720K|3.5|800K|1.44MB|1M..32M|<blocks>] [--format raw|dos33|prodos] " +
+        "disk-create <path> [--size 5.25|140K|160K|400K|720K|3.5|800K|1.44MB|1M..32M|<blocks>] [--format raw|dos33|prodos] " +
         "[--bootable <bootimage>] [--volume-name <name>] [--volume-number <n>] [--only-uppercase]";
 
     /// <inheritdoc/>
@@ -94,8 +94,8 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
     public string DetailedDescription =>
         "Creates a new disk image at the supplied path. The container (raw sector image, " +
         "2MG, or HDV) is chosen by file extension. The default format is 'raw' (zero-filled). " +
-        "'dos33' additionally writes a DOS 3.3 VTOC and an empty catalog track on a 35-track " +
-        "5.25\" image; 'prodos' writes a ProDOS volume directory plus a sized volume bitmap. " +
+        "'dos33' additionally writes a DOS 3.3 VTOC and an empty catalog track on a 35- or " +
+        "40-track 5.25\" image; 'prodos' writes a ProDOS volume directory plus a sized volume bitmap. " +
         "When '--bootable' is supplied, ProDOS destinations copy only blocks 0–1; DOS 3.3 " +
         "destinations copy tracks 0–2 sector by sector by physical sector. Raw destinations " +
         "use the same region implied by their destination sector order. HDV images copy " +
@@ -111,7 +111,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
             "--size",
             null,
             "5.25|140K|3.5|800K|1M..32M|<blocks>",
-            "Image geometry (case-insensitive). '5.25' or '140K' = 280 blocks, '400K' = 800 blocks, '720K' = 1440 blocks, '3.5' or '800K' = 1600 blocks, '1.44MB' = 2880 blocks, '1M'..'32M' selects an N-megabyte ProDOS volume (capped at 65535 blocks). Defaults to 5.25 for sector containers, 800K for DiskCopy 4.2, and 32M for .hdv.",
+            "Image geometry (case-insensitive). '5.25' or '140K' = 280 blocks, '160K' = 320 blocks, '400K' = 800 blocks, '720K' = 1440 blocks, '3.5' or '800K' = 1600 blocks, '1.44MB' = 2880 blocks, '1M'..'32M' selects an N-megabyte ProDOS volume (capped at 65535 blocks). Defaults to 5.25 for sector containers, 800K for DiskCopy 4.2, and 32M for .hdv.",
             null),
         new CommandOption(
             "--format",
@@ -431,6 +431,8 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
             case "5.25":
             case "140k":
                 return (DiskGeometry.Standard525Dos, FivePointTwoFiveBlocks, null);
+            case "160k":
+                return (MediaFormats.Apple160K.ToDiskGeometry(SectorOrder.Dos33), MediaFormats.Apple160K.BlockCount, null);
             case "3.5":
             case "800k":
                 return (null, ThreePointFiveBlocks, null);
@@ -554,7 +556,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
 
         if (geom is not null)
         {
-            payloadLength = FivePointTwoFiveBytes;
+            payloadLength = checked((int)geom.Value.TotalBytes);
             sectorOrder = container switch
             {
                 ContainerKind.Do => SectorOrder.Dos33,
@@ -607,7 +609,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
                     throw new ArgumentException("--format dos33 requires a 5.25\" DOS-ordered container.");
                 }
 
-                WriteDos33Structures(payload, volumeNumber ?? 254, bootData is not null);
+                WriteDos33Structures(payload, volumeNumber ?? 254, bootData is not null, geom.Value.TrackCount);
                 break;
             case FormatKind.ProDos:
                 if (sectorOrder == SectorOrder.Dos33)
@@ -615,7 +617,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
                     throw new ArgumentException("--format prodos requires a ProDOS-ordered container.");
                 }
 
-                WriteProDosStructures(payload, volumeName ?? "BLANK", geom is null ? blockCount : FivePointTwoFiveBlocks, sectorOrder, onlyUppercase);
+                WriteProDosStructures(payload, volumeName ?? "BLANK", geom is null ? blockCount : checked((int)(geom.Value.TotalBytes / BlockSize)), sectorOrder, onlyUppercase);
                 break;
         }
 
@@ -632,7 +634,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         return payload;
     }
 
-    private static void WriteDos33Structures(byte[] dosOrderedImage, int volumeNumber, bool bootable)
+    private static void WriteDos33Structures(byte[] dosOrderedImage, int volumeNumber, bool bootable, int trackCount)
     {
         // VTOC at track 17, sector 0 (DOS-logical 0 == file offset 17 * 16 * 256 = 69632).
         const int track = 17;
@@ -648,13 +650,13 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         vtoc[0x27] = 0x7A;
         vtoc[0x30] = 18; // last allocated track (just past catalog)
         vtoc[0x31] = 1; // direction
-        vtoc[0x34] = 0x23; // 35 tracks
+        vtoc[0x34] = (byte)trackCount;
         vtoc[0x35] = 0x10; // 16 sectors
         vtoc[0x36] = 0x00;
         vtoc[0x37] = 0x01; // 256 bytes / sector
 
         // Track allocation bitmap at offset 0x38; 4 bytes per track (high byte = sectors 15..8, low byte = sectors 7..0; 1 = free).
-        for (var t = 0; t < 35; t++)
+        for (var t = 0; t < trackCount; t++)
         {
             var bm = vtoc.Slice(0x38 + (t * 4), 4);
             bool fullyUsed;

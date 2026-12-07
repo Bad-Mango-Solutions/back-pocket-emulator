@@ -130,6 +130,43 @@ public class Drive525Tests
         });
     }
 
+    /// <summary>A 40-track image reaches quarter-track 156 by default.</summary>
+    [Test]
+    public void SetPhaseLines_ClampsAtFortyTrackCylinder()
+    {
+        using var logger = NewLogger();
+        WithTempNib(trackCount: 40, readOnly: false, media =>
+        {
+            var drive = new Drive525(0, logger, static _ => { }, static (_, _, _) => { });
+            drive.Media = media;
+            for (var i = 0; i < 80 && drive.QuarterTrack < 156; i++)
+            {
+                Step(drive, direction: 1);
+            }
+
+            Assert.That(drive.QuarterTrack, Is.EqualTo(156));
+        });
+    }
+
+    /// <summary>A drive can declare a lower mechanical track capability.</summary>
+    [Test]
+    public void SetPhaseLines_LowerCapabilityClampsBelowMediaTrackCount()
+    {
+        using var logger = NewLogger();
+        WithTempNib(trackCount: 40, readOnly: false, media =>
+        {
+            var drive = new Drive525(0, logger, static _ => { }, static (_, _, _) => { }, maximumTrackCount: 30);
+            drive.Media = media;
+            for (var i = 0; i < 80 && drive.QuarterTrack < 116; i++)
+            {
+                Step(drive, direction: 1);
+            }
+
+            Assert.That(drive.QuarterTrack, Is.EqualTo(116));
+            Assert.That(drive.MaximumTrackCount, Is.EqualTo(30));
+        });
+    }
+
     /// <summary>
     /// Enable gates the read sample. A clock advances one nibble per
     /// <see cref="DiskIIController.CyclesPerByte"/>; a null clock does not, and it

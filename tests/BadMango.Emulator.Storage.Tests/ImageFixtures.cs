@@ -15,6 +15,9 @@ internal static class ImageFixtures
     /// <summary>The total payload byte length of an extra-track 36-track / 16-sector / 256-byte image.</summary>
     public const int FivePointTwoFiveExtraTrackBytes = 36 * 16 * 256;
 
+    /// <summary>The total payload byte length of a 40-track / 16-sector / 256-byte image.</summary>
+    public const int FivePointTwoFiveFortyTrackBytes = 40 * 16 * 256;
+
     /// <summary>
     /// Returns a deterministic 35-track / 16-sector / 256-byte payload seeded by
     /// <paramref name="seed"/>.
@@ -38,6 +41,16 @@ internal static class ImageFixtures
     public static byte[] Random525ExtraTrackPayload(int seed)
     {
         var data = new byte[FivePointTwoFiveExtraTrackBytes];
+        new Random(seed).NextBytes(data);
+        return data;
+    }
+
+    /// <summary>Returns a deterministic 40-track / 16-sector / 256-byte payload.</summary>
+    /// <param name="seed">Random seed.</param>
+    /// <returns>A 163840-byte buffer.</returns>
+    public static byte[] Random525FortyTrackPayload(int seed)
+    {
+        var data = new byte[FivePointTwoFiveFortyTrackBytes];
         new Random(seed).NextBytes(data);
         return data;
     }
