@@ -387,7 +387,7 @@ clear.
 | `COP`, `BRK` | allowed | Enter K as syscall or breakpoint |
 | PHP, flag operations not changing I, stock instructions | allowed | Privilege is outside P |
 | Unassigned `$42 xx` | NOP | Consumes the prefix and `xx` |
-| `$42 $F0` feature probe | allowed | Reports the protected profile |
+| `$42 $F0 $EA` feature probe | allowed | Reports the protected profile |
 
 Fail loudly: a sensitive operation never becomes a silent no-op in U.
 
@@ -404,7 +404,7 @@ The protected system group is contiguous:
 
 | Bytes | Provisional mnemonic | Operand | Privilege | Meaning |
 | --- | --- | --- | --- | --- |
-| `$42 $F0` | PFEAT | none | U | Set C if the protected profile is present; otherwise WDM leaves C unchanged |
+| `$42 $F0 $EA` | PFEAT | fixed `$EA` | U | Set C if the protected profile is present; on a stock CPU WDM consumes `$42 $F0`, `$EA` runs as NOP, and C is unchanged |
 | | `$42 $F1 id` | MRS | register ID | K | Read the selected system register/view into C |
 | `$42 $F2 id` | MSR | register ID | K | Write C to the selected system register/view |
 | `$42 $F3` | RTE | none | K | Return from protected trap |
@@ -423,19 +423,26 @@ The protected system group is contiguous:
 
 ### 7.1 Operand-byte caveat and detection
 
-Stock WDM consumes only the byte after `$42`. A three-byte protected
-instruction therefore cannot be issued safely until software knows that the
-profile is present: on a stock CPU its operand would be executed as another
-opcode. Software must first execute the two-byte sequence:
+Stock WDM is a two-byte instruction: it consumes `$42` and the one byte after
+it. A three-byte protected instruction therefore cannot be issued safely until
+software knows that the profile is present: on a stock CPU its operand would be
+executed as another opcode.
+
+PFEAT avoids this the same way `H.CALL IDENT` (`$42 $42 $EA`) does. It is
+encoded as `$42 $F0 $EA`, with a fixed trailing `$EA`. On a stock 65816 the WDM
+consumes `$42 $F0` and the `$EA` then executes as a one-byte NOP, so the whole
+sequence is harmless. Software detects the profile with:
 
 ```text
 CLC
-$42 $F0       ; PFEAT
+$42 $F0 $EA   ; PFEAT
 BCS protected
 ```
 
-PFEAT itself has no operand and C remains clear on stock 65816 WDM, so the
-probe fails closed. H.CALL selectors retain the same detect-then-use concern.
+C remains clear on a stock CPU, so the probe fails closed. PFEAT is the
+CPU-level twin of `H.CALL IDENT`, which detects the host. System instructions
+that carry a real operand byte (`MRS id`, `MSR id`) are valid only after a
+successful PFEAT check; H.CALL selectors carry the same detect-then-use rule.
 
 The disassembler shows assigned names only after the extension has been
 selected; otherwise `$42 $xx` remains WDM plus its signature byte. This
