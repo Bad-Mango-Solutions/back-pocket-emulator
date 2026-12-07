@@ -159,48 +159,17 @@ public sealed class DiskCheckCommand : CommandHandlerBase, ICommandHelp
             this.logger.Debug("Disk check read {Bytes} bytes from {Path}", file.Length, path);
         }
 
-        DiskImageOpenResult? open = null;
-        string? openError = null;
-        var factory = debug.DiskImageFactory;
-        if (factory is not null)
+        using var open = DiskHeaderAccess.TryOpenReadOnly(debug.DiskImageFactory, path, this.logger, out var openError);
+        var view = DiskHeaderAccess.Build(path, "image", path, file, open);
+        var inspection = DiskHeaderInspector.Inspect(view);
+        if (inspection.Check.Findings.Count == 0 && openError is not null)
         {
-            // A rejected .hdv length disposes the backend before the message is formatted.
-            try
-            {
-                open = factory.Open(path, forceReadOnly: true);
-            }
-            catch (Exception ex) when (ex is IOException
-                                       or UnauthorizedAccessException
-                                       or InvalidDataException
-                                       or NotSupportedException
-                                       or ArgumentException
-                                       or ObjectDisposedException)
-            {
-                openError = $"Cannot open '{path}': {ex.Message}";
-                if (this.logger.IsEnabled(LogEventLevel.Debug))
-                {
-                    this.logger.Debug(ex, "Disk image did not open for {Path}", path);
-                }
-            }
+            return CommandResult.Error(openError);
         }
 
-        try
-        {
-            var view = DiskHeaderAccess.Build(path, "image", path, file, open);
-            var inspection = DiskHeaderInspector.Inspect(view);
-            if (inspection.Check.Findings.Count == 0 && openError is not null)
-            {
-                return CommandResult.Error(openError);
-            }
-
-            var text = DiskHeaderText.FormatCheck(inspection.Check);
-            this.renderer.WriteDiskHeaderCheck(debug.Output, inspection.Check, text, json || this.renderer.JsonOutput);
-            return CommandResult.Ok();
-        }
-        finally
-        {
-            open?.Dispose();
-        }
+        var text = DiskHeaderText.FormatCheck(inspection.Check);
+        this.renderer.WriteDiskHeaderCheck(debug.Output, inspection.Check, text, json || this.renderer.JsonOutput);
+        return CommandResult.Ok();
     }
 
     private void WriteReport(IDebugContext debug, DiskHeaderView view, bool json)

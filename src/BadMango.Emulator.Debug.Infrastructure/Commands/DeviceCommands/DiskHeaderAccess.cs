@@ -10,6 +10,7 @@ using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
 
 using Serilog;
+using Serilog.Events;
 
 /// <summary>
 /// Reads an image file and builds the view the header checker uses.
@@ -138,6 +139,45 @@ internal static class DiskHeaderAccess
             UnitFor(path, open, container),
             open is not null,
             index => ReadBlock(file, payloadOffset, blockSize, blockCount, media, index));
+    }
+
+    /// <summary>
+    /// Opens an image read-only. A rejected file returns <see langword="null"/> and <paramref name="error"/>.
+    /// </summary>
+    /// <param name="factory">The image factory, or <see langword="null"/> when the context has none.</param>
+    /// <param name="path">The image path.</param>
+    /// <param name="logger">Logger for the rejection.</param>
+    /// <param name="error">The open error when the method returns <see langword="null"/> after a rejection.</param>
+    /// <returns>The open image, or <see langword="null"/> when it cannot be opened.</returns>
+    internal static DiskImageOpenResult? TryOpenReadOnly(DiskImageFactory? factory, string path, ILogger logger, out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+        error = null;
+        if (factory is null)
+        {
+            return null;
+        }
+
+        // A rejected .hdv length disposes the backend before the message is formatted.
+        try
+        {
+            return factory.Open(path, forceReadOnly: true);
+        }
+        catch (Exception ex) when (ex is IOException
+                                   or UnauthorizedAccessException
+                                   or InvalidDataException
+                                   or NotSupportedException
+                                   or ArgumentException
+                                   or ObjectDisposedException)
+        {
+            error = $"Cannot open '{path}': {ex.Message}";
+            if (logger.IsEnabled(LogEventLevel.Debug))
+            {
+                logger.Debug(ex, "Disk image did not open for {Path}", path);
+            }
+
+            return null;
+        }
     }
 
     /// <summary>

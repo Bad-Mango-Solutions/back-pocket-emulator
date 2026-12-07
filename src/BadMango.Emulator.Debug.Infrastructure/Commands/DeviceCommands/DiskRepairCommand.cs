@@ -157,84 +157,55 @@ public sealed class DiskRepairCommand : CommandHandlerBase, ICommandHelp
             this.logger.Debug("Disk repair read {Bytes} bytes from {Path}", file.Length, path);
         }
 
-        DiskImageOpenResult? open = null;
-        var factory = debug.DiskImageFactory;
-        if (factory is not null)
+        using var open = DiskHeaderAccess.TryOpenReadOnly(debug.DiskImageFactory, path, this.logger, out _);
+        var view = DiskHeaderAccess.Build(path, "image", path, file, open);
+        var inspection = DiskHeaderInspector.Inspect(view);
+        var wrote = false;
+        string? outputPath = inspection.Edits.Count == 0 ? null : destination;
+        if (inspection.Edits.Count > 0 && !dryRun)
         {
-            // A rejected .hdv length disposes the backend before the message is formatted.
-            try
+            if (!inPlace)
             {
-                open = factory.Open(path, forceReadOnly: true);
-            }
-            catch (Exception ex) when (ex is IOException
-                                       or UnauthorizedAccessException
-                                       or InvalidDataException
-                                       or NotSupportedException
-                                       or ArgumentException
-                                       or ObjectDisposedException)
-            {
-                if (this.logger.IsEnabled(LogEventLevel.Debug))
+                try
                 {
-                    this.logger.Debug(ex, "Disk image did not open for repair of {Path}", path);
+                    File.Copy(path, destination, overwrite: false);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return CommandResult.Error($"Cannot copy '{path}' to '{destination}': {ex.Message}");
                 }
             }
-        }
 
-        try
-        {
-            var view = DiskHeaderAccess.Build(path, "image", path, file, open);
-            var inspection = DiskHeaderInspector.Inspect(view);
-            var wrote = false;
-            string? outputPath = inspection.Edits.Count == 0 ? null : destination;
-            if (inspection.Edits.Count > 0 && !dryRun)
+            if (!DiskHeaderAccess.TryWritePatches(destination, inspection.Edits, out var writeError))
             {
+                this.logger.Warning("Disk repair failed while writing {Path}: {Message}", destination, writeError);
                 if (!inPlace)
                 {
-                    try
-                    {
-                        File.Copy(path, destination, overwrite: false);
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        return CommandResult.Error($"Cannot copy '{path}' to '{destination}': {ex.Message}");
-                    }
+                    this.DeletePartial(destination);
                 }
 
-                if (!DiskHeaderAccess.TryWritePatches(destination, inspection.Edits, out var writeError))
-                {
-                    this.logger.Warning("Disk repair failed while writing {Path}: {Message}", destination, writeError);
-                    if (!inPlace)
-                    {
-                        this.DeletePartial(destination);
-                    }
-
-                    return CommandResult.Error(writeError ?? "Cannot write the repaired image.");
-                }
-
-                wrote = true;
-                this.logger.Information("Disk repair wrote {Count} byte patches to {Path}", inspection.Edits.Count, destination);
+                return CommandResult.Error(writeError ?? "Cannot write the repaired image.");
             }
 
-            var patches = inspection.Edits.Select(DiskHeaderText.ToPayload).ToArray();
-            var payload = new DiskHeaderRepairPayload(
-                "image",
-                path,
-                outputPath,
-                dryRun,
-                inPlace,
-                wrote,
-                patches.Length,
-                patches,
-                inspection.Notes,
-                inspection.Check);
-            var text = DiskHeaderText.FormatRepair(payload);
-            this.renderer.WriteDiskHeaderRepair(debug.Output, payload, text, json || this.renderer.JsonOutput);
-            return CommandResult.Ok();
+            wrote = true;
+            this.logger.Information("Disk repair wrote {Count} byte patches to {Path}", inspection.Edits.Count, destination);
         }
-        finally
-        {
-            open?.Dispose();
-        }
+
+        var patches = inspection.Edits.Select(DiskHeaderText.ToPayload).ToArray();
+        var payload = new DiskHeaderRepairPayload(
+            "image",
+            path,
+            outputPath,
+            dryRun,
+            inPlace,
+            wrote,
+            patches.Length,
+            patches,
+            inspection.Notes,
+            inspection.Check);
+        var text = DiskHeaderText.FormatRepair(payload);
+        this.renderer.WriteDiskHeaderRepair(debug.Output, payload, text, json || this.renderer.JsonOutput);
+        return CommandResult.Ok();
     }
 
     private bool IsMounted(IDebugContext debug, string path)

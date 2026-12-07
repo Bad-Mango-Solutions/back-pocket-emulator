@@ -1006,12 +1006,12 @@ public sealed class DiskHeaderCheckRepairTests
     private void Run(Action<Harness> body)
     {
         var root = Directory.CreateTempSubdirectory("bms-disk-header-").FullName;
-        var output = new StringWriter();
-        var error = new StringWriter();
-        var dispatcher = new CommandDispatcher();
-        var context = new DebugContext(dispatcher, output, error);
         try
         {
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            var dispatcher = new CommandDispatcher();
+            using var context = new DebugContext(dispatcher, output, error);
             context.AttachDiskImageFactory(new DiskImageFactory());
             var renderer = DebugOutputRenderer.PlainText;
             var detector = new AppleFileSystemDetector(
@@ -1032,9 +1032,6 @@ public sealed class DiskHeaderCheckRepairTests
         }
         finally
         {
-            output.Dispose();
-            error.Dispose();
-            context.Dispose();
             try
             {
                 if (Directory.Exists(root))
