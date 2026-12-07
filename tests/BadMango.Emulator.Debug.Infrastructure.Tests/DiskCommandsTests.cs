@@ -315,7 +315,7 @@ public sealed class DiskCommandsTests
         var result = cmd.Execute(this.debugContext, [path, "--format", "prodos", "--volume-name", "BLANK"]);
         Assert.That(result.Success, Is.True, result.Message);
 
-        var open = (Image525AndBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
+        using var open = (Image525AndBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
         Assert.That(open.Format, Is.EqualTo(DiskImageFormat.TwoImgProDos));
 
         // Header must parse correctly.
@@ -345,7 +345,7 @@ public sealed class DiskCommandsTests
         var result = cmd.Execute(this.debugContext, [path, "--size", "32M", "--format", "prodos", "--volume-name", "BIG"]);
         Assert.That(result.Success, Is.True, result.Message);
 
-        var open = (ImageBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
+        using var open = (ImageBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
         var head = new byte[64];
         using (var stream = File.OpenRead(path))
         {
@@ -380,7 +380,7 @@ public sealed class DiskCommandsTests
         var result = cmd.Execute(this.debugContext, [path, "--format", "dos33", "--volume-number", "200"]);
         Assert.That(result.Success, Is.True, result.Message);
 
-        var open = (Image525AndBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
+        using var open = (Image525AndBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
         var head = File.ReadAllBytes(path);
         var header = TwoImgHeader.Parse(head.AsSpan(0, 64));
         Assert.Multiple(() =>
