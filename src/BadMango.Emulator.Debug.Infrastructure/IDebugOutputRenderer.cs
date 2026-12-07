@@ -153,6 +153,30 @@ public interface IDebugOutputRenderer
     void WriteDiskFile(TextWriter output, DiskFilePayload payload, string text, bool forceJson = false);
 
     /// <summary>
+    /// Writes header findings from <c>disk check</c>.
+    /// </summary>
+    /// <param name="output">The writer that receives the result.</param>
+    /// <param name="payload">The findings payload.</param>
+    /// <param name="text">The human-readable listing used when JSON is off.</param>
+    /// <param name="forceJson">
+    /// When <see langword="true"/>, write the envelope even if <see cref="JsonOutput"/> is false.
+    /// <c>disk check --json</c> uses this.
+    /// </param>
+    void WriteDiskHeaderCheck(TextWriter output, DiskHeaderCheckPayload payload, string text, bool forceJson = false);
+
+    /// <summary>
+    /// Writes the byte patches from <c>disk repair</c>.
+    /// </summary>
+    /// <param name="output">The writer that receives the result.</param>
+    /// <param name="payload">The repair payload.</param>
+    /// <param name="text">The human-readable listing used when JSON is off.</param>
+    /// <param name="forceJson">
+    /// When <see langword="true"/>, write the envelope even if <see cref="JsonOutput"/> is false.
+    /// <c>disk repair --json</c> uses this.
+    /// </param>
+    void WriteDiskHeaderRepair(TextWriter output, DiskHeaderRepairPayload payload, string text, bool forceJson = false);
+
+    /// <summary>
     /// Writes the mapping-trace state and ring.
     /// </summary>
     /// <param name="output">The writer that receives the result.</param>
