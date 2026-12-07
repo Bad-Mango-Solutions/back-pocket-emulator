@@ -203,7 +203,7 @@ public sealed class DrivePortCardTests
             Power(machine);
             ICpu cpu = machine.Cpu;
 
-            ((IProfileBootSurface)card).SetPendingBootProfileUnit(1);
+            ((IBootableStorageSurface)card).SetPendingBootCandidate(1);
             cpu.SetPC(0xC700);
             RunUntilHalt(machine);
 
@@ -216,6 +216,103 @@ public sealed class DrivePortCardTests
                 Assert.That(cpu.Peek8(0x002B), Is.EqualTo(0x70));
                 Assert.That(cpu.Peek8(0x036C), Is.EqualTo(0x00));
                 Assert.That(cpu.Peek8(0x03D5), Is.EqualTo(0x3F));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a scan boot reads the drive cache, including nibbles that have not been flushed.
+    /// </summary>
+    [Test]
+    public void ScanArmedFloppy525Boot_ReadsUnflushedTrackCache()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string diskPath = Path.Join(root, "boot.dsk");
+            WriteSyntheticBootDsk(diskPath, marker0: 0x33, marker1: 0x77);
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "image": "boot.dsk" } ] }"""));
+            DrivePortCard card = CardIn(machine, 7);
+            Power(machine);
+            Drive525 drive = card.GetFloppyDrive(0);
+            byte[] replacement = EncodeBootTrack(marker0: 0x44, marker1: 0x55);
+            drive.SetWriteRequest(true);
+            for (int index = 0; index < replacement.Length; index++)
+            {
+                drive.WriteData(replacement[index], now: null);
+            }
+
+            drive.SetWriteRequest(false);
+            Assert.That(drive.IsTrackDirty, Is.True);
+
+            ((IBootableStorageSurface)card).SetPendingBootCandidate(1);
+            machine.Cpu.SetPC(0xC700);
+            RunUntilHalt(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(0x0800), Is.EqualTo(0x01));
+                Assert.That(machine.Cpu.Peek8(0x0240), Is.EqualTo(0x44));
+                Assert.That(machine.Cpu.Peek8(0x0241), Is.EqualTo(0x55));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies an untargeted scan entry boots 5.25" nibble media ahead of an earlier block unit.
+    /// </summary>
+    [Test]
+    public void ScanArmedBoot_PrefersNibbleFloppyOverEarlierBlockUnit()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 2);
+            WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77);
+            using IMachine machine = Build(
+                root,
+                Card(
+                    7,
+                    """
+                    {
+                      "drives": [
+                        { "unit": 1, "image": "disk.hdv" },
+                        { "unit": 2, "kind": "floppy525", "image": "boot.dsk" }
+                      ]
+                    }
+                    """));
+            DrivePortCard card = CardIn(machine, 7);
+            Power(machine);
+            IReadOnlyList<BootableUnit> candidates = ((IBootableStorageSurface)card).GetBootCandidates();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(candidates[0].Unit, Is.EqualTo(1));
+                Assert.That(candidates[0].Access, Is.EqualTo(BootAccessPath.Block));
+                Assert.That(candidates[1].Unit, Is.EqualTo(2));
+                Assert.That(candidates[1].Kind, Is.EqualTo(VolumeKind.Floppy525));
+                Assert.That(candidates[1].Access, Is.EqualTo(BootAccessPath.Nibble));
+            });
+
+            ((IBootableStorageSurface)card).SetPendingBootCandidate(null);
+            machine.Cpu.SetPC(0xC700);
+            RunUntilHalt(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.Cpu.Peek8(0x0800), Is.EqualTo(0x01));
+                Assert.That(machine.Cpu.Peek8(0x0240), Is.EqualTo(0x33));
+                Assert.That(machine.Cpu.Peek8(0x0241), Is.EqualTo(0x77));
             });
         }
         finally
@@ -497,63 +594,77 @@ public sealed class DrivePortCardTests
         byte[] image = new byte[tracks * sectorsPerTrack * bytesPerSector];
 
         byte[] sector0 = new byte[bytesPerSector];
-        sector0[0x00] = 0x01;
-        sector0[0x01] = 0xA5; // LDA $3D
-        sector0[0x02] = 0x3D;
-        sector0[0x03] = 0xC9; // CMP #$01
-        sector0[0x04] = 0x01;
-        sector0[0x05] = 0xD0; // BNE done
-        sector0[0x06] = 0x1D;
-        sector0[0x07] = 0xA9; // LDA #marker0
-        sector0[0x08] = marker0;
-        sector0[0x09] = 0x8D; // STA $0240
-        sector0[0x0A] = 0x40;
-        sector0[0x0B] = 0x02;
-        sector0[0x0C] = 0xA9; // LDA #$00
-        sector0[0x0D] = 0x00;
-        sector0[0x0E] = 0x85; // STA $26
-        sector0[0x0F] = 0x26;
-        sector0[0x10] = 0xA9; // LDA #$09
-        sector0[0x11] = 0x09;
-        sector0[0x12] = 0x85; // STA $27
-        sector0[0x13] = 0x27;
-        sector0[0x14] = 0xA9; // LDA #$01
-        sector0[0x15] = 0x01;
-        sector0[0x16] = 0x85; // STA $3D
-        sector0[0x17] = 0x3D;
-        sector0[0x18] = 0xA9; // LDA #$00
-        sector0[0x19] = 0x00;
-        sector0[0x1A] = 0x85; // STA $41
-        sector0[0x1B] = 0x41;
-        sector0[0x1C] = 0xA9; // LDA #$C7
-        sector0[0x1D] = 0xC7;
-        sector0[0x1E] = 0x48; // PHA
-        sector0[0x1F] = 0xA9; // LDA #$5B
-        sector0[0x20] = 0x5B;
-        sector0[0x21] = 0x48; // PHA
-        sector0[0x22] = 0x60; // RTS -> $C75C
-        sector0[0x23] = 0xEA; // padding
-        sector0[0x24] = 0xAD; // done: LDA $0900
-        sector0[0x25] = 0x00;
-        sector0[0x26] = 0x09;
-        sector0[0x27] = 0x8D; // STA $0241
-        sector0[0x28] = 0x41;
-        sector0[0x29] = 0x02;
-        sector0[0x2A] = 0xDB; // STP
-
+        FillBootSector(sector0, marker0);
         byte[] sector1 = new byte[bytesPerSector];
         sector1[0x00] = marker1;
 
         WritePhysicalSector(image, track: 0, sector: 0, sector0);
         WritePhysicalSector(image, track: 0, sector: 1, sector1);
         File.WriteAllBytes(path, image);
+    }
 
-        static void WritePhysicalSector(byte[] destination, int track, int sector, byte[] source)
-        {
-            int logical = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, sector);
-            int offset = ((track * 16) + logical) * GcrEncoder.BytesPerSector;
-            source.CopyTo(destination, offset);
-        }
+    private static byte[] EncodeBootTrack(byte marker0, byte marker1)
+    {
+        byte[] sectors = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
+        FillBootSector(sectors.AsSpan(0, GcrEncoder.BytesPerSector), marker0);
+        sectors[GcrEncoder.BytesPerSector] = marker1;
+        byte[] nibbles = new byte[GcrEncoder.StandardTrackLength];
+        GcrEncoder.EncodeTrack(volume: 254, track: 0, sectors, nibbles);
+        return nibbles;
+    }
+
+    private static void FillBootSector(Span<byte> sector, byte marker0)
+    {
+        sector[0x00] = 0x01;
+        sector[0x01] = 0xA5; // LDA $3D
+        sector[0x02] = 0x3D;
+        sector[0x03] = 0xC9; // CMP #$01
+        sector[0x04] = 0x01;
+        sector[0x05] = 0xD0; // BNE done
+        sector[0x06] = 0x1D;
+        sector[0x07] = 0xA9; // LDA #marker0
+        sector[0x08] = marker0;
+        sector[0x09] = 0x8D; // STA $0240
+        sector[0x0A] = 0x40;
+        sector[0x0B] = 0x02;
+        sector[0x0C] = 0xA9; // LDA #$00
+        sector[0x0D] = 0x00;
+        sector[0x0E] = 0x85; // STA $26
+        sector[0x0F] = 0x26;
+        sector[0x10] = 0xA9; // LDA #$09
+        sector[0x11] = 0x09;
+        sector[0x12] = 0x85; // STA $27
+        sector[0x13] = 0x27;
+        sector[0x14] = 0xA9; // LDA #$01
+        sector[0x15] = 0x01;
+        sector[0x16] = 0x85; // STA $3D
+        sector[0x17] = 0x3D;
+        sector[0x18] = 0xA9; // LDA #$00
+        sector[0x19] = 0x00;
+        sector[0x1A] = 0x85; // STA $41
+        sector[0x1B] = 0x41;
+        sector[0x1C] = 0xA9; // LDA #$C7
+        sector[0x1D] = 0xC7;
+        sector[0x1E] = 0x48; // PHA
+        sector[0x1F] = 0xA9; // LDA #$5B
+        sector[0x20] = 0x5B;
+        sector[0x21] = 0x48; // PHA
+        sector[0x22] = 0x60; // RTS -> $C75C
+        sector[0x23] = 0xEA; // padding
+        sector[0x24] = 0xAD; // done: LDA $0900
+        sector[0x25] = 0x00;
+        sector[0x26] = 0x09;
+        sector[0x27] = 0x8D; // STA $0241
+        sector[0x28] = 0x41;
+        sector[0x29] = 0x02;
+        sector[0x2A] = 0xDB; // STP
+    }
+
+    private static void WritePhysicalSector(byte[] destination, int track, int sector, byte[] source)
+    {
+        int logical = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, sector);
+        int offset = ((track * 16) + logical) * GcrEncoder.BytesPerSector;
+        source.CopyTo(destination, offset);
     }
 
     private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer, ushort block)

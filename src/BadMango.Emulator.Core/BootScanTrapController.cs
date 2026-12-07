@@ -269,13 +269,6 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
         return sloop == SloopLdyOpcode && dec == SloopDecOpcode && decOperand == SloopDecOperand;
     }
 
-    private static int Rank(VolumeKind kind) => kind switch
-    {
-        VolumeKind.Floppy525 => 0,
-        VolumeKind.Floppy35 => 1,
-        _ => 2,
-    };
-
     private void LogSloopUnarmed()
     {
         if (this.logger is null || !this.logger.IsEnabled(LogEventLevel.Debug))
@@ -314,9 +307,9 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
         }
 
         this.MarkAttempt(target);
-        if (this.slots?.GetCard(target.Slot) is IProfileBootSurface profileSurface)
+        if (this.slots?.GetCard(target.Slot) is IBootableStorageSurface storageSurface)
         {
-            profileSurface.SetPendingBootProfileUnit(target.Unit);
+            storageSurface.SetPendingBootCandidate(target.Unit);
             this.pendingUnitBySlot.Remove(target.Slot);
         }
         else if (target.Unit is int unit)
@@ -373,9 +366,9 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
                 blockSurface.ClearPendingBootUnit();
             }
 
-            if (this.slots.GetCard(slot) is IProfileBootSurface profileSurface)
+            if (this.slots.GetCard(slot) is IBootableStorageSurface storageSurface)
             {
-                profileSurface.ClearPendingBootProfileUnit();
+                storageSurface.ClearPendingBootCandidate();
             }
         }
     }
@@ -485,15 +478,15 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
                 continue;
             }
 
-            if (snapshot.SupportsProfileUnitOverride)
+            if (snapshot.SupportsStorageBoot)
             {
                 IEnumerable<int> orderedUnits = snapshot.UnitOrder
                     .Where(snapshot.HasUnit)
                     .Where(unit => !this.skipEmptyDrives || snapshot.HasMedia(unit))
-                    .OrderBy(unit => Rank(snapshot.KindOf(unit)));
+                    .OrderBy(unit => BootScanOrder.Rank(snapshot.KindOf(unit)));
                 foreach (int unit in orderedUnits)
                 {
-                    int rank = this.removableMediaPrecedence ? Rank(snapshot.KindOf(unit)) : 0;
+                    int rank = this.removableMediaPrecedence ? BootScanOrder.Rank(snapshot.KindOf(unit)) : 0;
                     ranked.Add(new SlotRank(slot, rank, unit));
                 }
 
@@ -516,14 +509,14 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
 
                     if (block.TryGetBootUnit(unit, out BlockBootUnit bootUnit))
                     {
-                        int rank = this.removableMediaPrecedence ? Rank(bootUnit.Kind) : 0;
+                        int rank = this.removableMediaPrecedence ? BootScanOrder.Rank(bootUnit.Kind) : 0;
                         ranked.Add(new SlotRank(slot, rank, unit));
                     }
                 }
 
                 if (snapshot.IsDiskIiLike)
                 {
-                    int rank = this.removableMediaPrecedence ? Rank(VolumeKind.Floppy525) : 0;
+                    int rank = this.removableMediaPrecedence ? BootScanOrder.Rank(VolumeKind.Floppy525) : 0;
                     ranked.Add(new SlotRank(slot, rank, null));
                 }
 
@@ -531,7 +524,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
             }
 
             VolumeKind kind = this.skipEmptyDrives ? snapshot.BestPresentKind : snapshot.BestKind;
-            int slotRank = this.removableMediaPrecedence ? Rank(kind) : 0;
+            int slotRank = this.removableMediaPrecedence ? BootScanOrder.Rank(kind) : 0;
             ranked.Add(new SlotRank(slot, slotRank, null));
         }
 
@@ -569,11 +562,11 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
             return true;
         }
 
-        if (snapshot.SupportsProfileUnitOverride)
+        if (snapshot.SupportsStorageBoot)
         {
-            if (!snapshot.HasUnit(target.Unit.Value))
+            if (!BootScanOrder.IsConfiguredUnit(snapshot.UnitOrder, target.Unit.Value))
             {
-                error = $"Slot {target.Slot} unit {target.Unit.Value} is not configured.";
+                error = BootScanOrder.UnknownUnitMessage(target.Slot, target.Unit.Value);
                 return false;
             }
 
@@ -593,9 +586,9 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
             return false;
         }
 
-        if (!snapshot.HasUnit(target.Unit.Value))
+        if (!BootScanOrder.IsConfiguredUnit(snapshot.UnitOrder, target.Unit.Value))
         {
-            error = $"Slot {target.Slot} unit {target.Unit.Value} is not configured.";
+            error = BootScanOrder.UnknownUnitMessage(target.Slot, target.Unit.Value);
             return false;
         }
 
@@ -642,9 +635,9 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
                     clearableBlockSurface.ClearPendingBootUnit();
                 }
 
-                if (this.slots?.GetCard(slot) is IProfileBootSurface clearableProfileSurface)
+                if (this.slots?.GetCard(slot) is IBootableStorageSurface clearableStorageSurface)
                 {
-                    clearableProfileSurface.ClearPendingBootProfileUnit();
+                    clearableStorageSurface.ClearPendingBootCandidate();
                 }
 
                 return TrapResult.NotHandled;
@@ -680,7 +673,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
         bool diskDrive1HasMedia = false;
         bool isDiskIiLike = card is IDiskController;
         bool supportsBlockOverride = false;
-        bool supportsProfileOverride = false;
+        bool supportsStorageBoot = false;
         VolumeKind bestKind = VolumeKind.Network;
         VolumeKind bestPresentKind = VolumeKind.Network;
         bool sawKind = false;
@@ -696,15 +689,15 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
             Consider(VolumeKind.Floppy525, drive.HasMedia);
         }
 
-        if (card is IProfileBootSurface profileSurface)
+        if (card is IBootableStorageSurface storageSurface)
         {
-            supportsProfileOverride = true;
-            IReadOnlyList<ProfileBootUnit> candidates = profileSurface.GetBootCandidates();
-            foreach (ProfileBootUnit candidate in candidates)
+            supportsStorageBoot = true;
+            IReadOnlyList<BootableUnit> candidates = storageSurface.GetBootCandidates();
+            foreach (BootableUnit candidate in candidates)
             {
                 hasCandidate = true;
-                units[candidate.ProfileUnit] = new BlockUnitMedia(candidate.HasMedia, candidate.Kind);
-                unitOrder.Add(candidate.ProfileUnit);
+                units[candidate.Unit] = new BlockUnitMedia(candidate.HasMedia, candidate.Kind);
+                unitOrder.Add(candidate.Unit);
                 Consider(candidate.Kind, candidate.HasMedia);
             }
         }
@@ -737,7 +730,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
             sawPresentKind ? bestPresentKind : VolumeKind.Network,
             isDiskIiLike,
             supportsBlockOverride,
-            supportsProfileOverride,
+            supportsStorageBoot,
             diskDrive1HasMedia,
             units,
             unitOrder);
@@ -745,13 +738,13 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
 
         void Consider(VolumeKind kind, bool unitHasMedia)
         {
-            if (!sawKind || Rank(kind) < Rank(bestKind))
+            if (!sawKind || BootScanOrder.Rank(kind) < BootScanOrder.Rank(bestKind))
             {
                 bestKind = kind;
                 sawKind = true;
             }
 
-            if (unitHasMedia && (!sawPresentKind || Rank(kind) < Rank(bestPresentKind)))
+            if (unitHasMedia && (!sawPresentKind || BootScanOrder.Rank(kind) < BootScanOrder.Rank(bestPresentKind)))
             {
                 bestPresentKind = kind;
                 sawPresentKind = true;
@@ -769,7 +762,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
         VolumeKind BestPresentKind,
         bool IsDiskIiLike,
         bool SupportsBlockUnitOverride,
-        bool SupportsProfileUnitOverride,
+        bool SupportsStorageBoot,
         bool DiskDrive1HasMedia,
         Dictionary<int, BlockUnitMedia> Units,
         List<int> UnitOrder)

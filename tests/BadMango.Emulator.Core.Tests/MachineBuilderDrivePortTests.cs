@@ -83,10 +83,66 @@ public sealed class MachineBuilderDrivePortTests
         Assert.That(scan!.ConfiguredBootOrder, Is.EqualTo(new[] { "5:1", "5:3" }));
     }
 
-    private static MachineProfile CreateDrivePortProfile()
+    /// <summary>
+    /// Verifies a driveport boot target that is not in the unit declarations is rejected.
+    /// </summary>
+    [Test]
+    public void FromProfile_DrivePortBootOrder_RejectsUnknownUnit()
     {
-        const string json =
+        MachineProfile profile = CreateDrivePortProfile();
+        profile.Boot = new BootProfile { BootOrder = ["5:2"] };
+
+        InvalidOperationException? error = Assert.Throws<InvalidOperationException>(() => Build(profile));
+
+        Assert.That(error!.Message, Does.Contain(BootScanOrder.UnknownUnitMessage(5, 2)));
+    }
+
+    /// <summary>
+    /// Verifies an empty drive list does not accept an arbitrary boot unit.
+    /// </summary>
+    /// <param name="drivesJson">The <c>drives</c> array, or an empty config when the array is omitted.</param>
+    [TestCase("[]")]
+    [TestCase(null)]
+    public void FromProfile_DrivePortBootOrder_RejectsUnitWhenDrivesAreEmpty(string? drivesJson)
+    {
+        MachineProfile profile = CreateDrivePortProfile(drivesJson);
+        profile.Boot = new BootProfile { BootOrder = ["5:1"] };
+
+        InvalidOperationException? error = Assert.Throws<InvalidOperationException>(() => Build(profile));
+
+        Assert.That(error!.Message, Does.Contain(BootScanOrder.UnknownUnitMessage(5, 1)));
+    }
+
+    private static void Build(MachineProfile profile)
+    {
+        var cpu = new Mock<ICpu>();
+        cpu.Setup(core => core.Halted).Returns(false);
+        cpu.Setup(core => core.IsStopRequested).Returns(false);
+        cpu.Setup(core => core.Step()).Returns(new CpuStepResult(CpuRunState.Running, 1));
+
+        using IMachine built = new MachineBuilder()
+            .WithCpuFactory(_ => cpu.Object)
+            .AddComponent(new SlotManager(new IOPageDispatcher()))
+            .RegisterStandardDeviceFactories()
+            .FromProfile(profile)
+            .Build();
+        Assert.That(built.Cpu, Is.Not.Null);
+    }
+
+    private static MachineProfile CreateDrivePortProfile()
+        => CreateDrivePortProfile(
             """
+            [
+              { "unit": 1, "kind": "floppy525" },
+              { "unit": 3, "kind": "floppy35", "blocks": 1600 }
+            ]
+            """);
+
+    private static MachineProfile CreateDrivePortProfile(string? drivesJson)
+    {
+        string config = drivesJson is null ? "{}" : $$"""{ "drives": {{drivesJson}} }""";
+        string json =
+            $$"""
             {
               "name": "driveport-test",
               "displayName": "DrivePort Test",
@@ -111,12 +167,7 @@ public sealed class MachineBuilderDrivePortTests
                       "slot": 5,
                       "type": "driveport",
                       "id": "driveport",
-                      "config": {
-                        "drives": [
-                          { "unit": 1, "kind": "floppy525" },
-                          { "unit": 3, "kind": "floppy35", "blocks": 1600 }
-                        ]
-                      }
+                      "config": {{config}}
                     }
                   ]
                 }

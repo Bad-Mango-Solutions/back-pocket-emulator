@@ -451,6 +451,52 @@ public sealed class Drive525 : IDriveLines
     }
 
     /// <summary>
+    /// Copies the nibble image the read head would return for <paramref name="quarterTrack"/>.
+    /// </summary>
+    /// <param name="quarterTrack">The quarter-track to copy.</param>
+    /// <param name="destination">The destination. Its length must equal <see cref="I525Media.OptimalTrackLength"/>.</param>
+    /// <returns>
+    /// <see langword="true"/> when the nibbles were copied. A dirty cache for that quarter-track
+    /// is copied as stored. Any other dirty cache is committed with <see cref="Flush"/> before
+    /// the requested quarter-track is loaded through the same cache the IWM read path uses.
+    /// </returns>
+    internal bool TryCopyQuarterTrack(int quarterTrack, Span<byte> destination)
+    {
+        I525Media? mounted = Media;
+        if (mounted is null)
+        {
+            return false;
+        }
+
+        if ((uint)quarterTrack >= (uint)mounted.Geometry.QuarterTrackCount
+            || destination.Length != mounted.OptimalTrackLength)
+        {
+            return false;
+        }
+
+        if (CachedTrack is null || cachedQuarterTrack != quarterTrack)
+        {
+            if (cachedQuarterTrack != quarterTrack)
+            {
+                Flush();
+                CachedTrack = null;
+                cachedQuarterTrack = -1;
+            }
+
+            QuarterTrack = quarterTrack;
+            EnsureTrackLoaded();
+        }
+
+        if (CachedTrack is null || CachedTrack.Length != destination.Length)
+        {
+            return false;
+        }
+
+        CachedTrack.AsSpan().CopyTo(destination);
+        return true;
+    }
+
+    /// <summary>
     /// Advances the platter to <paramref name="now"/> in whole nibble-times.
     /// A null cache leaves the spin position unchanged.
     /// </summary>

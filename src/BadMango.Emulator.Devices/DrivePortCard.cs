@@ -24,7 +24,7 @@ using Serilog;
 /// DrivePort slot card that routes SmartPort calls to block units and $C0nX soft switches to IWM 5.25" drives.
 /// </summary>
 [DeviceType("driveport")]
-public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetReceiver, IDisposable, IProfileStorageCardWithTrackMedia, IProfileIdentified, IProfileBootSurface
+public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetReceiver, IDisposable, IProfileStorageCardWithTrackMedia, IProfileIdentified, IBootableStorageSurface
 {
     private const byte BootEntryOffset = 0x10;
     private const byte ProdosEntryOffset = 0x80;
@@ -47,13 +47,15 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private readonly ILogger logger;
     private readonly BlockDeviceRuntime runtime;
     private readonly IwmRegisterBlock iwm;
-    private readonly List<DriveDeclaration> blockDeclarationsInProfileOrder = [];
-    private readonly List<int> profileUnitsInCardOrder = [];
+    private readonly List<DriveDeclaration> declarationsInCardOrder = [];
+    private readonly byte[] decodedTrack = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
+    private readonly byte[] blockTransfer = new byte[BootBlockSize];
     private readonly Dictionary<int, int> profileToSmartPortUnit = [];
     private readonly Dictionary<int, int> smartPortToProfileUnit = [];
     private readonly List<int> floppyProfileUnitsInOrder = [];
     private readonly Dictionary<int, int> profileToFloppyDriveIndex = [];
     private readonly Drive525[] floppyDrives = new Drive525[MaxFloppyUnits];
+    private byte[] nibbleTrack = [];
     private DiskIIBootRom? bootRom;
     private IEventContext? eventContext;
     private IBusTarget? romRegion;
@@ -307,20 +309,24 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     }
 
     /// <inheritdoc />
-    public IReadOnlyList<ProfileBootUnit> GetBootCandidates()
+    public IReadOnlyList<BootableUnit> GetBootCandidates()
     {
-        var candidates = new List<ProfileBootUnit>(profileUnitsInCardOrder.Count);
-        foreach (int profileUnit in profileUnitsInCardOrder)
+        var candidates = new List<BootableUnit>(declarationsInCardOrder.Count);
+        foreach (DriveDeclaration declaration in declarationsInCardOrder)
         {
-            if (TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out _, out DriveSnapshot drive))
+            if (declaration.Kind == VolumeKind.Floppy525)
             {
-                candidates.Add(new ProfileBootUnit(profileUnit, drive.HasMedia, VolumeKind.Floppy525));
+                if (TryGetFloppyDriveSnapshotForProfileUnit(declaration.Unit, out _, out DriveSnapshot drive))
+                {
+                    candidates.Add(new BootableUnit(declaration.Unit, drive.HasMedia, VolumeKind.Floppy525, AccessFor(declaration)));
+                }
+
                 continue;
             }
 
-            if (TryGetBlockUnitForProfileUnit(profileUnit, out _, out BlockUnitSnapshot unit))
+            if (TryGetBlockUnitForProfileUnit(declaration.Unit, out _, out BlockUnitSnapshot unit))
             {
-                candidates.Add(new ProfileBootUnit(profileUnit, unit.HasMedia, unit.Kind));
+                candidates.Add(new BootableUnit(declaration.Unit, unit.HasMedia, unit.Kind, AccessFor(declaration)));
             }
         }
 
@@ -328,22 +334,22 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     }
 
     /// <inheritdoc />
-    public void SetPendingBootProfileUnit(int? profileUnit)
+    public void SetPendingBootCandidate(int? unit)
     {
-        if (profileUnit.HasValue
-            && !profileToFloppyDriveIndex.ContainsKey(profileUnit.Value)
-            && !profileToSmartPortUnit.ContainsKey(profileUnit.Value))
+        if (unit.HasValue
+            && !profileToFloppyDriveIndex.ContainsKey(unit.Value)
+            && !profileToSmartPortUnit.ContainsKey(unit.Value))
         {
-            throw new ArgumentOutOfRangeException(nameof(profileUnit), profileUnit.Value, "The profile unit is not configured on this DrivePort card.");
+            throw new ArgumentOutOfRangeException(nameof(unit), unit.Value, "The profile unit is not configured on this DrivePort card.");
         }
 
         pendingScanBootArmed = true;
-        pendingScanBootProfileUnit = profileUnit;
+        pendingScanBootProfileUnit = unit;
         activeFloppyScanBootProfileUnit = null;
     }
 
     /// <inheritdoc />
-    public void ClearPendingBootProfileUnit()
+    public void ClearPendingBootCandidate()
     {
         pendingScanBootArmed = false;
         pendingScanBootProfileUnit = null;
@@ -620,6 +626,22 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         eventContext = null;
     }
 
+    /// <summary>
+    /// Gets the 5.25" mechanism for a configured drive index.
+    /// </summary>
+    /// <param name="driveIndex">Zero for drive 1, one for drive 2.</param>
+    /// <returns>The mechanism.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="driveIndex"/> is outside 0 or 1.</exception>
+    internal Drive525 GetFloppyDrive(int driveIndex)
+    {
+        if ((uint)driveIndex >= MaxFloppyUnits)
+        {
+            throw new ArgumentOutOfRangeException(nameof(driveIndex), "Drive index must be 0 or 1.");
+        }
+
+        return floppyDrives[driveIndex];
+    }
+
     private static BlockTimingOptions ParseTimingOptions(JsonElement? cardConfig)
     {
         if (cardConfig is not { ValueKind: JsonValueKind.Object } config)
@@ -671,23 +693,17 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         if (profileToSmartPortUnit.TryGetValue(declaration.Unit, out int existingSmartPortUnit))
         {
             smartPortUnit = existingSmartPortUnit;
-            int existingIndex = blockDeclarationsInProfileOrder.FindIndex(d => d.Unit == declaration.Unit);
-            if (existingIndex >= 0)
-            {
-                blockDeclarationsInProfileOrder[existingIndex] = declaration;
-            }
         }
         else
         {
-            smartPortUnit = blockDeclarationsInProfileOrder.Count + 1;
+            smartPortUnit = CountBlockDeclarations() + 1;
             profileToSmartPortUnit[declaration.Unit] = smartPortUnit;
             smartPortToProfileUnit[smartPortUnit] = declaration.Unit;
-            blockDeclarationsInProfileOrder.Add(declaration);
         }
 
+        RememberDeclaration(declaration);
         DriveDeclaration remappedDeclaration = declaration with { Unit = smartPortUnit };
         runtime.AddUnit(remappedDeclaration, blockMedia, imagePath);
-        TrackProfileUnitOrder(declaration.Unit);
         RegenerateFirmwareRomIfMachineOff();
     }
 
@@ -719,15 +735,33 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         Drive525 drive = floppyDrives[driveIndex];
         drive.Media = trackMedia;
         drive.ImagePath = imagePath;
-        TrackProfileUnitOrder(declaration.Unit);
+        RememberDeclaration(declaration);
     }
 
-    private void TrackProfileUnitOrder(int profileUnit)
+    private void RememberDeclaration(DriveDeclaration declaration)
     {
-        if (!profileUnitsInCardOrder.Contains(profileUnit))
+        int index = declarationsInCardOrder.FindIndex(existing => existing.Unit == declaration.Unit);
+        if (index >= 0)
         {
-            profileUnitsInCardOrder.Add(profileUnit);
+            declarationsInCardOrder[index] = declaration;
+            return;
         }
+
+        declarationsInCardOrder.Add(declaration);
+    }
+
+    private int CountBlockDeclarations()
+    {
+        int count = 0;
+        foreach (DriveDeclaration declaration in declarationsInCardOrder)
+        {
+            if (declaration.Kind != VolumeKind.Floppy525)
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private int RequireFloppyDriveIndex(int profileUnit)
@@ -815,9 +849,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             return TrapResult.NotHandled;
         }
 
-        foreach (ProfileBootUnit candidate in OrderedScanCandidates(skipEmpty: true))
+        foreach (BootableUnit candidate in OrderedScanCandidates(skipEmpty: true))
         {
-            if (!TryBootProfileUnit(cpu, slotToken, candidate.ProfileUnit))
+            if (!TryBootProfileUnit(cpu, slotToken, candidate.Unit))
             {
                 continue;
             }
@@ -873,54 +907,65 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         return TrapResult.SuccessWithRedirect(new Cycle(8), BootEntryAddress);
     }
 
-    private IEnumerable<ProfileBootUnit> OrderedScanCandidates(bool skipEmpty)
+    private IEnumerable<BootableUnit> OrderedScanCandidates(bool skipEmpty)
     {
-        IEnumerable<ProfileBootUnit> candidates = GetBootCandidates();
+        IEnumerable<BootableUnit> candidates = GetBootCandidates();
         if (skipEmpty)
         {
             candidates = candidates.Where(static candidate => candidate.HasMedia);
         }
 
         return candidates
-            .OrderBy(static candidate => candidate.Kind == VolumeKind.Floppy525 ? 0 : candidate.Kind == VolumeKind.Floppy35 ? 1 : 2)
-            .ThenBy(candidate => profileUnitsInCardOrder.IndexOf(candidate.ProfileUnit));
+            .OrderBy(static candidate => BootScanOrder.Rank(candidate.Kind))
+            .ThenBy(candidate => DeclarationIndex(candidate.Unit));
+    }
+
+    private int DeclarationIndex(int unit)
+    {
+        for (int index = 0; index < declarationsInCardOrder.Count; index++)
+        {
+            if (declarationsInCardOrder[index].Unit == unit)
+            {
+                return index;
+            }
+        }
+
+        return int.MaxValue;
     }
 
     private bool TryBootProfileUnit(ICpu cpu, int slotToken, int profileUnit)
     {
-        if (TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out int driveIndex, out DriveSnapshot drive))
+        BootableUnit? selected = null;
+        foreach (BootableUnit candidate in GetBootCandidates())
         {
-            if (drive.HasMedia && drive.Geometry is DiskGeometry geometry && IsDiskIiGeometry(geometry))
+            if (candidate.Unit == profileUnit)
             {
-                if (!TryBootFloppy525(cpu, slotToken, profileUnit, driveIndex))
-                {
-                    return false;
-                }
-
-                return true;
+                selected = candidate;
+                break;
             }
-
-            if (!TryGetBlockUnitForProfileUnit(profileUnit, out int blockUnit, out BlockUnitSnapshot blockSnapshot)
-                || !blockSnapshot.HasMedia)
-            {
-                return false;
-            }
-
-            return TryBootBlockUnit(cpu, slotToken, blockUnit);
         }
 
-        if (!TryGetBlockUnitForProfileUnit(profileUnit, out int smartPortUnit, out BlockUnitSnapshot snapshot) || !snapshot.HasMedia)
+        if (selected is null || !selected.Value.HasMedia)
         {
             return false;
         }
 
-        return TryBootBlockUnit(cpu, slotToken, smartPortUnit);
+        BootableUnit chosen = selected.Value;
+        if (chosen.Access == BootAccessPath.Nibble)
+        {
+            return TryGetFloppyDriveIndexForProfileUnit(profileUnit, out int driveIndex)
+                && TryBootFloppy525(cpu, slotToken, profileUnit, driveIndex);
+        }
+
+        return TryGetBlockUnitForProfileUnit(profileUnit, out int blockUnit, out BlockUnitSnapshot snapshot)
+            && snapshot.HasMedia
+            && TryBootBlockUnit(cpu, slotToken, blockUnit);
     }
 
     private bool TryBootFloppy525(ICpu cpu, int slotToken, int profileUnit, int driveIndex)
     {
         Drive525 drive = floppyDrives[driveIndex];
-        if (drive.Media is null)
+        if (drive.Media is not I525Media mounted || !IsDiskIiGeometry(mounted.Geometry))
         {
             return false;
         }
@@ -928,7 +973,6 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         iwm.SelectDrive(driveIndex);
         BusAccess access = default;
         iwm.Write(0x09, 0x00, in access);
-        drive.ResetTransientState();
 
         BuildDecodeTable(cpu);
         cpu.Poke8(SlotIndexAddress, (byte)slotToken);
@@ -963,7 +1007,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             int track = cpu.Peek8(TrackAddress);
             int sector = cpu.Peek8(SectorAddress);
             ushort destination = (ushort)(cpu.Peek8(BufferPointerLowAddress) | (cpu.Peek8(BufferPointerHighAddress) << 8));
-            if (!TryReadPhysicalSector(drive, track, sector, destination, cpu))
+            if (!TryReadDriveSector(drive, track, sector, destination, cpu))
             {
                 return false;
             }
@@ -980,64 +1024,59 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         return true;
     }
 
-    private bool TryReadPhysicalSector(Drive525 drive, int track, int sector, ushort destination, ICpu cpu)
+    private bool TryReadDriveSector(Drive525 drive, int track, int sector, ushort destination, ICpu cpu)
     {
-        I525Media? media = drive.Media;
-        if (media is null)
+        I525Media? mounted = drive.Media;
+        if (mounted is null
+            || (uint)track >= (uint)mounted.Geometry.TrackCount
+            || (uint)sector >= (uint)mounted.Geometry.SectorsPerTrack)
         {
             return false;
         }
 
-        if (track < 0 || track >= media.Geometry.TrackCount || sector < 0 || sector >= media.Geometry.SectorsPerTrack)
+        int length = mounted.OptimalTrackLength;
+        if (nibbleTrack.Length != length)
+        {
+            nibbleTrack = new byte[length];
+        }
+
+        if (!drive.TryCopyQuarterTrack(checked(track * 4), nibbleTrack))
         {
             return false;
         }
 
-        int quarterTrack = checked(track * 4);
-        if (quarterTrack >= media.Geometry.QuarterTrackCount)
-        {
-            return false;
-        }
-
-        byte[] nibbles = new byte[media.OptimalTrackLength];
-        media.ReadTrack(quarterTrack, nibbles);
-
-        Span<byte> decoded = stackalloc byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
-        int decodedMask = GcrEncoder.DecodeTrack(nibbles, decoded);
+        int decodedMask = GcrEncoder.DecodeTrack(nibbleTrack, decodedTrack);
         if ((decodedMask & (1 << sector)) == 0)
         {
             return false;
         }
 
-        ReadOnlySpan<byte> source = decoded.Slice(sector * GcrEncoder.BytesPerSector, GcrEncoder.BytesPerSector);
-        for (int index = 0; index < source.Length; index++)
-        {
-            cpu.Poke8((ushort)(destination + index), source[index]);
-        }
-
+        int offset = sector * GcrEncoder.BytesPerSector;
+        BusBlockCopy.WriteSector(cpu, destination, decodedTrack.AsSpan(offset, GcrEncoder.BytesPerSector));
         cpu.Poke8(HeaderTrackAddress, (byte)track);
         return true;
     }
 
     private bool TryBootBlockUnit(ICpu cpu, int slotToken, int blockUnit)
     {
-        IBlockMedia? media = runtime.GetMedia(blockUnit - 1);
-        if (media is null)
+        IBlockMedia? mounted = runtime.GetMedia(blockUnit - 1);
+        if (mounted is null)
         {
             return false;
         }
 
-        byte[] block = new byte[BootBlockSize];
-        media.ReadBlock(0, block);
-        for (int index = 0; index < block.Length; index++)
-        {
-            cpu.Poke8((ushort)(BootBlockAddress + index), block[index]);
-        }
-
+        mounted.ReadBlock(0, blockTransfer);
+        BusBlockCopy.Write(cpu, (ushort)BootBlockAddress, blockTransfer);
         cpu.Registers.X.SetByte((byte)slotToken);
         cpu.Poke8(SlotIndexAddress, (byte)slotToken);
         activeFloppyScanBootProfileUnit = null;
         return true;
+    }
+
+    private BootAccessPath AccessFor(DriveDeclaration declaration)
+    {
+        // Block-mode floppy525 boot will report BootAccessPath.Block from here once that mode exists.
+        return declaration.Kind == VolumeKind.Floppy525 ? BootAccessPath.Nibble : BootAccessPath.Block;
     }
 
     private bool IsDiskIiGeometry(DiskGeometry geometry)
