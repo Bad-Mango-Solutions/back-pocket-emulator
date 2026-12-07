@@ -10,7 +10,7 @@ Grounded at `5437591` (`main` after #567 removed the legacy closure path). `Cpu6
 
 Build five immutable `OpcodeTable`s for the 65816: one emulation table, and one native table for each M/X pair. Build them from one opcode list. Width-sensitive handlers are the #288 methods with two extra type arguments, `TAcc` and `TIndex`. Addressing modes that differ between emulation and native mode are different `IAddressingMode` structs, the same way `ImmediateMode` and `AbsoluteXMode` are different structs today. Each closed generic gets one `static readonly OpcodeDispatch`, cached the way `LDAImmediateDispatch` is cached now.
 
-Each CPU instance holds the active table in an instance field. `Step` loads that field and calls `OpcodeTable.Execute`. The field is replaced at the end of `REP`, `SEP`, `XCE`, `PLP`, and (recommended) `RTI` and `Reset`. The hot loop does not test M, X, or E.
+Each CPU instance holds the active table in an instance field. `Step` loads that field and calls `OpcodeTable.Execute`. The field is replaced at the end of `REP`, `SEP`, `XCE`, `PLP`, and (recommended) `RTI` and `Reset`, and, on a protected profile, at trap entry from U and at `RTE`. The hot loop does not test M, X, or E.
 
 `$42` stays a named `DispatchWdm` slot on every CPU. The stock 65C02 slot is
 the existing 2-byte NOP and a stock 65816 remains WDM. When a host-call,
@@ -220,11 +220,13 @@ Call `SelectTable` at the end of the handlers that change E, M, or X, after the 
 | `XCE` | `$FB` | Exchanges C and E. Entering emulation forces M and X to 1. | The emulation table, or the native 8/8 table on the way out, under the reading in section 8. |
 | `PLP` | `$28` | Pulls P. In emulation mode M and X are forced back to 1. | Native mode, when the pulled M or X differs. |
 | `RTI` | `$40` | Pulls P, and PBR in native mode. | Same as `PLP` for M and X. E is not in the stacked status byte. |
-| `Reset` | — | The emulator reference: reset always returns to emulation mode. `Cpu65C02.Reset` already sets `E`, `CP`, `M`, and `X`. | The emulation table. `Cpu65816.Reset` is still the placeholder. |
+| Trap entry from a user task (protected profile) | — | Mode-clean entry sets native (`E` clear), clears D, and sets I. Stock 65816 interrupt entry still does not change E, M, or X. | Call `SelectTable` after the protected entry writes E. A stock interrupt does not call `SelectTable`. |
+| `RTE` | `$42 $F3` | Restores saved E and stacked P, including M and X. K-only. | Call `SelectTable` for the restored E, M, and X. |
+| `Reset` | — | A stock or protected 65816 resets to emulation mode, like the real chip. A 65832 resets to M2. `Cpu65C02.Reset` already sets `E`, `CP`, `M`, and `X`. | The emulation table on a 65816. The 32-bit table on a 65832. `Cpu65816.Reset` and `Cpu65832.Reset` are still placeholders. |
 
 `REP` that only clears carry still runs `SelectTable` under the simple rule. That is a handful of bit tests and a reference store on an instruction that already rewrote P. It is off the fetch/execute path of every other opcode.
 
-Interrupts, as the emulator reference describes them, push P, clear D, and set I. They do not change M, X, or E. Interrupt entry does not call `SelectTable`. The following instruction runs on the table that was already active.
+Interrupts, as the emulator reference describes them, push P, clear D, and set I. A stock 65816 interrupt does not change M, X, or E, and that entry does not call `SelectTable`. The following instruction runs on the table that was already active. A protected profile also changes E on trap entry from a user task (mode-clean entry sets native) and on `RTE`, and those two events call `SelectTable`. Reset is emulation mode on a stock or protected 65816 and M2 on a 65832.
 
 The debug snapshot in `Cpu65C02.Step` reads metadata before `Execute`, and only when a debug listener is attached. A 65816 step reads that metadata from `active`, so the immediate length matches the table the instruction will run on. The swap happens inside the handler, so the next instruction's fetch sees the new table. The listener-null path, which is the fast path today, does not touch metadata.
 
@@ -322,8 +324,10 @@ add one to `TCU`. That is one fetched byte and one cycle, matching the way
 the primary table uses. Unassigned second-level slots start on a NOP delegate
 that consumes the prefix and the second byte.
 
-`$42 $42` is H.CALL, whose handler consumes the selector byte. There is no
-`Bank4242` and no third opcode table.
+`$42 $42` is H.CALL, whose handler consumes the selector byte. The `$42` slot
+of `Bank42` dispatches that call. There is no deeper opcode bank under it
+and no third opcode table. Unassigned `$42 xx` stays a NOP. The system group
+`$42 $F0`–`$42 $FF` is reserved when the protected table is built.
 
 `$42 xx` is one extra table lookup. Legacy opcodes never enter
 `DispatchWdm`. They take the single `active.Execute` path. The protected
@@ -360,7 +364,7 @@ These change the shape of the tables or the prefix. The recommendations above ar
 5. **Which prefix map is binding?** *Decided (Josh, 2026-11-18 and
    2026-12-07):* `$42` is the only primary-map prefix. It decodes when a
    profile enables it, independently of `CP`; otherwise it is stock WDM.
-   `$42 $42 <selector>` is H.CALL, and `Bank4242` is gone.
+   `$42 $42 <selector>` is H.CALL, and there is no deeper opcode bank under it.
    `$42 $F0`–`$42 $FF` is the protected system group. `$43` remains
    `EOR d,S`, `$44` remains `MVP`, and neither is a prefix.
 
@@ -372,6 +376,5 @@ Cycle counts for specific extended opcodes are not an open design choice yet. Th
 
 - Any code change, including new `CpuInstructions` members (`WDM`, `REP`, `SEP`, `XCE`, `MVP`, `COP`), new mode structs, and a real `Cpu65816.Step`.
 - The #288 edit that introduces `TCpu` on the 65C02 handlers.
-- Opcode assignments outside the protected system group. The plug-in is the
-  table; #920 defines only `$42 $F0`–`$42 $FF`.
+- Opcode assignments in `Bank42` outside the system group. [`protected-65816.md`](architecture/protected-65816.md) assigns `$42 $F0`–`$42 $FF`. Other `Bank42` opcodes remain unassigned and act as a NOP. Operand-carrying system instructions are valid only after a successful PFEAT check.
 - Timing of address-dependent penalties beyond "they stay in the mode struct." The reference's full cycle matrix is an implementation checklist for the builder, not a second design.

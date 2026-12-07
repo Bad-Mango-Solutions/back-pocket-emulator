@@ -1099,7 +1099,7 @@ public void RegisterIIcTraps(ITrapRegistry traps)
 
 ## Part VIII: Compatibility Personalities (65832)
 
-From the privileged spec: the 65832 can run Apple II code in sandboxed contexts.
+From the privileged spec: the 65832 can run Apple II code in sandboxed contexts. That compat window is an M2-kernel mechanism (`COMPATID`). A protected 65816 kernel runs M0 or M1 tasks directly, by identity or by the page map, and does not use this register. See [`protected-65816.md`](architecture/protected-65816.md). Nothing in this part is implemented.
 
 ### 8.1 Compatibility Context
 

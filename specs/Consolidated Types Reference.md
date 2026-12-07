@@ -144,6 +144,9 @@ public struct Registers
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
+// Stored scaffold: CR0, PTBR, VBAR, FAR, FSC, TLS.
+// Architectural set, not stored yet: SR, USP, SSP, and ASID as its own register.
+// Architectural CR0 is PG, UM, NXE, and one reserved PAN bit. Privilege is in SR.
 public struct SystemRegisters
 {
     public DWord CR0;
@@ -270,25 +273,35 @@ public enum AccessFlags : uint
     Decompose    = 1 << 3
 }
 
-public enum FaultKind : byte
+// Host/debug view. Live type is a [Flags] ushort. See the fast-path spec, section 10.
+// Architectural FSC is a separate numbering. 0 means no fault.
+// The FSC-to-FaultKind table is only in specs/architecture/protected-65816.md.
+[Flags]
+public enum FaultKind : ushort
 {
-    None = 0,
-    Unmapped,
-    Permission,
-    Nx,
-    Misaligned,
-    DeviceFault
+    None = 0x0000,
+    Unmapped = 0x0001,
+    Permission = 0x0002,
+    Nx = 0x0004,
+    Misaligned = 0x0008,
+    DeviceFault = 0x0010,
+    Write = 0x0100,
+    Fetch = 0x0200,
+    BankCrossing = 0x0400,
+    Privilege = 0x0800
 }
 
+// Aspirational. Not a type in the tree. Do not copy the FaultKind mapping here.
 public enum FaultStatusCode : uint
 {
-    NotPresent = 0,
-    ReadViolation = 1,
-    WriteViolation = 2,
-    ExecuteViolation = 3,
-    PrivilegeViolation = 4,
-    ReservedBitViolation = 5,
-    DeviceFault = 6
+    None = 0,
+    NotPresent = 1,
+    ReadViolation = 2,
+    WriteViolation = 3,
+    ExecuteViolation = 4,
+    PrivilegeViolation = 5,
+    ReservedBitViolation = 6,
+    DeviceFault = 7
 }
 
 [Flags]

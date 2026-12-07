@@ -2,6 +2,8 @@
 
 This locks the “hard reality” the rest of the platform must obey: privilege, traps, paging, and compatibility mode rules. It’s written so you can implement it in an emulator first, then in hardware later without changing the contract.
 
+> **v0.7 (2026-12-07, #920 / #921) is the current delta.** Later deltas win. Where v0.1–v0.6 disagree with [#920](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/920) or [`specs/architecture/protected-65816.md`](../specs/architecture/protected-65816.md), those win, and the v0.7 section at the end of this file states the correction. The 65832 is not committed, so deviating from the older design is allowed. Nothing in v0.7 is implemented. This file is a decision log: the older sections stay as history.
+
 ------
 
 ## Execution modes and privilege
@@ -20,8 +22,8 @@ This locks the “hard reality” the rest of the platform must obey: privilege,
 ### Global invariants
 
 - **Only K may change architectural mode** (M0/M1/M2).
-- **U may execute in M0 or M1** only via a kernel-created compatibility context; user code cannot “flip” itself into legacy mode.
-- **All traps/interrupts enter K mode** in **M2**, regardless of the mode of the interrupted context (see trap entry).
+- **U may execute in M0 or M1** only via a kernel-created compatibility context under an M2 kernel; user code cannot “flip” itself into legacy mode. Under an M1/K kernel, U tasks in M0 or M1 run directly (no compat-context id). Only K changes `E`. See v0.7.
+- **All traps/interrupts enter K** in the profile's native mode: **M2** on a 65832, native **M1** on the protected 65816, regardless of the interrupted mode (see trap entry and v0.7).
 
 ------
 
@@ -39,7 +41,7 @@ This locks the “hard reality” the rest of the platform must obey: privilege,
 
 - **CR0 (feature/control):**
   - **PG:** paging enable
-  - **UM:** user-mode enable (if cleared, U behaves as K for bring-up; optional but useful)
+  - **UM:** user-mode enable (if cleared, U behaves as K for bring-up). v0.7: `CR0.UM` resets to 0 and is required, not optional, on the protected 65816.
   - **NX:** enforce non-executable pages (if implemented)
 - **PTBR:** page table base register (physical pointer to root table).
 - **ASID:** address space identifier for TLB tagging (optional in v0.1; reserved field required even if not implemented).
@@ -121,7 +123,7 @@ Bits 8..11 reserved for:
 A translation or permission violation raises a **Page fault** exception with:
 
 - **FAR:** faulting virtual address
-- **FSC:** fault status code (at minimum: not-present, read-violation, write-violation, exec-violation, privilege-violation)
+- **FSC:** fault status code. v0.7 numbers the set and reserves 0 for no fault. The minimum causes remain not-present, read-violation, write-violation, exec-violation, and privilege-violation.
 
 These can be exposed via system registers readable in K.
 
@@ -134,14 +136,14 @@ These can be exposed via system registers readable in K.
 On any exception/interrupt/trap:
 
 1. CPU switches to **K privilege**.
-2. CPU switches to **M2 mode** for handler execution.
+2. CPU switches to the profile's handler mode (v0.1 text said **M2**; v0.7: M2 on a 65832, native M1 on the protected 65816).
 3. CPU saves interrupted context into a defined **trap frame** (see below).
-4. CPU vectors to handler address from the **M2 vector table**.
+4. CPU vectors through the profile's vector table (M2's 32-bit VBAR table, or the protected 65816's stock layout). See v0.7.
 
 ### Vector table
 
-- A fixed base address in virtual memory, e.g. `0x00000000` (or a relocatable **VBAR** system register; recommended).
-- Vector entries are 32-bit addresses.
+- A relocatable **VBAR** (v0.7). The v0.1 example of a fixed `0x00000000` is the hard-reset value of that register, which is the stock vector base, not a permanent address.
+- Vector entries are 32-bit addresses in M2. The protected 65816 keeps 16-bit stock vectors.
 
 Minimum vector set:
 
@@ -154,6 +156,8 @@ Minimum vector set:
 - **BREAKPOINT**
 
 ### Trap frame format (architectural contract)
+
+> **v0.7:** the list below is the M2 save-always frame. The protected 65816 pushes the stock native frame plus one SR word.
 
 Trap entry pushes a fixed frame to the **kernel stack** (K-mode SP), in this order:
 
@@ -178,7 +182,7 @@ The kernel may run a user task in M0 or M1 semantics by setting:
 - task privilege = U
 - task memory map = appropriate compatibility layout
 
-On trap entry, the CPU always returns control to M2 K handlers, with the trap frame recording the prior mode for emulation/return.
+On trap entry under an M2 kernel, the CPU returns control to M2 K handlers, with the trap frame recording the prior mode for emulation/return. Under an M1/K kernel the same trap stays in native M1 (v0.7).
 
 ### Return from trap
 
@@ -189,13 +193,15 @@ On trap entry, the CPU always returns control to M2 K handlers, with the trap fr
 - PC, P
 - registers as defined by the trap frame (or as requested by the kernel)
 
-User code cannot fabricate an `RTE` to gain K; executing `RTE` in U traps as illegal.
+User code cannot fabricate an `RTE` to gain K. v0.7: executing `RTE` in U is a privilege-violation delivered through ABORT, on both profiles, not a separate ILLEGAL vector.
 
 ------
 
 ## Privileged instruction set boundaries
 
 ### Privileged-only operations (must trap in U)
+
+> **v0.7** adds `WAI`, `STP`, `MRS`/`MSR`, `TLBI`, `RTE`, an `XCE` that would change `E`, and `H.CALL` when a ring exists. `RTI`/`PLP`/`REP`/`SEP`/`SEI`/`CLI` trap in U only when they would change `I`.
 
 - Modify CR0/PTBR/ASID/VBAR/FAR/FSC
 - Enable/disable interrupts globally (if exposed)
@@ -206,7 +212,7 @@ User code cannot fabricate an `RTE` to gain K; executing `RTE` in U traps as ill
 
 ### Unprivileged but controlled
 
-- `SYS imm8` is callable from U and enters SYSCALL vector.
+- `SYS imm8` is callable from U and enters the SYSCALL vector on M2. M1 uses `COP imm8` with the same class/number split (v0.7).
 
 ------
 
@@ -364,8 +370,8 @@ This revision locks in: **VBAR**, **save-always trap frames**, and **NX** (no-ex
 ### Invariants
 
 - **Only K may change architectural mode** (M0/M1/M2).
-- **All exceptions/traps/interrupts enter K in M2**, regardless of interrupted mode.
-- **RTE is privileged:** executing `RTE` in U traps as illegal.
+- **All exceptions/traps/interrupts enter K in the profile's native mode** (M2 on a 65832, native M1 on the protected 65816), regardless of interrupted mode. See v0.7.
+- **RTE is privileged:** executing `RTE` in U is a privilege-violation through ABORT (v0.7), not the ILLEGAL vector.
 
 ------
 
@@ -383,7 +389,7 @@ This revision locks in: **VBAR**, **save-always trap frames**, and **NX** (no-ex
 
 - **CR0:**
   - **PG:** paging enable
-  - **UM:** user-mode enable (if cleared, U behaves as K for bring-up; optional but useful)
+  - **UM:** user-mode enable (if cleared, U behaves as K for bring-up). v0.7: `CR0.UM` resets to 0 and is required, not optional, on the protected 65816.
   - **NXE:** NX enforcement enable (**required**; see NX behavior)
 - **VBAR:** vector base address (32-bit, must be 4 KB aligned).
 - **PTBR:** page table base register (physical pointer to L1 root).
@@ -433,7 +439,7 @@ This gives you strong defaults without blocking bootstrap.
 
 ### Fault status codes (minimum set)
 
-`FSC` must encode at least:
+`FSC` must encode at least the causes below. v0.7: the numbered values live in `protected-65816.md`, 0 means no fault, and this file does not copy the `FaultKind` mapping table.
 
 - **not-present**
 - **read-violation**
@@ -441,6 +447,7 @@ This gives you strong defaults without blocking bootstrap.
 - **exec-violation**
 - **privilege-violation**
 - **reserved-bit/format-violation** (helps catch corrupted tables deterministically)
+- **device-fault** (locked in v0.5 / v0.6)
 
 On a page fault, **FAR** is set to the faulting virtual address and **FSC** to the reason before vectoring.
 
@@ -448,15 +455,17 @@ On a page fault, **FAR** is set to the faulting virtual address and **FSC** to t
 
 ## Vectoring with VBAR
 
+> **v0.7:** one relocatable VBAR has two consumers. The M2 form below (4 KB aligned, 32-bit entries) stays for the 65832. The protected 65816 uses the stock 16-bit layout relative to a 64 KB-aligned base. Hard reset sets VBAR to the stock vector base, not a special non-stock default.
+
 ### Vector base
 
 - **VBAR** defines the base address of the vector table in **virtual address space**.
-- **Alignment:** VBAR must be **4 KB aligned**; writes that violate alignment trap (or are masked—recommend trap).
-- **Vector entries:** 32-bit handler addresses stored at `VBAR + 4 \cdot vector_index`.
+- **Alignment:** the M2 form of VBAR must be **4 KB aligned**; writes that violate alignment trap (or are masked—recommend trap). The protected 65816 form is 64 KB aligned. See v0.7.
+- **Vector entries:** 32-bit handler addresses stored at `VBAR + 4 \cdot vector_index` in M2. The protected 65816 does not use this spacing.
 
 ### Minimum vector indices
 
-Define these indices (stable forever):
+Define these indices (stable forever) for the M2 table. v0.7 maps them onto the protected 65816's stock vectors. Privilege faults use ABORT. Where a non-memory illegal-instruction goes on the protected 65816 is an open question recorded in v0.7.
 
 - **0 RESET**
 - **1 NMI**
@@ -476,10 +485,10 @@ Define these indices (stable forever):
 On any exception/interrupt/trap:
 
 1. Switch to **K privilege**.
-2. Switch to **M2 mode** for handler execution.
-3. Switch to **kernel stack** (see KSP).
-4. Push the **full trap frame** (save-always).
-5. Vector to handler `*(VBAR + 4 \cdot vector_index)`.
+2. Switch to the profile's handler mode (this v0.2 list said **M2**; v0.7: M2 or native M1). Protected 65816 entry also clears D, sets I, selects SSP, and pushes the stock frame plus the SR word.
+3. Switch to **kernel stack** (see KSP; the protected 65816 name for KSP is SSP).
+4. Push the profile's frame: the **full trap frame** (save-always) on M2, or the stock native frame plus one SR word on the protected 65816.
+5. Vector to the handler. M2 uses `*(VBAR + 4 \cdot vector_index)`. The protected 65816 uses the stock offset from VBAR. See v0.7.
 
 ### Kernel stack pointer
 
@@ -493,6 +502,8 @@ To keep this implementable and debuggable, define **two stack pointers** archite
 (If you prefer to avoid new registers in the visible set, implement USP/KSP as banked SP values; architecturally the behavior must match.)
 
 ### Trap frame layout (fixed, save-always)
+
+> **v0.7:** this save-always frame stays the M2 frame. The protected 65816 pushes the stock native frame (PBR, PC, P) plus one SR word when `CR0.UM`=1. The handler prologue saves D, DBR, C, X, and Y. `RTE` restores the SR word.
 
 On entry, push in this exact order (lowest address last if stack grows down—what matters is the logical order is fixed and documented):
 
@@ -525,18 +536,23 @@ This is intentionally “too much” in order to be **always correct**, always u
 
 ## Privileged instruction boundaries
 
-Must trap in U:
+Must trap in U (v0.7 is the full list for both profiles):
 
-- writes to **CR0, VBAR, PTBR, ASID, FAR, FSC**
+- writes to **CR0, VBAR, PTBR, ASID, FAR, FSC**, and `MRS`/`MSR` on those registers plus USP/SSP
 - `RTE`
-- TLB invalidate operations (if present)
-- interrupt mask manipulation (if privileged)
-- mode switching (M0/M1/M2)
+- `TLBI`
+- `PROBER`/`PROBEW` (`$42 $F6`/`$42 $F7`)
+- `WAI` and `STP`
+- `XCE` that would change `E`
+- `SEI`/`CLI`/`REP`/`SEP`/`PLP`/`RTI` only when they would change `I` (other flags, including M and X, may be restored)
+- mode switching (M0/M1/M2); only K changes `E`
+- `H.CALL` when a ring exists
 - I/O operations (if privileged model exists)
 
 Unprivileged and defined:
 
-- `SYS imm8` (SYSCALL vector; `imm8` is a syscall class)
+- `SYS imm8` on M2 (SYSCALL vector; `imm8` is a syscall class; the number is in R0)
+- `COP imm8` on M1 (same class/number split; the number is in C). See v0.7.
 
 ------
 
@@ -550,7 +566,7 @@ ABI v1 remains as previously drafted; no changes required for VBAR/NX/save-alway
 - **Caller-saved:** A/X/Y, R0–R3
 - **Callee-saved:** R4–R7 (R7 is canonical FP when used)
 - **Stack alignment:** 16-byte
-- **Syscalls:** `SYS imm8`, R0=syscall#, R1–R3 args, stack spill, Carry indicates error
+- **Syscalls:** M2 keeps `SYS imm8`, R0=syscall#, R1–R3 args, stack spill, Carry indicates error. M1 uses `COP imm8` with the class in the immediate and the number in C, so the split matches. #757 names a software stack and does not define a syscall convention yet. See v0.7.
 
 ------
 
@@ -597,13 +613,16 @@ This section defines what the machine does at “power on,” and how legacy ROM
 
 Represents power-on or a full system reset.
 
+> **v0.7:** reset mode is per profile. A stock or protected 65816 resets into emulation mode. The 65832 resets into M2. Both set `CR0.UM` = 0 and the reserved PAN bit = 0. VBAR resets to the stock vector base (`$000000`). The bullets below are the earlier M2-only list.
+
 Hard reset sets:
 
 - **Privilege:** K
-- **Mode:** M2 (handlers always run in M2)
+- **Mode:** M2 on a 65832 (handlers run in M2). A stock or protected 65816 resets into emulation mode instead (v0.7).
 - **CR0.PG:** 0 (paging disabled)
 - **CR0.NXE:** 0 (NX disabled during earliest bring-up)
-- **VBAR:** implementation-defined default (see below)
+- **CR0.UM:** 0 (v0.7). The reserved PAN bit is 0.
+- **VBAR:** the stock vector base, `$000000` (see v0.7; the earlier text left this implementation-defined)
 - **PC:** loaded from the **RESET vector** (see vector rules)
 - **Registers:** architecturally undefined unless specified here; recommend zeroing in emulator for determinism (non-normative)
 
@@ -616,10 +635,11 @@ Represents a restart initiated by software (e.g., watchdog, kernel request).
 Soft reset sets:
 
 - **Privilege:** K
-- **Mode:** M2
-- **CR0.PG:** unchanged *or* cleared (choose one policy in your platform; recommendation below)
-- **CR0.NXE:** unchanged *or* cleared (same)
-- **VBAR:** unchanged
+- **Mode:** M2 on a 65832. On the protected 65816, soft reset matches hard reset for protection state (v0.7, `protected-65816.md`).
+- **CR0.PG:** cleared on M2 (the recommendation below). The protected 65816 matches hard reset.
+- **CR0.NXE:** cleared on M2 (same). The protected 65816 matches hard reset.
+- **CR0.UM:** left at the kernel's value on M2. The protected 65816 returns it to 0 with the rest of the hard-reset protection state.
+- **VBAR:** unchanged on M2. The protected 65816 returns it to the stock base.
 - **PC:** loaded from RESET vector
 
 **Recommendation (platform-friendly):** soft reset clears **PG** and **NXE** (like hard reset) unless you have a strong reason to preserve them. It makes early bring-up and debugging dramatically easier.
@@ -632,8 +652,8 @@ Soft reset sets:
 
 Because VBAR is a system register but you need *somewhere* to fetch the first instruction from, define a deterministic default:
 
-- On **hard reset**, **VBAR is set to `0x00000000`**.
-- On **soft reset**, VBAR remains unchanged (unless you choose “soft reset acts like hard reset,” which is also defensible—pick one and we’ll freeze it).
+- On **hard reset**, **VBAR is set to `0x00000000`**, the stock vector base for both profiles (v0.7). On the protected 65816 the reset PC is the stock vector at `VBAR + $FFFC` (bank 0 `$00FFFC` while VBAR is zero). On the 65832 the reset entry is the 32-bit word at `VBAR + 0`.
+- On **soft reset**, M2 leaves VBAR unchanged. The protected 65816 follows `protected-65816.md`: soft reset matches hard reset, so VBAR returns to the stock base.
 
 ### RESET vector fetch
 
@@ -738,8 +758,8 @@ This is the “first instruction” story you can build around.
 
 ### Hard reset flow
 
-1. CPU comes up **K + M2**, **PG=0**, **NXE=0**, **VBAR=0**.
-2. CPU reads RESET vector from physical `0x00000000` and jumps there.
+1. A 65832 comes up **K + M2**, **PG=0**, **UM=0**, **NXE=0**, PAN bit 0, **VBAR=0**. A protected 65816 comes up in emulation mode at the stock reset vector and moves VBAR only when the kernel sets it (v0.7).
+2. The 65832 reads the RESET vector from physical `0x00000000` and jumps there. The protected 65816 reads bank 0 `$00FFFC` while VBAR is still the stock base.
 3. Boot ROM code runs:
    - initializes minimal hardware state
    - selects `COMPATID` default (likely 0)
@@ -815,22 +835,27 @@ That makes the early physical map easy to explain (ROM then RAM), and it avoids 
 
 ### Hard reset
 
-- **Mode:** M2
+> **v0.7 overrides the mode and UM lines.** This list is the 65832 profile. `CR0.UM` = 0 and the reserved PAN bit = 0. A protected 65816 hard reset is emulation mode, not M2.
+
+- **Mode:** M2 on a 65832; emulation mode on a stock or protected 65816
 - **Privilege:** K
 - **CR0.PG:** 0
+- **CR0.UM:** 0
 - **CR0.NXE:** 0
-- **VBAR:** `0x00000000`
-- **PC:** loaded from RESET vector at `VBAR + 0`
+- **PAN bit:** 0
+- **VBAR:** `0x00000000` (stock vector base)
+- **PC:** loaded from RESET vector at `VBAR + 0` on the 65832, and from `VBAR + $FFFC` on the protected 65816
 
 This guarantees the first fetch lands in Boot ROM without any special casing.
 
 ### Soft reset
 
-- **Mode:** M2
+- **Mode:** M2 on a 65832. Protected 65816 soft reset matches hard reset (emulation mode).
 - **Privilege:** K
 - **CR0.PG:** 0 (**cleared**)
 - **CR0.NXE:** 0 (**cleared**)
-- **VBAR:** unchanged
+- **CR0.UM:** unchanged on M2 (keeps the kernel's value). 0 on the protected 65816, with the rest of the hard-reset state.
+- **VBAR:** unchanged on M2. Stock base again on the protected 65816.
 - **PC:** loaded from RESET vector using current VBAR
 
 This gives you the “reboot without amnesia” feel while still force-disabling paging/NX for deterministic recovery.
@@ -1282,8 +1307,8 @@ Option 1 is the cleanest because it keeps *everything*—RAM, ROM, MMIO, compat 
 
 ### Reset policy
 
-- **Hard reset:** `PG=0`, `NXE=0`, `VBAR=0x00000000`
-- **Soft reset:** **clears `PG` and `NXE`**, leaves **VBAR unchanged**
+- **Hard reset (65832):** `PG=0`, `UM=0`, `NXE=0`, reserved PAN bit 0, `VBAR=0x00000000`, mode M2. A protected 65816 hard reset is emulation mode at the stock vector base (v0.7).
+- **Soft reset (65832):** **clears `PG` and `NXE`**, leaves **VBAR unchanged**, and leaves `UM` at the kernel's value. The protected 65816 soft reset matches hard reset.
 
 ------
 
@@ -1463,6 +1488,8 @@ You don’t need that now. You just need to not block it.
 # Adding an H privilege ring as a reserved seam
 
 You can absolutely reserve an H ring now without implementing it. The trick is: **define how it looks in the trap frame and privilege encoding**, but allow implementations to behave as if H == K until you turn it on.
+
+> **v0.7:** the **H ring** is this reserved hypervisor privilege. **`H.CALL`** (`$42 $42 <selector>`) is the host-call instruction, not a hypervisor entry. `H.CALL` is kernel-only whenever a ring exists (protected profile on, or 65832 32-bit mode). #870's older "no rings on a 65816" wording is the stock profile only.
 
 ## Privilege encoding update
 
@@ -1647,13 +1674,99 @@ If you tell me your preference (strict fault vs byte-split vs device-defined), I
 
 # Privileged architecture spec v0.7 for 65832
 
-## Protected 65816 amendment (#920)
+## Protected 65816 delta (#920, aligned by #921)
 
-The protected 65816 is a supported M1/K profile with a frozen feature set, and
-it is the 24-bit stepping stone for the 65832. The profile-enabled `$42`
-system encoding, stock-compatible reset policy, P816 VBAR layout, mode-clean
-M1 trap entry, compact 65816 frame, and numbered FSC contract are normative in
-[`specs/architecture/protected-65816.md`](../specs/architecture/protected-65816.md).
-Where that design disagrees with v0.1–v0.6, the #920 design wins. The
-remaining file-by-file compatibility sweep is tracked separately by #921; this
-delta does not rewrite the older text.
+**Status: Design. Nothing in this delta is implemented.** Dated 2026-12-07.
+
+The protected 65816 (M1/K) is a supported profile with a frozen feature set. The 65832 does not retire it. The normative profile text is [`specs/architecture/protected-65816.md`](../specs/architecture/protected-65816.md). Where that page or #920 disagrees with v0.1–v0.6, #920 wins. The 65832 is not committed, so this delta may deviate from the older design. The sections above stay as the log. This delta does not copy the FSC-to-`FaultKind` table; that table lives only in `protected-65816.md`.
+
+### Profiles, traps, and compat contexts
+
+Traps enter K in the profile's native mode: M2 on a 65832, native M1 on the protected 65816. The older "all traps enter K in M2" line is the M2-kernel profile only.
+
+Under an M2 kernel, M0/M1 tasks remain U compatibility contexts and trap to the M2 handler. Under an M1/K kernel, U tasks in M0 or M1 run directly. There is no compat-context id on that profile. Only K changes `E`. The compat window in Architecture Spec Part 2 is an M2-kernel mechanism.
+
+Protected entry from U when `CR0.UM`=1: store S in USP, select SSP, switch to K and native M1 (`E`=0), clear D, set I, use the native vector, and push the stock native frame plus one SR word. A K-to-K trap still uses native entry and the stock frame. It does not push a privilege-transition word.
+
+### Frames and `RTE`
+
+M2 keeps the save-always frame (PC, P, mode and privilege, FAR, FSC, A, X, Y, R0–R7). The protected 65816 frame is the stock native frame (PBR, PC, P) plus one SR word (saved privilege and saved `E`), pushed when `CR0.UM`=1. The handler prologue saves D, DBR, C, X, and Y. `RTE` restores the SR word, the stock frame, and USP or SSP.
+
+`RTE` in U is a privilege-violation on both profiles. It is delivered through the ABORT vector (M2 PAGEFAULT index), not through the ILLEGAL vector. State this once: do not also call it ILLEGAL.
+
+### VBAR
+
+One relocatable VBAR, two views:
+
+| Profile | Alignment | Entry | Hard-reset base |
+| --- | --- | --- | --- |
+| Protected 65816 | 64 KB | Stock 16-bit vector at `VBAR + offset` | `$000000`, so reset is bank 0 `$00FFFC` (`VBAR + $FFFC`) |
+| 65832 M2 | 4 KB | 32-bit handler at `VBAR + 4 * index` | `$000000`, so RESET is the word at `VBAR + 0` |
+
+The CPU acts like a stock 65816 until the kernel moves VBAR. That replaces the older "VBAR = 0 means the M2 table at physical 0 is the only form" reading. M2 still uses index 0 at `VBAR + 0`.
+
+M2 index to protected-65816 vector:
+
+| M2 index | M2 name | Protected 65816 | Offset |
+| --- | --- | --- | --- |
+| 0 | RESET | RESET | `$FFFC` |
+| 1 | NMI | NMI | `$FFEA` native |
+| 2 | IRQ | IRQ | `$FFEE` native |
+| 3 | PAGEFAULT | ABORT | `$FFE8` native |
+| 4 | SYSCALL | COP | `$FFE4` native |
+| 5 | ILLEGAL | See the open question below | No P816 slot assigned |
+| 6 | BREAKPOINT | BRK | `$FFE6` native |
+| 7 | DEBUG | Not in the P816 table | No P816 slot assigned |
+
+Privilege-violation uses ABORT (`$FFE8`), the same vector as a page fault. No new vector is spent. Protected trap entry from a user task is mode-clean native, so an ABORT from an `E`=1 task uses the native vector. The emulation column (`$FFF4` COP, `$FFF8` ABORT, `$FFFA` NMI, `$FFFE` IRQ/BRK) stays for the stock profile. Native `$FFEC` and emulation `$FFF6` stay unused.
+
+### Reset
+
+| Event | 65832 | Protected 65816 |
+| --- | --- | --- |
+| Hard reset mode | K, M2 | K, emulation mode (`E`=1), like the stock chip |
+| `CR0.PG`, `CR0.NXE`, PAN | 0 | 0 |
+| `CR0.UM` | 0 | 0 |
+| VBAR | `$000000` | `$000000` (stock base) |
+| Soft reset | Clears PG and NXE. Leaves VBAR unchanged. Leaves UM at the value the kernel set. | Matches hard reset for protection state, including UM = 0 and VBAR back at the stock base (`protected-65816.md` §2.2) |
+
+### Privilege, CR0, and controlled operations
+
+Privilege and saved mode live in the SR word, outside `P`. CR0 holds PG, UM, NXE, and one reserved PAN bit. The PAN guard is not implemented; the bit is reserved and resets to 0. ASID is its own reserved register, not a CR0 field. USP and SSP (the older KSP name) are architectural.
+
+`CR0.UM` resets to 0. The kernel sets it to opt into protection. On the protected 65816 this bit is required, not an optional bring-up switch.
+
+In U, with `CR0.UM`=1, the following trap. A sensitive operation is never a silent no-op.
+
+- `MRS` / `MSR` on CR0, PTBR, VBAR, ASID, FAR, FSC, USP, and SSP
+- `TLBI`
+- `PROBER` and `PROBEW` (`$42 $F6`/`$42 $F7`)
+- `RTE`
+- `WAI` and `STP`
+- `XCE` that would change `E` (a no-op `XCE` is allowed)
+- `SEI`, `CLI`, `REP`, `SEP`, `PLP`, and `RTI` only when they would change `I`. `RTI` may restore the other flags, M and X included.
+- `H.CALL` whenever a ring exists
+
+`COP` and `BRK` are allowed and enter K. Unassigned `$42 xx` is a NOP.
+
+### `COP` and `SYS`
+
+M1 system call: `COP imm8`. The immediate is the class (class 0 is core) and the number is in C. M2 keeps `SYS imm8` with the same split and the number in R0. The syscall ABI is the same shape in M1 and M2. #757 (guest ABI spike) specifies a software stack and does not define a syscall convention yet, so this delta does not invent one.
+
+### H ring and `H.CALL`
+
+The H ring is the reserved hypervisor privilege (H behaves as K until it exists). `H.CALL` is the host-call instruction `$42 $42 <selector>`. The names share a letter and are not the same mechanism. `H.CALL` is kernel-only whenever a ring exists: the protected profile is on, or the 65832 is in 32-bit mode. On a stock 65816 there is no ring, and #870's profile-flag gate is unchanged.
+
+### FSC
+
+One numbered FSC code set is the architectural encoding. Value 0 means no fault, so a cleared register is unambiguous. The causes are not-present, read-violation, write-violation, exec-violation, privilege-violation, reserved-bit, and device-fault. `FaultKind` stays the host/debug flags view. The single mapping table is in `protected-65816.md`. Do not copy it into this log.
+
+A fault is an ABORT. The faulting instruction commits no register change. The pushed PC is the faulting instruction. The MMU latches FAR and FSC. A fault while taking a fault halts the machine and breaks into the debugger with a report. There is no double-fault vector.
+
+TLB hits add no cycles. A full table walk costs cycles on the slow path only. The hot loop is untouched. The protected profile fixes a full walk at two cycles; this log does not invent a second number.
+
+Transparent-translation windows come later. Nothing is reserved for them now.
+
+### Open question
+
+`protected-65816.md` says a reserved MRS/MSR id (ids 13–255) raises `illegal-instruction`, and it does not assign that event a vector. Privilege-violation, including `RTE` in U, already uses ABORT. Native `$FFEC` and emulation `$FFF6` stay unused, so this delta does not put illegal-instruction in either slot. Where a non-memory illegal-instruction is delivered on the protected 65816 is unresolved. The M2 ILLEGAL index remains for M2 illegal operations that are not privilege faults, such as an R0–R7 access in M0/M1.

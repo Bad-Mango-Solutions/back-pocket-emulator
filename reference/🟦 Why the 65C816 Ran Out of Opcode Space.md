@@ -6,6 +6,8 @@ Let’s build this step by step, starting with the opcode space problem you iden
 
 # 🟦 Why the 65C816 Ran Out of Opcode Space
 
+> **Superseded encoding (Josh, 2026-12-07, #920 / #921).** This file is a historical essay in `reference/`. It is not the ISA. The banks below are the original sketch, not assigned opcodes. `$43` is `EOR d,S` and `$44` is `MVP`; neither is a prefix. `$42` is a prefix only when a profile enables it, independent of `CP`; otherwise it is WDM. `$42 $42` is H.CALL. `$42 $43 xx` is only a possible future bank and is unassigned. System instructions live at `$42 $F0`–`$42 $FF`, assigned by [`specs/architecture/protected-65816.md`](../specs/architecture/protected-65816.md). Operand-carrying system instructions are valid only after a successful PFEAT check (`$42 $F0 $EA`), the same trailing-`$EA` idea as H.CALL IDENT (`$42 $42 $EA`). The old names `ENTER_SUPERVISOR`, `EXIT_SUPERVISOR`, `SET_PAGE_TABLE`, and `SET_ASID` are not opcodes.
+
 The 6502 and 65C816 both use:
 
 - **1‑byte opcodes**
@@ -65,15 +67,17 @@ All of these approaches would work for a “65832.”
 
 This keeps the 65xx “feel” while giving you enormous room to grow.
 
-### ⭐ Proposed scheme:
+### ⭐ Proposed scheme (original essay, not the ISA):
+
+The bullets are the sketch this essay made. The banner above is the binding correction: there is no top-level `$43` or `$44` bank, and `$42 42` is H.CALL rather than a deeper arithmetic bank.
 
 - **$00–$FF** → legacy 6502/65C816 opcodes
 - **$42** → “extended instruction prefix” (just an example)
 - **$42 xx** → 256 new opcodes
-- **$42 42 xx** → 256 more
-- **$42 43 xx** → 256 more
-- **$43 xx** → alternate extended bank
-- **$44 xx** → system/privileged instructions
+- **$42 42 xx** → historical deeper bank; now H.CALL, not a 256-opcode bank
+- **$42 43 xx** → possible future bank, unassigned
+- **$43 xx** → historical alternate bank; `$43` is `EOR d,S`
+- **$44 xx** → historical system sketch; `$44` is `MVP`. System instructions are `$42 $F0`–`$42 $FF`
 
 This gives you:
 
@@ -144,13 +148,15 @@ In this mode:
 - Atomic operations (CAS, XCHG)
 - Block move with 32‑bit counters
 
-### **$44 xx — System/Privilege Instructions**
+### Historical sketch — system and privilege ideas (not a `$44` bank)
 
-- Enter supervisor mode
-- Switch page tables
-- Set interrupt priority
-- Fast interrupt mode
-- System call instruction
+`$44` is `MVP`. The operations this essay listed here are not opcodes under that byte. The binding group is `$42 $F0`–`$42 $FF`:
+
+- Enter supervisor mode — not an instruction. Trap entry enters K. `COP imm8` (M1) and `SYS imm8` (M2) are the system calls.
+- Switch page tables — `MSR` of PTBR, not `SET_PAGE_TABLE`.
+- Set interrupt priority — not assigned. Changing `I` in user mode traps only when the new value would change `I`.
+- Fast interrupt mode — not assigned.
+- System call instruction — `COP` / `SYS`, not a `$44` opcode.
 
 ### **$45 xx — SIMD / Vector Extensions (optional)**
 
@@ -349,7 +355,20 @@ This makes arrays and structures efficient.
 
 ------
 
-# 🟦 **Tier 4 — System / Privileged Instructions ($44 xx)**
+# 🟦 **Tier 4 — historical system sketch (not a current opcode bank)**
+
+This section is the original essay's system list. Those encodings are not the ISA. `$44` is `MVP`. Map the old names onto the `$42 $F0`–`$42 $FF` group, and do not assemble the left-hand bytes:
+
+| Old sketch name | Not the ISA. Use |
+| --- | --- |
+| `44 00` SVC | `COP imm8` on M1, `SYS imm8` on M2 |
+| `44 02` ENTER_SUPERVISOR | Trap entry. There is no enter-supervisor opcode. |
+| `44 03` EXIT_SUPERVISOR | `RTE` (`$42 $F3`) |
+| `44 10` SET_PAGE_TABLE | `MSR` of PTBR (`$42 $F2`) |
+| `44 11` FLUSH_TLB | `TLBIA` / `TLBIVA` (`$42 $F5` / `$42 $F4`) |
+| `44 12` SET_ASID | `MSR` of ASID |
+
+The list below is the historical sketch only.
 
 This bank introduces **modern OS features**.
 
@@ -410,24 +429,26 @@ This would make the 65832 surprisingly competitive for graphics and DSP.
 
 ------
 
-# 🟦 **Tier 6 — Deep Prefixing ($42 42 xx`, `$42 43 xx`, etc.)**
+# 🟦 **Tier 6 — historical deep-prefix sketch**
 
-This is where the design becomes future‑proof.
+This is where the essay looked for more banks. The binding rule is narrower: `$42 $42` is H.CALL and has no bank under it. `$42 $43 xx` is only a possible future bank and is unassigned. There is no `$43` or `$44` prefix, so the `$43 42` and `$44 42` lines are not banks. System instructions are the `$42 $F0`–`$42 $FF` group, not `42 44 xx`.
 
-Each prefix creates a new 256‑opcode bank:
+The original sketch was:
 
-- `42 42 xx` — reserved for future arithmetic
-- `42 43 xx` — reserved for future memory ops
-- `42 44 xx` — reserved for future system ops
-- `43 42 xx` — alternate addressing modes
-- `44 42 xx` — hypervisor instructions
-- `45 42 xx` — extended SIMD
+- `42 42 xx` — was "future arithmetic"; now H.CALL
+- `42 43 xx` — possible future bank, unassigned
+- `42 44 xx` — was "future system"; the system group is `$42 $F0`–`$42 $FF` instead
+- `43 42 xx` — not a bank; `$43` is `EOR d,S`
+- `44 42 xx` — not a bank; `$44` is `MVP`
+- `45 42 xx` — extended SIMD, still unassigned essay material
 
 This gives us **effectively infinite opcode space**.
 
 ------
 
 # 🟦 **The Big Picture (Summary Table)**
+
+The table below is the original essay. It is not the encoding.
 
 | Prefix | Meaning                        | Size        |
 | ------ | ------------------------------ | ----------- |
@@ -439,6 +460,17 @@ This gives us **effectively infinite opcode space**.
 | $42 42 | future arithmetic              | 256         |
 | $42 43 | future memory                  | 256         |
 | ...    | unlimited expansion            | infinite    |
+
+Binding rows as of 2026-12-07. `$43` and `$44` are removed as banks. `$42 $42` is H.CALL. The system group is added.
+
+| Prefix | Meaning | Size |
+| --- | --- | --- |
+| none | 6502 + 65C816 legacy | 256 opcodes |
+| `$42 $42` | H.CALL | selector follows |
+| `$42 $43 xx` | possible future bank, unassigned | not assigned |
+| `$42 $F0`–`$42 $FF` | system group | 16 codes |
+| `$43` | `EOR d,S`, not a prefix | one opcode |
+| `$44` | `MVP`, not a prefix | one opcode |
 
 This is clean, expandable, and faithful to the 65xx lineage.
 
@@ -679,7 +711,7 @@ The chip would reset into **65C816‑compatible native mode** (or even 6502 emul
 
 Introduce a new instruction (using an extended opcode):
 
-- `42 F0` — `XCE32` (exchange carry and 32‑bit mode flag)
+- `42 F0` — `XCE32` (exchange carry and 32‑bit mode flag) (historical: `$42 $F0 $EA` is now PFEAT, and `XCE32` is not assigned)
 
 Mechanics:
 

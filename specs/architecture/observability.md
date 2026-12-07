@@ -199,7 +199,11 @@ path does not consult the flag.
 
 The host-visible registers are `FaultStatus` (`FaultKind`) and `FaultAddress`
 (`Addr`), cleared together by `ClearFaultStatus`. `IDebugSession` forwards
-the same two values as `ushort` and `uint`. The
+the same two values as `ushort` and `uint`. On a protected profile those two
+registers are the host/debug mirror of architectural FAR and FSC, which the
+MMU owns. FSC value 0 means no fault. The FSC-to-`FaultKind` mapping is in
+[`protected-65816.md`](protected-65816.md) and is not copied here. The mirror
+is not implemented. The
 [bus page](bus-mmu.md) leaves the latch rules, `FaultKind`, and `ABORT`
 (`SignalLine.Abort`) in the
 [fast-path specification](../Bus%20Fast%20Path%20and%20Fault%20Registers%20Specification.md#9-fault-registers).

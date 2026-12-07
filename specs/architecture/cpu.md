@@ -144,9 +144,11 @@ The shared file contains `A`, `X`, `Y`, `D`, `SP`, `PC`, `P`, `E`, `CP`, `DBR`,
 `PBR`, `R0` through `R7`, and `System`. These fields match the unified-register
 contract.
 
-`SystemRegisters` stores CR0, PTBR, VBAR, FAR, FSC, and TLS, but a running CPU
-does not consult or enforce those privileged/system fields. `ControlRegisterHelpers`
-is only a review candidate and is not a running privileged CPU implementation.
+`SystemRegisters` stores CR0, PTBR, VBAR, FAR, FSC, and TLS. A running CPU
+does not consult or enforce those fields. The architectural set adds SR, USP,
+and SSP, and CR0's reserved PAN bit. Privilege lives in SR, not in CR0.
+`ControlRegisterHelpers` still reads the old CR0 packing and is only a review
+candidate under #566. It is not a running privileged CPU implementation.
 
 > **Pending removal candidate (until #566):** `ControlRegisterHelpers` in
 > `src/BadMango.Emulator.Core/Cpu/ControlRegisterHelpers.cs` (namespace unchanged);
@@ -207,9 +209,12 @@ handlers.
 
 **Status: Partly implemented**
 
-The 65832 `PrivilegeLevel` enum defines User, Kernel, and Hypervisor values, and
-CR0 control bits are represented in `SystemRegisters`. No running CPU checks
-user-mode access to system registers or traps a privileged access.
+The 65832 `PrivilegeLevel` enum defines User, Kernel, and Hypervisor values.
+Ordering stays `User < Kernel < Hypervisor`, compared with `current >= required`.
+Privilege is stored in the SR word, not in CR0 bits 0-1. CR0 holds PG, UM, NXE,
+and one reserved PAN bit. No running CPU checks user-mode access to system
+registers or traps a privileged access. The stored `SystemRegisters` struct
+does not yet contain SR, USP, or SSP.
 
 ## 4.10 CPU Fault Handling Pattern
 
@@ -233,6 +238,8 @@ operations. An unmapped instruction fetch can set `HaltState.Stp` in the default
   registers.
 
 Reset, including machine reset, does not change `AbortReaction`.
+
+Those two values stay the host/65C02 reactions. A protected profile's guest-visible reaction is separate and not implemented: ABORT vectors through VBAR and, in that profile, ranks above NMI and IRQ. Silicon priority is uncertain in the WDC reference. See [`protected-65816.md`](protected-65816.md) and [`signals.md`](signals.md).
 
 ## Gap 3: CPU Interface for PC Access
 

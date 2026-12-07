@@ -32,11 +32,11 @@ M1 contract is defined in
 [`protected-65816.md`](protected-65816.md) and becomes the reusable stepping
 stone to PocketME.
 
-### 3.5 Fault Status Codes — **Status: Superseded**
+### 3.5 Fault Status Codes — **Status: Superseded as a host enum; aspirational as architectural FSC**
 
-The v1.0 `FaultStatusCode` enum was never implemented. Bus faults use the live `FaultKind` contract and host fault registers implemented in `MainBus`.
+The v1.0 `FaultStatusCode` enum was never implemented. The live host latch is `FaultKind` on `MainBus`. For the protected profile, numbered FSC is the architectural encoding and `FaultKind` stays the host/debug view. Value 0 means no fault. The one mapping table is in [`protected-65816.md`](protected-65816.md). This page does not copy it.
 
-The fault values, fault-register behavior, `FaultKind`, and `ABORT` line are normative in [Bus Fast Path and Fault Registers Specification](../Bus%20Fast%20Path%20and%20Fault%20Registers%20Specification.md). This page does not duplicate or restate them.
+The implemented fault-register behavior, `FaultKind` bits, and `ABORT` line are normative in [Bus Fast Path and Fault Registers Specification](../Bus%20Fast%20Path%20and%20Fault%20Registers%20Specification.md). This page does not duplicate or restate them.
 
 ## Host page table and main bus
 
@@ -66,7 +66,7 @@ The v1.0 byte-wide fault model and always-present success fault are superseded. 
 
 ### 4.5 Page Table Structure — **Status: Partly implemented**
 
-`PageEntry` contains the structural device ID, region tag, permissions, target capabilities, target, physical base, and host fast-path metadata. Existing privilege minimum fields are stored but are not enforced. `RegionTag` is the implemented routing classification and is not identical to the historical `MainRAM`/`AuxRAM`/`ROM`/`IOPage` sketch.
+`PageEntry` contains the structural device ID, region tag, permissions, target capabilities, target, physical base, and host fast-path metadata. It stays host routing metadata, derived from the architectural PTE when a protected profile builds its views. Privilege minimums are stored and are not enforced on the live 65C02 path. The protected profile honors them when the K and U views are built: a K-only page is unmapped in the U view, and there is no per-access privilege check on a translated hit. That view build is not implemented. `RegionTag` is the implemented routing classification and is not identical to the historical `MainRAM`/`AuxRAM`/`ROM`/`IOPage` sketch.
 
 ### 4.6 Bus Target Interface — **Status: Implemented**
 
@@ -101,5 +101,6 @@ The Apple II $C000–$CFFF region is one composite page. `ICompositeTarget.Resol
 ## Source of truth
 
 - [Bus Fast Path and Fault Registers Specification](../Bus%20Fast%20Path%20and%20Fault%20Registers%20Specification.md) — normative hot path, fault registers, `FaultKind`, and `ABORT`.
+- [Protected 65816](protected-65816.md) — aspirational translation stage in front of `MainBus`, shared by the protected 65816 (24-bit VA) and the 65832, including the PTE, numbered FSC, and the FAR/FSC pair the MMU owns.
 - [Architecture Spec v1.0 Part 1](../Architecture%20Spec%20v1.0%20Part%201.md) — historical/audited source; its copied implementation sketches are not authoritative where they conflict with the audit or the normative fast-path specification.
 - [Main bus architecture](../../reference/Main%20bus%20architecture.md) — historical design note.

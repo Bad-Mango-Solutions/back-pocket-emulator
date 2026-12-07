@@ -149,6 +149,12 @@ The CPU MUST read the live `pageTable` slot on every byte. It MUST NOT reuse a c
 
 There is no extra memory barrier and no lock. Soft-switch writes run on the CPU thread, inside the slow-path write, before the next byte. A host thread that remaps while the CPU runs is already undefined on `main`. This spec does not define it.
 
+### 7.4 Protected-profile view swap (aspirational)
+
+Not implemented. When a protected profile is selected, the MMU also rebuilds or lazily fills a view after a PTBR write, an ASID write, a PTE store, or a TLB flush. Trap entry and `RTE` swap the active K or U view pointer. A K-only page is unmapped in the U view, so the fast path still does not compare privilege on each access. Section 7.2 eligibility is unchanged for whichever view is active: a page whose minimums are not `User` stays off the fast path until that view is built with the minimum already applied.
+
+A translated TLB hit adds no cycles and does not touch the hot loop. A full table walk costs cycles, charged on the slow path only, before the access completes or faults. The protected profile fixes that walk at two cycles. An unselected stock profile does none of this work.
+
 ## 8. CPU fast and slow paths
 
 ### 8.1 Who decides
@@ -204,13 +210,7 @@ Cycle truth for an instruction is `Registers.TCU`. `FetchByte` adds 1. Opcode ha
 
 ### 9.1 Where they live
 
-The host-visible registers live on `MainBus`; `MainBus` is the host router, not
-the architectural PTE walker. For the protected 65816 and 65832, those
-registers mirror the MMU-owned FAR/FSC described in
-[`architecture/protected-65816.md`](architecture/protected-65816.md). They are
-not 6502 registers. No 65C02 instruction reads or writes them; K-only
-architectural access in an enabled protected profile is specified by that
-architecture page. `IMemoryBus` exposes them:
+The host-visible registers live on `MainBus`. On a protected profile `MainBus` is the host router, not the MMU. A translation stage — the MMU, a clocked bus-side device that drives `SignalLine.Abort` — owns the PTEs and the architectural FAR/FSC. The `MainBus` registers are the host/debug mirror of that pair, which is what "host registers" means in this section. Kernel code reads the architectural pair with `MRS`. They are not 6502 registers. No 65C02 instruction reads or writes the mirror. K-only architectural access is specified in [`architecture/protected-65816.md`](architecture/protected-65816.md). The translation stage is not implemented; the mirror registers on `MainBus` are. `IMemoryBus` exposes them:
 
 | Register | Type | Model |
 |---|---|---|
@@ -223,7 +223,7 @@ The bus MAY keep a private latch beside the two registers (width, intent, mode, 
 
 ### 9.2 When they latch
 
-A non-debug access that `TryRead8` / `TryWrite8` returns as `Failed` latches, subject to first-fault-wins. That is `Unmapped` (null target or page index out of range), `Permission`, `Nx`, `Misaligned`, and `DeviceFault`.
+A non-debug access that `TryRead8` / `TryWrite8` returns as `Failed` latches, subject to first-fault-wins. That is `Unmapped` (null target or page index out of range), `Permission`, `Nx`, `Misaligned`, and `DeviceFault`. A protected-profile privilege-violation also latches, with the `Privilege` bit set, when that profile exists. It does not latch on the 65C02 path today.
 
 These do not latch:
 
@@ -238,9 +238,9 @@ A successful access MUST NOT write status. Zero stays zero. A latched fault stay
 
 ### 9.3 How they clear
 
-- The host writes status to `FaultKind.None` through `IMemoryBus` (and through the debug session, once section 14's session work lands). That write also clears the address register and the private latch, and deasserts `SignalLine.Abort` if this bus asserted it.
+- The host writes status to `FaultKind.None` through `IMemoryBus` (and through the debug session, once section 14's session work lands). That write also clears the address register and the private latch, and deasserts `SignalLine.Abort` if this bus asserted it. The host-side clear stays.
 - Reset of the machine clears both registers and deasserts the line.
-- No emulated instruction clears them.
+- No 65C02 instruction clears them. On a protected profile, a K-only `MSR` that clears architectural FSC also clears FAR, mirrors that clear into this latch, and deasserts ABORT. First-fault-wins applies until that clear. The `MSR` clear is not implemented.
 - A fast-path access does not clear them.
 
 ### 9.4 Multi-byte accesses
@@ -278,12 +278,12 @@ Current values are a discriminant, not flags: `Nx = 3` would be `Unmapped | Perm
 | 8 | `0x0100` | `Write` | The faulting access was a write. Absent means a read. |
 | 9 | `0x0200` | `Fetch` | The faulting access was an instruction fetch. |
 | 10 | `0x0400` | `BankCrossing` | The faulting byte sits in a different 64 KB bank from the access's starting address. |
-| 11 | `0x0800` | `Privilege` | Reserved for a ring check. Not set by this epic. |
+| 11 | `0x0800` | `Privilege` | Set for a privilege-violation fault on the protected profile. Not set by the 65C02 path. |
 | 12–15 | | reserved | MUST stay clear. |
 
-`Write` and `Fetch` are detail, not a reason to fault. `Permission` remains the low-byte bit for a `PagePerms` failure. `Privilege` is the high-byte bit for a ring failure that does not exist yet. `BankCrossing` without a low-byte bit is not a fault and MUST NOT be latched on its own.
+`Write` and `Fetch` are detail, not a reason to fault. `Permission` remains the low-byte bit for a `PagePerms` failure. `Privilege` is the high-byte bit for a privilege-violation. `BankCrossing` without a low-byte bit is not a fault and MUST NOT be latched on its own.
 
-`BadMango.Emulator.Core.PrivilegeLevel` is the canonical privilege enum (`User < Kernel < Hypervisor` and checks use `current >= required`). The reserved `Privilege` bit is not a license to enforce privilege before the architecture work lands.
+`BadMango.Emulator.Core.PrivilegeLevel` is the canonical privilege enum (`User < Kernel < Hypervisor` and checks use `current >= required`). The protected profile is the architecture work this bit was reserved for: a privilege-violation sets `Privilege` and uses FSC privilege-violation. The numbered FSC set, with 0 meaning no fault, and the one mapping onto these flags, live in [`architecture/protected-65816.md`](architecture/protected-65816.md). This section does not copy that table. Setting the bit is aspirational. The 65C02 path still leaves it clear.
 
 ## 11. ABORT
 
@@ -315,7 +315,9 @@ A session that never touches the property leaves the CPU at `NoOp`. Reset of the
 
 - `ABORTB` aborts the current instruction without modifying the registers that instruction was about to write.
 - The address pushed is the address of the aborted instruction. `RTI` returns to that instruction.
-- Vectors, bank 0: emulation `$FFF8` / `$FFF9`, native `$FFE8` / `$FFE9`.
+- Stock-profile vectors, relative to the vector base in bank 0: emulation `$FFF8` / `$FFF9`, native `$FFE8` / `$FFE9`.
+
+On a protected profile the same offsets are relative to VBAR, and entry from a user task is mode-clean native, so an ABORT from an `E`=1 task uses the native vector. The emulation `$FFF8` vector stays for the stock profile. A double fault halts into the debugger; it does not take a second vector. That protected behavior is aspirational and is specified in [`architecture/protected-65816.md`](architecture/protected-65816.md).
 
 There is no 65816 CPU type in the tree. The implementation sub-issue for the line MUST land the signal, the 65C02 property, and a test that a listener observes `Assert`. The vector sequence is a requirement on the 65816 CPU, not a requirement to create that CPU here.
 
@@ -444,7 +446,7 @@ This epic does not edit those architecture files. #501 does, after this spec is 
 These are decisions, not leftovers. Appendix A does not contain a sub-issue that "fixes" them unless the row says so.
 
 1. **NX is dead on the CPU path.** `TryRead8` raises `Nx` only for `BusAccessMode.Atomic`. Every CPU factory passes `Decomposed`. `PagePerms` says NX is ignored in compat mode, and `GetEmulationFlag` on the 65C02 returns true. #499's list of per-byte checks includes NX. The 65C02 fast path does not add it. A native fetch checks `FastOps.Fetch` and otherwise uses the slow path, which still will not raise `Nx` until some CPU issues `Atomic`. That change is out of scope.
-2. **Privilege fields are stored and not checked.** `PageEntry` carries three minimums. `TryRead8` ignores them. The fast path treats the default `BadMango.Emulator.Core.PrivilegeLevel.User` minimums as no extra restriction, because the slow path does not enforce them and no privilege compare is active yet. The high-byte `Privilege` bit stays clear.
+2. **Privilege fields are stored and not checked on today's bus.** `PageEntry` carries three minimums. `TryRead8` ignores them. The fast path treats the default `BadMango.Emulator.Core.PrivilegeLevel.User` minimums as no extra restriction, because the slow path does not enforce them and no privilege compare is active yet. The 65C02 path leaves the high-byte `Privilege` bit clear. The protected profile, when it exists, honors those minimums while building the K and U views and sets `Privilege` for a privilege-violation (section 10.2). That build is not implemented.
 3. **`BusResult.Cycles` is not the instruction cycle count.** #500 asks for cycle accounting to stay correct. The CPU never reads `BusResult.Cycles`. Correct means `Registers.TCU` and the 256-byte page-cross increments stay as they are. Adding the bus's `cycles: 1` into `TCU` would double-count.
 4. **#489 has merged, and its kind numbers are not a flags layout.** `main` documents the mask as 1, 2, 3, 4, 5 in `MemoryBlock`, `DebugOutputRenderer.FaultText`, and `emudbg.md`. Section 10 keeps 0, 1, and 2, and moves 3, 4, and 5 onto bits 2, 3, and 4. `FaultKind` can no longer be a `byte` once the high byte exists. The mask stores the low byte. A5 is the change that moves the merged mask, the `--json` text, and the tests together.
 5. **Sticky status versus "success leaves status at zero".** #499 can be read as "every success writes zero". Section 9 chooses first-fault-wins and a sticky register, cleared by the host or by reset. A success writes nothing.
@@ -455,7 +457,7 @@ These are decisions, not leftovers. Appendix A does not contain a sub-issue that
 10. **The published mix number is not on `main`.** 96.42 MHz is PR #498, open. Section 15 uses it as a reference point and requires a same-machine re-record.
 11. **MCP does not exist.** #499's caller list includes it. Section 14 names `IDebugSession` as the surface #337 will use. There is no MCP project to migrate in this epic.
 12. **The architecture note's fast path is a direct `IBusTarget` call, then a `Func<>`, then a function pointer.** The measured cost includes that interface call and the success `BusFault`. Section 7 indexes a `byte[]` instead. The note remains historical; section 16 points #501 at this spec.
-13. **ABORT "native only".** The vector table in `reference/WDC 65816 Emulator Reference.md` lists emulation `$FFF8` and native `$FFE8`, and the notes column says "native only". The ABORT Handling paragraph does not say emulation lacks the pin. Section 11.2 follows the paragraph and both columns. #501, or a 65816 CPU issue, should strike or confirm the "native only" words.
+13. **ABORT "native only".** The vector table in `reference/WDC 65816 Emulator Reference.md` lists emulation `$FFF8` and native `$FFE8`, and the notes column says "native only". The ABORT Handling paragraph does not say emulation lacks the pin. For this emulator the stock profile keeps both columns. The protected profile always enters native, so a user task with `E`=1 still takes the native ABORT vector. The silicon "native only" words stay uncertain until a primary datasheet check; this row does not strike them as a fact about the chip. Section 11.2 is the emulator rule.
 14. **Default mapping trace does not log fast RAM reads.** #499 wants wrong-bank reads diagnosed, and also wants zero cost on the fast path when trace is on. A wrong-bank RAM read is a fast index. With no range, section 13 logs the remap and the soft-switch snapshot, not the `LDA`. Per-access detail is the range in section 13.1: those pages are recomputed onto the slow path, and pages outside the range stay fast. The fast path still does not load a trace flag.
 
 ## Appendix A. Proposed implementation sub-issues
