@@ -78,7 +78,7 @@ internal static class DiskHeaderText
         }
         else
         {
-            text.Append(payload.DryRun ? "Dry run: no bytes written.\n" : "Planned byte patches:\n");
+            text.Append(payload.DryRun ? "Dry run: no bytes written.\n" : "Byte patches:\n");
             foreach (var patch in payload.Patches)
             {
                 text.Append(FormatPatch(patch));
