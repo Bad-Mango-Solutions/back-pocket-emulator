@@ -156,7 +156,7 @@ public class DiskImageFactory
         {
             FivePointTwoFiveStandardBytes => StandardTrackCount,
             FivePointTwoFiveExtraTrackBytes => ExtraTrackCount,
-            var apple160KBytes when apple160KBytes == MediaFormats.Apple160K.TotalBytes => 40,
+            var apple160KBytes when apple160KBytes == MediaFormats.Apple160K.TotalBytes => MediaFormats.Apple160K.Cylinders,
             _ => -1,
         };
         if (trackCount < 0)

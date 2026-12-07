@@ -110,14 +110,14 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
         new CommandOption(
             "--size",
             null,
-            "5.25|140K|3.5|800K|1M..32M|<blocks>",
+            "5.25|140K|160K|400K|720K|3.5|800K|1.44MB|1M..32M|<blocks>",
             "Image geometry (case-insensitive). '5.25' or '140K' = 280 blocks, '160K' = 320 blocks, '400K' = 800 blocks, '720K' = 1440 blocks, '3.5' or '800K' = 1600 blocks, '1.44MB' = 2880 blocks, '1M'..'32M' selects an N-megabyte ProDOS volume (capped at 65535 blocks). Defaults to 5.25 for sector containers, 800K for DiskCopy 4.2, and 32M for .hdv.",
             null),
         new CommandOption(
             "--format",
             null,
             "raw|dos33|prodos",
-            "Filesystem to author. 'raw' zero-fills only; 'dos33' writes a VTOC + empty catalog on a 35-track image; 'prodos' writes a volume directory and bitmap.",
+            "Filesystem to author. 'raw' zero-fills only; 'dos33' writes a VTOC + empty catalog on a 35- or 40-track image; 'prodos' writes a volume directory and bitmap.",
             "raw"),
         new CommandOption(
             "--bootable",
@@ -468,7 +468,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
             return (null, blocks, null);
         }
 
-        return (null, 0, $"--size must be one of '5.25'/'140K', '400K', '720K', '3.5'/'800K', '1.44MB', '1M'..'32M' (case-insensitive) or a block count in 1..{BlockVolumeLimits.MaxBlocks}; got '{sizeArg}'.");
+        return (null, 0, $"--size must be one of '5.25'/'140K', '160K', '400K', '720K', '3.5'/'800K', '1.44MB', '1M'..'32M' (case-insensitive) or a block count in 1..{BlockVolumeLimits.MaxBlocks}; got '{sizeArg}'.");
     }
 
     private static string? ValidateCompatibility(ContainerKind container, FormatKind format, DiskGeometry? geom, int blockCount)
