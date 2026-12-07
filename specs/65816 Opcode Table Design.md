@@ -12,7 +12,12 @@ Build five immutable `OpcodeTable`s for the 65816: one emulation table, and one 
 
 Each CPU instance holds the active table in an instance field. `Step` loads that field and calls `OpcodeTable.Execute`. The field is replaced at the end of `REP`, `SEP`, `XCE`, `PLP`, and (recommended) `RTI` and `Reset`. The hot loop does not test M, X, or E.
 
-`$42` stays a named `DispatchWdm` slot on every CPU. The 65C02 slot is the existing 2-byte NOP. The 65816 slot is WDM. The 65832 slot, in 32-bit mode, is the extended-opcode prefix: it fetches `xx` and calls a second `OpcodeTable`. The `$42` slot of that second table is the deeper prefix for `$42 42 xx`.
+`$42` stays a named `DispatchWdm` slot on every CPU. The stock 65C02 slot is
+the existing 2-byte NOP and a stock 65816 remains WDM. When a host-call,
+protected, or extended profile is enabled, that slot is the `$42 xx` prefix
+and dispatches a second table regardless of `CP`. `$42 $42 <selector>` is
+H.CALL on all three CPU families, not a deeper opcode bank. `$42 $F0`–`$42
+$FF` is the protected system group.
 
 The alternative — one table, with `GetAccumulatorSize` / `GetIndexSize` left inside the handlers — is compared below. It is the smaller change and the easier one to keep consistent. It leaves a width test, a variable-length immediate, and a variable base cycle count on the common path. The five tables exist so those three are constants, which is the same reason #288 closes handlers over a concrete CPU.
 
@@ -268,27 +273,36 @@ Rejected variant of the swap: mutate one table's slots when the flags change, by
 
 ## 6. `$42`, per CPU
 
-Every primary table's `$42` slot is a named `DispatchWdm`. It is never `DispatchNopImmediate`, and a 65816 or 65832 table does not install `Instructions.WdmDispatch`.
+Every primary table's `$42` slot is a named `DispatchWdm`. It is never
+`DispatchNopImmediate`, and a 65816 or 65832 table does not install
+`Instructions.WdmDispatch`. The profile, rather than `CP`, selects WDM or the
+prefix form. The protected 65816 and 65832 M1/M2 forms share this rule with
+[#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870).
 
 | CPU | Slot `$42` | Behavior |
 | --- | --- | --- |
-| 65C02 | `Instructions.WdmDispatch` → `DispatchWdm` → `OpWdm` | 2-byte, 2-cycle NOP. Metadata mnemonic is `NOP`. |
-| 65816 | That CPU's `DispatchWdm`, one `static readonly OpcodeDispatch` shared by all five tables | WDM. Fetch the signature byte, change no flags. The instruction-set reference gives opcode `$42`, immediate, 2 cycles, no flags. Metadata mnemonic is `WDM` once `CpuInstructions` has that member. |
-| 65832, `CP` set (65816-compatible modes) | A `DispatchWdm` with that same WDM body | WDM, as above. The body uses `ICpu` only, so it can be the 65816 delegate or a `Cpu65832` copy of it. It is not `Instructions.WdmDispatch`. Legacy mode keeps the 65C816 opcode. |
-| 65832, `CP` clear (32-bit mode) | That mode's own `DispatchWdm` | Extended-opcode prefix. See below. |
+| 65C02, profile off | `Instructions.WdmDispatch` → `DispatchWdm` → `OpWdm` | 2-byte, 2-cycle NOP. Metadata mnemonic is `NOP`. |
+| 65C02, host-call profile | That profile's `DispatchWdm` | `$42 $42 <selector>` dispatches H.CALL; other unassigned bytes are NOP. |
+| 65816, stock profile | That CPU's `DispatchWdm`, one `static readonly OpcodeDispatch` shared by all five tables | WDM. Fetch the signature byte and change no flags. |
+| 65816, protected profile | That profile's `DispatchWdm` | Extended-opcode prefix. `$42 $42` is H.CALL and `$42 $F0`–`$42 $FF` is the protected system group. |
+| 65832 | The selected profile's `DispatchWdm` | Prefix when the extension profile is enabled, including M1 and M2. Otherwise WDM. |
 
-The 65C02 method stays the NOP. Replacing it in place would turn every 65C02 `$42` into a 65816 WDM or a prefix. The separate field is what makes the override a table entry rather than an edit to `OpWdm`.
+The stock 65C02 table stays the NOP. A profile-enabled table replaces the slot
+without editing the stock table; this keeps an unselected 65C02 cycle-identical
+and makes the override a table entry rather than an edit to `OpWdm`.
 
 WDM on the 65816 is installed by `Fill` like any other opcode. It does not depend on `TAcc` or `TIndex`. One cached delegate is enough for all five tables.
 
-### The 65832 second-level table
+### The extension second-level table
 
-`GetAccumulatorSize` returns 32 when `CP` is clear. The recommendation is one more primary table for that mode, built with `Fill` and `Acc32` / `Idx32`, plus two further immutable `OpcodeTable`s that are not in the primary 256:
+The recommendation is one or more profile-specific primary tables plus one
+further immutable `OpcodeTable` that is not in the primary 256:
 
 - `Bank42`, indexed by the byte after `$42` (`$42 xx`).
-- `Bank4242`, indexed by the byte after `$42 42` (`$42 42 xx`).
 
-`Step` still fetches only the first opcode byte and calls `active.Execute`. In 32-bit mode that slot fetches one extension byte and dispatches into `Bank42`. It does not inspect the byte:
+`Step` still fetches only the first opcode byte and calls `active.Execute`. A
+profile-enabled `$42` slot fetches one extension byte and dispatches into
+`Bank42`. It does not inspect the byte:
 
 ```csharp
 static readonly OpcodeDispatch DispatchWdm = DispatchPrefix42;
@@ -301,22 +315,21 @@ static void DispatchPrefix42(ICpu cpu, in OpcodeEntry entry)
 }
 ```
 
-`FetchByte` on `Cpu65C02` is private. The prefix needs the same operation on `Cpu65832`: advance PC, read through the instruction-fetch path, add one to `TCU`. That is one fetched byte, one cycle, matching the way `Step` charges the primary opcode. The second-level `Execute` is the same call the primary table uses. Its handlers are `OpcodeDispatch` values from the 32-bit cache (`Acc32`, `Idx32`). Unassigned second-level slots start on a NOP delegate that consumes the prefix and the second byte, the same way an unused 65C02 opcode behaves as a NOP (decided in open question 6).
+`FetchByte` on `Cpu65C02` is private. The prefix needs the same operation on
+the implementing CPU: advance PC, read through the instruction-fetch path, and
+add one to `TCU`. That is one fetched byte and one cycle, matching the way
+`Step` charges the primary opcode. The second-level `Execute` is the same call
+the primary table uses. Unassigned second-level slots start on a NOP delegate
+that consumes the prefix and the second byte.
 
-The `$42` slot of `Bank42` is another named `DispatchWdm`. That one fetches the next byte and dispatches into `Bank4242`:
+`$42 $42` is H.CALL, whose handler consumes the selector byte. There is no
+`Bank4242` and no third opcode table.
 
-```csharp
-static readonly OpcodeDispatch DispatchWdm = DispatchPrefix4242;
-
-static void DispatchPrefix4242(ICpu cpu, in OpcodeEntry entry)
-{
-    var c = (Cpu65832)cpu;
-    byte op = c.FetchOpcodeByte();
-    Cpu65832Tables.Bank4242.Execute(op, cpu);
-}
-```
-
-`$42 xx` is one extra table lookup. `$42 42 xx` is that lookup landing on a slot that owns a further table. A deeper bank is the same plug-in: a slot whose delegate fetches one byte and calls `Execute` on another `OpcodeTable`. `$42 42 xx` is the deeper bank this note specifies. Legacy opcodes never enter `DispatchWdm`. They take the single `active.Execute` path.
+`$42 xx` is one extra table lookup. Legacy opcodes never enter
+`DispatchWdm`. They take the single `active.Execute` path. The protected
+system handlers occupy `$42 $F0`–`$42 $FF`; their exact assignments, privilege
+rules, and operand-byte caveat are normative in
+[`protected-65816.md`](architecture/protected-65816.md).
 
 `Cpu65C02.Step` records `opcodeInfoTable[opcode]` before execute. For a prefix, that snapshot describes `$42`, not `xx`. `DispatchWdm` fills in the extended opcode on the trace after it has fetched `xx`. The listener-null path does not. Cycle totals for the extended instruction are the prefix bytes' fetch cycles plus whatever the second-level handler adds to `TCU`. This note does not assign cycle counts to specific extended opcodes. The references do not list them.
 
@@ -344,9 +357,12 @@ These change the shape of the tables or the prefix. The recommendations above ar
 
    *Josh (2026-11-18):* leaning toward a single 65832 table, effectively indexed by a 16-bit (`ushort`) opcode value so the `$42 xx` space lives in the same table. Left open for now.
 
-5. **Which prefix map is binding, and in which mode is `$42` a prefix?** Three sources disagree. #568 and this note's brief: `$42 xx`, with a deeper bank such as `$42 42 xx`. `specs/Architecture Spec v1.0 Part 3.md` Phase 6: prefix opcodes `$42`, `$43`, and `$44`. The opcode-space essay: `$42 xx`, `$42 42 xx`, `$42 43 xx`, plus top-level `$43` and `$44`, while legacy mode preserves every 65C816 opcode. The instruction-set reference assigns `$42` to WDM (reserved, 2 cycles) and `$44` to `MVP`. Column `$x3` is the stack-relative column for the opcodes it lists (`LDA` `$A3`, `STA` `$83`, `ADC` `$63`, `SBC` `$E3`, `CMP` `$C3`). It does not give `$43` its own row. This note's recommendation: the only primary-map prefix is `$42`, and only when `CP` is clear; `CP` set keeps 65816 WDM. The only deeper bank specified here is `$42 42 xx`. Confirm before `$43` or `$44` become prefixes. They are real 65816 opcodes under the instruction-set reference (`$44` is `MVP`).
-
-   *Josh (2026-11-18):* `$42` is the prefix for 65832-exclusive opcodes. `$43` and `$44` stay as the 65816 defines them.
+5. **Which prefix map is binding?** *Decided (Josh, 2026-11-18 and
+   2026-12-07):* `$42` is the only primary-map prefix. It decodes when a
+   profile enables it, independently of `CP`; otherwise it is stock WDM.
+   `$42 $42 <selector>` is H.CALL, and `Bank4242` is gone.
+   `$42 $F0`–`$42 $FF` is the protected system group. `$43` remains
+   `EOR d,S`, `$44` remains `MVP`, and neither is a prefix.
 
 6. **What does an unassigned `$42 xx` byte do?** *Decided (Josh, 2026-11-18):* it behaves as a NOP, the way an unused 65C02 opcode does. It consumes the prefix and the second byte and does nothing else.
 
@@ -356,5 +372,6 @@ Cycle counts for specific extended opcodes are not an open design choice yet. Th
 
 - Any code change, including new `CpuInstructions` members (`WDM`, `REP`, `SEP`, `XCE`, `MVP`, `COP`), new mode structs, and a real `Cpu65816.Step`.
 - The #288 edit that introduces `TCpu` on the 65C02 handlers.
-- A 65832 opcode assignment inside `Bank42` and `Bank4242`. The plug-in is the table. The opcodes are not chosen here.
+- Opcode assignments outside the protected system group. The plug-in is the
+  table; #920 defines only `$42 $F0`–`$42 $FF`.
 - Timing of address-dependent penalties beyond "they stay in the mode struct." The reference's full cycle matrix is an implementation checklist for the builder, not a second design.

@@ -25,7 +25,12 @@ The target assembly for this layer is `BadMango.Emulator.Core`, retaining the ex
 
 The built Pocket2e machine uses a flat 16-bit virtual address space backed by a host page table of 4 KB pages. The table has 16 `PageEntry` entries for the 16-bit space: `address >> 12` selects a `PageEntry`, and `address & 0xFFF` selects an offset within that 4 KB page. The bank-switching hardware changes entries rather than replacing the address width or adding a guest CPU-level TLB.
 
-PocketGS's 24-bit and PocketME's 32-bit, 4 KB two-level page-table models are not built. The PocketME `PageTableEntry` design belongs to the 65832 companion rather than this host routing contract.
+PocketGS's 24-bit and PocketME's 32-bit, 4 KB two-level page-table models are not
+built. Their architectural PTEs belong to a translation stage in front of
+`MainBus`, while `PageEntry` remains host routing metadata; the protected-65816
+M1 contract is defined in
+[`protected-65816.md`](protected-65816.md) and becomes the reusable stepping
+stone to PocketME.
 
 ### 3.5 Fault Status Codes — **Status: Superseded**
 
