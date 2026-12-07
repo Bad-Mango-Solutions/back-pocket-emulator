@@ -133,6 +133,55 @@ public class MachineProfileSchemaTests
     }
 
     /// <summary>
+    /// The DrivePort example from the Machine Profile Configuration Guide parses, including mixed <c>drives[]</c> order and an alias.
+    /// </summary>
+    [Test]
+    public void DrivePortGuideExample_IsValid()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => MachineProfileSchema.Validate(DrivePortProfile(DrivePortGuideCard())), Throws.Nothing);
+            Assert.That(() => MachineProfileSchema.Validate(DrivePortProfile(DrivePortGuideCard(), inSet: true)), Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(DrivePortProfile(
+                    """{ "slot": 5, "type": "driveport", "id": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "blocks": null, "saveImage": null } ] } }""")),
+                Throws.Nothing);
+        });
+    }
+
+    /// <summary>
+    /// A DrivePort <c>floppy525</c> unit rejects a block count, and <c>mode</c> is rejected on other kinds.
+    /// </summary>
+    [Test]
+    public void DrivePortFloppy525_RejectsBlockCountAndForeignMode()
+    {
+        AssertInvalid(
+            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "blocks": 280 } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].blocks");
+        AssertInvalid(
+            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "harddisk", "mode": "block" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].kind");
+        AssertInvalid(
+            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "mode": "sector" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].mode");
+        AssertInvalid(
+            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "network" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].kind");
+        AssertInvalid(
+            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 9, "kind": "ram", "backing": "ram" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].unit");
+        AssertInvalid(
+            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "timing": "instant", "cyclesPerBlock": 4096 } }"""),
+            "$.devices.slots.cards[0].config.timing");
+        AssertInvalid(
+            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drive1": "disk.dsk", "drives": [ { "unit": 1, "kind": "floppy525" } ] } }"""),
+            "$.devices.slots.cards[0].config.drive1");
+        AssertInvalid(
+            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drive2": "disk.dsk" } }"""),
+            "$.devices.slots.cards[0].config.drive2");
+    }
+
+    /// <summary>
     /// A block-storage drive may declare <c>blocks</c>.
     /// </summary>
     [Test]
@@ -154,6 +203,40 @@ public class MachineProfileSchemaTests
             Assert.That(error!.Message, Does.Contain("schemas/machine-profile.schema.json"));
             Assert.That(error.Message, Does.Contain(location));
         });
+    }
+
+    // Mirrors the DrivePort example in specs/reference/Machine Profile Configuration Guide.md; keep the two in sync.
+    private static string DrivePortGuideCard()
+        => """
+            {
+                "slot": 5,
+                "type": "driveport",
+                "id": "driveport",
+                "config": {
+                    "timing": "instant",
+                    "drives": [
+                        { "unit": 4, "kind": "floppy525", "mode": "auto" },
+                        { "unit": 1, "kind": "harddisk", "image": "volume.po", "blocks": 8192 },
+                        { "unit": 3, "kind": "floppy35" },
+                        { "unit": 2, "kind": "ram", "backing": "ram", "blocks": 1600 },
+                        { "unit": 8, "kind": "floppy525", "mode": "nibble" }
+                    ]
+                }
+            }
+            """;
+
+    private static string DrivePortProfile(string card, bool inSet = false)
+    {
+        string slots = inSet
+            ? "{ \"enabled\": true, \"cards\": [], \"sets\": { \"work\": { \"cards\": [ " + card + " ] } } }"
+            : "{ \"enabled\": true, \"cards\": [ " + card + " ] }";
+        return "{"
+            + "\"name\": \"schema-driveport\","
+            + "\"cpu\": { \"type\": \"65C02\" },"
+            + "\"memory\": { \"regions\": [ { \"name\": \"ram\", \"type\": \"ram\", \"start\": \"0x0000\", \"size\": \"0x1000\", \"permissions\": \"rwx\" } ] },"
+            + "\"devices\": { \"slots\": " + slots + " },"
+            + "\"boot\": { \"startupSlot\": 5 }"
+            + "}";
     }
 
     private static string SampleProfile()
