@@ -273,7 +273,7 @@ public enum AccessFlags : uint
     Decompose    = 1 << 3
 }
 
-// Host/debug view. Live type is a [Flags] ushort. See the fast-path spec §10.
+// Host/debug view. Live type is a [Flags] ushort. See the fast-path spec, section 10.
 // Architectural FSC is a separate numbering. 0 means no fault.
 // The FSC-to-FaultKind table is only in specs/architecture/protected-65816.md.
 [Flags]
