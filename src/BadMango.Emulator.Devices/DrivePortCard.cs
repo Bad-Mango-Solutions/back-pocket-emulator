@@ -43,19 +43,15 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private const Addr ScanGiveUpAddress = 0xFABA;
     private const int BootPageSize = 256;
     private const int BootBlockSize = 512;
-    private const int MaxFloppyUnits = 2;
+    private const int MaxFloppyUnits = UnitTable.MaximumFloppyDrives;
     private readonly SlotIOHandlers handlers = new();
     private readonly ILogger logger;
     private readonly BlockDeviceRuntime runtime;
     private readonly IwmRegisterBlock iwm;
-    private readonly List<DriveDeclaration> declarationsInCardOrder = [];
     private readonly byte[] decodedTrack = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
     private readonly byte[] blockTransfer = new byte[BootBlockSize];
-    private readonly Dictionary<int, int> profileToSmartPortUnit = [];
-    private readonly Dictionary<int, int> smartPortToProfileUnit = [];
-    private readonly List<int> floppyProfileUnitsInOrder = [];
-    private readonly Dictionary<int, int> profileToFloppyDriveIndex = [];
     private readonly Drive525[] floppyDrives = new Drive525[MaxFloppyUnits];
+    private UnitTable unitTable = UnitTable.Empty;
     private byte[] nibbleTrack = [];
     private DiskIIBootRom? bootRom;
     private IEventContext? eventContext;
@@ -155,7 +151,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <summary>
     /// Gets the number of configured 5.25" units attached to the IWM path.
     /// </summary>
-    public int FloppyDriveCount => floppyProfileUnitsInOrder.Count;
+    public int FloppyDriveCount => unitTable.FloppyDriveCount;
 
     /// <summary>
     /// Gets the currently selected IWM drive index.
@@ -288,7 +284,16 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <param name="profileUnit">The mapped profile unit id when found.</param>
     /// <returns><see langword="true"/> when the mapping exists.</returns>
     public bool TryGetProfileUnitForSmartPortUnit(int smartPortUnit, out int profileUnit)
-        => smartPortToProfileUnit.TryGetValue(smartPortUnit, out profileUnit);
+    {
+        if (unitTable.TryGetBySmartPortNumber(smartPortUnit, out UnitDescriptor? descriptor))
+        {
+            profileUnit = descriptor.ProfileUnit;
+            return true;
+        }
+
+        profileUnit = 0;
+        return false;
+    }
 
     /// <summary>
     /// Attempts to map a profile unit id to its SmartPort unit number.
@@ -297,7 +302,17 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <param name="smartPortUnit">The mapped 1-based SmartPort unit number when found.</param>
     /// <returns><see langword="true"/> when the mapping exists for a non-<c>floppy525</c> unit.</returns>
     public bool TryGetSmartPortUnitForProfileUnit(int profileUnit, out int smartPortUnit)
-        => profileToSmartPortUnit.TryGetValue(profileUnit, out smartPortUnit);
+    {
+        if (unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor)
+            && descriptor.SmartPortNumber is int mapped)
+        {
+            smartPortUnit = mapped;
+            return true;
+        }
+
+        smartPortUnit = 0;
+        return false;
+    }
 
     /// <summary>
     /// Gets every configured profile unit id on this card.
@@ -305,29 +320,35 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <returns>The profile unit ids in ascending numeric order.</returns>
     public IReadOnlyList<int> GetProfileUnits()
     {
-        int[] profileUnits = [.. profileToSmartPortUnit.Keys.Concat(profileToFloppyDriveIndex.Keys).Distinct().OrderBy(unit => unit)];
+        int[] profileUnits = new int[unitTable.Count];
+        for (int index = 0; index < unitTable.Count; index++)
+        {
+            profileUnits[index] = unitTable[index].ProfileUnit;
+        }
+
+        Array.Sort(profileUnits);
         return profileUnits;
     }
 
     /// <inheritdoc />
     public IReadOnlyList<BootableUnit> GetBootCandidates()
     {
-        var candidates = new List<BootableUnit>(declarationsInCardOrder.Count);
-        foreach (DriveDeclaration declaration in declarationsInCardOrder)
+        var candidates = new List<BootableUnit>(unitTable.Count);
+        foreach (UnitDescriptor descriptor in unitTable)
         {
-            if (declaration.Kind == VolumeKind.Floppy525)
+            if (descriptor.Kind == VolumeKind.Floppy525)
             {
-                if (TryGetFloppyDriveSnapshotForProfileUnit(declaration.Unit, out _, out DriveSnapshot drive))
+                if (TryGetFloppyDriveSnapshotForProfileUnit(descriptor.ProfileUnit, out _, out DriveSnapshot drive))
                 {
-                    candidates.Add(new BootableUnit(declaration.Unit, drive.HasMedia, VolumeKind.Floppy525, AccessFor(declaration)));
+                    candidates.Add(new BootableUnit(descriptor.ProfileUnit, drive.HasMedia, VolumeKind.Floppy525, AccessFor(descriptor.Kind)));
                 }
 
                 continue;
             }
 
-            if (TryGetBlockUnitForProfileUnit(declaration.Unit, out _, out BlockUnitSnapshot unit))
+            if (TryGetBlockUnitForProfileUnit(descriptor.ProfileUnit, out _, out BlockUnitSnapshot unit))
             {
-                candidates.Add(new BootableUnit(declaration.Unit, unit.HasMedia, unit.Kind, AccessFor(declaration)));
+                candidates.Add(new BootableUnit(descriptor.ProfileUnit, unit.HasMedia, unit.Kind, AccessFor(descriptor.Kind)));
             }
         }
 
@@ -337,9 +358,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <inheritdoc />
     public void SetPendingBootCandidate(int? unit)
     {
-        if (unit.HasValue
-            && !profileToFloppyDriveIndex.ContainsKey(unit.Value)
-            && !profileToSmartPortUnit.ContainsKey(unit.Value))
+        if (unit.HasValue && !unitTable.TryGetByProfileUnit(unit.Value, out _))
         {
             throw new ArgumentOutOfRangeException(nameof(unit), unit.Value, "The profile unit is not configured on this DrivePort card.");
         }
@@ -365,7 +384,17 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <param name="driveIndex">The mapped zero-based floppy drive index when found.</param>
     /// <returns><see langword="true"/> when the mapping exists for a <c>floppy525</c> unit.</returns>
     public bool TryGetFloppyDriveIndexForProfileUnit(int profileUnit, out int driveIndex)
-        => profileToFloppyDriveIndex.TryGetValue(profileUnit, out driveIndex);
+    {
+        if (unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor)
+            && descriptor.FloppyDriveIndex is int mapped)
+        {
+            driveIndex = mapped;
+            return true;
+        }
+
+        driveIndex = 0;
+        return false;
+    }
 
     /// <summary>
     /// Attempts to map a floppy drive index to its profile unit id.
@@ -375,14 +404,14 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <returns><see langword="true"/> when the drive index is configured.</returns>
     public bool TryGetProfileUnitForFloppyDriveIndex(int driveIndex, out int profileUnit)
     {
-        if ((uint)driveIndex >= (uint)floppyProfileUnitsInOrder.Count)
+        if (unitTable.TryGetByFloppyDriveIndex(driveIndex, out UnitDescriptor? descriptor))
         {
-            profileUnit = 0;
-            return false;
+            profileUnit = descriptor.ProfileUnit;
+            return true;
         }
 
-        profileUnit = floppyProfileUnitsInOrder[driveIndex];
-        return true;
+        profileUnit = 0;
+        return false;
     }
 
     /// <summary>
@@ -394,7 +423,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <returns><see langword="true"/> when the profile unit maps to the block side.</returns>
     public bool TryGetBlockUnitForProfileUnit(int profileUnit, out int smartPortUnit, out BlockUnitSnapshot snapshot)
     {
-        if (!profileToSmartPortUnit.TryGetValue(profileUnit, out smartPortUnit))
+        if (!TryGetSmartPortUnitForProfileUnit(profileUnit, out smartPortUnit))
         {
             snapshot = default;
             return false;
@@ -413,7 +442,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <returns><see langword="true"/> when the profile unit maps to the floppy side.</returns>
     public bool TryGetFloppyDriveSnapshotForProfileUnit(int profileUnit, out int driveIndex, out DriveSnapshot snapshot)
     {
-        if (!profileToFloppyDriveIndex.TryGetValue(profileUnit, out driveIndex))
+        if (!TryGetFloppyDriveIndexForProfileUnit(profileUnit, out driveIndex))
         {
             snapshot = default;
             return false;
@@ -693,21 +722,13 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             throw new ArgumentException("floppy525 units cannot be routed through SmartPort.", nameof(declaration));
         }
 
-        int smartPortUnit;
-        if (profileToSmartPortUnit.TryGetValue(declaration.Unit, out int existingSmartPortUnit))
+        UnitDescriptor descriptor = Remember(declaration);
+        if (descriptor.SmartPortNumber is not int smartPortUnit)
         {
-            smartPortUnit = existingSmartPortUnit;
-        }
-        else
-        {
-            smartPortUnit = CountBlockDeclarations() + 1;
-            profileToSmartPortUnit[declaration.Unit] = smartPortUnit;
-            smartPortToProfileUnit[smartPortUnit] = declaration.Unit;
+            throw new InvalidOperationException($"Profile unit {declaration.Unit} has no SmartPort number.");
         }
 
-        RememberDeclaration(declaration);
-        DriveDeclaration remappedDeclaration = declaration with { Unit = smartPortUnit };
-        runtime.AddUnit(remappedDeclaration, blockMedia, imagePath);
+        runtime.AddUnit(declaration with { Unit = smartPortUnit }, blockMedia, imagePath);
         RegenerateFirmwareRomIfMachineOff();
     }
 
@@ -718,49 +739,38 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             trackMedia = blockTrackMedia;
         }
 
-        int driveIndex;
-        if (profileToFloppyDriveIndex.TryGetValue(declaration.Unit, out int existingDriveIndex))
+        int previousFloppyCount = unitTable.FloppyDriveCount;
+        UnitDescriptor descriptor = Remember(declaration);
+        if (descriptor.FloppyDriveIndex is not int driveIndex)
         {
-            driveIndex = existingDriveIndex;
+            throw new InvalidOperationException($"Profile unit {declaration.Unit} has no 5.25\" drive index.");
         }
-        else
-        {
-            if (floppyProfileUnitsInOrder.Count >= MaxFloppyUnits)
-            {
-                throw new ArgumentException("DrivePort supports at most two floppy525 units.", nameof(declaration));
-            }
 
-            driveIndex = floppyProfileUnitsInOrder.Count;
-            profileToFloppyDriveIndex[declaration.Unit] = driveIndex;
-            floppyProfileUnitsInOrder.Add(declaration.Unit);
-            iwm.SupplyDrives(floppyDrives.Take(floppyProfileUnitsInOrder.Count).ToArray());
+        if (unitTable.FloppyDriveCount != previousFloppyCount)
+        {
+            iwm.SupplyDrives(floppyDrives.Take(unitTable.FloppyDriveCount).ToArray());
         }
 
         Drive525 drive = floppyDrives[driveIndex];
         drive.Media = trackMedia;
         drive.ImagePath = imagePath;
-        RememberDeclaration(declaration);
     }
 
-    private void RememberDeclaration(DriveDeclaration declaration)
+    private UnitDescriptor Remember(DriveDeclaration declaration)
     {
-        int index = declarationsInCardOrder.FindIndex(existing => existing.Unit == declaration.Unit);
-        if (index >= 0)
+        unitTable = unitTable.WithDeclaration(declaration);
+        if (!unitTable.TryGetByProfileUnit(declaration.Unit, out UnitDescriptor? descriptor))
         {
-            declarationsInCardOrder[index] = declaration;
-            return;
+            throw new InvalidOperationException($"Profile unit {declaration.Unit} was not stored.");
         }
 
-        declarationsInCardOrder.Add(declaration);
+        return descriptor;
     }
-
-    private int CountBlockDeclarations()
-        => declarationsInCardOrder.Count(declaration => declaration.Kind != VolumeKind.Floppy525);
 
     private int RequireFloppyDriveIndex(int profileUnit)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(profileUnit, 1);
-        if (!profileToFloppyDriveIndex.TryGetValue(profileUnit, out int driveIndex))
+        if (!TryGetFloppyDriveIndexForProfileUnit(profileUnit, out int driveIndex))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(profileUnit),
@@ -919,9 +929,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
     private int DeclarationIndex(int unit)
     {
-        for (int index = 0; index < declarationsInCardOrder.Count; index++)
+        for (int index = 0; index < unitTable.Count; index++)
         {
-            if (declarationsInCardOrder[index].Unit == unit)
+            if (unitTable[index].ProfileUnit == unit)
             {
                 return index;
             }
@@ -1070,11 +1080,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         return true;
     }
 
-    private BootAccessPath AccessFor(DriveDeclaration declaration)
-    {
-        // Block-mode floppy525 boot will report BootAccessPath.Block from here once that mode exists.
-        return declaration.Kind == VolumeKind.Floppy525 ? BootAccessPath.Nibble : BootAccessPath.Block;
-    }
+    // Block-mode floppy525 boot will report BootAccessPath.Block from here once that mode exists.
+    private BootAccessPath AccessFor(VolumeKind kind)
+        => kind == VolumeKind.Floppy525 ? BootAccessPath.Nibble : BootAccessPath.Block;
 
     private bool IsDiskIiGeometry(DiskGeometry geometry)
         => geometry.SectorsPerTrack == SectorSkew.SectorsPerTrack
