@@ -22,10 +22,23 @@ public static class BlockFirmwareImage
     /// Offset of the reboot-loop fallback stub.
     /// </summary>
     /// <remarks>
-    /// The stub is <c>JSR</c> SETVID, SETKBD, SETTXT, and HOME, then <c>JMP $E003</c>.
-    /// It starts at <c>$60</c> so <c>$Cn5C</c> stays the unused NOP DrivePort traps as its sector reader.
+    /// The stub turns 80-column off, calls SETVID, SETKBD, SETTXT, HOME, and BELL, prints
+    /// <see cref="NoBootMessageOffset"/>, then <c>JMP $E003</c>. It starts at <c>$60</c> so
+    /// <c>$Cn5C</c> stays the unused NOP DrivePort traps as its sector reader.
     /// </remarks>
     public const int RebootFallbackOffset = 0x60;
+
+    /// <summary>
+    /// Offset of the high-bit <c>NO BOOT VOLUME FOUND</c> string, including the CR and the zero terminator.
+    /// </summary>
+    public const int NoBootMessageOffset = 0x87;
+
+    /// <summary>
+    /// Stored length of <see cref="NoBootMessageOffset"/>, including the CR (<c>$8D</c>) and the zero terminator.
+    /// </summary>
+    public const int NoBootMessageLength = 22;
+
+    private const string NoBootMessage = "NO BOOT VOLUME FOUND";
 
     private const byte StpOpcode = 0xDB;
     private const byte NopOpcode = 0xEA;
@@ -117,7 +130,7 @@ public static class BlockFirmwareImage
         image[0x2E] = 0x01;
         image[0x2F] = 0x08;
 
-        // $30-$48, $60-$6E, $80, and $83: boot-failure path, the warm-start fallback,
+        // $30-$48, $60-$7E, $84-$9C, $80, and $83: boot-failure path, the warm-start fallback,
         // and STP sentinels for the ProDOS and SmartPort entries. These bytes are
         // not Apple driver firmware. The host trap handles $Cn80 and $Cn83.
         // Boot failure checks whether $00/$01 still points at this slot's $Cn00.
@@ -154,23 +167,57 @@ public static class BlockFirmwareImage
         image[NonScanFailureOffset + 9] = 0xFC;
         image[NonScanFailureOffset + 10] = 0xFF;
 
-        // $60-$6E: fallback when the $Cn3E trap suppresses a reboot loop.
-        // SETVID, SETKBD, SETTXT, HOME, then BASIC warm start. $Cn5C stays NOP.
-        image[RebootFallbackOffset] = 0x20; // JSR $FE93 (SETVID)
-        image[RebootFallbackOffset + 1] = 0x93;
-        image[RebootFallbackOffset + 2] = 0xFE;
-        image[RebootFallbackOffset + 3] = 0x20; // JSR $FE89 (SETKBD)
-        image[RebootFallbackOffset + 4] = 0x89;
+        // $60-$7E, then $84: fallback when the $Cn3E trap suppresses a reboot loop.
+        // 80-column off, SETVID, SETKBD, SETTXT, HOME, BELL, then the message through
+        // COUT, then BASIC warm start. The BEQ skips the STP sentinels at $80 and $83.
+        // $Cn5C stays NOP. The LDA abs,X high byte is this slot's page.
+        image[RebootFallbackOffset] = 0x8D; // STA $C00C (80COL off)
+        image[RebootFallbackOffset + 1] = 0x0C;
+        image[RebootFallbackOffset + 2] = 0xC0;
+        image[RebootFallbackOffset + 3] = 0x20; // JSR $FE93 (SETVID)
+        image[RebootFallbackOffset + 4] = 0x93;
         image[RebootFallbackOffset + 5] = 0xFE;
-        image[RebootFallbackOffset + 6] = 0x20; // JSR $FB39 (SETTXT)
-        image[RebootFallbackOffset + 7] = 0x39;
-        image[RebootFallbackOffset + 8] = 0xFB;
-        image[RebootFallbackOffset + 9] = 0x20; // JSR $FC58 (HOME)
-        image[RebootFallbackOffset + 10] = 0x58;
-        image[RebootFallbackOffset + 11] = 0xFC;
-        image[RebootFallbackOffset + 12] = 0x4C; // JMP $E003 (BASIC warm start)
-        image[RebootFallbackOffset + 13] = 0x03;
-        image[RebootFallbackOffset + 14] = 0xE0;
+        image[RebootFallbackOffset + 6] = 0x20; // JSR $FE89 (SETKBD)
+        image[RebootFallbackOffset + 7] = 0x89;
+        image[RebootFallbackOffset + 8] = 0xFE;
+        image[RebootFallbackOffset + 9] = 0x20; // JSR $FB39 (SETTXT)
+        image[RebootFallbackOffset + 10] = 0x39;
+        image[RebootFallbackOffset + 11] = 0xFB;
+        image[RebootFallbackOffset + 12] = 0x20; // JSR $FC58 (HOME)
+        image[RebootFallbackOffset + 13] = 0x58;
+        image[RebootFallbackOffset + 14] = 0xFC;
+        image[RebootFallbackOffset + 15] = 0x20; // JSR $FF3A (BELL)
+        image[RebootFallbackOffset + 16] = 0x3A;
+        image[RebootFallbackOffset + 17] = 0xFF;
+        image[0x72] = 0xA2; // LDX #$00
+        image[0x73] = 0x00;
+        image[0x74] = 0xBD; // LDA msg,X
+        image[0x75] = (byte)NoBootMessageOffset;
+        image[0x76] = page;
+        int branchToWarmStart = 0x77;
+        int warmStart = 0x84;
+        image[branchToWarmStart] = 0xF0; // BEQ $84, over the STP sentinels
+        image[branchToWarmStart + 1] = (byte)(warmStart - (branchToWarmStart + 2));
+        image[0x79] = 0x20; // JSR $FDED (COUT)
+        image[0x7A] = 0xED;
+        image[0x7B] = 0xFD;
+        image[0x7C] = 0xE8; // INX
+        int branchToMessage = 0x7D;
+        int messageLoad = 0x74;
+        image[branchToMessage] = 0xD0; // BNE $74
+        image[branchToMessage + 1] = unchecked((byte)(messageLoad - (branchToMessage + 2)));
+        image[warmStart] = 0x4C; // JMP $E003 (BASIC warm start)
+        image[warmStart + 1] = 0x03;
+        image[warmStart + 2] = 0xE0;
+        int message = NoBootMessageOffset;
+        foreach (char character in NoBootMessage)
+        {
+            image[message] = (byte)(character | 0x80);
+            message++;
+        }
+
+        image[message] = 0x8D; // CR
+        image[message + 1] = 0x00;
         image[0x80] = StpOpcode;
         image[0x83] = StpOpcode;
 
