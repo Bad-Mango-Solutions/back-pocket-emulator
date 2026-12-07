@@ -301,71 +301,40 @@ internal static class DiskRuntimeHelpers
             return false;
         }
 
-        if (!DriveControllerLookup.TryResolve(machine, address, out DriveControllerBinding? binding, out error) || binding is null)
+        if (!DriveControllerLookup.TryResolveStorage(machine, address, out DriveControllerBinding? binding, out IStorageController? storage, out error)
+            || binding is null
+            || storage is null)
         {
             return false;
         }
 
-        if (binding.Controller is IDiskController disk)
+        if (binding.Controller is IDiskController disk && (unit < 1 || unit > disk.DriveCount))
         {
-            if (unit < 1 || unit > disk.DriveCount)
-            {
-                error = $"Drive must be in 1..{disk.DriveCount} for {address.PhraseLabel}; got {unit}.";
-                return false;
-            }
-
-            int driveIndex = unit - 1;
-            snapshot = disk.GetDriveSnapshot(driveIndex);
-            media = disk.GetMedia(driveIndex);
-            if (media is null)
-            {
-                error = $"{address.SentenceLabel} drive {unit} is empty; nothing to read.";
-                return false;
-            }
-
-            return true;
+            error = $"Drive must be in 1..{disk.DriveCount} for {address.PhraseLabel}; got {unit}.";
+            return false;
         }
 
-        if (binding.Controller is DrivePortCard drivePort)
+        if (!storage.UnitTable.TryGetByProfileUnit(unit, out UnitDescriptor? descriptor))
         {
-            if (drivePort.TryGetFloppyDriveSnapshotForProfileUnit(unit, out int driveIndex, out snapshot))
-            {
-                media = drivePort.GetFloppyMedia(driveIndex);
-                if (media is null)
-                {
-                    error = $"{address.SentenceLabel} drive {unit} is empty; nothing to read.";
-                    return false;
-                }
-
-                return true;
-            }
-
-            if (drivePort.TryGetBlockUnitForProfileUnit(unit, out _, out BlockUnitSnapshot unitSnapshot))
-            {
-                error = $"{address.SentenceLabel} drive {unit} is '{KindName(unitSnapshot.Kind)}' and does not expose a 5.25\" nibble stream.";
-                return false;
-            }
-
             error = $"Drive {unit} is not configured for {address.PhraseLabel}.";
             return false;
         }
 
-        if (binding.Controller is IBlockDeviceController block)
+        if (storage.TryGetTrackAccess(unit, out StorageTrackAccess? trackAccess) && trackAccess is not null)
         {
-            try
-            {
-                BlockUnitSnapshot unitSnapshot = block.GetUnit(unit - 1);
-                error = $"{address.SentenceLabel} drive {unit} is '{KindName(unitSnapshot.Kind)}' and does not expose a 5.25\" nibble stream.";
-                return false;
-            }
-            catch (ArgumentOutOfRangeException)
-            {
-                error = $"Drive {unit} is not configured for {address.PhraseLabel}.";
-                return false;
-            }
+            snapshot = trackAccess.Snapshot;
+            media = trackAccess.Media;
+            return true;
         }
 
-        error = $"{address.SentenceLabel} is not a disk controller.";
+        if (descriptor.Kind == VolumeKind.Floppy525)
+        {
+            error = $"{address.SentenceLabel} drive {unit} is empty; nothing to read.";
+            return false;
+        }
+
+        StorageUnitSnapshot unitSnapshot = storage.GetUnitSnapshot(unit);
+        error = $"{address.SentenceLabel} drive {unit} is '{KindName(unitSnapshot.Kind)}' and does not expose a 5.25\" nibble stream.";
         return false;
     }
 
