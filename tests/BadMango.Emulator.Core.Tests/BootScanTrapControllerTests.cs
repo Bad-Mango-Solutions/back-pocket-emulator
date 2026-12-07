@@ -1272,7 +1272,8 @@ public sealed class BootScanTrapControllerTests
             SaveImage: null,
             Blocks: null,
             Removable: removable,
-            WriteProtect: false);
+            WriteProtect: false,
+            Mode: kind == VolumeKind.Floppy525 ? Floppy525Mode.Nibble : Floppy525Mode.Auto);
 
     private static byte[] CreateScanBootBlock(ScanBootProbe probe, int bootUnit)
     {

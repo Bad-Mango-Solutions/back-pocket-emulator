@@ -36,7 +36,7 @@ public sealed class DrivePortCardTests
     {
         using IMachine machine = Build(
             null,
-            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525" } ] }"""));
+            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
         DrivePortCard card = CardIn(machine, 7);
         ICpu cpu = machine.Cpu;
 
@@ -66,7 +66,7 @@ public sealed class DrivePortCardTests
     {
         using IMachine machine = Build(
             null,
-            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525" } ] }"""));
+            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
         Power(machine);
         ICpu cpu = machine.Cpu;
 
@@ -198,7 +198,7 @@ public sealed class DrivePortCardTests
             WriteSyntheticBootDsk(diskPath, marker0: 0x33, marker1: 0x77);
             using IMachine machine = Build(
                 root,
-                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "image": "boot.dsk" } ] }"""));
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "boot.dsk" } ] }"""));
             DrivePortCard card = CardIn(machine, 7);
             Power(machine);
             ICpu cpu = machine.Cpu;
@@ -237,7 +237,7 @@ public sealed class DrivePortCardTests
             WriteSyntheticBootDsk(diskPath, marker0: 0x33, marker1: 0x77);
             using IMachine machine = Build(
                 root,
-                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "image": "boot.dsk" } ] }"""));
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "boot.dsk" } ] }"""));
             DrivePortCard card = CardIn(machine, 7);
             Power(machine);
             Drive525 drive = card.GetFloppyDrive(0);
@@ -287,7 +287,7 @@ public sealed class DrivePortCardTests
                     {
                       "drives": [
                         { "unit": 1, "image": "disk.hdv" },
-                        { "unit": 2, "kind": "floppy525", "image": "boot.dsk" }
+                        { "unit": 2, "kind": "floppy525", "mode": "nibble", "image": "boot.dsk" }
                       ]
                     }
                     """));
@@ -338,7 +338,7 @@ public sealed class DrivePortCardTests
                     """
                     {
                       "drives": [
-                        { "unit": 1, "kind": "floppy525" },
+                        { "unit": 1, "kind": "floppy525", "mode": "nibble" },
                         { "unit": 2, "image": "disk.hdv" }
                       ]
                     }
@@ -382,7 +382,7 @@ public sealed class DrivePortCardTests
                     """
                     {
                       "drives": [
-                        { "unit": 1, "kind": "floppy525", "image": "boot.dsk" },
+                        { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "boot.dsk" },
                         { "unit": 2, "image": "disk.hdv" }
                       ]
                     }
@@ -420,7 +420,7 @@ public sealed class DrivePortCardTests
         {
             using IMachine machine = Build(
                 root,
-                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525" } ] }"""));
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
             DrivePortCard card = CardIn(machine, 7);
             Power(machine);
             ArmScanEntry(machine.Cpu, slotPage: 0xC7);
@@ -455,7 +455,7 @@ public sealed class DrivePortCardTests
             WriteCountedBootDsk(Path.Join(root, "boot.dsk"), sectorCount);
             using IMachine machine = Build(
                 root,
-                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "image": "boot.dsk" } ] }"""));
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "boot.dsk" } ] }"""));
             DrivePortCard card = CardIn(machine, 7);
             Power(machine);
             ((IBootableStorageSurface)card).SetPendingBootCandidate(1);
@@ -538,7 +538,7 @@ public sealed class DrivePortCardTests
         """
         {
           "drives": [
-            { "unit": 1, "kind": "floppy525" },
+            { "unit": 1, "kind": "floppy525", "mode": "nibble" },
             { "unit": 4, "image": "disk.hdv" },
             { "unit": 6, "kind": "ram", "backing": "ram", "blocks": 2 }
           ]
@@ -551,7 +551,7 @@ public sealed class DrivePortCardTests
         {
           "drives": [
             { "unit": 1, "image": "disk.hdv" },
-            { "unit": 2, "kind": "floppy525" },
+            { "unit": 2, "kind": "floppy525", "mode": "nibble" },
             { "unit": 3, "kind": "floppy35" }
           ]
         }
@@ -564,7 +564,7 @@ public sealed class DrivePortCardTests
           "drives": [
             { "unit": 1, "kind": "ram", "backing": "ram", "blocks": 2 },
             { "unit": 2, "image": "disk.hdv" },
-            { "unit": 8, "kind": "floppy525" }
+            { "unit": 8, "kind": "floppy525", "mode": "nibble" }
           ]
         }
         """,
@@ -613,6 +613,89 @@ public sealed class DrivePortCardTests
             PlantStandardStatus(cpu, unit: (byte)(expectedProfileUnits.Length + 1), buffer: BlockBuffer, statusCode: 0x00);
             RunPlantedCall(machine);
             Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.NoDevice));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies block-mode floppy525 appears on SmartPort as a FLOPPY525 block unit while IWM stays empty.
+    /// </summary>
+    [Test]
+    public void SmartPortStatusAndDib_BlockModeFloppy525_AppearsAsBlockUnit()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77);
+            using IMachine machine = Build(
+                root,
+                Card(7, """
+                {
+                  "drives": [
+                    { "unit": 1, "kind": "floppy525", "mode": "block", "image": "boot.dsk" }
+                  ]
+                }
+                """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            DrivePortCard card = CardIn(machine, 7);
+
+            PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x03);
+            RunPlantedCall(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8((ushort)(BlockBuffer + 21)), Is.EqualTo(0x0A));
+                Assert.That(card.TryGetSmartPortUnitForProfileUnit(1, out int smartPortUnit), Is.True);
+                Assert.That(smartPortUnit, Is.EqualTo(1));
+                Assert.That(card.GetMedia(0), Is.Not.Null);
+                Assert.That(card.GetFloppyMedia(0), Is.Null);
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies auto mode resolves nibble for 140K Apple media and block for 5.25" block media.
+    /// </summary>
+    [Test]
+    public void AutoMode_ResolvesNibbleOrBlock_ByMountedMediaFormat()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteSyntheticBootDsk(Path.Join(root, "apple.dsk"), marker0: 0x33, marker1: 0x77);
+            WriteHdv(root, "pc360.hdv", fill: 0x5A, blocks: 720);
+
+            using IMachine nibbleMachine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "auto", "image": "apple.dsk" } ] }"""));
+            using IMachine blockMachine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "auto", "image": "pc360.hdv" } ] }"""));
+
+            DrivePortCard nibble = CardIn(nibbleMachine, 7);
+            DrivePortCard block = CardIn(blockMachine, 7);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(nibble.GetFloppyMedia(0), Is.Not.Null);
+                Assert.That(nibble.GetMedia(0), Is.Null);
+                Assert.That(nibble.TryGetSmartPortUnitForProfileUnit(1, out int nibbleSmartPort), Is.True);
+                Assert.That(nibbleSmartPort, Is.EqualTo(1));
+
+                Assert.That(block.GetFloppyMedia(0), Is.Null);
+                Assert.That(block.GetMedia(0), Is.Not.Null);
+                Assert.That(block.TryGetSmartPortUnitForProfileUnit(1, out int blockSmartPort), Is.True);
+                Assert.That(blockSmartPort, Is.EqualTo(1));
+            });
         }
         finally
         {
@@ -677,7 +760,7 @@ public sealed class DrivePortCardTests
                 Card(7, """
                 {
                   "drives": [
-                    { "unit": 2, "kind": "floppy525" },
+                    { "unit": 2, "kind": "floppy525", "mode": "nibble" },
                     { "unit": 7, "image": "disk.hdv" }
                   ]
                 }
@@ -717,9 +800,9 @@ public sealed class DrivePortCardTests
                 Card(7, """
                 {
                   "drives": [
-                    { "unit": 1, "kind": "floppy525" },
+                    { "unit": 1, "kind": "floppy525", "mode": "nibble" },
                     { "unit": 3, "image": "disk.hdv" },
-                    { "unit": 4, "kind": "floppy525" }
+                    { "unit": 4, "kind": "floppy525", "mode": "nibble" }
                   ]
                 }
                 """));

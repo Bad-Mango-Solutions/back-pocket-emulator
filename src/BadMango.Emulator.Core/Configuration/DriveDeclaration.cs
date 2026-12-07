@@ -15,6 +15,7 @@ namespace BadMango.Emulator.Core.Configuration;
 /// <param name="Blocks">The optional block count.</param>
 /// <param name="Removable">Whether media is removable.</param>
 /// <param name="WriteProtect">Whether the image should mount read-only.</param>
+/// <param name="Mode">The DrivePort mode for <see cref="VolumeKind.Floppy525"/> units.</param>
 public sealed record DriveDeclaration(
     int Unit,
     VolumeKind Kind,
@@ -23,4 +24,5 @@ public sealed record DriveDeclaration(
     string? SaveImage,
     int? Blocks,
     bool Removable,
-    bool WriteProtect);
+    bool WriteProtect,
+    Floppy525Mode Mode = Floppy525Mode.Auto);

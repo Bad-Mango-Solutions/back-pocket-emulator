@@ -42,6 +42,19 @@ public static class SlotCardDriveParser
         "writeProtect",
     }.ToFrozenSet(StringComparer.Ordinal);
 
+    private static readonly FrozenSet<string> DrivePortDriveKeys = new[]
+    {
+        "unit",
+        "kind",
+        "backing",
+        "image",
+        "saveImage",
+        "blocks",
+        "removable",
+        "writeProtect",
+        "mode",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
     private static readonly FrozenSet<string> SupportedKindNames = new[]
     {
         "floppy525",
@@ -93,6 +106,7 @@ public static class SlotCardDriveParser
     private static IReadOnlyList<DriveDeclaration> ParseDiskIi(SlotCardProfile card)
     {
         JsonElement config = ReadConfigObject(card);
+        bool p5aOverride = HasP5aOverride(config);
         RejectLegacyDriveKeys(config, card);
         if (!TryGetDrivesArray(config, card, out JsonElement drives))
         {
@@ -151,6 +165,7 @@ public static class SlotCardDriveParser
     private static IReadOnlyList<DriveDeclaration> ParseDrivePort(SlotCardProfile card)
     {
         JsonElement config = ReadConfigObject(card);
+        bool p5aOverride = HasP5aOverride(config);
         RejectLegacyDriveKeys(config, card);
         if (!TryGetDrivesArray(config, card, out JsonElement drives))
         {
@@ -163,7 +178,7 @@ public static class SlotCardDriveParser
         foreach (JsonElement drive in drives.EnumerateArray().Select(entry => RequireDriveObject(entry, card)))
         {
             int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: 8);
-            ValidateDriveKeys(drive, card, unit, BlockDriveKeys);
+            ValidateDriveKeys(drive, card, unit, DrivePortDriveKeys);
             EnsureUniqueUnit(units, unit, card);
 
             VolumeKind? explicitKind = TryReadOptionalKind(drive, card, unit, DrivePortKindNames);
@@ -187,6 +202,9 @@ public static class SlotCardDriveParser
                     throw new InvalidOperationException(
                         $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy525' does not support saveImage.");
                 }
+
+                Floppy525Mode mode = ReadOptionalMode(drive, card, unit);
+                Floppy525UnitPolicy.ValidateDeclaration(VolumeKind.Floppy525, mode, p5aOverride, card.Slot, card.Type, unit);
 
                 bool removable = ReadOptionalBoolean(drive, "removable", defaultValue: true, card, unit);
                 if (!removable)
@@ -215,8 +233,15 @@ public static class SlotCardDriveParser
                     SaveImage: null,
                     Blocks: null,
                     Removable: true,
-                    WriteProtect: ReadOptionalBoolean(drive, "writeProtect", defaultValue: false, card, unit)));
+                    WriteProtect: ReadOptionalBoolean(drive, "writeProtect", defaultValue: false, card, unit),
+                    Mode: mode));
                 continue;
+            }
+
+            if (drive.TryGetProperty("mode", out _))
+            {
+                throw new InvalidOperationException(
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: mode is supported only for kind 'floppy525'.");
             }
 
             bool removableBlock = ReadOptionalBoolean(
@@ -485,6 +510,40 @@ public static class SlotCardDriveParser
         }
 
         return VolumeKind.HardDisk;
+    }
+
+    private static Floppy525Mode ReadOptionalMode(JsonElement drive, SlotCardProfile card, int unit)
+    {
+        if (!drive.TryGetProperty("mode", out JsonElement modeValue))
+        {
+            return Floppy525Mode.Auto;
+        }
+
+        if (modeValue.ValueKind != JsonValueKind.String)
+        {
+            throw new InvalidOperationException(
+                $"Slot {card.Slot} ({card.Type}) drive unit {unit}: mode must be a string.");
+        }
+
+        return modeValue.GetString()?.ToLowerInvariant() switch
+        {
+            "auto" => Floppy525Mode.Auto,
+            "nibble" => Floppy525Mode.Nibble,
+            "block" => Floppy525Mode.Block,
+            _ => throw new InvalidOperationException(
+                $"Slot {card.Slot} ({card.Type}) drive unit {unit}: unsupported mode '{modeValue.GetString()}'."),
+        };
+    }
+
+    private static bool HasP5aOverride(JsonElement config)
+    {
+        if (config.ValueKind != JsonValueKind.Object
+            || !config.TryGetProperty("rom", out JsonElement rom))
+        {
+            return false;
+        }
+
+        return rom.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(rom.GetString());
     }
 
     private static VolumeKind ParseKind(JsonElement value, SlotCardProfile card, int unit, FrozenSet<string>? allowedKinds)

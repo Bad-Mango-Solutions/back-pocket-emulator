@@ -1,0 +1,179 @@
+// <copyright file="Floppy525UnitPolicy.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Core.Configuration;
+
+using BadMango.Emulator.Storage.Media;
+
+/// <summary>
+/// Validation and mount-mode resolution for DrivePort <see cref="VolumeKind.Floppy525"/> units.
+/// </summary>
+public static class Floppy525UnitPolicy
+{
+    /// <summary>
+    /// Validates declaration-level mode rules for one DrivePort unit.
+    /// </summary>
+    /// <param name="kind">The declared kind.</param>
+    /// <param name="mode">The declared mode.</param>
+    /// <param name="p5aOverride">Whether a user P5A ROM override is configured.</param>
+    /// <param name="slot">The profile slot.</param>
+    /// <param name="cardType">The profile card type string.</param>
+    /// <param name="unit">The profile unit number.</param>
+    /// <exception cref="InvalidOperationException">Thrown when the declaration is invalid.</exception>
+    public static void ValidateDeclaration(VolumeKind kind, Floppy525Mode mode, bool p5aOverride, int slot, string cardType, int unit)
+    {
+        if (kind != VolumeKind.Floppy525 && mode != Floppy525Mode.Auto)
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} ({cardType}) drive unit {unit}: mode is supported only for kind 'floppy525'.");
+        }
+
+        if (kind == VolumeKind.Floppy525 && p5aOverride && mode == Floppy525Mode.Block)
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} ({cardType}) drive unit {unit}: mode 'block' is not allowed when config.rom enables P5A override.");
+        }
+    }
+
+    /// <summary>
+    /// Resolves the mounted access mode for a DrivePort <see cref="VolumeKind.Floppy525"/> unit.
+    /// </summary>
+    /// <param name="declaration">The drive declaration.</param>
+    /// <param name="hasTrackView">Whether the mounted media exposes a 5.25&quot; track view.</param>
+    /// <param name="hasBlockView">Whether the mounted media exposes a block view.</param>
+    /// <param name="mediaFormat">The mounted media format descriptor, if available.</param>
+    /// <param name="geometry">The mounted 5.25&quot; geometry, when available.</param>
+    /// <param name="p5aOverride">Whether a user P5A ROM override is loaded.</param>
+    /// <param name="slot">The slot for error text.</param>
+    /// <param name="cardType">The card type for error text.</param>
+    /// <param name="imagePath">Optional mounted image path for error text.</param>
+    /// <returns>The resolved mounted mode.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the mounted media is not valid for the declaration mode.</exception>
+    public static Floppy525Mode ResolveMountedMode(
+        DriveDeclaration declaration,
+        bool hasTrackView,
+        bool hasBlockView,
+        MediaFormat? mediaFormat,
+        DiskGeometry? geometry,
+        bool p5aOverride,
+        int slot,
+        string cardType,
+        string? imagePath)
+    {
+        ArgumentNullException.ThrowIfNull(declaration);
+        ValidateDeclaration(declaration.Kind, declaration.Mode, p5aOverride, slot, cardType, declaration.Unit);
+        if (declaration.Kind != VolumeKind.Floppy525)
+        {
+            throw new InvalidOperationException(
+                $"Slot {slot} ({cardType}) drive unit {declaration.Unit}: mount policy applies only to kind 'floppy525'.");
+        }
+
+        if (!hasTrackView && !hasBlockView)
+        {
+            return declaration.Mode == Floppy525Mode.Nibble ? Floppy525Mode.Nibble : Floppy525Mode.Block;
+        }
+
+        if (declaration.Mode == Floppy525Mode.Nibble)
+        {
+            if (!hasTrackView)
+            {
+                throw MountError(slot, cardType, declaration.Unit, imagePath, "mode 'nibble' requires a 5.25\" track view.");
+            }
+
+            return Floppy525Mode.Nibble;
+        }
+
+        if (declaration.Mode == Floppy525Mode.Block)
+        {
+            if (!hasBlockView)
+            {
+                throw MountError(slot, cardType, declaration.Unit, imagePath, "mode 'block' requires a block view.");
+            }
+
+            return Floppy525Mode.Block;
+        }
+
+        bool nibbleCapable = IsNibbleCapable(mediaFormat, geometry, hasTrackView);
+        if (p5aOverride)
+        {
+            if (nibbleCapable || (hasTrackView && !hasBlockView))
+            {
+                return Floppy525Mode.Nibble;
+            }
+
+            throw MountError(
+                slot,
+                cardType,
+                declaration.Unit,
+                imagePath,
+                "config.rom P5A override requires nibble-capable media; block-only media cannot be mounted.");
+        }
+
+        if (hasTrackView && !hasBlockView)
+        {
+            return Floppy525Mode.Nibble;
+        }
+
+        if (mediaFormat is null)
+        {
+            throw MountError(
+                slot,
+                cardType,
+                declaration.Unit,
+                imagePath,
+                "mode 'auto' could not resolve: media format is unknown.");
+        }
+
+        if (nibbleCapable)
+        {
+            return Floppy525Mode.Nibble;
+        }
+
+        if (mediaFormat.FormFactor != MediaFormFactor.Floppy525)
+        {
+            throw MountError(
+                slot,
+                cardType,
+                declaration.Unit,
+                imagePath,
+                $"mode 'auto' expects 5.25\" media but resolved '{mediaFormat.Name}'.");
+        }
+
+        if (!hasBlockView)
+        {
+            throw MountError(slot, cardType, declaration.Unit, imagePath, "mode 'auto' resolved to block, but no block view is available.");
+        }
+
+        return Floppy525Mode.Block;
+    }
+
+    private static bool IsNibbleCapable(MediaFormat? mediaFormat, DiskGeometry? geometry, bool hasTrackView)
+    {
+        if (!hasTrackView || geometry is null)
+        {
+            return false;
+        }
+
+        if (geometry.Value.SectorsPerTrack != 16 || geometry.Value.BytesPerSector != 256)
+        {
+            return false;
+        }
+
+        return mediaFormat is null
+            || (mediaFormat.FormFactor == MediaFormFactor.Floppy525 && mediaFormat.Encoding == MediaEncoding.Gcr62);
+    }
+
+    private static InvalidOperationException MountError(
+        int slot,
+        string cardType,
+        int unit,
+        string? imagePath,
+        string detail)
+    {
+        string prefix = string.IsNullOrWhiteSpace(imagePath)
+            ? $"Slot {slot} ({cardType}) drive unit {unit}"
+            : $"Slot {slot} ({cardType}) drive unit {unit} image '{imagePath}'";
+        return new InvalidOperationException($"{prefix} mount failed: {detail}");
+    }
+}

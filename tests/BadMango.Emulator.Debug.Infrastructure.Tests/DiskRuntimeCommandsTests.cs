@@ -2445,7 +2445,7 @@ public sealed class DiskRuntimeCommandsTests
         var tooSmall = new DiskInsertCommand().Execute(this.debugContext, ["5:1", dos]);
 
         using var floppy525 = new SmartPortCard(this.logger);
-        floppy525.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false), null, null);
+        floppy525.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble), null, null);
         this.slotManager.Setup(m => m.GetCard(5)).Returns(floppy525);
         string eightHundred = this.WriteSizedImage(".dc42", 1600);
         var tooBig = new DiskInsertCommand().Execute(this.debugContext, ["5:1", eightHundred]);
@@ -2483,7 +2483,7 @@ public sealed class DiskRuntimeCommandsTests
     {
         using var card = new SmartPortCard(this.logger);
         card.AddUnit(
-            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false),
+            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble),
             new RamVolumeMedia(280, writeProtected: false, null),
             "/tmp/floppy525.do");
         this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
@@ -2492,7 +2492,7 @@ public sealed class DiskRuntimeCommandsTests
         Assert.That(card.GetUnit(0).HasMedia, Is.False);
 
         card.AddUnit(
-            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false),
+            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble),
             new ThrowOnFlushBlockMedia(blockCount: 280),
             "/tmp/force525.do");
         var force = new DiskForceEjectCommand().Execute(this.debugContext, ["5:1"]);
@@ -2506,7 +2506,7 @@ public sealed class DiskRuntimeCommandsTests
     {
         using var card = new SmartPortCard(this.logger);
         card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false), null, null);
-        card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false), null, null);
+        card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble), null, null);
         this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
         var (diskCard, disk) = MakeMockController(slot: 6, driveCount: 2);
         this.slotManager.Setup(m => m.GetCard(6)).Returns(diskCard.Object);
@@ -2574,7 +2574,7 @@ public sealed class DiskRuntimeCommandsTests
         };
         card.AddUnit(new DriveDeclaration(1, VolumeKind.HardDisk, VolumeBacking.Image, null, null, null, false, false), null, null, null);
         card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false), null, null, null);
-        card.AddUnit(new DriveDeclaration(3, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false), null, null, null);
+        card.AddUnit(new DriveDeclaration(3, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble), null, null, null);
         AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
 
         string floppyPath = this.WriteSizedImage(".do", 280);
@@ -2618,7 +2618,7 @@ public sealed class DiskRuntimeCommandsTests
             ProfileId = "driveport",
         };
         card.AddUnit(
-            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false),
+            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble),
             null,
             new InMemoryMedia(new byte[GcrEncoder.StandardTrackLength], DiskGeometry.Standard525Dos, this.logger),
             "/tmp/driveport-a.do");
@@ -2663,7 +2663,7 @@ public sealed class DiskRuntimeCommandsTests
         byte[] nibbles = new byte[GcrEncoder.StandardTrackLength];
         GcrEncoder.EncodeTrack(volume: 254, track: 0, sectors, nibbles);
         card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false), null, null, null);
-        card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false), null, new InMemoryMedia(nibbles, DiskGeometry.Standard525Dos, this.logger), null);
+        card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble), null, new InMemoryMedia(nibbles, DiskGeometry.Standard525Dos, this.logger), null);
         AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
 
         this.outputWriter.GetStringBuilder().Clear();
@@ -2694,7 +2694,7 @@ public sealed class DiskRuntimeCommandsTests
             SlotNumber = 5,
             ProfileId = "driveport",
         };
-        card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false), null, null, null);
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble), null, null, null);
         card.AddUnit(new DriveDeclaration(2, VolumeKind.Floppy35, VolumeBacking.Image, null, null, null, true, false), null, null, null);
         AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
 

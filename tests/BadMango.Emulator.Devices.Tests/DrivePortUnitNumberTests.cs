@@ -44,6 +44,32 @@ public sealed class DrivePortUnitNumberTests
         AssertCardNumbers(card);
     }
 
+    /// <summary>
+    /// Verifies block/auto floppy525 units reserve SmartPort numbers after non-floppy units.
+    /// </summary>
+    [Test]
+    public void AddUnit_AutoAndBlockFloppy525_ReserveSmartPortNumbers()
+    {
+        using Serilog.Core.Logger logger = new LoggerConfiguration().CreateLogger();
+        using DrivePortCard card = new(logger);
+        card.AddUnit(Declaration(4, VolumeKind.Floppy525, Floppy525Mode.Auto), blockMedia: null, trackMedia: null, imagePath: null);
+        card.AddUnit(Declaration(1, VolumeKind.HardDisk), media: null, imagePath: null);
+        card.AddUnit(Declaration(3, VolumeKind.Floppy35), blockMedia: null, trackMedia: null, imagePath: null);
+        card.AddUnit(Declaration(8, VolumeKind.Floppy525, Floppy525Mode.Block), blockMedia: null, trackMedia: null, imagePath: null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(1, out int hardDisk), Is.True);
+            Assert.That(hardDisk, Is.EqualTo(1));
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(3, out int floppy35), Is.True);
+            Assert.That(floppy35, Is.EqualTo(2));
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(4, out int autoFloppy), Is.True);
+            Assert.That(autoFloppy, Is.EqualTo(3));
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(8, out int blockFloppy), Is.True);
+            Assert.That(blockFloppy, Is.EqualTo(4));
+        });
+    }
+
     private static void AssertCardNumbers(DrivePortCard card)
     {
         Assert.Multiple(() =>
@@ -89,7 +115,7 @@ public sealed class DrivePortUnitNumberTests
         card.AddUnit(Declaration(8, VolumeKind.Floppy525), blockMedia: null, trackMedia: null, imagePath: null);
     }
 
-    private static DriveDeclaration Declaration(int unit, VolumeKind kind)
+    private static DriveDeclaration Declaration(int unit, VolumeKind kind, Floppy525Mode mode = Floppy525Mode.Nibble)
     {
         bool removable = kind is VolumeKind.Floppy525 or VolumeKind.Floppy35;
         return new DriveDeclaration(
@@ -100,6 +126,7 @@ public sealed class DrivePortUnitNumberTests
             SaveImage: null,
             Blocks: null,
             Removable: removable,
-            WriteProtect: false);
+            WriteProtect: false,
+            Mode: kind == VolumeKind.Floppy525 ? mode : Floppy525Mode.Auto);
     }
 }

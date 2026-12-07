@@ -1323,7 +1323,7 @@ public sealed partial class MachineBuilder
                 var (ramMedia, resolvedImagePath) = BuildRamMedia(pathResolver, pendingMount.Slot, drive);
                 try
                 {
-                    InvokeAddUnit(storageCard, drive, ramMedia, trackMedia: null, resolvedImagePath, pendingMount.Slot);
+                    InvokeAddUnit(storageCard, drive, ramMedia, trackMedia: null, mediaFormat: null, resolvedImagePath, pendingMount.Slot);
                 }
                 catch
                 {
@@ -1342,7 +1342,7 @@ public sealed partial class MachineBuilder
                         $"Slot {pendingMount.Slot} unit {drive.Unit} is non-removable but has no image.");
                 }
 
-                InvokeAddUnit(storageCard, drive, media: null, trackMedia: null, imagePath: null, pendingMount.Slot);
+                InvokeAddUnit(storageCard, drive, media: null, trackMedia: null, mediaFormat: null, imagePath: null, pendingMount.Slot);
                 continue;
             }
 
@@ -1386,13 +1386,6 @@ public sealed partial class MachineBuilder
                 _ => null,
             };
 
-            if (drive.Kind == VolumeKind.Floppy525 && trackMedia is null)
-            {
-                open.Dispose();
-                throw new InvalidOperationException(
-                    $"Slot {pendingMount.Slot} unit {drive.Unit} image '{imagePath}' has no 5.25\" track view required by driveport.");
-            }
-
             if (drive.Kind != VolumeKind.Floppy525 && media is null)
             {
                 open.Dispose();
@@ -1402,7 +1395,7 @@ public sealed partial class MachineBuilder
 
             try
             {
-                InvokeAddUnit(storageCard, drive, media, trackMedia, resolvedPath, pendingMount.Slot);
+                InvokeAddUnit(storageCard, drive, media, trackMedia, open.MediaFormat, resolvedPath, pendingMount.Slot);
             }
             catch
             {
@@ -1554,6 +1547,7 @@ public sealed partial class MachineBuilder
         DriveDeclaration drive,
         IBlockMedia? media,
         I525Media? trackMedia,
+        MediaFormat? mediaFormat,
         string? imagePath,
         int slot)
     {
@@ -1561,7 +1555,7 @@ public sealed partial class MachineBuilder
         {
             if (storageCard is IProfileStorageCardWithTrackMedia storageCardWithTrackMedia)
             {
-                storageCardWithTrackMedia.AddUnit(drive, media, trackMedia, imagePath);
+                storageCardWithTrackMedia.AddUnit(drive, media, trackMedia, mediaFormat, imagePath);
                 return;
             }
 

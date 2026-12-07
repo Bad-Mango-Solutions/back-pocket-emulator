@@ -190,9 +190,10 @@ public sealed class DrivePortFloppyMountTests
             I525Media replacement = new NibbleImageMedia(replacementBackend);
             using DrivePortCard card = new(logger);
             card.AddUnit(
-                new DriveDeclaration(ProfileUnit, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false),
+                new DriveDeclaration(ProfileUnit, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble),
                 null,
                 mounted,
+                mediaFormat: null,
                 mountedPath);
             body(card, mountedBackend, mounted, replacement, mountedPath, replacementPath);
         }

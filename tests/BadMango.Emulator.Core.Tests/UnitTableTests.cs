@@ -118,6 +118,47 @@ public sealed class UnitTableTests
     }
 
     /// <summary>
+    /// Verifies floppy525 auto/block units reserve SmartPort numbers after non-floppy units.
+    /// </summary>
+    [Test]
+    public void Create_AppendsSmartPortNumbers_ForAutoAndBlockFloppy525()
+    {
+        UnitTable table = UnitTable.Create(
+        [
+            Declaration(4, VolumeKind.Floppy525, Floppy525Mode.Auto),
+            Declaration(1, VolumeKind.HardDisk),
+            Declaration(8, VolumeKind.Floppy525, Floppy525Mode.Block),
+            Declaration(3, VolumeKind.Floppy35),
+        ]);
+
+        AssertNumbering(
+            table,
+            expectedProfileUnits: [4, 1, 8, 3],
+            expectedSmartPort: [3, 1, 4, 2],
+            expectedDriveIndex: [0, null, 1, null]);
+    }
+
+    /// <summary>
+    /// Verifies the default declaration mode is auto.
+    /// </summary>
+    [Test]
+    public void Create_DefaultFloppy525Mode_IsAuto()
+    {
+        UnitTable table = UnitTable.Create(
+        [
+            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false),
+            Declaration(2, VolumeKind.HardDisk),
+        ]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(table[0].Mode, Is.EqualTo(Floppy525Mode.Auto));
+            Assert.That(table[0].SmartPortNumber, Is.EqualTo(2));
+            Assert.That(table[0].FloppyDriveIndex, Is.EqualTo(0));
+        });
+    }
+
+    /// <summary>
     /// Verifies a third 5.25" unit is rejected with the DrivePort card's error.
     /// </summary>
     [Test]
@@ -287,7 +328,7 @@ public sealed class UnitTableTests
         }
     }
 
-    private static DriveDeclaration Declaration(int unit, VolumeKind kind)
+    private static DriveDeclaration Declaration(int unit, VolumeKind kind, Floppy525Mode mode = Floppy525Mode.Nibble)
     {
         bool removable = kind is VolumeKind.Floppy525 or VolumeKind.Floppy35;
         VolumeBacking backing = kind == VolumeKind.Ram ? VolumeBacking.Ram : VolumeBacking.Image;
@@ -299,6 +340,7 @@ public sealed class UnitTableTests
             SaveImage: null,
             Blocks: null,
             Removable: removable,
-            WriteProtect: false);
+            WriteProtect: false,
+            Mode: kind == VolumeKind.Floppy525 ? mode : Floppy525Mode.Auto);
     }
 }
