@@ -492,7 +492,7 @@ through to internal slot firmware. The controller always publishes
 handler, and neither path registers `$C600` or an RWTS trap.
 
 DrivePort's DOS 3.3 sector trap is designed in
-[devices.md](devices.md#sector-mode-dos-33-rwts-trap) and is not registered.
+[devices.md](devices.md#sector-mode-dos-33-rwts-trap--aspirational) and is not registered.
 It is not the `$Cxxx` row above.
 
 ### 8.3.11 CPU integration — Partly implemented
