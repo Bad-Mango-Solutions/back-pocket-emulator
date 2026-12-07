@@ -396,7 +396,7 @@ The published ProDOS block-device identification bytes MUST appear, because they
 
 The ProDOS entry is `$Cn80`. The SmartPort entry is `$Cn83` (ProDOS entry + 3). Both bytes are `STP` (`$DB`). If the trap is missing or `TrapCategory.SlotFirmware` is disabled, fetching that byte halts the CPU with `HaltState.Stp`. The handlers are registered with `ITrapRegistry.RegisterSlotDependent(address, slot, name, TrapCategory.SlotFirmware, handler)` (card scope) for `TrapOperation.Call`. Registration happens when the card is installed, on the machine's registry, never on a static registry.
 
-`$Cn00` through `$Cn30` is ordinary 6502 that we wrote to satisfy the ID bytes and to boot. Appendix B is the listing. It sets the zero page, `JSR`s `$Cn80`, and on carry clear loads X with `slot << 4` and `JMP`s `$0801`. On carry set it compares `$00/$01` to this slot's `$Cn00`: when they still match, it gives up with `JMP $FABA` so monitor scan continues; otherwise (`PR#n`, `IN#n`, direct `JMP $Cn00`) it executes `STP`.
+`$Cn00` through `$Cn30` is ordinary 6502 that we wrote to satisfy the ID bytes and to boot. Appendix B is the listing. It sets the zero page, `JSR`s `$Cn80`, and on carry clear loads X with `slot << 4` and `JMP`s `$0801`. On carry set it compares `$00/$01` to this slot's `$Cn00`: when they still match, it gives up with `JMP $FABA` so monitor scan continues; otherwise (`PR#n`, `IN#n`, direct `JMP $Cn00`) it restores SETVID, SETKBD, and text/home state, then cold-starts BASIC at `$E000`.
 
 Scan-initiated boot policy is enforced by a monitor-ROM trap at `SLOOP` (`$FABA`) and never by patching ROM bytes. The trap arms only when `$FABA` is `$A0` and `$FABC`..`$FABD` are `$C6 $01`. It runs only when that address is fetched, so the CPU hot loop is unchanged. A slot-firmware trap at `$Cn14` applies a pending block unit for a `slot:unit` target; that trap is not on the instruction hot path.
 
@@ -905,11 +905,15 @@ Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 | `$2D` | `4C 01 08` | `JMP $0801` | |
 | `$30` | `A5 01` | `LDA $01` | Boot-failure path starts: test scan pointer high byte. |
 | `$32` | `C9 page` | `CMP #page` | Must match this slot's `$Cn` page for scan-initiated entry. |
-| `$34` | `D0 08` | `BNE $3E` | High byte differs: not scan-initiated; fall through to halt. |
+| `$34` | `D0 08` | `BNE $3E` | High byte differs: not scan-initiated; fall through to restore BASIC. |
 | `$36` | `A5 00` | `LDA $00` | Test scan pointer low byte. |
-| `$38` | `D0 04` | `BNE $3E` | Low byte differs: not scan-initiated; halt. |
+| `$38` | `D0 04` | `BNE $3E` | Low byte differs: not scan-initiated; restore BASIC. |
 | `$3A` | `4C BA FA` | `JMP $FABA` | Still at `$Cn00`: give up and continue monitor scan. |
-| `$3E` | `DB` | `STP` | Not scan-initiated: halt. |
+| `$3E` | `20 93 FE` | `JSR $FE93` | Not scan-initiated: restore COUT via SETVID. |
+| `$41` | `20 89 FE` | `JSR $FE89` | Restore keyboard input via SETKBD. |
+| `$44` | `20 39 FB` | `JSR $FB39` | Restore text mode. |
+| `$47` | `20 58 FC` | `JSR $FC58` | Home the text cursor. |
+| `$4A` | `4C 00 E0` | `JMP $E000` | Cold-start BASIC. |
 | `$80` | `DB` | `STP` | ProDOS entry. Not fetched when the trap handles. |
 | `$83` | `DB` | `STP` | SmartPort entry. |
 | `$FB` | `80` | | SmartPort ID type byte (Figure 7-1): extended bit set, SCSI and RAM-card bits clear. |

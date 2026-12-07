@@ -104,7 +104,7 @@ public static class BlockFirmwareImage
         // bytes are not Apple driver firmware.
         // Boot failure checks whether $00/$01 still points at this slot's $Cn00.
         // If so, this is scan-initiated entry and the card gives up via JMP $FABA.
-        // Otherwise (PR#n, IN#n, direct jump), STP preserves the existing behavior.
+        // Otherwise (PR#n, IN#n, direct jump), restore the I/O hooks and return to BASIC.
         image[0x30] = 0xA5; // LDA $01
         image[0x31] = 0x01;
         image[0x32] = 0xC9; // CMP #page
@@ -118,7 +118,21 @@ public static class BlockFirmwareImage
         image[0x3A] = 0x4C; // JMP $FABA
         image[0x3B] = 0xBA;
         image[0x3C] = 0xFA;
-        image[0x3E] = StpOpcode;
+        image[0x3E] = 0x20; // JSR $FE93 (SETVID)
+        image[0x3F] = 0x93;
+        image[0x40] = 0xFE;
+        image[0x41] = 0x20; // JSR $FE89 (SETKBD)
+        image[0x42] = 0x89;
+        image[0x43] = 0xFE;
+        image[0x44] = 0x20; // JSR $FB39 (SETTXT)
+        image[0x45] = 0x39;
+        image[0x46] = 0xFB;
+        image[0x47] = 0x20; // JSR $FC58 (HOME)
+        image[0x48] = 0x58;
+        image[0x49] = 0xFC;
+        image[0x4A] = 0x4C; // JMP $E000 (BASIC cold start)
+        image[0x4B] = 0x00;
+        image[0x4C] = 0xE0;
         image[0x80] = StpOpcode;
         image[0x83] = StpOpcode;
 

@@ -10,6 +10,7 @@ using System.Text.Json;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Storage;
@@ -27,6 +28,40 @@ public sealed class ScsiCardTests
     private const ushort Program = 0x0300;
     private const ushort BlockBuffer = 0x2000;
     private const ushort ParameterList = 0x0400;
+
+    /// <summary>
+    /// Verifies an empty SCSI card boot failure restores BASIC for a non-scan entry.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_ReturnsToBasic()
+    {
+        using IMachine machine = Build(
+            null,
+            Card(5, """{ "drives": [ { "unit": 1, "removable": true } ] }"""));
+        Power(machine);
+        ICpu cpu = machine.Cpu;
+        PlantBlockBootFailureStubs(cpu);
+        cpu.Poke8(0x0000, 0x4C);
+        cpu.Poke8(0x0001, 0x3C);
+        cpu.Poke8(0x0036, 0x00);
+        cpu.Poke8(0x0037, 0xC5);
+        cpu.SetPC(0xC500);
+
+        for (int step = 0; step < 4096 && !cpu.Halted; step++)
+        {
+            machine.Step();
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Halted, Is.True);
+            Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
+            Assert.That(cpu.GetPC(), Is.EqualTo(0xE006u));
+            Assert.That(cpu.Read8(0x0036), Is.EqualTo(0xF0));
+            Assert.That(cpu.Read8(0x0037), Is.EqualTo(0xFD));
+            Assert.That(cpu.Read8(0xC53E), Is.Not.EqualTo(0xDB));
+        });
+    }
 
     /// <summary>
     /// Verifies STATUS code $03 reports SCSI for hard disk units and keeps RAM identity for RAM units.
@@ -504,6 +539,37 @@ public sealed class ScsiCardTests
         }
 
         return bytes;
+    }
+
+    private static void PlantBlockBootFailureStubs(ICpu cpu)
+    {
+        cpu.Poke8(0xFE93, 0xA9);
+        cpu.Poke8(0xFE94, 0xF0);
+        cpu.Poke8(0xFE95, 0x85);
+        cpu.Poke8(0xFE96, 0x36);
+        cpu.Poke8(0xFE97, 0xA9);
+        cpu.Poke8(0xFE98, 0xFD);
+        cpu.Poke8(0xFE99, 0x85);
+        cpu.Poke8(0xFE9A, 0x37);
+        cpu.Poke8(0xFE9B, 0x60);
+        cpu.Poke8(0xFE89, 0xA9);
+        cpu.Poke8(0xFE8A, 0x00);
+        cpu.Poke8(0xFE8B, 0x85);
+        cpu.Poke8(0xFE8C, 0x38);
+        cpu.Poke8(0xFE8D, 0xA9);
+        cpu.Poke8(0xFE8E, 0xFD);
+        cpu.Poke8(0xFE8F, 0x85);
+        cpu.Poke8(0xFE90, 0x39);
+        cpu.Poke8(0xFE91, 0x60);
+        cpu.Poke8(0xFB39, 0x60);
+        cpu.Poke8(0xFC58, 0x60);
+        cpu.Poke8(0xE000, 0xA9);
+        cpu.Poke8(0xE001, 0xA5);
+        cpu.Poke8(0xE002, 0x8D);
+        cpu.Poke8(0xE003, 0x01);
+        cpu.Poke8(0xE004, 0xD0);
+        cpu.Poke8(0xE005, 0xDB);
+        cpu.Poke8(0xFABA, 0xDB);
     }
 
     private static void Power(IMachine machine)

@@ -59,26 +59,61 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
-    /// Verifies entering the empty card from <c>$Cn00</c> reaches the clean-room stub and halts.
+    /// Verifies a non-scan boot failure restores the I/O hooks and reaches BASIC.
     /// </summary>
     [Test]
-    public void FirmwareEntry_EmptyCard_HaltsWithoutBootingForever()
+    public void FirmwareEntry_EmptyCard_NonScan_ReturnsToBasic()
     {
         using IMachine machine = Build(
             null,
-            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
+            Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
         Power(machine);
         ICpu cpu = machine.Cpu;
+        PlantBootFailureStubs(cpu);
+        cpu.Poke8(0x0000, 0x4C);
+        cpu.Poke8(0x0001, 0x3C);
+        cpu.Poke8(0x0036, 0x00);
+        cpu.Poke8(0x0037, 0xC5);
 
-        cpu.SetPC(0xC700);
+        cpu.SetPC(0xC500);
         RunUntilHalt(machine);
 
         Assert.Multiple(() =>
         {
             Assert.That(cpu.Halted, Is.True);
             Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
-            Assert.That(cpu.GetPC(), Is.EqualTo(0xC73Fu));
-            Assert.That(cpu.Read8(0xC73E), Is.EqualTo(0xDB));
+            Assert.That(cpu.GetPC(), Is.EqualTo(0xE006u));
+            Assert.That(cpu.Read8(0x0036), Is.EqualTo(0xF0));
+            Assert.That(cpu.Read8(0x0037), Is.EqualTo(0xFD));
+            Assert.That(cpu.Read8(0xD001), Is.EqualTo(0xA5));
+            Assert.That(cpu.Read8(0xC53E), Is.Not.EqualTo(0xDB));
+        });
+    }
+
+    /// <summary>
+    /// Verifies a scan-initiated boot failure still gives control to the monitor scan trap.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_Scan_ReturnsToMonitor()
+    {
+        using IMachine machine = Build(
+            null,
+            Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
+        Power(machine);
+        ICpu cpu = machine.Cpu;
+        PlantBootFailureStubs(cpu);
+        cpu.Poke8(0x0000, 0x00);
+        cpu.Poke8(0x0001, 0xC5);
+
+        cpu.SetPC(0xC500);
+        RunUntilHalt(machine);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Halted, Is.True);
+            Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
+            Assert.That(cpu.GetPC(), Is.EqualTo(0xFABBu));
+            Assert.That(cpu.Read8(0xFABA), Is.EqualTo(0xDB));
         });
     }
 
@@ -1034,6 +1069,44 @@ public sealed class DrivePortCardTests
         cpu.Poke8(ParameterList + 4, 0x00);
         cpu.Poke8(ParameterList + 5, 0x00);
         cpu.Poke8(ParameterList + 6, controlCode);
+    }
+
+    private static void PlantBootFailureStubs(ICpu cpu)
+    {
+        // SETVID: restore COUT to $FDF0.
+        cpu.Poke8(0xFE93, 0xA9);
+        cpu.Poke8(0xFE94, 0xF0);
+        cpu.Poke8(0xFE95, 0x85);
+        cpu.Poke8(0xFE96, 0x36);
+        cpu.Poke8(0xFE97, 0xA9);
+        cpu.Poke8(0xFE98, 0xFD);
+        cpu.Poke8(0xFE99, 0x85);
+        cpu.Poke8(0xFE9A, 0x37);
+        cpu.Poke8(0xFE9B, 0x60);
+
+        // SETKBD: restore keyboard input.
+        cpu.Poke8(0xFE89, 0xA9);
+        cpu.Poke8(0xFE8A, 0x00);
+        cpu.Poke8(0xFE8B, 0x85);
+        cpu.Poke8(0xFE8C, 0x38);
+        cpu.Poke8(0xFE8D, 0xA9);
+        cpu.Poke8(0xFE8E, 0xFD);
+        cpu.Poke8(0xFE8F, 0x85);
+        cpu.Poke8(0xFE90, 0x39);
+        cpu.Poke8(0xFE91, 0x60);
+
+        cpu.Poke8(0xFB39, 0x60);
+        cpu.Poke8(0xFC58, 0x60);
+
+        // $E000: marker write followed by STP.
+        cpu.Poke8(0xE000, 0xA9);
+        cpu.Poke8(0xE001, 0xA5);
+        cpu.Poke8(0xE002, 0x8D);
+        cpu.Poke8(0xE003, 0x01);
+        cpu.Poke8(0xE004, 0xD0);
+        cpu.Poke8(0xE005, 0xDB);
+
+        cpu.Poke8(0xFABA, 0xDB);
     }
 
     private static void Power(IMachine machine)
