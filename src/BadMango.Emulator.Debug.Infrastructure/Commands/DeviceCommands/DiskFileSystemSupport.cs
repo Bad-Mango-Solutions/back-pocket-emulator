@@ -714,7 +714,7 @@ internal static class DiskFileSystemSupport
         }
 
         var noun = units == 1 ? unit : unit + "s";
-        var bytes = bytesPerUnit < 0 ? 0 : (long)units * bytesPerUnit;
+        var bytes = (long)units * bytesPerUnit;
         return string.Format(CultureInfo.InvariantCulture, "{0} ({1} {2})", FormatByteSize(bytes), units, noun);
     }
 
@@ -1701,7 +1701,7 @@ internal static class DiskFileSystemSupport
         /// <param name="location">The image path or <c>slot:drive</c>.</param>
         /// <param name="detection">The detector result.</param>
         /// <param name="media">The open image. A mounted drive is the tracked result.</param>
-        /// <param name="owned">An image this session must dispose, or <see langword="null"/> for a mounted drive.</param>
+        /// <param name="owned">An image this session must dispose, or <see langword="null"/> for mounted media (a drive or a mounted --image path).</param>
         public VolumeSession(string source, string location, FileSystemDetectionResult detection, DiskImageOpenResult media, DiskImageOpenResult? owned)
         {
             this.Source = source;

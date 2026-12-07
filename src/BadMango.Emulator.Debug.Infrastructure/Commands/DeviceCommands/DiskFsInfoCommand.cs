@@ -73,7 +73,7 @@ public sealed class DiskFsInfoCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public string? SideEffects =>
-        "Read-only. The command does not edit the image, the header, or the volume. A dirty mounted drive is flushed first so the report matches the guest.";
+        "Read-only. The command does not edit the image, the header, or the volume. A dirty mounted drive, or an --image path that is mounted, is flushed first so the report matches the guest.";
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } = ["disk", "disk-cat", "disk-read", "disk-info"];
