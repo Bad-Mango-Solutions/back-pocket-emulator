@@ -405,7 +405,7 @@ The protected system group is contiguous:
 | Bytes | Provisional mnemonic | Operand | Privilege | Meaning |
 | --- | --- | --- | --- | --- |
 | `$42 $F0 $EA` | PFEAT | fixed `$EA` | U | Set C if the protected profile is present; on a stock CPU WDM consumes `$42 $F0`, `$EA` runs as NOP, and C is unchanged |
-| | `$42 $F1 id` | MRS | register ID | K | Read the selected system register/view into C |
+| `$42 $F1 id` | MRS | register ID | K | Read the selected system register/view into C |
 | `$42 $F2 id` | MSR | register ID | K | Write C to the selected system register/view |
 | `$42 $F3` | RTE | none | K | Return from protected trap |
 | `$42 $F4` | TLBIVA | none | K | Invalidate DBR:C |
