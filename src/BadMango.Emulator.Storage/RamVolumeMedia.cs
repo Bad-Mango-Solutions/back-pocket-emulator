@@ -24,11 +24,11 @@ using BadMango.Emulator.Storage.Media;
 public sealed class RamVolumeMedia : IBlockMedia, IDisposable
 {
     private const int BlockSizeBytes = 512;
-    private const int MinTwoImgHeaderLength = 64;
-    private const int TwoImgProDosFormat = 1;
-    private const int TwoImgVersion = 1;
+    private const int MinTwoImgHeaderLength = TwoImgHeader.AuthoredHeaderLength;
+    private const int TwoImgProDosFormat = TwoImgHeader.ProDosOrderFormat;
+    private const int TwoImgVersion = TwoImgHeader.FileFormatVersion;
     private const uint TwoImgLockedFlag = 0x8000_0000;
-    private const string NewTwoImgCreator = "BMSL";
+    private const string NewTwoImgCreator = TwoImgHeader.AuthoredCreator;
     private const string ContainerMessage =
         "must be a headerless block image (.po or .hdv), a format-1 2IMG (.2mg / .2img), or a DiskCopy 4.2 image (.dc42 / .image / .img). A .img file is DiskCopy 4.2 when its header validates; otherwise it stays a raw image, and a 143360- or 147456-byte .img is a 5.25\" sector image.";
 
@@ -679,16 +679,8 @@ public sealed class RamVolumeMedia : IBlockMedia, IDisposable
     private void WriteNewTwoImg(Stream stream)
     {
         Span<byte> header = stackalloc byte[MinTwoImgHeaderLength];
-        TwoImgHeader.Magic.CopyTo(header);
-        Encoding.ASCII.GetBytes(NewTwoImgCreator).CopyTo(header[4..]);
-        BinaryPrimitives.WriteUInt16LittleEndian(header.Slice(8, 2), MinTwoImgHeaderLength);
-        BinaryPrimitives.WriteUInt16LittleEndian(header.Slice(0x0A, 2), TwoImgVersion);
-        BinaryPrimitives.WriteInt32LittleEndian(header.Slice(0x0C, 4), TwoImgProDosFormat);
         uint flags = IsReadOnly ? TwoImgLockedFlag : 0;
-        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(0x10, 4), flags);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(0x14, 4), (uint)BlockCount);
-        BinaryPrimitives.WriteInt32LittleEndian(header.Slice(0x18, 4), MinTwoImgHeaderLength);
-        BinaryPrimitives.WriteInt32LittleEndian(header.Slice(0x1C, 4), BlockCount * BlockSizeBytes);
+        TwoImgHeader.Write(header, NewTwoImgCreator, TwoImgProDosFormat, flags, BlockCount * BlockSizeBytes);
         stream.Write(header);
         WriteBlocks(stream);
     }
