@@ -648,7 +648,7 @@
                     "type": "string",
                     "minLength": 1,
                     "pattern": "^(?!\\d+$)[^:\\s]+$",
-                    "description": "Optional alias for a disk controller this motherboard device exposes. Commands accept <id>:<unit>. A controller may be registered on zero or more logical slots. Integer ids are reserved for logical slots. This is not the display name. A PCIe-style bus:device.function address is not accepted."
+                    "description": "Optional alias for a disk controller this motherboard device exposes. Commands accept <id>:<unit>. Profiles have no syntax for registering a controller on extra logical slots. Integer ids are reserved for logical slots. This is not the display name. A PCIe-style bus:device.function address is not accepted."
                 },
                 "enabled": {
                     "type": "boolean",
@@ -752,7 +752,7 @@
                     "type": "string",
                     "minLength": 1,
                     "pattern": "^(?!\\d+$)[^:\\s]+$",
-                    "description": "Optional alias for a disk controller this card exposes. Commands accept <id>:<unit> as well as <slot>:<unit>. A controller may be registered on zero or more logical slots. Integer ids are reserved for logical slots."
+                    "description": "Optional alias for a disk controller this card exposes. Commands accept <id>:<unit> as well as <slot>:<unit>. Profiles have no syntax for registering a controller on extra logical slots. Integer ids are reserved for logical slots."
                 },
                 "preset": {
                     "type": "string",
@@ -785,7 +785,7 @@
                     "type": "string",
                     "minLength": 1,
                     "pattern": "^(?!\\d+$)[^:\\s]+$",
-                    "description": "Optional alias for a disk controller this card exposes. Commands accept <id>:<unit> as well as <slot>:<unit>. A controller may be registered on zero or more logical slots. Integer ids are reserved for logical slots."
+                    "description": "Optional alias for a disk controller this card exposes. Commands accept <id>:<unit> as well as <slot>:<unit>. Profiles have no syntax for registering a controller on extra logical slots. Integer ids are reserved for logical slots."
                 },
                 "preset": {
                     "type": "string",

@@ -205,6 +205,7 @@ public class MachineProfileSchemaTests
         });
     }
 
+    // Mirrors the DrivePort example in specs/reference/Machine Profile Configuration Guide.md; keep the two in sync.
     private static string DrivePortGuideCard()
         => """
             {

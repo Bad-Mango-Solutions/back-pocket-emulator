@@ -455,7 +455,7 @@ For backward compatibility, profiles may still provide only `cards` with no name
 |-------|-------------|
 | `slot` | Slot number (1-7). Guest software sees this as the logical slot |
 | `type` | Card type identifier. `driveport` is documented below. It does not replace `disk-ii-compatible`, `smartport`, or `scsi` |
-| `id` | Optional alias for a disk controller this card exposes. Commands accept `<id>:<unit>` as well as `<slot>:<unit>`. A controller may be registered on zero or more logical slots. An integer is reserved for a logical slot |
+| `id` | Optional alias for a disk controller this card exposes. Commands accept `<id>:<unit>` as well as `<slot>:<unit>`. A profile card registers its own `slot` plus its `id`; profiles have no syntax for extra logical slots. An integer is reserved for a logical slot |
 | `preset` | Preset configuration name |
 | `config` | Card-specific configuration |
 
@@ -496,7 +496,7 @@ Issue #217 is the home for the shared `config.drives[]` text (`disk-ii-compatibl
 }
 ```
 
-`id` is the profile alias. `disk insert driveport:4` and `disk insert 5:4` are the same profile unit. The number after the colon is that profile id, not a SmartPort number. An all-digit `id` is reserved for a logical slot, and the alias cannot contain a colon or whitespace. A controller may be registered on zero or more logical slots. On this card the logical slot is the slot guest software sees, and the same drive set can be published on more than one logical slot. A PCIe-style `bus:device.function` address is not accepted.
+`id` is the profile alias. `disk insert driveport:4` and `disk insert 5:4` are the same profile unit. The number after the colon is that profile id, not a SmartPort number. An all-digit `id` is reserved for a logical slot, and the alias cannot contain a colon or whitespace. On this card the logical slot is the slot guest software sees. The registry can hold a controller on zero or more logical slots, but a profile card registers its own `slot` plus its `id`. Profiles have no syntax for extra logical slots. A PCIe-style `bus:device.function` address is not accepted.
 
 | Field | Rule |
 |-------|------|
@@ -508,7 +508,7 @@ Issue #217 is the home for the shared `config.drives[]` text (`disk-ii-compatibl
 | `writeProtect` | Opens the image read-only. Default false |
 | `timing` | `instant` (the default) or `approximate` |
 | `cyclesPerBlock` | Positive integer, default 4096, and only with `timing` `approximate` |
-| `rom` | Optional `memory.rom-images` name of a user-supplied 256-byte Disk II P5A image. Omitted or blank keeps the clean-room firmware |
+| `rom` | Optional `memory.rom-images` name of a user-supplied 256-byte Disk II P5A image. Omitted or empty keeps the clean-room firmware |
 
 `floppy35` and block-mounted `floppy525` share the `MediaFormats` sizes with `SmartPortCard` (`BlockDriveMediaSizes`). Block size is 512 bytes.
 
@@ -527,7 +527,7 @@ Apple 160K is the 40-track, 16-sector, 6-and-2 disk: 40 tracks, 163,840 bytes, 3
 | `block` | SmartPort holds the block image and the IWM bay is empty. Scan boot reads block 0. The profile must have reserved a SmartPort number (`block` or `auto`) |
 | `auto` | Resolved when the image is mounted. Nibble for Apple 6-and-2 GCR, including 40-track 160K, and when the image has only a track view. Block for other known 5.25" block media. An empty `auto` bay stays on the SmartPort side until a nibble image is inserted. An unknown format, a format that is not 5.25", or a block resolution with no block view is rejected |
 
-A profile `nibble` unit does not reserve a SmartPort number. `disk mode` cannot create one: switching that unit to `block` fails and leaves the unit on the nibble path. `block` and `auto` reserve a SmartPort number for the life of the machine. Reset does not move it, and the profile kind cannot later change between `floppy525` and any other kind, or between `nibble` and `block`/`auto`. `disk mode <slot|alias>:<unit> <nibble|block|auto>` changes routing of the mounted image and keeps a number that was already reserved. `auto` at runtime resolves again from the mounted `MediaFormat`. `disk-mode` and `diskmode` are the same command.
+A profile `nibble` unit does not reserve a SmartPort number. `disk mode` cannot create one: switching that unit to `block` fails and leaves the unit on the nibble path. `block` and `auto` reserve a SmartPort number for the life of the machine. Reset does not move it, and the profile kind cannot later change between `floppy525` and any other kind, or between `nibble` and `block`/`auto`. `disk mode <slot|alias>:<unit> <nibble|block|auto> [--force]` changes routing of the mounted image and keeps a number that was already reserved. `auto` at runtime resolves again from the mounted `MediaFormat`. `disk-mode` and `diskmode` are the same command.
 
 `disk insert`, `disk eject`, and `disk mode` on a DrivePort `floppy525` unit take the smart-drive busy lock. A nibble unit is busy while the motor is on or the current track has unsaved writes. A block unit is busy while a SmartPort command is in flight or block writes are unflushed. The command is rejected and names the reason. `--force` flushes first and then continues. A failed flush rejects the command and leaves the image mounted. `disk force-eject` is the forced eject. `--force` does not make a hard disk removable.
 
