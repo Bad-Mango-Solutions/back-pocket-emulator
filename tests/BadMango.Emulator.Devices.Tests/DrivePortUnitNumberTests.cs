@@ -1,0 +1,105 @@
+// <copyright file="DrivePortUnitNumberTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Devices.Tests;
+
+using BadMango.Emulator.Core;
+using BadMango.Emulator.Core.Configuration;
+
+using Serilog;
+
+/// <summary>
+/// DrivePort unit numbers stay on <see cref="BadMango.Emulator.Core.Drives.UnitTable"/> across reset.
+/// </summary>
+[TestFixture]
+public sealed class DrivePortUnitNumberTests
+{
+    /// <summary>
+    /// Verifies interleaved profile units keep today's SmartPort numbers, numeric <c>disk drives</c> order, and profile boot order.
+    /// </summary>
+    [Test]
+    public void AddUnit_InterleavedFloppy525_NumbersMatchProfileOrderRules()
+    {
+        using Serilog.Core.Logger logger = new LoggerConfiguration().CreateLogger();
+        using DrivePortCard card = new(logger);
+        AddInterleaved(card);
+        AssertCardNumbers(card);
+    }
+
+    /// <summary>
+    /// Verifies reset, reset assert, and reset release leave SmartPort numbers and drive indexes where they were.
+    /// </summary>
+    [Test]
+    public void Reset_PreservesSmartPortNumbersAndDriveIndexes()
+    {
+        using Serilog.Core.Logger logger = new LoggerConfiguration().CreateLogger();
+        using DrivePortCard card = new(logger);
+        AddInterleaved(card);
+
+        card.Reset();
+        AssertCardNumbers(card);
+        card.OnResetAsserted(new Cycle(1));
+        card.OnResetReleased(new Cycle(2));
+        AssertCardNumbers(card);
+    }
+
+    private static void AssertCardNumbers(DrivePortCard card)
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.GetProfileUnits(), Is.EqualTo(new[] { 1, 3, 4, 8 }));
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(4, out _), Is.False);
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(8, out _), Is.False);
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(1, out int hardDisk), Is.True);
+            Assert.That(hardDisk, Is.EqualTo(1));
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(3, out int floppy35), Is.True);
+            Assert.That(floppy35, Is.EqualTo(2));
+            Assert.That(card.TryGetProfileUnitForSmartPortUnit(1, out int hardDiskProfile), Is.True);
+            Assert.That(hardDiskProfile, Is.EqualTo(1));
+            Assert.That(card.TryGetProfileUnitForSmartPortUnit(2, out int floppy35Profile), Is.True);
+            Assert.That(floppy35Profile, Is.EqualTo(3));
+            Assert.That(card.TryGetProfileUnitForSmartPortUnit(0, out _), Is.False);
+            Assert.That(card.TryGetFloppyDriveIndexForProfileUnit(4, out int firstDrive), Is.True);
+            Assert.That(firstDrive, Is.EqualTo(0));
+            Assert.That(card.TryGetFloppyDriveIndexForProfileUnit(8, out int secondDrive), Is.True);
+            Assert.That(secondDrive, Is.EqualTo(1));
+            Assert.That(card.TryGetProfileUnitForFloppyDriveIndex(0, out int firstProfile), Is.True);
+            Assert.That(firstProfile, Is.EqualTo(4));
+            Assert.That(card.TryGetProfileUnitForFloppyDriveIndex(1, out int secondProfile), Is.True);
+            Assert.That(secondProfile, Is.EqualTo(8));
+            Assert.That(card.TryGetFloppyDriveIndexForProfileUnit(1, out _), Is.False);
+            Assert.That(card.FloppyDriveCount, Is.EqualTo(2));
+            Assert.That(card.GetBootCandidates().Select(candidate => candidate.Unit), Is.EqualTo(new[] { 4, 1, 3, 8 }));
+            Assert.That(card.GetBootCandidates().Select(candidate => candidate.Access), Is.EqualTo(new[]
+            {
+                BootAccessPath.Nibble,
+                BootAccessPath.Block,
+                BootAccessPath.Block,
+                BootAccessPath.Nibble,
+            }));
+        });
+    }
+
+    private static void AddInterleaved(DrivePortCard card)
+    {
+        card.AddUnit(Declaration(4, VolumeKind.Floppy525), blockMedia: null, trackMedia: null, imagePath: null);
+        card.AddUnit(Declaration(1, VolumeKind.HardDisk), media: null, imagePath: null);
+        card.AddUnit(Declaration(3, VolumeKind.Floppy35), blockMedia: null, trackMedia: null, imagePath: null);
+        card.AddUnit(Declaration(8, VolumeKind.Floppy525), blockMedia: null, trackMedia: null, imagePath: null);
+    }
+
+    private static DriveDeclaration Declaration(int unit, VolumeKind kind)
+    {
+        bool removable = kind is VolumeKind.Floppy525 or VolumeKind.Floppy35;
+        return new DriveDeclaration(
+            Unit: unit,
+            Kind: kind,
+            Backing: VolumeBacking.Image,
+            Image: null,
+            SaveImage: null,
+            Blocks: null,
+            Removable: removable,
+            WriteProtect: false);
+    }
+}
