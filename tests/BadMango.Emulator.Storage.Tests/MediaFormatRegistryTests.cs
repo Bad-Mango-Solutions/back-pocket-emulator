@@ -179,6 +179,22 @@ public class MediaFormatRegistryTests
         });
     }
 
+    /// <summary>The public zone list is not the backing array, so a cast cannot edit the format.</summary>
+    [Test]
+    public void Zones_RejectsMutation()
+    {
+        IReadOnlyList<MediaZone> zones = MediaFormats.Apple400K.Zones;
+        MediaZone first = zones[0];
+        var list = (IList<MediaZone>)zones;
+        Assert.Multiple(() =>
+        {
+            Assert.That(zones, Is.Not.InstanceOf<MediaZone[]>());
+            Assert.That(list.IsReadOnly, Is.True);
+            Assert.That(() => list[0] = default, Throws.TypeOf<NotSupportedException>());
+        });
+        Assert.That(MediaFormats.Apple400K.Zones[0], Is.EqualTo(first));
+    }
+
     /// <summary>A gap, an empty zone list, and a non-512 block size are rejected.</summary>
     [Test]
     public void Constructor_RejectsZonesThatDoNotCoverTheCylinders()

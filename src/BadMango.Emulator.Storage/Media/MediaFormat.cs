@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Storage.Media;
 
+using System.Collections.ObjectModel;
+
 /// <summary>
 /// Physical layout of a disk: encoding, sides, cylinders, zones, and sector size.
 /// </summary>
@@ -23,7 +25,7 @@ public sealed class MediaFormat
     /// <summary>Logical block size, in bytes, for every format.</summary>
     public const int LogicalBlockSize = 512;
 
-    private readonly MediaZone[] zones;
+    private readonly ReadOnlyCollection<MediaZone> zones;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MediaFormat"/> class.
@@ -103,7 +105,7 @@ public sealed class MediaFormat
         this.Encoding = encoding;
         this.Sides = sides;
         this.Cylinders = cylinders;
-        this.zones = copy;
+        this.zones = Array.AsReadOnly(copy);
         this.SectorSize = sectorSize;
         this.BlockSize = blockSize;
         this.TotalBytes = totalBytes;
@@ -130,7 +132,7 @@ public sealed class MediaFormat
     public int Cylinders { get; }
 
     /// <summary>Gets the density bands, in cylinder order, starting at cylinder 0.</summary>
-    /// <value>At least one zone. The list is a copy; callers cannot change the format.</value>
+    /// <value>At least one zone. A read-only view, not the backing array.</value>
     public IReadOnlyList<MediaZone> Zones => this.zones;
 
     /// <summary>Gets the physical sector size, in bytes.</summary>
@@ -164,7 +166,7 @@ public sealed class MediaFormat
     /// <exception cref="InvalidOperationException">This format is not a single-zone 5.25" <see cref="MediaEncoding.Gcr62"/> disk.</exception>
     public DiskGeometry ToDiskGeometry(SectorOrder sectorOrder)
     {
-        if (this.FormFactor != MediaFormFactor.Floppy525 || this.Encoding != MediaEncoding.Gcr62 || this.zones.Length != 1)
+        if (this.FormFactor != MediaFormFactor.Floppy525 || this.Encoding != MediaEncoding.Gcr62 || this.zones.Count != 1)
         {
             throw new InvalidOperationException($"{this.Name} has no 5.25\" 16-sector geometry.");
         }
