@@ -4,7 +4,6 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
-using System.Buffers.Binary;
 using System.Globalization;
 
 using BadMango.Emulator.Devices;
@@ -51,7 +50,6 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
     private const int BlockSize = 512;
     private const int FivePointTwoFiveBlocks = FivePointTwoFiveBytes / BlockSize; // 280
     private const int ThreePointFiveBlocks = 1600; // 800K
-    private const int TwoImgHeaderLength = 64;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DiskCreateCommand"/> class.
@@ -879,34 +877,21 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
 
     private static byte[] WrapTwoImg(byte[] payload, FormatKind format, SectorOrder? sectorOrder, int? volumeNumber)
     {
-        var image = new byte[TwoImgHeaderLength + payload.Length];
-        var span = image.AsSpan();
-        span[0] = (byte)'2';
-        span[1] = (byte)'I';
-        span[2] = (byte)'M';
-        span[3] = (byte)'G';
-        span[4] = (byte)'B';
-        span[5] = (byte)'M';
-        span[6] = (byte)'S';
-        span[7] = (byte)'L';
-        BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(8, 2), TwoImgHeaderLength);
+        var image = new byte[TwoImgHeader.AuthoredHeaderLength + payload.Length];
 
-        // Format code: 0 = DOS sector order, 1 = ProDOS sector order, 2 = nibble.
+        // Format code: 0 = DOS sector order, 1 = ProDOS sector order. disk create never authors 2 (nibble).
         // For raw 2MG we pick based on sector order (defaulting to ProDOS for block-only payloads).
-        int twoImgFormat = (format == FormatKind.Dos33 || sectorOrder == SectorOrder.Dos33) ? 0 : 1;
-        BinaryPrimitives.WriteInt32LittleEndian(span.Slice(0x0C, 4), twoImgFormat);
+        int twoImgFormat = (format == FormatKind.Dos33 || sectorOrder == SectorOrder.Dos33)
+            ? TwoImgHeader.DosOrderFormat
+            : TwoImgHeader.ProDosOrderFormat;
 
         // Flags: optionally embed the DOS volume number for DOS payloads.
-        uint flags = 0;
-        if (twoImgFormat == 0 && volumeNumber is int vn)
-        {
-            flags |= 0x00000100u | (uint)(vn & 0xFF);
-        }
+        uint flags = twoImgFormat == TwoImgHeader.DosOrderFormat && volumeNumber is int volume
+            ? 0x00000100u | (uint)(volume & 0xFF)
+            : 0u;
 
-        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(0x10, 4), flags);
-        BinaryPrimitives.WriteInt32LittleEndian(span.Slice(0x18, 4), TwoImgHeaderLength);
-        BinaryPrimitives.WriteInt32LittleEndian(span.Slice(0x1C, 4), payload.Length);
-        payload.CopyTo(image.AsSpan(TwoImgHeaderLength));
+        TwoImgHeader.Write(image, TwoImgHeader.AuthoredCreator, twoImgFormat, flags, payload.Length);
+        payload.CopyTo(image.AsSpan(TwoImgHeader.AuthoredHeaderLength));
         return image;
     }
 

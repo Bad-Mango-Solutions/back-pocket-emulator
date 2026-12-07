@@ -306,7 +306,7 @@ public sealed class DiskCommandsTests
         });
     }
 
-    /// <summary>2MG with ProDOS format wraps the payload with a valid 2MG header.</summary>
+    /// <summary>2MG with ProDOS format writes version 1 and a block count of data length / 512.</summary>
     [Test]
     public void DiskCreate_ProDosTwoImg_RoundTripsAndHasHeader()
     {
@@ -315,7 +315,7 @@ public sealed class DiskCommandsTests
         var result = cmd.Execute(this.debugContext, [path, "--format", "prodos", "--volume-name", "BLANK"]);
         Assert.That(result.Success, Is.True, result.Message);
 
-        var open = (Image525AndBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
+        using var open = (Image525AndBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
         Assert.That(open.Format, Is.EqualTo(DiskImageFormat.TwoImgProDos));
 
         // Header must parse correctly.
@@ -323,9 +323,80 @@ public sealed class DiskCommandsTests
         var header = TwoImgHeader.Parse(head.AsSpan(0, 64));
         Assert.Multiple(() =>
         {
+            Assert.That(header.Creator, Is.EqualTo("BMSL"));
             Assert.That(header.HeaderLength, Is.EqualTo(64));
+            Assert.That(header.Version, Is.EqualTo(1));
             Assert.That(header.Format, Is.EqualTo(1));
+            Assert.That(header.Flags, Is.EqualTo(0));
+            Assert.That(header.DataOffset, Is.EqualTo(64));
             Assert.That(header.DataLength, Is.EqualTo(35 * 16 * 256));
+            Assert.That(header.BlockCount, Is.EqualTo(280));
+            Assert.That(header.BlockCount, Is.EqualTo(header.DataLength / 512));
+        });
+    }
+
+    /// <summary>A 65,535-block ProDOS 2MG writes version 1 and that block count.</summary>
+    [Test]
+    public void DiskCreate_ProDosTwoImg32M_WritesVersionAndBlockCount()
+    {
+        const int blocks = 65535;
+        var path = this.TempPath(".2mg");
+        var cmd = new DiskCreateCommand();
+        var result = cmd.Execute(this.debugContext, [path, "--size", "32M", "--format", "prodos", "--volume-name", "BIG"]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        using var open = (ImageBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
+        var head = new byte[64];
+        using (var stream = File.OpenRead(path))
+        {
+            var read = stream.Read(head, 0, head.Length);
+            Assert.That(read, Is.EqualTo(head.Length));
+        }
+
+        var header = TwoImgHeader.Parse(head);
+        Assert.Multiple(() =>
+        {
+            Assert.That(open.Format, Is.EqualTo(DiskImageFormat.TwoImgProDos));
+            Assert.That(open.Media.BlockCount, Is.EqualTo(blocks));
+            Assert.That(header.Creator, Is.EqualTo("BMSL"));
+            Assert.That(header.HeaderLength, Is.EqualTo(64));
+            Assert.That(header.Version, Is.EqualTo(1));
+            Assert.That(header.Format, Is.EqualTo(1));
+            Assert.That(header.Flags, Is.EqualTo(0));
+            Assert.That(header.DataOffset, Is.EqualTo(64));
+            Assert.That(header.DataLength, Is.EqualTo(blocks * 512));
+            Assert.That(header.BlockCount, Is.EqualTo(blocks));
+            Assert.That(header.BlockCount, Is.EqualTo(header.DataLength / 512));
+            Assert.That(new FileInfo(path).Length, Is.EqualTo(64L + (blocks * 512L)));
+        });
+    }
+
+    /// <summary>A DOS-order 2MG writes version 1 and leaves the block count at zero.</summary>
+    [Test]
+    public void DiskCreate_DosOrderTwoImg_WritesVersionAndZeroBlockCount()
+    {
+        var path = this.TempPath(".2mg");
+        var cmd = new DiskCreateCommand();
+        var result = cmd.Execute(this.debugContext, [path, "--format", "dos33", "--volume-number", "200"]);
+        Assert.That(result.Success, Is.True, result.Message);
+
+        using var open = (Image525AndBlockResult)new DiskImageFactory().Open(path, forceReadOnly: true);
+        var head = File.ReadAllBytes(path);
+        var header = TwoImgHeader.Parse(head.AsSpan(0, 64));
+        Assert.Multiple(() =>
+        {
+            Assert.That(open.Format, Is.EqualTo(DiskImageFormat.TwoImgDos));
+            Assert.That(open.SectorOrder, Is.EqualTo(SectorOrder.Dos33));
+            Assert.That(header.Creator, Is.EqualTo("BMSL"));
+            Assert.That(header.HeaderLength, Is.EqualTo(64));
+            Assert.That(header.Version, Is.EqualTo(1));
+            Assert.That(header.Format, Is.EqualTo(0));
+            Assert.That(header.DataOffset, Is.EqualTo(64));
+            Assert.That(header.DataLength, Is.EqualTo(35 * 16 * 256));
+            Assert.That(header.BlockCount, Is.EqualTo(0));
+            Assert.That(header.HasDosVolumeNumber, Is.True);
+            Assert.That(header.DosVolumeNumber, Is.EqualTo(200));
+            Assert.That(header.Flags, Is.EqualTo(0x00000100u | 200));
         });
     }
 

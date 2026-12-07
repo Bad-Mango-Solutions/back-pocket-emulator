@@ -36,6 +36,21 @@ public readonly record struct TwoImgHeader(
     int CreatorDataOffset,
     int CreatorDataLength)
 {
+    /// <summary>Length, in bytes, of a 2IMG header this emulator authors.</summary>
+    public const int AuthoredHeaderLength = 64;
+
+    /// <summary>File format version written at offset <c>$0A</c>. Always 1.</summary>
+    public const int FileFormatVersion = 1;
+
+    /// <summary>Payload format code for DOS 3.3 sector order. Block count is not meaningful.</summary>
+    public const int DosOrderFormat = 0;
+
+    /// <summary>Payload format code for ProDOS sector order. Block count is meaningful for this format.</summary>
+    public const int ProDosOrderFormat = 1;
+
+    /// <summary>Four-character creator code written into 2IMG files this emulator authors.</summary>
+    public const string AuthoredCreator = "BMSL";
+
     /// <summary>
     /// Magic four-byte signature at file offset 0 (<c>"2IMG"</c>).
     /// </summary>
@@ -103,5 +118,60 @@ public readonly record struct TwoImgHeader(
             commentLength,
             creatorDataOffset,
             creatorDataLength);
+    }
+
+    /// <summary>
+    /// Writes a new 64-byte 2IMG header into <paramref name="destination"/>.
+    /// Version is always <see cref="FileFormatVersion"/>. Block count is
+    /// <paramref name="dataLength"/> / 512 when <paramref name="format"/> is
+    /// <see cref="ProDosOrderFormat"/>, and 0 for every other format.
+    /// </summary>
+    /// <param name="destination">Buffer whose first <see cref="AuthoredHeaderLength"/> bytes are replaced.</param>
+    /// <param name="creator">Four-character creator code.</param>
+    /// <param name="format">Payload encoding: 0 = DOS order, 1 = ProDOS order, 2 = nibble.</param>
+    /// <param name="flags">Image flag bits.</param>
+    /// <param name="dataLength">Payload length in bytes. Data begins at byte <see cref="AuthoredHeaderLength"/>.</param>
+    /// <exception cref="ArgumentNullException">If <paramref name="creator"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// If <paramref name="destination"/> is shorter than <see cref="AuthoredHeaderLength"/> bytes,
+    /// or <paramref name="creator"/> is not four characters.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// If <paramref name="dataLength"/> is negative, or a ProDOS-order length is not a multiple of 512.
+    /// </exception>
+    public static void Write(Span<byte> destination, string creator, int format, uint flags, int dataLength)
+    {
+        const int blockBytes = 512;
+        if (destination.Length < AuthoredHeaderLength)
+        {
+            throw new ArgumentException($"2IMG header destination must be at least {AuthoredHeaderLength} bytes.", nameof(destination));
+        }
+
+        ArgumentNullException.ThrowIfNull(creator);
+        if (creator.Length != 4)
+        {
+            throw new ArgumentException("2IMG creator must be four characters.", nameof(creator));
+        }
+
+        if (dataLength < 0 || (format == ProDosOrderFormat && (dataLength % blockBytes) != 0))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(dataLength),
+                dataLength,
+                "2IMG data length must be non-negative, and a multiple of 512 when the format is ProDOS order.");
+        }
+
+        uint blockCount = format == ProDosOrderFormat ? (uint)(dataLength / blockBytes) : 0u;
+        Span<byte> header = destination[..AuthoredHeaderLength];
+        header.Clear();
+        Magic.CopyTo(header);
+        Encoding.ASCII.GetBytes(creator, header.Slice(4, 4));
+        BinaryPrimitives.WriteUInt16LittleEndian(header.Slice(8, 2), (ushort)AuthoredHeaderLength);
+        BinaryPrimitives.WriteUInt16LittleEndian(header.Slice(0x0A, 2), (ushort)FileFormatVersion);
+        BinaryPrimitives.WriteInt32LittleEndian(header.Slice(0x0C, 4), format);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(0x10, 4), flags);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(0x14, 4), blockCount);
+        BinaryPrimitives.WriteInt32LittleEndian(header.Slice(0x18, 4), AuthoredHeaderLength);
+        BinaryPrimitives.WriteInt32LittleEndian(header.Slice(0x1C, 4), dataLength);
     }
 }
