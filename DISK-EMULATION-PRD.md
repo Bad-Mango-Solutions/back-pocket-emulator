@@ -800,7 +800,7 @@ The earlier text reduced unit-0 STATUS to one byte. That conflicts with Apple II
 
 ### 22.5 2026-12-07 DrivePort sector-mode exception
 
-G1, §5, and FR-D6 used to forbid every RWTS trap and send all DOS 3.3 speed work to #443. That still holds for `DiskIIController`. DrivePort `floppy525` sector mode (#931) is the exception: the trap is opt-in, it arms only when stock RWTS is recognized, and unrecognized callers stay on the nibble path. The design is [`specs/architecture/devices.md`](specs/architecture/devices.md). #443 remains the Disk II acceleration epic.
+G1, §5, and FR-D6 used to forbid every RWTS trap and send all DOS 3.3 speed work to #443. Accepted 2026-12-07. `DiskIIController` remains the pure, trap-free implementation and does not gain an RWTS trap. #443 remains the Disk II speed path. DrivePort `floppy525` sector mode (#931) is the opt-in exception: the trap arms only when stock RWTS is recognized, and unrecognized callers stay on the nibble path. The design is [`specs/architecture/devices.md`](specs/architecture/devices.md#sector-mode-dos-33-rwts-trap--aspirational).
 
 ## 23. Decisions
 
@@ -813,7 +813,7 @@ G1, §5, and FR-D6 used to forbid every RWTS trap and send all DOS 3.3 speed wor
 7. **Orphan `Devices.Interfaces` storage types are deleted.**
 8. **SmartPort unit-0 STATUS is the full 8-byte host status list, not a one-byte shortcut.** The one-byte wording is superseded because published SmartPort callers read interrupt/vendor/version bytes and rely on X/Y transferred-byte counts.
 9. **Synthetic CI, `Assert.Ignore` for user media.**
-10. **Disk II DOS 3.3 speed is #443.** `DiskIIController` does not trap RWTS. DrivePort `floppy525` sector mode (#931) is an opt-in exception: it traps stock RWTS only when that code is recognized, and it falls back to the nibble path. See G1, §5, and FR-D6.
+10. **Disk II DOS 3.3 speed is #443.** Accepted 2026-12-07. `DiskIIController` remains trap-free and does not gain an RWTS trap. DrivePort `floppy525` sector mode (#931) is an opt-in exception: it traps stock RWTS only when that code is recognized, and it falls back to the nibble path. See G1, §5, and FR-D6.
 11. **`$CnFE` is the ProDOS status byte** from Technical Note #3, with bits 5–4 holding the volume count minus one (Technical Note #21). One non-removable unit is `$0F`. One removable unit is `$8F`. Bits 0 and 1 stay set.
 12. **Network boot v1 is a Workstation-Card-shaped block device over an image.** AppleTalk, the SCC, and AFP are a later epic. Josh, 2026-11-17.
 13. **ProDOS `/RAM` stays auxiliary memory.** RamWorks and slinky stay out of #219 and are a separate item later. Josh, 2026-11-17.

@@ -454,19 +454,25 @@ sector. The skew is not applied a second time.
 `SectorImageSectorReader` has no write method. The write calls
 `WriteSectorPhysical`.
 
-IOB offset `$0B` is the partial-sector count. `$00` means 256 bytes, as in
-[the DOS 3.3 reference](../os/DOS%203.3%20Reference.md). Any other value
-copies that many bytes from the start of the sector. A short write is a
-read-modify-write of the whole sector: the untouched tail stays as it was.
+The trap ignores IOB `$0A` and `$0B`. Real RWTS always transfers 256 bytes
+and does not read those two fields. DOS's file manager can leave `$0B` as
+`$01`. Honoring that byte would copy one byte per call. Every READ and
+every WRITE moves 256 bytes through `BusBlockCopy`.
 
 #### 2. RWTS recognition
 
-Stock DOS 3.3 only. Diversi-DOS, Pronto-DOS, and any other prologue fail
-the compare and stay on the nibble path. There is no variant table.
+Stock 48K DOS 3.3 only. The compare is the whole 13-byte window, so a
+32K image, a relocated slave, Diversi-DOS, Pronto-DOS, and any other
+prologue fail it and stay on the nibble path. Variant signatures are future
+work, a later sibling of
+[#931](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/931)
+under [#871](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/871).
+They are not part of the issues below.
 
-Recognition does not use a fixed entry such as `$B7B5`. On a 48K map the
-reference places the external entry there, and it says a slave disk or a
-smaller machine moves that target. The page-3 address does not move.
+Recognition does not trap the fixed address `$B7B5`. On a 48K map that is
+where the window sits. A slave disk or a smaller machine moves the target.
+The page-3 address does not move. The match still requires the 48K bytes,
+including the absolute `JSR` below, so a moved copy does not arm.
 
 The locator is the page-3 vector at `$03D9`. The reference says that vector
 is a `JMP`. The absolute `JMP` opcode is `$4C`
@@ -474,16 +480,28 @@ is a `JMP`. The absolute `JMP` opcode is `$4C`
 The boot-sector bytes `01 A5 27 C9 09` are not this signature. They identify
 track 0 sector 0, and `disk boot` already uses them.
 
-The prologue is the 13-byte window at that target. Thirteen is the length
-of the span the reference calls "disable interrupts and call RWTS"
-(`$B7B5` through `$B7C1` on the 48K map). Those opcodes are not transcribed
-in `specs/os`. The implementation copies them from Beneath Apple DOS,
-chapter 8, into a named constant, with that citation in the comment. A
-guessed string is not the signature. The transcribed window must contain
-`SEI` (`$78`) and, after it, a `JSR` (`$20`). That is a check on the
-transcription, because the reference's sentence is "disable interrupts and
-call RWTS". It is not a looser scan that would arm on any routine with
-those two opcodes.
+The prologue is the 13-byte `ENTERWTS` window at the `JMP` target. On the
+48K map that window is `$B7B5`–`$B7C1`. The bytes, from the Anatomy of DOS
+3.3 listing, are:
+
+`08 78 20 00 BD B0 03 28 18 60 28 38 60`
+
+| Bytes | Instruction |
+| --- | --- |
+| `08` | `PHP` |
+| `78` | `SEI` |
+| `20 00 BD` | `JSR $BD00` |
+| `B0 03` | `BCS` +3 |
+| `28 18 60` | `PLP`, `CLC`, `RTS` |
+| `28 38 60` | `PLP`, `SEC`, `RTS` |
+
+The `JSR` operand is absolute. Only a stock 48K image, with the internal
+RWTS at `$BD00`, matches. A 32K or relocated DOS has a different operand and
+stays on the nibble path. The constant in the implementation cites the
+Anatomy of DOS 3.3 listing. The DOS 3.3 reference in this repo describes the
+span as "disable interrupts and call RWTS" and does not list these bytes.
+Do not cite Beneath Apple DOS chapter 8 for them. A looser "any `SEI` then
+`JSR`" scan is not the signature.
 
 Arming:
 
@@ -491,9 +509,19 @@ Arming:
   `TrapOperation.Write`, scope `TrapScope.Machine`.
   `TrapRegistry.ResolveMemoryContext` returns `MemoryContexts.Rom` for every
   address below `$D000`, including main RAM. `MemoryContexts.MainRam` is
-  never selected, so the traps are not registered in that context.
+  never selected, so the traps are not registered in that context. A
+  data-write trap does not distinguish auxiliary RAM from main RAM. A write
+  to the vector in auxiliary memory is the same limitation as fallback 11.
 - After a write, re-read the three bytes. If they are `$4C` and a target
   below `$D000`, compare the 13 bytes at the target with the constant.
+  Stock master boot copies RWTS into place and then stores this vector, so
+  the bytes are present when the write trap runs. A program that stores
+  `$03D9` first fails that compare. While sector mode is offered and the
+  entry trap is not armed, a call trap on `$03D9` re-runs the same compare
+  on the first fetch. A match arms the entry trap and returns `NotHandled`
+  for that fetch, so the `JMP` lands on the armed entry and that call is
+  serviced. A miss stays disarmed. The `$03D9` probe is removed once the
+  entry trap is armed.
 - On a match, unregister any previous entry trap and register one call
   trap at the target. The name is `DRIVEPORT_RWTS`, the category is
   `TrapCategory.OperatingSystem`, and the scope is
@@ -524,10 +552,11 @@ DOS 3.3 reference:
   leaves their byte order unresolved.
 
 A mismatch returns `NotHandled` for that call and does not disarm. The
-guest RWTS then runs. Tests build the `JMP`, the transcribed window, and an
-IOB in synthetic RAM. They do not open a DOS image. A one-byte prologue
-change, a non-`JMP` vector, a device type other than `$00`, or a command
-outside the four values leaves the nibble path.
+guest RWTS then runs. Tests build the `JMP`, the 13-byte `ENTERWTS`
+constant, and an IOB in synthetic RAM. They do not open a DOS image. A
+one-byte prologue change, a `JSR` operand other than `$BD00`, a non-`JMP`
+vector, a device type other than `$00`, or a command outside the four
+values leaves the nibble path.
 
 #### 3. What forces the nibble path
 
@@ -558,7 +587,17 @@ Any one of these is enough:
 #### 4. Coherence with the nibble view
 
 The image stays mounted on `Drive525`. Sector mode does not empty the IWM
-bay. Block mode does.
+bay. Block mode does. The trap does not read or write the IWM. It does not
+change phases, the motor, the latch, or the nibble stream. `Drive525` still
+owns the cached track. Checked against
+[#914](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/914)
+([#936](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/936)):
+that move puts `DiskIIController` on a locked `IwmRegisterBlock` and leaves
+`Drive525.FlushOrThrow`, `InvalidateTrackCache`, `IsTrackDirty`, and
+`QuarterTrack` in place. `IwmRegisterBlock.Flush` still calls
+`FlushOrThrow` and writes only a dirty cached track. DrivePort stays on the
+unlocked block. The names below are those methods, so they still apply
+after that move. `DiskIIController` stays trap-free either way.
 
 A read of a track whose cached quarter-track is dirty
 (`cachedQuarterTrack == track * 4` and `IsTrackDirty`) calls
@@ -579,13 +618,14 @@ A write:
    `Drive525`.
 4. The unit is marked unflushed until the image `Flush` runs.
    `SectorImageMedia.Flush` forwards to the backing store.
-   `IwmRegisterBlock.Flush` today writes only a dirty cached track. The
-   sector path calls the image `Flush` from the same host flush
+   `IwmRegisterBlock.Flush` writes only a dirty cached track. The sector
+   path also calls the image `Flush` from the host flush
    (`FlushFloppyProfileUnit` and `IStorageController.Flush`).
 
 SEEK does not move the head. `Drive525.QuarterTrack` has a private setter,
-and the head moves on phase changes. A later nibble read uses the track the
-IWM last stepped to. The sector read itself does not depend on that head.
+and the head moves when the IWM changes phases. The trap does not do that.
+A later nibble read uses the quarter-track the IWM last stepped to. The
+sector transfer itself does not depend on that head.
 
 Busy locking stays on `EnsureFloppyHostReady`, shared with
 [#915](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/915).
@@ -593,16 +633,24 @@ An active sector unit is busy when any of these is true:
 
 | Reason reported to the command | When |
 | --- | --- |
-| motor is on | The selected drive's motor is on. Same text as nibble |
+| motor is on | The IWM motor is already on. The trap does not turn it on. Same text as nibble |
 | current track has unsaved writes | The nibble cache is dirty. Same text as nibble |
 | a sector command is in flight | The handler is on the stack. Same shape as `IsBusy` |
 | sector writes are unflushed | A trapped write has not reached `Flush` |
 
-The trap is not rejected because the motor is on. DOS turns the motor on
-before it calls RWTS. The lock applies to `disk insert`, `disk eject`, and
-`disk mode`. `--force` flushes the dirty cache and then the image, and then
-continues. A failed flush rejects the command and leaves the image mounted.
-A sector unit does not consult `BlockDeviceRuntime.IsBusy`.
+Real RWTS turns the motor on itself. This trap skips that code and does not
+touch the IWM, so a trapped call leaves the motor, the head, and the nibble
+stream where they were. `disk drives` keeps reporting that IWM state
+(`motor=`, quarter-track, selected). The Disk II status window and
+`DiskActivitySnapshot` count IWM accesses and the nibble stream on
+`DiskIIController`. DrivePort does not feed those counters, and a trapped
+sector call does not increment them.
+
+The lock applies to `disk insert`, `disk eject`, and `disk mode`. The trap
+is not a host command, so it is not rejected when the motor is already on.
+`--force` flushes the dirty cache and then the image, and then continues. A
+failed flush rejects the command and leaves the image mounted. A sector unit
+does not consult `BlockDeviceRuntime.IsBusy`.
 
 #### 5. Trap mechanics
 
@@ -626,8 +674,9 @@ return rule. `A`, `X`, and `Y` are left as they were. The reference does
 not say `A` holds the code on exit, so this design does not put it there.
 On a call that selected this drive, including an error after that
 selection, the handler writes `$0F` (slot times 16) and `$10` (drive).
-`$0E` (volume last accessed) is written when a VTOC volume was read, on
-success and on a volume mismatch.
+Every successful call writes the cached disk volume to `$0E`, including
+when the caller passed `$00` in the expected-volume field. A volume
+mismatch writes the same cached byte to `$0E` when the cache has one.
 
 Cycles reuse the card's `BlockTimingOptions`. There is no new profile key.
 Instant mode uses the fixed costs already configured: SEEK uses
@@ -663,10 +712,14 @@ and sets carry when it is nonzero.
 
 The volume byte is VTOC track 17, sector 0, offset `$06`
 (`Dos33Layout.Vtoc.VolumeOffset`). `IsVtoc` accepts a volume from 1 through
-254. Real RWTS compares the address-field volume. A sector image does not
-store address fields. INIT writes the same number into the VTOC, and that
-byte is the comparison this trap can make. On `$20`, if that byte was read,
-it is stored at IOB `$0E`. Otherwise `$0E` is left as the caller set it.
+254. The trap reads that byte once per mounted image and keeps it. Mount
+refreshes the cache. A write of track 17 sector 0 refreshes it from the
+sector just written. Real RWTS compares the address-field volume. A sector
+image does not store address fields. INIT writes the same number into the
+VTOC, and the cached byte is the comparison this trap can make. On `$20`,
+the cached byte is stored at IOB `$0E`. If the cache is empty, `$0E` is
+left as the caller set it. A success with an empty cache also leaves `$0E`
+unchanged, because there is no volume byte to store.
 
 `$08` (error during initialization) is not returned. The trap does not run
 RWTS initialization, and chapter 8 omits the code. `$80` (read error) is
@@ -681,7 +734,8 @@ Guest memory copies go through `BusBlockCopy`.
   through to the guest.
 - Decoding `.nib` or `.woz` into sector mode.
 - DOS 3.2 (13-sector, `Gcr53`).
-- Diversi-DOS, Pronto-DOS, and other patched RWTS routines.
+- Diversi-DOS, Pronto-DOS, and other patched RWTS routines. A later
+  sibling of #931 under #871 can add a signature. Not these issues.
 - A `DiskIIController` RWTS trap. Acceleration for that card stays #443.
   The storage PRD's G1, §5, and FR-D6 keep that contract and name this
   section as the DrivePort exception.
@@ -694,25 +748,34 @@ Guest memory copies go through `BusBlockCopy`.
 1. `auto` on a ProDOS-order Apple 140K, 147K, or 160K image changes from
    nibble, which is what `Floppy525UnitPolicy` does today, to block. That
    matches [#931](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/931).
-   Explicit `sector` still works on that image through `SectorSkew`.
-2. `A` is left unchanged on return. Chapter 8 may show the code loaded into
-   `A` before the `RTS`. The implementation does not add that until the
-   listing is checked.
+   Explicit `sector` still works on that image through `SectorSkew`. The
+   mode-policy issue below requires a test of that change.
+2. `A` is left unchanged on return. The Anatomy of DOS 3.3 `ENTERWTS`
+   window ends in `PLP` / `CLC` or `PLP` / `SEC` and does not show `A`
+   loaded with the code. The implementation does not write `A` unless a
+   later listing shows that the body does.
 3. Approximate timing charges one full `cyclesPerBlock` per sector.
 4. A non-zero expected volume and no recognizable VTOC return `$20`.
-5. SEEK does not move `Drive525`'s head.
-6. The 13 prologue bytes are not in this repository. The recognizer does
-   not ship until they are copied from Beneath Apple DOS chapter 8.
-7. Confirm the storage-PRD amendment. G1, §5, FR-D6, the §1 summary, the
-   §11.1 rejection row, decision 10, and §22.5 now say `DiskIIController`
-   stays trap-free (#443) and DrivePort `floppy525` sector mode (#931) is
-   the opt-in exception. It arms only when stock RWTS is recognized and
+5. SEEK does not move `Drive525`'s head. The trap does not touch the IWM.
+
+#### Resolved
+
+6. The 13-byte `ENTERWTS` window is the Anatomy of DOS 3.3 listing in
+   section 2. It is not taken from Beneath Apple DOS chapter 8.
+7. Accepted 2026-12-07. The storage PRD amendment stands. G1, §5, FR-D6,
+   decision 10, and §22.5 keep `DiskIIController` trap-free, leave #443 as
+   the Disk II speed path, and allow DrivePort `floppy525` sector mode as
+   the opt-in RWTS trap. It arms only when stock 48K RWTS is recognized and
    otherwise stays on the nibble path.
 
 #### Proposed implementation issues
 
-These are not filed. They are the child issues to open after this design
-is accepted.
+These are not filed. After this design is accepted, file each one as a
+direct sub-issue of epic
+[#871](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/871),
+a sibling of
+[#931](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/931).
+Do not open another epic.
 
 ##### DrivePort: resolve `sector` in the floppy525 mode policy — Size S
 
@@ -725,43 +788,58 @@ Configuration Guide start accepting `sector` here, with the "planned, not
 shipped" line removed. No trap is armed. An `auto` DOS-order image reports
 sector as offered and nibble as active.
 
-Acceptance: the `auto` table above, including ProDOS-order resolving to
-block. A declared `sector` unit has no SmartPort number. Runtime
-`nibble` ↔ `sector` works. `sector` → `block` fails when no number was
-reserved. `auto` → `sector` keeps a number that already exists. P5A rejects
-`sector`. Tests use synthetic geometry and do not open a DOS image.
+This issue changes `auto` for a ProDOS-order Apple 140K, 147K, or 160K
+image from nibble, which `Floppy525UnitPolicy` does today, to block. A
+DOS-order image of those formats offers sector and stays nibble until the
+recognizer arms. Explicit `sector` on the ProDOS-order image stays
+available through `SectorSkew`.
+
+Acceptance: the `auto` table above. One test mounts a ProDOS-order Apple
+140K, 147K, and 160K image on an `auto` unit and gets block, where the
+current policy gets nibble. A declared `sector` unit has no SmartPort
+number. Runtime `nibble` ↔ `sector` works. `sector` → `block` fails when no
+number was reserved. `auto` → `sector` keeps a number that already exists.
+P5A rejects `sector`. Tests use synthetic geometry and do not open a DOS
+image.
 
 ##### DrivePort: recognize stock DOS 3.3 RWTS by signature — Size M
 
 Depends on the mode issue. Add the page-3 write traps, the 13-byte
-constant cited to Beneath Apple DOS chapter 8, arm and disarm, the
-`GuestOsSession` entry trap, reset re-check, and the per-call IOB and DCT
-check. Stock DOS 3.3 only.
+`ENTERWTS` constant from the Anatomy of DOS 3.3 listing, the first-use
+re-check on `$03D9`, arm and disarm, the `GuestOsSession` entry trap, reset
+re-check, and the per-call IOB and DCT check. Stock 48K DOS 3.3 only.
 
-Acceptance: a synthetic `JMP` plus the transcribed window arms
-`DRIVEPORT_RWTS` at the target, not at `$B7B5` and not at `$03D9`. The
-window contains `SEI` followed by `JSR`. A one-byte change, a non-`JMP`
-vector, a target at `$D000` or above, a device type other than `$00`, or a
-command other than `$00`, `$01`, `$02`, and `$04` does not arm, or returns
-`NotHandled`. Reset and `UnregisterScope(GuestOsSession)` drop the entry
-trap, and a later vector write can arm it again. No DOS image is opened.
+Acceptance: a synthetic `JMP` plus `08 78 20 00 BD B0 03 28 18 60 28 38 60`
+arms `DRIVEPORT_RWTS` at the target, not at `$B7B5` and not at `$03D9`. A
+one-byte change, a `JSR` target other than `$BD00`, a non-`JMP` vector, a
+target at `$D000` or above, a device type other than `$00`, or a command
+other than `$00`, `$01`, `$02`, and `$04` does not arm, or returns
+`NotHandled`. Storing `$03D9` before the 13 bytes, then placing the bytes
+and fetching `$03D9`, arms on that fetch. Reset and
+`UnregisterScope(GuestOsSession)` drop the entry trap, and a later vector
+write can arm it again. No DOS image is opened.
 
 ##### DrivePort: service a trapped DOS 3.3 sector call — Size M
 
 Depends on recognition. Handle SEEK, READ, and WRITE. FORMAT returns
-`NotHandled`. Copy through `SectorSkew` and `SectorImageMedia`, honor
-`$0B`, and map errors as in section 6. Charge `BlockTimingOptions`. Set the
-in-flight and unflushed busy reasons, and share `--force` with the existing
-lock. Return with `TrapResult.Success`. Write `$0D`, carry, `$0E`, `$0F`,
-and `$10` as in section 5. Leave `A`, `X`, and `Y` unchanged.
+`NotHandled`. Copy 256 bytes through `SectorSkew` and `SectorImageMedia`.
+Ignore IOB `$0A` and `$0B`. Map errors as in section 6. Charge
+`BlockTimingOptions`. Set the in-flight and unflushed busy reasons, and
+share `--force` with the existing lock. Return with `TrapResult.Success`.
+Write `$0D`, carry, `$0E`, `$0F`, and `$10` as in section 5. Leave `A`,
+`X`, and `Y` unchanged. Cache the VTOC volume per mounted image.
 
 Acceptance: a synthetic caller that `JSR`s a stub `JMP` gets the 256 bytes
 that `SectorImageSectorReader` would return for that DOS logical sector, on
-both a DOS-order and a ProDOS-order image. Write-protect returns `$10` and
-does not modify the image. A bad track returns `$40`. Volume `$00` skips
-the check. A mismatched VTOC volume returns `$20`. Instant and approximate
-cycle totals match `BlockTimingOptions`. A busy `disk mode` without
-`--force` is rejected. No DOS image is opened.
+both a DOS-order and a ProDOS-order image. A file-manager-style IOB with
+`$0B` = `$01` still copies all 256 bytes, not one. Write-protect returns
+`$10` and does not modify the image. A bad track returns `$40`. Volume
+`$00` skips the check, and a successful call still stores the cached VTOC
+volume at `$0E`. A mismatched VTOC volume returns `$20` and stores that
+volume at `$0E`. A write of track 17 sector 0 refreshes the cache. Instant
+and approximate cycle totals match `BlockTimingOptions`. A busy `disk mode`
+without `--force` is rejected. The trap does not change `IwmRegisterBlock`
+motor state. No DOS image is opened.
 
 ##### DrivePort: invalidate the nibble cache on a trapped sector write — Size S
 
@@ -778,9 +856,13 @@ A failed image flush leaves the image mounted.
 ##### DrivePort: show floppy525 sector mode in the debugger — Size S
 
 Depends on the mode issue, and on recognition for the `rwts=` address.
-Extend `DiskDriveSnapshot` and `disk drives` with `mode`, `active`, and
-`rwts=off` or `rwts=` plus the entry address. `disk mode` already prints
-the resolved name once the token exists.
+Lands after
+[#934](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/934),
+which adds `smartport-unit=` to `disk drives` for `floppy525` units in
+`block` or `auto`. This issue extends that same `DiskDriveSnapshot` and the
+same `disk drives` row with `mode`, `active`, and `rwts=off` or `rwts=`
+plus the entry address. `disk mode` already prints the resolved name once
+the token exists.
 
 Acceptance: a sector-offered unit before the prologue matches prints
 `active=nibble` and `rwts=off`. After the synthetic prologue matches, the
