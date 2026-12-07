@@ -1140,6 +1140,16 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             throw new ArgumentOutOfRangeException(nameof(unit), $"Drive must be a positive integer; got {unit}.");
         }
 
+        if (binding.Controller is IDiskController disk)
+        {
+            if (unit > disk.DriveCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(unit), $"Drive must be in 1..{disk.DriveCount} for {address.PhraseLabel}; got {unit}.");
+            }
+
+            return new DriveTarget(address, binding, unit);
+        }
+
         if (StorageControllerAdapter.TryCreate(binding.Controller, out IStorageController? storage)
             && storage is not null)
         {
