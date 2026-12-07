@@ -71,6 +71,10 @@ public class DeviceDebugCommandsModule : AutofacModule
                 // Register with window manager injection using a lambda
                 RegisterWithWindowManager(builder, commandType);
             }
+            else if (HasRendererConstructor(commandType))
+            {
+                RegisterWithRenderer(builder, commandType);
+            }
             else
             {
                 // Simple registration for parameterless constructor
@@ -107,13 +111,45 @@ public class DeviceDebugCommandsModule : AutofacModule
         }
 
         // Must have a parameterless constructor, a detector constructor, a session constructor,
-        // or one taking IDebugWindowManager.
+        // a renderer constructor, or one taking IDebugWindowManager.
         bool hasParameterless = type.GetConstructor(Type.EmptyTypes) is not null;
         bool hasWindowManager = HasWindowManagerConstructor(type);
         bool hasSession = HasSessionConstructor(type);
         bool hasDetector = HasDetectorConstructor(type);
+        bool hasRenderer = HasRendererConstructor(type);
 
-        return hasParameterless || hasWindowManager || hasSession || hasDetector;
+        return hasParameterless || hasWindowManager || hasSession || hasDetector || hasRenderer;
+    }
+
+    /// <summary>
+    /// Determines if a type has a constructor whose first parameter is <see cref="IDebugOutputRenderer"/>.
+    /// </summary>
+    /// <param name="type">The type to check.</param>
+    /// <returns>
+    /// <see langword="true"/> when the first parameter is the renderer and any further parameter is <see cref="ILogger"/>.
+    /// </returns>
+    private static bool HasRendererConstructor(Type type)
+    {
+        return type.GetConstructors().Any(IsRendererConstructor);
+    }
+
+    private static bool IsRendererConstructor(ConstructorInfo ctor)
+    {
+        var parameters = ctor.GetParameters();
+        if (parameters.Length == 0 || parameters[0].ParameterType != typeof(IDebugOutputRenderer))
+        {
+            return false;
+        }
+
+        for (int i = 1; i < parameters.Length; i++)
+        {
+            if (parameters[i].ParameterType != typeof(ILogger))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -275,6 +311,34 @@ public class DeviceDebugCommandsModule : AutofacModule
         }
 
         return context.ResolveOptional<IDebugExportRoot>();
+    }
+
+    /// <summary>
+    /// Registers a command whose constructor takes <see cref="IDebugOutputRenderer"/> and an optional <see cref="ILogger"/>.
+    /// </summary>
+    /// <param name="builder">The container builder.</param>
+    /// <param name="commandType">The command type to register.</param>
+    private static void RegisterWithRenderer(ContainerBuilder builder, Type commandType)
+    {
+        builder.Register(ctx =>
+        {
+            var constructor = commandType.GetConstructors()
+                .Where(IsRendererConstructor)
+                .OrderByDescending(ctor => ctor.GetParameters().Length)
+                .First();
+            var parameters = constructor.GetParameters();
+            object?[] arguments = new object?[parameters.Length];
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                arguments[i] = parameters[i].ParameterType == typeof(ILogger)
+                    ? ctx.ResolveOptional<ILogger>()
+                    : ctx.ResolveOptional<IDebugOutputRenderer>();
+            }
+
+            return (ICommandHandler)constructor.Invoke(arguments);
+        })
+        .As<ICommandHandler>()
+        .SingleInstance();
     }
 
     /// <summary>

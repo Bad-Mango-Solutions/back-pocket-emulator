@@ -79,6 +79,15 @@ using System.Text.Json.Serialization;
 [JsonSerializable(typeof(DebugEnvelope<DiskFileSystemInfoPayload>))]
 [JsonSerializable(typeof(DebugEnvelope<DiskCatalogPayload>))]
 [JsonSerializable(typeof(DebugEnvelope<DiskFilePayload>))]
+[JsonSerializable(typeof(DiskHeaderFindingPayload))]
+[JsonSerializable(typeof(IReadOnlyList<DiskHeaderFindingPayload>))]
+[JsonSerializable(typeof(DiskHeaderCheckPayload))]
+[JsonSerializable(typeof(DiskHeaderPatchPayload))]
+[JsonSerializable(typeof(IReadOnlyList<DiskHeaderPatchPayload>))]
+[JsonSerializable(typeof(IReadOnlyList<string>))]
+[JsonSerializable(typeof(DiskHeaderRepairPayload))]
+[JsonSerializable(typeof(DebugEnvelope<DiskHeaderCheckPayload>))]
+[JsonSerializable(typeof(DebugEnvelope<DiskHeaderRepairPayload>))]
 public partial class DebugSessionJsonContext : JsonSerializerContext
 {
 }

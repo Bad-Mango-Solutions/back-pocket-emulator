@@ -36,7 +36,7 @@ emudbg --headless --max-cycles 100000 --exec "run-until --until-cycles=1000;exit
 
 ## Commands that use the session
 
-`regs`, `mem`, `peek`, `dasm`, `step`, `run`, `run-until`, `bp`, `watch`, `reset`, `abort`, and `maptrace` call the process-wide `IDebugSession`. `disk drives`, `disk fsinfo`, `disk cat`, and `disk read` use the same envelope when `--json` is set or the process was started with `--json`. `run-until` accepts a PC (`$0801`), `bp`, `watch`, `mem <addr> <byte>`, and `--until-cycles=<n>`. A bad `run-until` argument is exit code 2.
+`regs`, `mem`, `peek`, `dasm`, `step`, `run`, `run-until`, `bp`, `watch`, `reset`, `abort`, and `maptrace` call the process-wide `IDebugSession`. `disk drives`, `disk fsinfo`, `disk cat`, `disk read`, `disk check`, and `disk repair` use the same envelope when `--json` is set or the process was started with `--json`. `run-until` accepts a PC (`$0801`), `bp`, `watch`, `mem <addr> <byte>`, and `--until-cycles=<n>`. A bad `run-until` argument is exit code 2.
 
 `bootscan` shows scan-initiated boot policy from the monitor-ROM `SLOOP` trap (`$FABA`): armed state, `skipEmptyDrives`, `removableMediaPrecedence`, configured `boot.bootOrder`, any pending one-shot override, and the effective preview order. `bootscan override <targets...>` sets a one-shot host override for the next scan-initiated boot, and `bootscan clear` removes it. Targets are `<slot>` or `<slot>:<unit>` (for example `6` or `5:3`). Disk II scan boot is drive 1, so `6:2` is rejected. SmartPort, SCSI, and workstation block cards accept configured units 1 through 8.
 
@@ -73,6 +73,20 @@ JSON for those commands looks like:
   "timestamp": "2020-01-01T00:00:00+00:00"
 }
 ```
+
+## Disk check and repair
+
+`disk check <image|slot:drive>` reads a ProDOS volume header (block 2), a DOS 3.3 VTOC (track 17 sector 0), a Pascal volume header (block 2), and a 2MG container. It does not write. Each finding has a severity (`error`, `warning`, or `info`), a stable code, and a suggested fix. `--json` is one `emudbg/v1` envelope whose payload lists `findings` plus `errorCount`, `warningCount`, and `infoCount`.
+
+ProDOS findings cover `total_blocks` (zero, larger than the media, or smaller than the media), `bitmap_pointer` (outside the media, or inside the volume directory chain), bitmap length (`ceil(total_blocks / 4096)` versus the media), bitmap bits at or past the media end left free, `entry_length` other than `$27`, `entries_per_block` other than `$0D`, an invalid storage/name-length nibble, an illegal volume name, broken directory links, and a `file_count` that does not match the live entries. `total_blocks` of `$EAEA` (60138), the #861 block-card signature, is the additional finding `prodos-eaea-signature`.
+
+DOS 3.3 findings cover tracks per disk, sectors per track, and bytes per sector that do not match the media, and a catalog track/sector pointer outside the media. The Pascal check covers `numBlocks` only: the volume block-count word, not a separate last-block field. A volume name length outside 1–7 is also reported. Container findings cover a ProDOS-order (format 1) 2MG block count of 0 or any other count that does not match the data length. A DOS-order (format 0) block count of 0 is not an error and is not patched. Also reported: a data offset or length past EOF, a 2MG format code that does not match the sniffed 5.25" sector order, and an image size that is not a whole number of blocks or sectors.
+
+A mounted `slot:drive`, or an image path that is already mounted, is flushed before the check when that drive has unflushed changes. If the flush fails, the command stops and names the drive.
+
+`disk repair <image>` applies only data-safe fixed-offset patches. An oversized ProDOS `total_blocks` is set to the media size only when the directory chain and bitmap pointer are usable, and bitmap bits at or past that size are cleared only in the bitmap blocks ProDOS will read after the shrink. Blocks after that bitmap are not modified. Bitmap blocks the old total reserved stay allocated; the repair prints a note and does not free them. The ProDOS-order 2MG block count at file offset `$14` is recomputed from the data length. `file_count` is recomputed from the live directory entries. Everything else is report-only.
+
+Without `--in-place`, the original file is not modified. The repaired bytes are written to `--to`, or to `<name>.repaired.<ext>` beside the original (`volume.2mg` becomes `volume.repaired.2mg`). `--dry-run` prints each short patch as `block <n> offset $<hex>: <old> → <new>` (a 2MG field is `2MG header offset $<hex>`). A patch longer than 8 bytes is one line with the offset and the number of bytes changed. `--json` still carries the full old and new hex. `--dry-run` writes nothing. `disk repair` refuses a `slot:drive` and any image path that is currently mounted, including `--in-place` and `--dry-run`. Unmount the image first.
 
 ## Guest OS boot
 

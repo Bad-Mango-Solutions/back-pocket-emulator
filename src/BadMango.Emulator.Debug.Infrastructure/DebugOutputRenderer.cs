@@ -453,6 +453,36 @@ public sealed class DebugOutputRenderer : IDebugOutputRenderer
     }
 
     /// <inheritdoc/>
+    public void WriteDiskHeaderCheck(TextWriter output, DiskHeaderCheckPayload payload, string text, bool forceJson = false)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(text);
+        if (forceJson || this.JsonOutput)
+        {
+            this.WriteEnvelope(output, payload, DebugSessionJsonContext.Default.DebugEnvelopeDiskHeaderCheckPayload);
+            return;
+        }
+
+        output.Write(text);
+    }
+
+    /// <inheritdoc/>
+    public void WriteDiskHeaderRepair(TextWriter output, DiskHeaderRepairPayload payload, string text, bool forceJson = false)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(text);
+        if (forceJson || this.JsonOutput)
+        {
+            this.WriteEnvelope(output, payload, DebugSessionJsonContext.Default.DebugEnvelopeDiskHeaderRepairPayload);
+            return;
+        }
+
+        output.Write(text);
+    }
+
+    /// <inheritdoc/>
     public void WriteMapTrace(TextWriter output, MapTraceReceipt receipt, string text)
     {
         ArgumentNullException.ThrowIfNull(output);

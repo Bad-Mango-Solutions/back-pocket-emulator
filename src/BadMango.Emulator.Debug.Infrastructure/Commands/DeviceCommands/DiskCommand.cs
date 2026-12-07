@@ -8,7 +8,7 @@ using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Devices;
 
 /// <summary>
-/// Top-level <c>disk</c> command that delegates to the offline (<c>create</c>, <c>info</c>),
+/// Top-level <c>disk</c> command that delegates to the offline (<c>create</c>, <c>info</c>, <c>check</c>, <c>repair</c>),
 /// runtime (<c>drives</c>, <c>insert</c>, <c>eject</c>, <c>force-eject</c>, <c>flush</c>, <c>dump-track</c>,
 /// <c>read-sector</c>, <c>mode</c>, <c>boot</c>), and file-system (<c>fsinfo</c>, <c>cat</c>, <c>read</c>) subcommand handlers.
 /// </summary>
@@ -17,10 +17,11 @@ using BadMango.Emulator.Devices;
 /// Each subcommand is also auto-registered as a standalone command handler
 /// (<c>disk-create</c>, <c>disk-info</c>, <c>disk-drives</c>, <c>disk-insert</c>,
 /// <c>disk-eject</c>, <c>disk-force-eject</c>, <c>disk-flush</c>, <c>disk-dump-track</c>, <c>disk-read-sector</c>,
-/// <c>disk-mode</c>, <c>disk-boot</c>, <c>disk-fsinfo</c>, <c>disk-cat</c>, <c>disk-read</c>)
+/// <c>disk-mode</c>, <c>disk-boot</c>, <c>disk-fsinfo</c>, <c>disk-cat</c>, <c>disk-read</c>,
+/// <c>disk-check</c>, <c>disk-repair</c>)
 /// by the <c>DeviceDebugCommandsModule</c>. This parent exists so that the documented
 /// <c>disk &lt;subcommand&gt; ...</c> CLI syntax works out of the box.
-/// <c>fsinfo</c>, <c>cat</c> / <c>catalog</c>, and <c>read</c> are resolved from that
+/// <c>fsinfo</c>, <c>cat</c> / <c>catalog</c>, <c>read</c>, <c>check</c>, and <c>repair</c> are resolved from that
 /// registry. This class does not construct them.
 /// </para>
 /// <para>
@@ -63,13 +64,13 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
     /// </summary>
     /// <param name="session">The session used by <c>disk drives</c>, or <see langword="null"/> to open one from the command context.</param>
     public DiskCommand(IMachineIoSession? session)
-        : base("disk", "Author, inspect, mount, update boot regions, and read disk images (create / info / drives / insert / eject / force-eject / flush / dump-track / read-sector / mode / boot / fsinfo / cat / read)")
+        : base("disk", "Author, inspect, check, repair, mount, update boot regions, and read disk images (create / info / check / repair / drives / insert / eject / force-eject / flush / dump-track / read-sector / mode / boot / fsinfo / cat / read)")
     {
         this.drivesCommand = new DiskDrivesCommand(session);
     }
 
     /// <inheritdoc/>
-    public override string Usage => "disk <create|info|drives|insert|eject|force-eject|flush|dump-track|read-sector|mode|boot|fsinfo|cat|read> [args]";
+    public override string Usage => "disk <create|info|check|repair|drives|insert|eject|force-eject|flush|dump-track|read-sector|mode|boot|fsinfo|cat|read> [args]";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -88,7 +89,10 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
         "'disk fsinfo' reports the container, volume identity, and used/free/total space. " +
         "'disk cat' (alias 'disk catalog') and 'disk read' list and read " +
         "DOS 3.3, ProDOS, and Pascal files on a mounted drive or an offline --image. " +
-        "'disk read' does not replace the memory 'read' command.";
+        "'disk read' does not replace the memory 'read' command. " +
+        "'disk check' reports header findings with a severity and a suggested fix. " +
+        "'disk repair' applies only data-safe header byte patches and leaves the original " +
+        "unchanged unless --in-place is passed.";
 
     /// <inheritdoc/>
     public IReadOnlyList<CommandOption> Options { get; } = [];
@@ -101,6 +105,12 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
         "disk create boot.dsk --format dos33 --bootable master.dsk",
         "disk create huge.hdv --size 32M --format prodos --volume-name BIG",
         "disk info game.2mg",
+        "disk check volume.2mg",
+        "disk check 6:1 --json",
+        "disk repair volume.2mg",
+        "disk repair volume.2mg --dry-run",
+        "disk repair volume.hdv --to fixed.hdv",
+        "disk repair volume.2mg --in-place",
         "disk drives",
         "disk insert 6:1 game.dsk",
         "disk insert 6:2 library://disks/utilities.dsk --write-protect",
@@ -123,16 +133,19 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
     /// <inheritdoc/>
     public string? SideEffects =>
         "'disk create' writes a new file at the supplied path (or refuses to overwrite an " +
-        "existing file). 'disk info', 'disk drives', 'disk dump-track', and 'disk read-sector' " +
+        "existing file). 'disk info', 'disk check', 'disk drives', 'disk dump-track', and 'disk read-sector' " +
         "are read-only. 'disk fsinfo' and 'disk cat' are read-only. 'disk read' is read-only " +
         "except for --to, which writes inside the configured output root. " +
         "'disk insert' opens an image and mounts it on the targeted controller. " +
         "'disk boot' writes only the selected destination boot region and flushes live media. " +
-        "'disk eject', 'disk force-eject', and 'disk flush' write any dirty cached tracks back to the underlying file.";
+        "'disk eject', 'disk force-eject', and 'disk flush' write any dirty cached tracks back to the underlying file. " +
+        "'disk repair' writes <name>.repaired.<ext> or --to, or the original when --in-place is passed. " +
+        "--dry-run lists byte patches and writes nothing. A mounted drive or mounted image is refused until it is unmounted. " +
+        "'disk check' flushes a dirty mounted drive before it reads.";
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } =
-        ["disk-create", "disk-info", "disk-drives", "disk-insert", "disk-eject", "disk-force-eject", "disk-flush", "disk-dump-track", "disk-read-sector", "disk-mode", "disk-boot", "disk-fsinfo", "disk-cat", "disk-read"];
+        ["disk-create", "disk-info", "disk-check", "disk-repair", "disk-drives", "disk-insert", "disk-eject", "disk-force-eject", "disk-flush", "disk-dump-track", "disk-read-sector", "disk-mode", "disk-boot", "disk-fsinfo", "disk-cat", "disk-read"];
 
     /// <inheritdoc/>
     public override CommandResult Execute(ICommandContext context, string[] args)
@@ -143,7 +156,7 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
         if (args.Length == 0)
         {
             return CommandResult.Error(
-                "Usage: disk <create|info|drives|insert|eject|force-eject|flush|dump-track|read-sector|mode|boot|fsinfo|cat|read> [args]. " +
+                "Usage: disk <create|info|check|repair|drives|insert|eject|force-eject|flush|dump-track|read-sector|mode|boot|fsinfo|cat|read> [args]. " +
                 "Try 'help disk' for details.");
         }
 
@@ -163,12 +176,14 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
             "read-sector" or "readsector" => this.readSectorCommand.Execute(context, subArgs),
             "mode" => this.modeCommand.Execute(context, subArgs),
             "boot" => this.bootCommand.Execute(context, subArgs),
+            "check" => ExecuteRegistered(context, "disk-check", subArgs),
+            "repair" => ExecuteRegistered(context, "disk-repair", subArgs),
             "fsinfo" => ExecuteRegistered(context, "disk-fsinfo", subArgs),
             "cat" or "catalog" => ExecuteRegistered(context, "disk-cat", subArgs),
             "read" => ExecuteRegistered(context, "disk-read", subArgs),
             _ => CommandResult.Error(
                 $"Unknown 'disk' subcommand: '{subcommand}'. " +
-                "Use 'create', 'info', 'drives', 'insert', 'eject', 'force-eject', 'flush', 'dump-track', 'read-sector', 'mode', 'boot', 'fsinfo', 'cat', or 'read'."),
+                "Use 'create', 'info', 'check', 'repair', 'drives', 'insert', 'eject', 'force-eject', 'flush', 'dump-track', 'read-sector', 'mode', 'boot', 'fsinfo', 'cat', or 'read'."),
         };
     }
 
