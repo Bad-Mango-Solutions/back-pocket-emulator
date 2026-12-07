@@ -396,7 +396,7 @@ The published ProDOS block-device identification bytes MUST appear, because they
 
 The ProDOS entry is `$Cn80`. The SmartPort entry is `$Cn83` (ProDOS entry + 3). Both bytes are `STP` (`$DB`). If the trap is missing or `TrapCategory.SlotFirmware` is disabled, fetching that byte halts the CPU with `HaltState.Stp`. The handlers are registered with `ITrapRegistry.RegisterSlotDependent(address, slot, name, TrapCategory.SlotFirmware, handler)` (card scope) for `TrapOperation.Call`. Registration happens when the card is installed, on the machine's registry, never on a static registry.
 
-`$Cn00` through `$Cn30` is ordinary 6502 that we wrote to satisfy the ID bytes and to boot. Appendix B is the listing. It sets the zero page, `JSR`s `$Cn80`, and on carry clear loads X with `slot << 4` and `JMP`s `$0801`. On carry set it compares `$00/$01` to this slot's `$Cn00`: when they still match, it gives up with `JMP $FABA` so monitor scan continues; otherwise (`PR#n`, `IN#n`, direct `JMP $Cn00`) it restores SETVID, SETKBD, and text/home state, then cold-starts BASIC at `$E000`.
+`$Cn00` through `$Cn30` is ordinary 6502 that we wrote to satisfy the ID bytes and to boot. Appendix B is the listing. It sets the zero page, `JSR`s `$Cn80`, and on carry clear loads X with `slot << 4` and `JMP`s `$0801`. On carry set it compares `$00/$01` to this slot's `$Cn00`: when they still match, it gives up with `JMP $FABA` so monitor scan continues; otherwise (`PR#n`, `IN#n`, direct `JMP $Cn00`) it stores `$03F3 ^ $5A` into the power-up byte and jumps through the RESET vector, rebooting the machine through the full boot order. The rebooted scan enters the card already armed and gives up at `$FABA`, so the scan itself cannot loop. A call trap at `$Cn3E` allows that reboot only once every five seconds of emulated time. A second non-scan failure inside the window is sent to the fallback stub at `$Cn60`, which restores the screen and keyboard and warm-starts BASIC at `$E003`. If that trap is missing or slot-firmware traps are disabled, the 6502 reboot sequence runs.
 
 Scan-initiated boot policy is enforced by a monitor-ROM trap at `SLOOP` (`$FABA`) and never by patching ROM bytes. The trap arms only when `$FABA` is `$A0` and `$FABC`..`$FABD` are `$C6 $01`. It runs only when that address is fetched, so the CPU hot loop is unchanged. A slot-firmware trap at `$Cn14` applies a pending block unit for a `slot:unit` target; that trap is not on the instruction hot path.
 
@@ -878,7 +878,7 @@ Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 
 ## Appendix B. Clean-room slot ROM
 
-`BlockFirmwareImage.Create(slot, unitCount, anyRemovable)` emits this image. `page` is `$C0 | slot` (`$C7` for slot 7). `unit` is `slot << 4` (drive 1, bit 7 clear, `$70` for slot 7). The listing is the one-unit non-removable card, so `$CnFE` is `$0F`. Bytes the table does not name are `$EA`: `$3F`–`$7F`, `$81`–`$82`, and `$84`–`$FA`. `$FC/$FD` are explicitly `$0000` so ProDOS asks STATUS for size. The generator is the source of truth; a test locks slot 7 and slot 5.
+`BlockFirmwareImage.Create(slot, unitCount, anyRemovable)` emits this image. `page` is `$C0 | slot` (`$C7` for slot 7). `unit` is `slot << 4` (drive 1, bit 7 clear, `$70` for slot 7). The listing is the one-unit non-removable card, so `$CnFE` is `$0F`. Bytes the table does not name are `$EA`: `$49`–`$5F`, `$6F`–`$7F`, `$81`–`$82`, and `$84`–`$FA`. `$Cn5C` stays that NOP fill because DrivePort traps it as the sector reader. `$FC/$FD` are explicitly `$0000` so ProDOS asks STATUS for size. The generator is the source of truth; a test locks slot 7 and slot 5.
 
 | Offset | Bytes | Instruction | Why |
 |---|---|---|---|
@@ -905,15 +905,19 @@ Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 | `$2D` | `4C 01 08` | `JMP $0801` | |
 | `$30` | `A5 01` | `LDA $01` | Boot-failure path starts: test scan pointer high byte. |
 | `$32` | `C9 page` | `CMP #page` | Must match this slot's `$Cn` page for scan-initiated entry. |
-| `$34` | `D0 08` | `BNE $3E` | High byte differs: not scan-initiated; fall through to restore BASIC. |
+| `$34` | `D0 08` | `BNE $3E` | High byte differs: not scan-initiated; reboot. |
 | `$36` | `A5 00` | `LDA $00` | Test scan pointer low byte. |
-| `$38` | `D0 04` | `BNE $3E` | Low byte differs: not scan-initiated; restore BASIC. |
+| `$38` | `D0 04` | `BNE $3E` | Low byte differs: not scan-initiated; reboot. |
 | `$3A` | `4C BA FA` | `JMP $FABA` | Still at `$Cn00`: give up and continue monitor scan. |
-| `$3E` | `20 93 FE` | `JSR $FE93` | Not scan-initiated: restore COUT via SETVID. |
-| `$41` | `20 89 FE` | `JSR $FE89` | Restore keyboard input via SETKBD. |
-| `$44` | `20 39 FB` | `JSR $FB39` | Restore text mode. |
-| `$47` | `20 58 FC` | `JSR $FC58` | Home the text cursor. |
-| `$4A` | `4C 00 E0` | `JMP $E000` | Cold-start BASIC. |
+| `$3E` | `AD F3 03` | `LDA $03F3` | Non-scan failure. Read the soft-entry low byte. |
+| `$41` | `49 5A` | `EOR #$5A` | Anything but `$A5`, so the result is never `$03F3 ^ $A5`. |
+| `$43` | `8D F4 03` | `STA $03F4` | Spoil the power-up byte. RESET then cold-boots. |
+| `$46` | `6C FC FF` | `JMP ($FFFC)` | Reboot through the RESET vector and the full boot order. |
+| `$60` | `20 93 FE` | `JSR $FE93` | Reboot-loop fallback: SETVID. |
+| `$63` | `20 89 FE` | `JSR $FE89` | SETKBD. |
+| `$66` | `20 39 FB` | `JSR $FB39` | SETTXT. |
+| `$69` | `20 58 FC` | `JSR $FC58` | HOME. |
+| `$6C` | `4C 03 E0` | `JMP $E003` | BASIC warm start. The `$Cn3E` trap redirects here when a second non-scan failure falls inside five emulated seconds. |
 | `$80` | `DB` | `STP` | ProDOS entry. Not fetched when the trap handles. |
 | `$83` | `DB` | `STP` | SmartPort entry. |
 | `$FB` | `80` | | SmartPort ID type byte (Figure 7-1): extended bit set, SCSI and RAM-card bits clear. |

@@ -59,35 +59,81 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
-    /// Verifies a non-scan boot failure restores the I/O hooks and reaches BASIC.
+    /// Verifies a non-scan boot failure spoils the power-up byte and reboots through the reset vector.
     /// </summary>
     [Test]
-    public void FirmwareEntry_EmptyCard_NonScan_ReturnsToBasic()
+    public void FirmwareEntry_EmptyCard_NonScan_Reboots()
     {
-        using IMachine machine = Build(
-            null,
-            Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
+        using IMachine machine = EmptyDrivePort();
         Power(machine);
-        ICpu cpu = machine.Cpu;
-        PlantBootFailureStubs(cpu);
-        cpu.Poke8(0x0000, 0x4C);
-        cpu.Poke8(0x0001, 0x3C);
-        cpu.Poke8(0x0036, 0x00);
-        cpu.Poke8(0x0037, 0xC5);
+        BlockBootFailureSupport.AssertReboots(machine, slot: 5, validPowerUp: true);
+    }
 
-        cpu.SetPC(0xC500);
-        RunUntilHalt(machine);
+    /// <summary>
+    /// Verifies an already-invalid power-up byte stays invalid. <c>INC</c> would have repaired this value.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_RebootsWhenPowerUpAlreadyInvalid()
+    {
+        using IMachine machine = EmptyDrivePort();
+        Power(machine);
+        BlockBootFailureSupport.AssertReboots(machine, slot: 5, validPowerUp: false);
+    }
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(cpu.Halted, Is.True);
-            Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
-            Assert.That(cpu.GetPC(), Is.EqualTo(0xE006u));
-            Assert.That(cpu.Read8(0x0036), Is.EqualTo(0xF0));
-            Assert.That(cpu.Read8(0x0037), Is.EqualTo(0xFD));
-            Assert.That(cpu.Read8(0xD001), Is.EqualTo(0xA5));
-            Assert.That(cpu.Read8(0xC53E), Is.Not.EqualTo(0xDB));
-        });
+    /// <summary>
+    /// Verifies a second non-scan failure inside the window warm-starts BASIC instead of rebooting.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_SecondFailureWithinWindow_WarmStartsBasic()
+    {
+        var warnings = new List<string>();
+        using IMachine machine = EmptyDrivePort(BlockBootFailureSupport.CreateLogger(warnings));
+        Power(machine);
+        BlockBootFailureSupport.AssertSecondFailureWarmStarts(machine, slot: 5, warnings);
+    }
+
+    /// <summary>
+    /// Verifies a second non-scan failure after the window reboots again.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_SecondFailureAfterWindow_Reboots()
+    {
+        using IMachine machine = EmptyDrivePort();
+        Power(machine);
+        BlockBootFailureSupport.AssertSecondFailureAfterWindowReboots(machine, slot: 5);
+    }
+
+    /// <summary>
+    /// Verifies soft RESET keeps the reboot window.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_SoftReset_KeepsGuard()
+    {
+        using IMachine machine = EmptyDrivePort();
+        Power(machine);
+        BlockBootFailureSupport.AssertSoftResetKeepsGuard(machine, slot: 5);
+    }
+
+    /// <summary>
+    /// Verifies power-off and power-on clear the reboot window.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_PowerCycle_ClearsGuard()
+    {
+        using IMachine machine = EmptyDrivePort();
+        Power(machine);
+        BlockBootFailureSupport.AssertPowerCycleClearsGuard(machine, slot: 5);
+    }
+
+    /// <summary>
+    /// Verifies disabled slot-firmware traps still execute the 6502 reboot sequence.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_SlotFirmwareDisabled_Reboots()
+    {
+        using IMachine machine = EmptyDrivePort();
+        Power(machine);
+        BlockBootFailureSupport.AssertDisabledSlotFirmwareStillReboots(machine, slot: 5);
     }
 
     /// <summary>
@@ -96,25 +142,9 @@ public sealed class DrivePortCardTests
     [Test]
     public void FirmwareEntry_EmptyCard_Scan_ReturnsToMonitor()
     {
-        using IMachine machine = Build(
-            null,
-            Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
+        using IMachine machine = EmptyDrivePort();
         Power(machine);
-        ICpu cpu = machine.Cpu;
-        PlantBootFailureStubs(cpu);
-        cpu.Poke8(0x0000, 0x00);
-        cpu.Poke8(0x0001, 0xC5);
-
-        cpu.SetPC(0xC500);
-        RunUntilHalt(machine);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(cpu.Halted, Is.True);
-            Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
-            Assert.That(cpu.GetPC(), Is.EqualTo(0xFABBu));
-            Assert.That(cpu.Read8(0xFABA), Is.EqualTo(0xDB));
-        });
+        BlockBootFailureSupport.AssertScanGivesUp(machine, slot: 5);
     }
 
     /// <summary>
@@ -1071,43 +1101,11 @@ public sealed class DrivePortCardTests
         cpu.Poke8(ParameterList + 6, controlCode);
     }
 
-    private static void PlantBootFailureStubs(ICpu cpu)
-    {
-        // SETVID: restore COUT to $FDF0.
-        cpu.Poke8(0xFE93, 0xA9);
-        cpu.Poke8(0xFE94, 0xF0);
-        cpu.Poke8(0xFE95, 0x85);
-        cpu.Poke8(0xFE96, 0x36);
-        cpu.Poke8(0xFE97, 0xA9);
-        cpu.Poke8(0xFE98, 0xFD);
-        cpu.Poke8(0xFE99, 0x85);
-        cpu.Poke8(0xFE9A, 0x37);
-        cpu.Poke8(0xFE9B, 0x60);
-
-        // SETKBD: restore keyboard input.
-        cpu.Poke8(0xFE89, 0xA9);
-        cpu.Poke8(0xFE8A, 0x00);
-        cpu.Poke8(0xFE8B, 0x85);
-        cpu.Poke8(0xFE8C, 0x38);
-        cpu.Poke8(0xFE8D, 0xA9);
-        cpu.Poke8(0xFE8E, 0xFD);
-        cpu.Poke8(0xFE8F, 0x85);
-        cpu.Poke8(0xFE90, 0x39);
-        cpu.Poke8(0xFE91, 0x60);
-
-        cpu.Poke8(0xFB39, 0x60);
-        cpu.Poke8(0xFC58, 0x60);
-
-        // $E000: marker write followed by STP.
-        cpu.Poke8(0xE000, 0xA9);
-        cpu.Poke8(0xE001, 0xA5);
-        cpu.Poke8(0xE002, 0x8D);
-        cpu.Poke8(0xE003, 0x01);
-        cpu.Poke8(0xE004, 0xD0);
-        cpu.Poke8(0xE005, 0xDB);
-
-        cpu.Poke8(0xFABA, 0xDB);
-    }
+    private static IMachine EmptyDrivePort(ILogger? logger = null)
+        => Build(
+            null,
+            logger,
+            Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
 
     private static void Power(IMachine machine)
     {

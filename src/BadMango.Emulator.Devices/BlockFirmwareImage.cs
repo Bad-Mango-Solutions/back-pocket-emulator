@@ -9,6 +9,24 @@ namespace BadMango.Emulator.Devices;
 /// </summary>
 public static class BlockFirmwareImage
 {
+    /// <summary>
+    /// Offset of the non-scan boot-failure sequence.
+    /// </summary>
+    /// <remarks>
+    /// <c>LDA $03F3</c> / <c>EOR #$5A</c> / <c>STA $03F4</c> / <c>JMP ($FFFC)</c>.
+    /// A call trap may also be registered at this address.
+    /// </remarks>
+    public const int NonScanFailureOffset = 0x3E;
+
+    /// <summary>
+    /// Offset of the reboot-loop fallback stub.
+    /// </summary>
+    /// <remarks>
+    /// The stub is <c>JSR</c> SETVID, SETKBD, SETTXT, and HOME, then <c>JMP $E003</c>.
+    /// It starts at <c>$60</c> so <c>$Cn5C</c> stays the unused NOP DrivePort traps as its sector reader.
+    /// </remarks>
+    public const int RebootFallbackOffset = 0x60;
+
     private const byte StpOpcode = 0xDB;
     private const byte NopOpcode = 0xEA;
 
@@ -99,12 +117,18 @@ public static class BlockFirmwareImage
         image[0x2E] = 0x01;
         image[0x2F] = 0x08;
 
-        // $30-$3E, $80, and $83: boot-failure path and STP sentinels for the ProDOS entry,
-        // and the SmartPort entry. The host trap handles these entries; these
-        // bytes are not Apple driver firmware.
+        // $30-$48, $60-$6E, $80, and $83: boot-failure path, the warm-start fallback,
+        // and STP sentinels for the ProDOS and SmartPort entries. These bytes are
+        // not Apple driver firmware. The host trap handles $Cn80 and $Cn83.
         // Boot failure checks whether $00/$01 still points at this slot's $Cn00.
         // If so, this is scan-initiated entry and the card gives up via JMP $FABA.
-        // Otherwise (PR#n, IN#n, direct jump), restore the I/O hooks and return to BASIC.
+        // The rebooted scan enters the card already armed, so that give-up prevents
+        // the scan itself from looping.
+        // Otherwise (PR#n, IN#n, direct jump), spoil the power-up byte and reboot
+        // the whole machine through the RESET vector. EOR #$5A is anything but
+        // #$A5, so $03F4 cannot become the valid $03F3^$A5 pair even when it
+        // started invalid. A call trap at $Cn3E may instead redirect to the
+        // fallback stub when this card already rebooted within five emulated seconds.
         image[0x30] = 0xA5; // LDA $01
         image[0x31] = 0x01;
         image[0x32] = 0xC9; // CMP #page
@@ -118,21 +142,35 @@ public static class BlockFirmwareImage
         image[0x3A] = 0x4C; // JMP $FABA
         image[0x3B] = 0xBA;
         image[0x3C] = 0xFA;
-        image[0x3E] = 0x20; // JSR $FE93 (SETVID)
-        image[0x3F] = 0x93;
-        image[0x40] = 0xFE;
-        image[0x41] = 0x20; // JSR $FE89 (SETKBD)
-        image[0x42] = 0x89;
-        image[0x43] = 0xFE;
-        image[0x44] = 0x20; // JSR $FB39 (SETTXT)
-        image[0x45] = 0x39;
-        image[0x46] = 0xFB;
-        image[0x47] = 0x20; // JSR $FC58 (HOME)
-        image[0x48] = 0x58;
-        image[0x49] = 0xFC;
-        image[0x4A] = 0x4C; // JMP $E000 (BASIC cold start)
-        image[0x4B] = 0x00;
-        image[0x4C] = 0xE0;
+        image[NonScanFailureOffset] = 0xAD; // LDA $03F3
+        image[NonScanFailureOffset + 1] = 0xF3;
+        image[NonScanFailureOffset + 2] = 0x03;
+        image[NonScanFailureOffset + 3] = 0x49; // EOR #$5A
+        image[NonScanFailureOffset + 4] = 0x5A;
+        image[NonScanFailureOffset + 5] = 0x8D; // STA $03F4
+        image[NonScanFailureOffset + 6] = 0xF4;
+        image[NonScanFailureOffset + 7] = 0x03;
+        image[NonScanFailureOffset + 8] = 0x6C; // JMP ($FFFC)
+        image[NonScanFailureOffset + 9] = 0xFC;
+        image[NonScanFailureOffset + 10] = 0xFF;
+
+        // $60-$6E: fallback when the $Cn3E trap suppresses a reboot loop.
+        // SETVID, SETKBD, SETTXT, HOME, then BASIC warm start. $Cn5C stays NOP.
+        image[RebootFallbackOffset] = 0x20; // JSR $FE93 (SETVID)
+        image[RebootFallbackOffset + 1] = 0x93;
+        image[RebootFallbackOffset + 2] = 0xFE;
+        image[RebootFallbackOffset + 3] = 0x20; // JSR $FE89 (SETKBD)
+        image[RebootFallbackOffset + 4] = 0x89;
+        image[RebootFallbackOffset + 5] = 0xFE;
+        image[RebootFallbackOffset + 6] = 0x20; // JSR $FB39 (SETTXT)
+        image[RebootFallbackOffset + 7] = 0x39;
+        image[RebootFallbackOffset + 8] = 0xFB;
+        image[RebootFallbackOffset + 9] = 0x20; // JSR $FC58 (HOME)
+        image[RebootFallbackOffset + 10] = 0x58;
+        image[RebootFallbackOffset + 11] = 0xFC;
+        image[RebootFallbackOffset + 12] = 0x4C; // JMP $E003 (BASIC warm start)
+        image[RebootFallbackOffset + 13] = 0x03;
+        image[RebootFallbackOffset + 14] = 0xE0;
         image[0x80] = StpOpcode;
         image[0x83] = StpOpcode;
 
