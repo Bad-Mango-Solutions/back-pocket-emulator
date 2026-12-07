@@ -4,36 +4,30 @@
 
 namespace BadMango.Emulator.Storage;
 
+using BadMango.Emulator.Storage.Media;
+
 /// <summary>
 /// The one compatibility list for removable SmartPort floppy units.
 /// </summary>
 /// <remarks>
 /// Profile mount, <c>ValidateMount</c>, <c>disk insert</c>, and <c>IMachineIoSession.MountDisk</c>
-/// all consult this type. Block size is 512 bytes. Hard-disk, RAM, and network units are not
-/// on the list; they keep their own <c>1..65535</c> rules. Disk II does not use this table.
+/// all consult this type. Block size is 512 bytes. Counts and display names come from
+/// <see cref="MediaFormats"/>; this type still answers the same sizes it answered before that
+/// registry existed. Hard-disk, RAM, and network units are not on the list; they keep the
+/// <see cref="BlockVolumeLimits.MaxBlocks"/> cap. Disk II does not use this table.
 /// </remarks>
 public static class BlockDriveMediaSizes
 {
     /// <summary>The block size, in bytes, for every SmartPort unit.</summary>
     public const int BlockSize = 512;
 
-    private static readonly int[] Floppy35Blocks = [800, 1440, 1600, 2880];
+    private static readonly int[] Floppy35Blocks = BlockCounts(MediaFormats.Floppy35Compatibility);
 
-    private static readonly int[] Floppy525Blocks = [280, 288, 320, 360, 640, 720, 1440, 2400];
+    private static readonly int[] Floppy525Blocks = BlockCounts(MediaFormats.Floppy525Compatibility);
 
-    private static readonly string[] Floppy35Names = ["400K", "720K", "800K", "1.44MB"];
+    private static readonly string[] Floppy35Names = DisplayNames(MediaFormats.Floppy35Compatibility);
 
-    private static readonly string[] Floppy525Names =
-    [
-        "Apple 140K",
-        "Apple 147K",
-        "PC 160K",
-        "PC 180K",
-        "PC 320K",
-        "PC 360K",
-        "PC 720K",
-        "PC 1.2MB",
-    ];
+    private static readonly string[] Floppy525Names = DisplayNames(MediaFormats.Floppy525Compatibility);
 
     /// <summary>Gets the 3.5" block counts: 400K, 720K, 800K, and 1.44MB.</summary>
     /// <value>800, 1440, 1600, and 2880 blocks.</value>
@@ -165,5 +159,27 @@ public static class BlockDriveMediaSizes
         }
 
         return null;
+    }
+
+    private static int[] BlockCounts((MediaFormat Format, string DisplayName)[] entries)
+    {
+        var counts = new int[entries.Length];
+        for (var index = 0; index < entries.Length; index++)
+        {
+            counts[index] = entries[index].Format.BlockCount;
+        }
+
+        return counts;
+    }
+
+    private static string[] DisplayNames((MediaFormat Format, string DisplayName)[] entries)
+    {
+        var names = new string[entries.Length];
+        for (var index = 0; index < entries.Length; index++)
+        {
+            names[index] = entries[index].DisplayName;
+        }
+
+        return names;
     }
 }

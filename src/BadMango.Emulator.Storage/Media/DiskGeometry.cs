@@ -24,6 +24,18 @@ public readonly record struct DiskGeometry(int TrackCount, int SectorsPerTrack, 
     public static readonly DiskGeometry Standard525ProDos = new(35, 16, 256, SectorOrder.ProDos);
 
     /// <summary>
+    /// 5.25" 36-track / 16-sector / 256-byte geometry in DOS 3.3 order.
+    /// </summary>
+    /// <remarks>The occasional extra outer cylinder. The same numbers <c>DiskImageFactory</c> already accepts.</remarks>
+    public static readonly DiskGeometry ExtraTrack525Dos = new(36, 16, 256, SectorOrder.Dos33);
+
+    /// <summary>
+    /// 5.25" 36-track / 16-sector / 256-byte geometry in ProDOS order.
+    /// </summary>
+    /// <remarks>The occasional extra outer cylinder. The same numbers <c>DiskImageFactory</c> already accepts.</remarks>
+    public static readonly DiskGeometry ExtraTrack525ProDos = new(36, 16, 256, SectorOrder.ProDos);
+
+    /// <summary>
     /// Gets the total decoded user-data length of the image in bytes
     /// (<see cref="TrackCount"/> × <see cref="SectorsPerTrack"/> × <see cref="BytesPerSector"/>).
     /// </summary>

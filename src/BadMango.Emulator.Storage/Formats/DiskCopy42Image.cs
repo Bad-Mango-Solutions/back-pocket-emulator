@@ -182,7 +182,7 @@ public sealed class DiskCopy42Image : IBlockMedia
         }
 
         uint blocks = dataBytes / BlockDriveMediaSizes.BlockSize;
-        if (blocks > 65535)
+        if (blocks > BlockVolumeLimits.MaxBlocks)
         {
             return false;
         }

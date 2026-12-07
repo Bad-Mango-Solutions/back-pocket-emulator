@@ -32,7 +32,6 @@ public readonly record struct HardDiskDibIdentity(byte Type, string Id);
 public sealed class BlockDeviceRuntime
 {
     private const int BlockSize = 512;
-    private const int MaxBlockCount = 65535;
     private const byte ProdosCommandAddress = 0x42;
     private const byte ProdosUnitAddress = 0x43;
     private const byte ProdosBufferAddress = 0x44;
@@ -739,9 +738,9 @@ public sealed class BlockDeviceRuntime
             throw new ArgumentException("RAM volumes cannot be removable.", nameof(declaration));
         }
 
-        if (declaration.Blocks.HasValue && declaration.Blocks.Value is < 1 or > MaxBlockCount)
+        if (declaration.Blocks.HasValue && declaration.Blocks.Value is < 1 or > BlockVolumeLimits.MaxBlocks)
         {
-            throw new ArgumentException($"RAM volume blocks must be in the range 1..{MaxBlockCount}.", nameof(declaration));
+            throw new ArgumentException($"RAM volume blocks must be in the range 1..{BlockVolumeLimits.MaxBlocks}.", nameof(declaration));
         }
 
         if (media is null)
@@ -792,9 +791,9 @@ public sealed class BlockDeviceRuntime
             throw new ArgumentException($"Unit {unit} uses a block size of {media.BlockSize}, expected {BlockSize}.", nameof(media));
         }
 
-        if (media.BlockCount is < 1 or > MaxBlockCount)
+        if (media.BlockCount is < 1 or > BlockVolumeLimits.MaxBlocks)
         {
-            throw new ArgumentException($"Unit {unit} has block count {media.BlockCount}, expected 1..{MaxBlockCount}.", nameof(media));
+            throw new ArgumentException($"Unit {unit} has block count {media.BlockCount}, expected 1..{BlockVolumeLimits.MaxBlocks}.", nameof(media));
         }
 
         if (BlockDriveMediaSizes.HasCompatibilityList(kind.ToString())
