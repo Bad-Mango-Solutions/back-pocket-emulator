@@ -560,7 +560,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
         if (runtime.IsBusy)
         {
-            reason = "a block write is in flight";
+            reason = "a SmartPort command is in flight";
             return true;
         }
 
