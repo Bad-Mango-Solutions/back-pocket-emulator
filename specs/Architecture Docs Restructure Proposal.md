@@ -40,23 +40,23 @@ Checked against `main`. Claims below were read off the named types.
 | 2.1 CPU Family Inheritance | Partly implemented | `BadMango.Emulator.Core` / `ICpu`; `CpuFamily` | cpu | `CpuFamily` has the three chips. `ICpu` exposes `Capabilities`, `Registers`, `Step`, `Reset`, `SignalIRQ`, and `SignalNMI`, and does not expose `Family` or `CurrentMode`. Only `Cpu65C02.Step` runs. |
 | 2.2 Register Models | Implemented | `BadMango.Emulator.Core` / `Registers` | cpu | One register file for every chip. The rows under this heading are the contract. |
 | 2.2 / Design Philosophy: Unified Registers with Multi-Size Views | Implemented | `BadMango.Emulator.Core` / `Registers` | cpu | Width comes from E, CP, and the M/X flags via `RegisterHelpers`, not from a per-chip struct. |
-| 2.2 / Unified Registers Structure | Partly implemented | `BadMango.Emulator.Core` / `Registers`; `SystemRegisters` | cpu | A, X, Y, D, SP, PC, P, E, CP, DBR, PBR, R0–R7, and `System` match the snippet. `SystemRegisters` (CR0, PTBR, VBAR, FAR, FSC, TLS) is stored and never consulted by a running CPU. |
+| 2.2 / Unified Registers Structure | Partly implemented | `BadMango.Emulator.Core` / `Registers`; `SystemRegisters` | cpu | A, X, Y, D, SP, PC, P, E, CP, DBR, PBR, R0–R7, and `System` match the stored snippet. `SystemRegisters` (CR0, PTBR, VBAR, FAR, FSC, TLS) is stored and never consulted by a running CPU. The architectural set adds SR, USP, SSP, and a separate ASID; those fields are not stored. |
 | 2.2 / Register View Types | Implemented | `BadMango.Emulator.Core` / `RegisterAccumulator` | cpu | `RegisterIndex`, `RegisterStackPointer`, `RegisterDirectPage`, and `RegisterProgramCounter` are in the same file and expose the 8/16/32 views. |
 | 2.2 / Mode Detection Helpers | Implemented | `BadMango.Emulator.Core` / `RegisterHelpers` | cpu | `GetArchitecturalMode`, `GetAccumulatorSize`, `GetIndexSize`, `Is65C02Mode`, `Is65816Mode`, and `Is65832Mode` match the snippet. |
 | 2.2 / Mode Behavior Summary | Partly implemented | `BadMango.Emulator.Core` / `RegisterHelpers` | cpu | The size helpers match the table. `Cpu65816` does not force SP's high byte to $01, and no CPU executes the 65832 column. |
 | 2.2 / Initialization Examples | Partly implemented | `BadMango.Emulator.Core` / `Registers` | cpu | `Registers(bool compat, Word resetVector)` sets E, CP, P, and PC. SP is `SetByte(0xFF)`; the $0100 page is `Cpu65C02Constants.StackBase` at push time. |
 | 2.2 / Usage in Instructions | Partly implemented | `BadMango.Emulator.Emulation` / `Instructions` | cpu | `Instructions` and `Instructions.Transfer` call `GetAccumulatorSize`. Opcode entry is `Cpu65C02OpcodeTableBuilder`. The 65816 and 65832 do not run those handlers. |
-| 2.2 / Privilege Levels (65832) | Partly implemented | `BadMango.Emulator.Core` / `PrivilegeLevel` | cpu-65832 | User=0, Kernel=1, Hypervisor=2 matches, and CR0 bits 0–1 are documented on `SystemRegisters`. Nothing traps a user-mode system-register access. `BadMango.Emulator.Bus.PrivilegeLevel` is a second enum (Ring0–Ring3) stored on `PageEntry` and not checked (`Bus Fast Path` §17.2, #507). |
+| 2.2 / Privilege Levels (65832) | Partly implemented | `BadMango.Emulator.Core` / `PrivilegeLevel` | cpu-65832 | User=0, Kernel=1, Hypervisor=2 matches, with `current >= required`. Privilege lives in the SR word; architectural CR0 is PG, UM, NXE, and a reserved PAN bit. The stored struct still lacks SR, USP, and SSP. Nothing traps a user-mode system-register access. `PageEntry` minimums are stored and not checked on the live bus (`Bus Fast Path` §17.2). |
 
 ### Part III — Memory and MMU
 
 | Section | Status | Code | Moves to | Note |
 | --- | --- | --- | --- | --- |
-| 3.1 Address Space Models | Partly implemented | `BadMango.Emulator.Bus` / `MainBus` | bus | Every built machine uses a flat 4KB `PageEntry[]` (`address >> 12`). Pocket2e is not a soft-switch-only map. PocketGS (24-bit) and PocketME (two-level tables) are not built. |
+| 3.1 Address Space Models | Partly implemented | `BadMango.Emulator.Bus` / `MainBus` | bus | Every built machine uses a flat 4KB `PageEntry[]` (`address >> 12`). Pocket2e is not a soft-switch-only map. PocketGS (24-bit) and PocketME (two-level tables) are not built. The protected 65816 translation stage in front of `MainBus` is the shared design and is not built. |
 | 3.2 Page Table Entry Format | Aspirational | — | cpu-65832 | No `PageTableEntry` type. Host routing is `PageEntry`, which is a different struct. The bit layout lives only in this section and in `reference/Privileged architecture spec v0.1 for 65832.md`. |
 | 3.3 Device Page Classes | Partly implemented | `BadMango.Emulator.Bus` / `DevicePageClass` | observe | The enum exists. Its numbers do not match §3.3 or §9.2 (code: Storage=3, Timer=4, Input=5, Audio=6, Network=7, Framebuffer=8, Debug=0xF). |
 | 3.4 Physical Memory Map (PocketME) | Aspirational | — | cpu-65832 | No 256KB boot ROM at physical 0 and no high-ROM alias. `PhysicalMemory` is a host byte pool sized by the machine profile. |
-| 3.5 Fault Status Codes | Superseded | `BadMango.Emulator.Bus` / `FaultKind` | bus | `FaultStatusCode` was never added. The host latch is `MainBus.FaultStatus` (`FaultKind`). `SystemRegisters.FSC` is an unused `DWord`. Normative text is `specs/Bus Fast Path and Fault Registers Specification.md` §9–§10. |
+| 3.5 Fault Status Codes | Superseded as a host enum; aspirational as architectural FSC | `BadMango.Emulator.Bus` / `FaultKind` | bus | `FaultStatusCode` was never added. The host latch is `MainBus.FaultStatus` (`FaultKind`). Architectural FSC is numbered, and 0 means no fault. The mapping table is only in `specs/architecture/protected-65816.md`. `SystemRegisters.FSC` is an unused `DWord`. Implemented latch text is `specs/Bus Fast Path and Fault Registers Specification.md` §9–§10. |
 
 ### Part IV — Main bus
 
@@ -68,12 +68,12 @@ Checked against `main`. Claims below were read off the named types.
 | 4.2 Access Context | Implemented | `BadMango.Emulator.Bus` / `BusAccess` | bus | `BusAccessMode`, `AccessIntent`, and `AccessFlags` match. The struct also carries `PrivilegeLevel` and `Pc`. |
 | 4.3 Fault Model | Superseded | `BadMango.Emulator.Bus` / `FaultKind`; `BusFault` | bus | `FaultKind` is a `[Flags] ushort` with a high byte (`Write`, `Fetch`, `BankCrossing`, `Privilege`). `BusFault` is built on a fault. The v1.0 `byte` enum and always-present success fault are retired by the fast-path spec §9–§12. |
 | 4.4 Bus Result Types | Partly implemented | `BadMango.Emulator.Bus` / `BusResult` | bus | `BusResult` and `BusResult<T>` still wrap `Try*`. `MainBus` success is a zero `BusFault`. `CpuBase` byte access indexes `FastBacking` and does not build a result. |
-| 4.5 Page Table Structure | Partly implemented | `BadMango.Emulator.Bus` / `PageEntry` | bus | `TargetCaps`, `PagePerms`, and `PageEntry` exist, plus `FastBacking`, `FastBase`, `FastOps`, and privilege minimums. `RegionTag` is Ram/Rom/Io/Slot/…, not the spec's MainRAM/AuxRAM/ROM/IOPage list. Minimums are stored and not enforced. |
+| 4.5 Page Table Structure | Partly implemented | `BadMango.Emulator.Bus` / `PageEntry` | bus | `TargetCaps`, `PagePerms`, and `PageEntry` exist, plus `FastBacking`, `FastBase`, `FastOps`, and privilege minimums. `RegionTag` is Ram/Rom/Io/Slot/…, not the spec's MainRAM/AuxRAM/ROM/IOPage list. Minimums are stored and not enforced on the live bus. The protected profile honors them when building K/U views; that build is not implemented. |
 | 4.6 Bus Target Interface | Implemented | `BadMango.Emulator.Bus` / `IBusTarget` | bus | `Read8`/`Write8` are required. Wide ops default to byte decomposition. `ICompositeTarget.ResolveTarget` is what `MainBus` calls for composite pages. |
 | 4.7 Memory Bus Interface | Partly implemented | `BadMango.Emulator.Bus` / `IMemoryBus` | bus | `Try*`, `RemapPage`, `RemapPageRange`, peek/poke, and the fault registers are on the interface. The CPU byte path does not call `Try*` when `FastOps` hits. |
 | 4.8 Main Bus Implementation | Partly implemented | `BadMango.Emulator.Bus` / `MainBus` | bus | Routing lives in `MainBus`, `MainBus.PageTable`, `MainBus.WideAccess`, `MainBus.FastPath`, and `MainBus.FaultRegisters`. The sample that builds a success `BusFault` per byte is not the hot path. |
 | 4.9 Access Policy Rules | Partly implemented | `BadMango.Emulator.Bus` / `MainBus.WideAccess` | bus | Unmapped, permission, cross-page decompose, `Decompose`, and `Atomic`+`SupportsWide` are in `TryRead16`. `FaultKind.Nx` is not raised on the 65C02 path: fetch uses `FastPathOps.Read` and `BusAccessMode.Decomposed` (fast-path spec §17.1). |
-| 4.10 CPU Fault Handling Pattern | Partly implemented | `BadMango.Emulator.Emulation` / `Cpu65C02` | cpu | No `RaiseDataAbort`. An unmapped fetch can set `HaltState.Stp`. `AbortReaction` is `NoOp` unless the debugger selects `HostBreak` (`AbortCommand`). `BusResult.Cycles` is not added into `Registers.TCU` (fast-path spec §17.3). |
+| 4.10 CPU Fault Handling Pattern | Partly implemented | `BadMango.Emulator.Emulation` / `Cpu65C02` | cpu | No `RaiseDataAbort`. An unmapped fetch can set `HaltState.Stp`. `AbortReaction` is `NoOp` unless the debugger selects `HostBreak` (`AbortCommand`). A protected-profile fault is an ABORT with a double-fault halt into the debugger; that path is not implemented. `BusResult.Cycles` is not added into `Registers.TCU` (fast-path spec §17.3). |
 
 ### Part V — Signal bus
 
@@ -157,7 +157,7 @@ Checked against `main`. Claims below were read off the named types.
 | --- | --- | --- | --- | --- |
 | 10.1 Pocket2e Boot Sequence | Partly implemented | `BadMango.Emulator.Bus` / `Machine`; `BadMango.Emulator.Emulation` / `Cpu65C02` | machine | `Machine.BootAsync` runs the machine. `Cpu65C02.Reset` loads PC from $FFFC. Disk autostart and the monitor prompt are ROM code, not a boot loader in this repo. |
 | 10.2 PocketGS Boot Sequence | Aspirational | `BadMango.Emulator.Emulation` / `Cpu65816` | cpu-65816 | The CPU class is a placeholder. No Mega II, no ROM03 path, no slot scan. |
-| 10.3 PocketME Boot Sequence | Aspirational | `BadMango.Emulator.Core` / `SystemRegisters` | cpu-65832 | CR0, PTBR, and VBAR fields exist. Nothing writes them on reset. `Cpu65832.Reset` throws. |
+| 10.3 PocketME Boot Sequence | Aspirational | `BadMango.Emulator.Core` / `SystemRegisters` | cpu-65832 | CR0, PTBR, and VBAR fields exist. Nothing writes them on reset. `Cpu65832.Reset` throws. The PocketME list is M2 with `CR0.UM` = 0 and VBAR at the stock base. The protected 65816 boots through the stock reset vector instead. |
 | 10.4 Boot Handoff Structure | Aspirational | — | cpu-65832 | No `BootHandoff` type and no magic `0x4F484D42`. |
 
 ### Part XI — Implementation roadmap
@@ -171,7 +171,8 @@ These checklists are still unchecked in the spec. The code has moved past Phases
 | Phase 3: Devices & Scheduler | Partly implemented | `BadMango.Emulator.Bus` / `Scheduler` | roadmap | Scheduler, `VideoDevice` VBL, `AppleIIeKeyboard`, `SpeakerController`, and `DiskIIController` exist. The phase goal "timing-accurate emulation" is broader than what those types do. |
 | Phase 4: Observability & Debug | Partly implemented | `BadMango.Emulator.Debug.Infrastructure` / `WatchpointManager` | roadmap | Debugger commands, peek/poke, and watchpoints exist. The bus-access trace ring in §9.1 does not. |
 | Phase 5: 65C816 Extension | Aspirational | `BadMango.Emulator.Emulation` / `Cpu65816` | roadmap | Placeholder class. No 24-bit machine, Mega II, SHR, or Ensoniq. |
-| Phase 6: 65832 Fantasy CPU | Aspirational | `BadMango.Emulator.Emulation` / `Cpu65832` | roadmap | Register file and mode helpers exist. The CPU throws. No prefix opcodes, page-table walk, or privilege trap. |
+| Phase 5b: Protected 65816 | Aspirational | — | roadmap | Not implemented. Off by default. SR, VBAR, the `$42` system group, and the shared MMU are specified in `protected-65816.md`. |
+| Phase 6: 65832 Fantasy CPU | Aspirational | `BadMango.Emulator.Emulation` / `Cpu65832` | roadmap | Register file and mode helpers exist. The CPU throws. No prefix opcodes, page-table walk, or privilege trap. Phase 6 reuses the protected-65816 MMU, PTE, FSC, and system registers. |
 
 ### Part XII — Coding standards
 

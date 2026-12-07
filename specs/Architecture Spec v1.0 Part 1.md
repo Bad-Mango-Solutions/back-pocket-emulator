@@ -278,20 +278,34 @@ public struct Registers
 }
 
 /// <summary>
-/// System registers for 65832 privileged operations.
+/// System registers for privileged operations.
 /// Only accessible in Kernel or Hypervisor modes.
+/// The stored Core struct is still CR0, PTBR, VBAR, FAR, FSC, and TLS.
+/// The architectural set below is not implemented.
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct SystemRegisters
 {
-    public DWord CR0;   // Control: PG, NXE, privilege level, ASID
+    public DWord CR0;   // Stored scaffold. Architectural CR0 is PG, UM, NXE, and one reserved PAN bit.
     public DWord PTBR;  // Page Table Base Register (physical)
     public DWord VBAR;  // Vector Base Address Register
     public DWord FAR;   // Fault Address Register
-    public DWord FSC;   // Fault Status Code
-    public DWord TLS;   // Thread-Local Storage pointer
+    public DWord FSC;   // Fault Status Code; architectural 0 means no fault
+    public DWord TLS;   // Thread-Local Storage pointer (not an MMU register)
 }
 ```
+
+**Architectural register set (aspirational, #920).** Privilege and saved mode live in an SR word, not in CR0 and not in `P`. ASID is its own reserved register, not a CR0 field.
+
+| Register | Role |
+| --- | --- |
+| CR0 | PG, UM, NXE, and one reserved PAN bit. The PAN guard is not active. |
+| SR | Current privilege, and the saved privilege and saved `E` in a trap frame. |
+| USP, SSP | User and supervisor stack pointers. |
+| PTBR, VBAR, FAR, FSC | Page-table base, vector base, fault address, and numbered fault code. |
+| ASID | Reserved. Writes do not change mappings yet. |
+
+`SystemRegisters` in Core does not store SR, USP, SSP, or a separate ASID field. Nothing here is implemented. The normative layout is [`protected-65816.md`](architecture/protected-65816.md).
 
 #### Register View Types
 
@@ -470,8 +484,8 @@ public enum PrivilegeLevel : byte
 }
 ```
 
-The privilege level is encoded in `CR0` bits 0-1. System registers are only accessible in Kernel or Hypervisor mode; User-mode access triggers a privilege violation trap.
-Privilege ordering is `User < Kernel < Hypervisor`; privilege checks compare a current level against a required minimum with `current >= required`.
+Privilege lives in the SR word, outside `P`, so `PHP`, `PLP`, and stock `RTI` cannot raise it. It is not CR0 bits 0-1. System registers are only accessible in Kernel or Hypervisor mode; User-mode access triggers a privilege violation trap.
+Privilege ordering is `User < Kernel < Hypervisor`; privilege checks compare a current level against a required minimum with `current >= required`. This split is aspirational. The stored scaffold still documents the old CR0 packing until #566 rebuilds it.
 
 ---
 
@@ -558,16 +572,19 @@ From privileged spec v0.4:
 
 ### 3.5 Fault Status Codes
 
+**Status: Aspirational.** The enum below was never added to the tree. Numbered FSC is the architectural encoding for the protected profile. Value 0 means no fault, so a cleared register is unambiguous. `FaultKind` stays the host/debug view. The one FSC-to-`FaultKind` mapping table is in [`protected-65816.md`](architecture/protected-65816.md). This section does not copy it.
+
 ```csharp
 public enum FaultStatusCode : uint
 {
-    NotPresent = 0,
-    ReadViolation = 1,
-    WriteViolation = 2,
-    ExecuteViolation = 3,
-    PrivilegeViolation = 4,
-    ReservedBitViolation = 5,
-    DeviceFault = 6  // DEV page unmapped or device rejected access
+    None = 0,                    // Cleared register; no fault
+    NotPresent = 1,
+    ReadViolation = 2,
+    WriteViolation = 3,
+    ExecuteViolation = 4,
+    PrivilegeViolation = 5,
+    ReservedBitViolation = 6,
+    DeviceFault = 7              // DEV page unmapped or device rejected access
 }
 ```
 
@@ -1181,6 +1198,8 @@ public byte FetchOpcode()
     return result.Value;
 }
 ```
+
+**Protected-profile fault contract (aspirational).** A fault is an ABORT. The faulting instruction commits no register change. The pushed PC is the faulting instruction. The MMU latches FAR and FSC before vectoring. The `RaiseDataAbort` and `RaiseInstructionAbort` names in the sketch are not that contract: page faults and privilege faults share ABORT, and FSC tells them apart. A fault while taking a fault (a double fault) halts the machine and breaks into the debugger with a report. There is no second vector and no reboot. Nothing in this subsection is implemented. See [`protected-65816.md`](architecture/protected-65816.md).
 
 ---
 

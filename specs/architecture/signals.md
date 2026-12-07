@@ -127,7 +127,9 @@ The 65C02 `ABORT` reaction is separate from IRQ and NMI. `AbortReaction.NoOp` is
 the line remains ignored as a host reaction, while fault status remains latched and an
 unmapped fetch can set `HaltState.Stp`. `AbortReaction.HostBreak` is selected by the debugger
 and makes the next instruction boundary stop before interrupt or reset entry. Reset leaves the
-debugger setting unchanged.
+debugger setting unchanged. Those two host reactions stay.
+
+A protected profile adds a guest-visible reaction that is not implemented: ABORT vectors through VBAR under the restart contract in [`protected-65816.md`](protected-65816.md), and in that profile ABORT ranks above NMI and IRQ. The repository's WDC reference does not establish that priority on silicon, so the ranking is the emulator contract for the protected profile only. The stock 65816 keeps its own baseline. `AbortReaction` does not grow a third host value for this.
 
 Relevant implementation and tests:
 

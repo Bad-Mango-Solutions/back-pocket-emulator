@@ -197,13 +197,15 @@ The Apple IIgs boot process involves multiple ROM versions and the Mega II chip:
 
 ### 10.3 PocketME Boot Sequence
 
-From privileged spec v0.4:
+**Status: Aspirational.** The list below is the PocketME 65832 boot, not the protected 65816. A protected 65816 resets into emulation mode, takes the stock reset vector at bank 0 `$00FFFC` while VBAR is the stock base, and moves VBAR only when the kernel writes it. See [`protected-65816.md`](architecture/protected-65816.md).
+
+From privileged spec v0.4, as amended for `CR0.UM` and the reserved PAN bit:
 
 ```
-1. Hard reset:
+1. Hard reset (PocketME / 65832 only):
    - CPU enters K privilege, M2 mode
-   - CR0.PG = 0, CR0.NXE = 0
-   - VBAR = 0x00000000
+   - CR0.PG = 0, CR0.UM = 0, CR0.NXE = 0, reserved PAN bit = 0
+   - VBAR = 0x00000000 (stock vector base for this profile)
    
 2. CPU reads RESET vector from VBAR + 0
    - With PG=0, this is physical address 0x00000000
@@ -316,15 +318,24 @@ public struct BootHandoff
 - [ ] Super Hi-Res graphics support
 - [ ] Ensoniq DOC sound chip
 
-### Phase 6: 65832 Fantasy CPU
-**Goal:** PocketME vision
+### Phase 5b: Protected 65816 (M1/K)
 
-- [ ] 65832 prefix opcode decoding ($42 only while CP is clear; $43 and $44 are not prefixes)
+**Status: Aspirational.** Nothing in this phase is implemented. The stock 65816 profile stays cycle-identical. The protected profile is a separate, off-by-default table and `Step` path. Normative text: [`protected-65816.md`](architecture/protected-65816.md).
+
+- [ ] Opt-in protected profile: SR, USP/SSP, CR0 (PG, UM, NXE, reserved PAN), VBAR, COP, RTE
+- [ ] `$42` decodes when the profile enables it, regardless of CP; otherwise it is WDM. `$43` stays `EOR d,S` and `$44` stays `MVP`
+- [ ] `$42 $42` is H.CALL. `$42 $F0`–`$42 $FF` is the system group, including PFEAT `$42 $F0 $EA`
+- [ ] MMU translation stage, 4 KB two-level PTE, numbered FSC, and the K/U view swap
+
+### Phase 6: 65832 Fantasy CPU
+**Goal:** PocketME vision. Reuse the protected-65816 MMU, PTE, FSC, and system registers. Do not build a second walker.
+
+- [ ] 65832 prefix decoding: `$42` when the profile enables it, independent of CP. `$43` and `$44` are not prefixes
 - [ ] 32-bit registers and addressing
-- [ ] Page-table MMU
-- [ ] Privilege levels (U/K)
-- [ ] Trap/exception handling
-- [ ] Compatibility contexts
+- [ ] Page-table MMU (the protected-65816 walker, with a wider VA)
+- [ ] Privilege levels (U/K) in the SR word, shared with the protected profile
+- [ ] Trap/exception handling (M2 save-always frame; traps enter M2/K)
+- [ ] Compatibility contexts (M2 kernel only; an M1/K kernel does not use them)
 
 ---
 
