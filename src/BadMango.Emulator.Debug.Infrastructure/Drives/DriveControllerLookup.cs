@@ -121,4 +121,35 @@ internal static class DriveControllerLookup
         error = $"{address.SentenceLabel} is not a disk controller.";
         return false;
     }
+
+    /// <summary>
+    /// Resolves <paramref name="address"/> and adapts the controller to <see cref="IStorageController"/>.
+    /// </summary>
+    /// <param name="machine">The attached machine.</param>
+    /// <param name="address">The opaque controller address.</param>
+    /// <param name="binding">The resolved binding when successful.</param>
+    /// <param name="storageController">The adapted storage controller when successful.</param>
+    /// <param name="error">The error when resolution or adaptation fails.</param>
+    /// <returns><see langword="true"/> when the address resolves to an adaptable storage controller.</returns>
+    public static bool TryResolveStorage(
+        IMachine machine,
+        ControllerAddress address,
+        out DriveControllerBinding? binding,
+        out IStorageController? storageController,
+        out string? error)
+    {
+        storageController = null;
+        if (!TryResolve(machine, address, out binding, out error) || binding is null)
+        {
+            return false;
+        }
+
+        if (!StorageControllerAdapter.TryCreate(binding.Controller, out storageController))
+        {
+            error = $"{address.SentenceLabel} is not a disk controller.";
+            return false;
+        }
+
+        return true;
+    }
 }
