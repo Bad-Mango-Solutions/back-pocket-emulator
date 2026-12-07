@@ -67,7 +67,7 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
             if (declaration.Unit is < MinimumProfileUnit or > MaximumProfileUnit)
             {
                 throw new InvalidOperationException(
-                    $"Drive unit {declaration.Unit} is out of range ({MinimumProfileUnit}..{MaximumProfileUnit}).");
+                    $"drive unit {declaration.Unit} is out of range ({MinimumProfileUnit}..{MaximumProfileUnit}).");
             }
 
             if (!byProfile.TryAdd(declaration.Unit, index))

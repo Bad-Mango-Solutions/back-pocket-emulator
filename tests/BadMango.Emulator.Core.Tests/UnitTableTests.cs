@@ -160,7 +160,7 @@ public sealed class UnitTableTests
         InvalidOperationException error = Assert.Throws<InvalidOperationException>(
             () => UnitTable.Create([Declaration(unit, VolumeKind.HardDisk)]))!;
 
-        Assert.That(error.Message, Is.EqualTo($"Drive unit {unit} is out of range (1..8)."));
+        Assert.That(error.Message, Is.EqualTo($"drive unit {unit} is out of range (1..8)."));
     }
 
     /// <summary>
