@@ -120,6 +120,7 @@ public sealed class StorageControllerContractTests
             }
             catch (IOException)
             {
+                // Best-effort temp cleanup; a locked or already-removed directory must not fail the test.
             }
         }
     }
@@ -140,14 +141,7 @@ public sealed class StorageControllerContractTests
 
             bool supported = storageCase.Storage.TryGetTrackAccess(storageCase.Unit, out StorageTrackAccess? access);
             Assert.That(supported, Is.EqualTo(expectedSupported), storageCase.Name);
-            if (supported)
-            {
-                Assert.That(access, Is.Not.Null);
-            }
-            else
-            {
-                Assert.That(access, Is.Null);
-            }
+            Assert.That(access, supported ? Is.Not.Null : Is.Null);
 
             _ = storageCase.Storage.Eject(storageCase.Unit, new StorageEjectOptions(StorageEjectKind.Soft));
         }
@@ -161,6 +155,7 @@ public sealed class StorageControllerContractTests
             }
             catch (IOException)
             {
+                // Best-effort temp cleanup; a locked or already-removed directory must not fail the test.
             }
         }
     }
