@@ -4,10 +4,10 @@
 
 | Field        | Value                                              |
 |--------------|----------------------------------------------------|
-| Version      | 1.0                                                |
-| Date         | 2026-01-14                                         |
+| Version      | 1.1                                                |
+| Date         | 2026-12-07                                         |
 | Status       | Initial Draft                                      |
-| Applies To   | Pocket2e (Apple IIe)                               |
+| Applies To   | Pocket2e (Apple IIe), including the DrivePort card |
 
 ---
 
@@ -454,8 +454,8 @@ For backward compatibility, profiles may still provide only `cards` with no name
 | Field | Description |
 |-------|-------------|
 | `slot` | Slot number (1-7). Guest software sees this as the logical slot |
-| `type` | Card type identifier |
-| `id` | Optional alias for a disk controller this card exposes. Commands accept `<id>:<unit>` as well as `<slot>:<unit>`. An integer is reserved for a logical slot |
+| `type` | Card type identifier. `driveport` is documented below. It does not replace `disk-ii-compatible`, `smartport`, or `scsi` |
+| `id` | Optional alias for a disk controller this card exposes. Commands accept `<id>:<unit>` as well as `<slot>:<unit>`. A controller may be registered on zero or more logical slots. An integer is reserved for a logical slot |
 | `preset` | Preset configuration name |
 | `config` | Card-specific configuration |
 
@@ -469,6 +469,87 @@ When using named sets, set an entry's `type` to `null` to clear that slot in tha
     "type": null
 }
 ```
+
+#### DrivePort
+
+`driveport` (no dash) is a slot-card type of its own. It does not replace `disk-ii-compatible` (`DiskIIController`), `smartport` (`SmartPortCard`), `scsi`, the workstation card, or the Back Pocket block cards. A machine may install DrivePort beside any of those.
+
+Issue #217 is the home for the shared `config.drives[]` text (`disk-ii-compatible`, `smartport`, `scsi`, and `workstation`: kind, removable, backing, timing, and these size names). That issue is still open, so this section is only DrivePort. The floppy sizes below are the `MediaFormats` names. When #217 lands it should point at those names rather than keeping a second list.
+
+`config.drives[]` is the only drive list. `drive1` and `drive2` are rejected. Units are profile ids from 1 through 8 and must be unique. They do not have to be dense, and `floppy525` may sit anywhere in the list. Kinds are `floppy35`, `harddisk`, `ram`, and at most two `floppy525` units of any mode. `network` is rejected. An omitted kind is inferred: `backing` `ram` becomes `ram`, a removable unit becomes `floppy35`, and anything else becomes `harddisk`.
+
+```json
+{
+    "slot": 5,
+    "type": "driveport",
+    "id": "driveport",
+    "config": {
+        "timing": "instant",
+        "drives": [
+            { "unit": 4, "kind": "floppy525", "mode": "auto" },
+            { "unit": 1, "kind": "harddisk", "image": "volume.po", "blocks": 8192 },
+            { "unit": 3, "kind": "floppy35" },
+            { "unit": 2, "kind": "ram", "backing": "ram", "blocks": 1600 },
+            { "unit": 8, "kind": "floppy525", "mode": "nibble" }
+        ]
+    }
+}
+```
+
+`id` is the profile alias. `disk insert driveport:4` and `disk insert 5:4` are the same profile unit. The number after the colon is that profile id, not a SmartPort number. An all-digit `id` is reserved for a logical slot, and the alias cannot contain a colon or whitespace. A controller may be registered on zero or more logical slots. On this card the logical slot is the slot guest software sees, and the same drive set can be published on more than one logical slot. A PCIe-style `bus:device.function` address is not accepted.
+
+| Field | Rule |
+|-------|------|
+| `floppy525` | Always removable and `backing` `image`. `image` omitted or null leaves the bay empty. `removable` false, `backing` `ram`, a `saveImage` path, and a non-null `blocks` are rejected |
+| `floppy35` | Removable SmartPort block device. Not 800K-only. `blocks`, when set, must be a 3.5" size from the list below. An omitted image leaves the bay empty |
+| `harddisk` | Fixed by default. An image is required. Block count is 1 through 65535 and is not on the floppy lists |
+| `ram` | Requires `backing` `ram` and is not removable. Block count is 1 through 65535. `saveImage` is the optional save path |
+| `mode` | `floppy525` only. `auto` (the default), `nibble`, or `block`. Any other kind that sets `mode` is rejected |
+| `writeProtect` | Opens the image read-only. Default false |
+| `timing` | `instant` (the default) or `approximate` |
+| `cyclesPerBlock` | Positive integer, default 4096, and only with `timing` `approximate` |
+| `rom` | Optional `memory.rom-images` name of a user-supplied 256-byte Disk II P5A image. Omitted or blank keeps the clean-room firmware |
+
+`floppy35` and block-mounted `floppy525` share the `MediaFormats` sizes with `SmartPortCard` (`BlockDriveMediaSizes`). Block size is 512 bytes.
+
+| Kind | Allowed sizes |
+|------|----------------|
+| `floppy35` | 800 blocks (400K), 1440 (720K), 1600 (800K), 2880 (1.44MB) |
+| `floppy525` block image | 280 (Apple 140K), 288 (Apple 147K), 320 (PC 160K), 360 (PC 180K), 640 (PC 320K), 720 (PC 360K), 1440 (PC 720K), 2400 (PC 1.2MB) |
+
+Apple 160K is the 40-track, 16-sector, 6-and-2 disk: 40 tracks, 163,840 bytes, 320 blocks. It is registered next to PC 160K, which is the same length and the same 320 blocks, so the list shows one 320-block line and names it PC 160K. `auto` still tells them apart. Apple 160K (and Apple 140K and Apple 147K) is 6-and-2 GCR with 16 sectors of 256 bytes, so it takes the nibble path, including the 40-track image. PC 160K is MFM and takes the block path. A 320-block count alone is ambiguous and is not given a single format name. PC 720K on the 5.25" list is the 3.5" 720K format; the list allows that block count on a `floppy525` block image too.
+
+`mode` chooses the path for one `floppy525` profile unit:
+
+| Mode | What it does |
+|------|----------------|
+| `nibble` | The IWM holds the track image. SmartPort does not see the unit. Scan boot reads track 0, sector 0 when the geometry is 16 sectors of 256 bytes, which includes 35-track Apple 140K, 36-track Apple 147K, and 40-track Apple 160K |
+| `block` | SmartPort holds the block image and the IWM bay is empty. Scan boot reads block 0. The profile must have reserved a SmartPort number (`block` or `auto`) |
+| `auto` | Resolved when the image is mounted. Nibble for Apple 6-and-2 GCR, including 40-track 160K, and when the image has only a track view. Block for other known 5.25" block media. An empty `auto` bay stays on the SmartPort side until a nibble image is inserted. An unknown format, a format that is not 5.25", or a block resolution with no block view is rejected |
+
+A profile `nibble` unit does not reserve a SmartPort number. `disk mode` cannot create one: switching that unit to `block` fails and leaves the unit on the nibble path. `block` and `auto` reserve a SmartPort number for the life of the machine. Reset does not move it, and the profile kind cannot later change between `floppy525` and any other kind, or between `nibble` and `block`/`auto`. `disk mode <slot|alias>:<unit> <nibble|block|auto>` changes routing of the mounted image and keeps a number that was already reserved. `auto` at runtime resolves again from the mounted `MediaFormat`. `disk-mode` and `diskmode` are the same command.
+
+`disk insert`, `disk eject`, and `disk mode` on a DrivePort `floppy525` unit take the smart-drive busy lock. A nibble unit is busy while the motor is on or the current track has unsaved writes. A block unit is busy while a SmartPort command is in flight or block writes are unflushed. The command is rejected and names the reason. `--force` flushes first and then continues. A failed flush rejects the command and leaves the image mounted. `disk force-eject` is the forced eject. `--force` does not make a hard disk removable.
+
+For the example above the SmartPort numbers, assigned once and then fixed, are:
+
+| Profile unit | Kind and mode | SmartPort number |
+|--------------|---------------|------------------|
+| 1 | `harddisk` | 1 |
+| 2 | `ram` | 3 |
+| 3 | `floppy35` | 2 |
+| 4 | `floppy525` `auto` | 4 |
+| 8 | `floppy525` `nibble` | none |
+
+Non-`floppy525` units are numbered in `drives[]` order, starting at 1. In the example that is the hard disk, then the 3.5" unit, then RAM. `floppy525` units whose profile mode is `block` or `auto` are appended after those, still in `drives[]` order, so unit 4 is SmartPort 4. The table is sorted by profile id so it can be read next to `disk drives`. `disk drives` lists rows by profile id in numeric order (1, then 2, then 3, then 4, then 8). A non-`floppy525` row also prints `smartport-unit=`. A `floppy525` row does not, including a `block` or `auto` unit that has a reserved number. SmartPort `STATUS` and DIB use the SmartPort number. Unit 0 `STATUS` returns the 8-byte host status list, and a successful `STATUS` or `READ` returns the transferred byte count in X and Y. The bytes and the X/Y table are [DISK-EMULATION-PRD.md](../../DISK-EMULATION-PRD.md) §13.5. On DrivePort that unit number is the SmartPort number, so a `nibble` bay is not part of the unit-0 count.
+
+Scan-initiated boot on this card tries inserted 5.25" units, then 3.5", then hard disk and other fixed units. Within a class the order is `drives[]` order. Empty units are skipped. If a `boot.bootOrder` entry names one profile unit and that unit is empty or cannot boot, the card gives up without trying its other units. If nothing on the card boots, the scan returns with `JMP $FABA`. `PR#n`, `IN#n`, and a direct `JMP $Cn00` are not that scan. They enter the card even when every unit is empty.
+
+The shipped slot firmware is the clean-room C# image. `config.rom` may name a user-supplied 256-byte Disk II P5A image from `memory.rom-images`. That image replaces the whole slot page, so the card presents as a plain Disk II: the ProDOS and SmartPort entries are gone, and block units are not reachable from guest software. While it is loaded, the scan trap does not handle `$Cn10`, so the clean-room `JMP $FABA` give-up does not run. Profile mode `block` is rejected while that override is set. `auto` mounts nibble-capable media, including 40-track Apple 160K, as nibble, and rejects block-only media. The bytes must be supplied by the user. This repository does not ship a P5A ROM.
+
+IIgs and IIc host binding, and an IWM async handshake, are later. A PCIe-style address is the same kind of later note: it is not a form the commands accept today.
+
+Named slot sets use the same `driveport` shape. `"type": null` still clears the slot in that set.
 
 ---
 
@@ -501,7 +582,7 @@ The `boot` section controls startup behavior.
 | `powerOnMemory.pattern` | Power-on RAM pattern: `zero`, `apple-iie`, `alternating-00-ff`, or `random` |
 | `powerOnMemory.seed` | (Optional) Deterministic seed; omitted uses a host-clock seed for each power-on |
 
-The three scan settings are independent. Defaults behave like real hardware except that empty drives are skipped. `skipEmptyDrives: false` with the other two left off leaves the monitor ROM's own slot scan in place, so an empty Disk II hangs in `$Cn00` when it is the highest match. Disk II autostart boots drive 1, so `6:2` is rejected. SmartPort, SCSI, and workstation cards accept configured block units 1 through 8. `PR#n`, `IN#n`, and a direct `JMP $Cn00` still enter an empty card. The `bootscan` debugger command shows the effective order and can set a one-shot override for the next scan.
+The three scan settings are independent. Defaults behave like real hardware except that empty drives are skipped. `skipEmptyDrives: false` with the other two left off leaves the monitor ROM's own slot scan in place, so an empty Disk II hangs in `$Cn00` when it is the highest match. Disk II autostart boots drive 1, so `6:2` is rejected. SmartPort, SCSI, and workstation cards accept configured block units 1 through 8. DrivePort accepts a configured profile unit. When the scan enters that card without a unit, the card's own order is 5.25", then 3.5", then hard disk and other fixed units, and empty units are skipped. `PR#n`, `IN#n`, and a direct `JMP $Cn00` still enter an empty card. The `bootscan` debugger command shows the effective order and can set a one-shot override for the next scan.
 
 ---
 
@@ -712,3 +793,5 @@ This allows 80 characters per line using the standard 40-column memory layout in
 - [Apple II 80-Column Card Specification](../video/Apple%20II%2080-Column%20Card%20Specification.md)
 - [Apple II Soft Switches Reference](Apple%20II%20Soft%20Switches%20Reference.md)
 - [Apple II Language Card Technical Reference](Apple%20II%20Language%20Card%20Technical%20Reference%20and%20Memory%20Mapping%20Analysis.md)
+- [DISK-EMULATION-PRD.md](../../DISK-EMULATION-PRD.md) §13.5 for SmartPort unit-0 status and the STATUS / READ transferred-byte count
+- [`schemas/machine-profile.schema.json`](../../schemas/machine-profile.schema.json)

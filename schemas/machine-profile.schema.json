@@ -116,6 +116,96 @@
             },
             "additionalProperties": false
         },
+        "drivePortDriveDeclaration": {
+            "type": "object",
+            "description": "One DrivePort unit. kind is floppy525, floppy35, harddisk, or ram. network is rejected. At most two floppy525 units are allowed, in any list position. unit is the profile id used by disk insert and disk mode (1 through 8), not the SmartPort number. mode is only for floppy525: auto (the default), nibble, or block. floppy525 is always removable and image-backed, starts empty when image is omitted, and rejects a non-null blocks or saveImage. mode block is rejected when config.rom names a P5A image.",
+            "required": ["unit"],
+            "properties": {
+                "unit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8,
+                    "description": "Profile unit id, 1 through 8, unique on the card. This is the number in disk insert <slot|alias>:<unit>."
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": ["floppy525", "floppy35", "harddisk", "ram"],
+                    "description": "floppy525, floppy35, harddisk, or ram. When omitted, ram backing infers ram, a removable unit infers floppy35, and anything else infers harddisk."
+                },
+                "backing": {
+                    "type": "string",
+                    "enum": ["image", "ram"],
+                    "description": "image or ram. floppy525 requires image. kind ram requires ram."
+                },
+                "image": {
+                    "type": ["string", "null"],
+                    "description": "Optional image path. Omitted or null leaves a removable bay empty. A non-removable unit requires an image."
+                },
+                "saveImage": {
+                    "type": ["string", "null"],
+                    "description": "Optional RAM save path. floppy525 accepts null and rejects a path."
+                },
+                "blocks": {
+                    "type": ["integer", "null"],
+                    "description": "Block count for floppy35, harddisk, or ram. floppy35 must be a MediaFormats size: 800 (400K), 1440 (720K), 1600 (800K), or 2880 (1.44MB). harddisk and ram are 1 through 65535. floppy525 accepts only null; 5.25 inch sizes, including 40-track 160K, are checked when a block image is mounted."
+                },
+                "removable": {
+                    "type": "boolean",
+                    "description": "floppy525 and floppy35 must be removable and default to true. harddisk defaults to false. ram is not removable."
+                },
+                "writeProtect": {
+                    "type": "boolean",
+                    "description": "Mount the image read-only.",
+                    "default": false
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["auto", "nibble", "block"],
+                    "description": "floppy525 access mode. auto (the default) resolves from MediaFormats at mount: nibble for Apple 6-and-2 GCR, including 40-track 160K, and block for other known 5.25 inch block media. nibble uses the IWM. block uses SmartPort. Rejected on every other kind. block is rejected when config.rom enables the P5A override.",
+                    "default": "auto"
+                }
+            },
+            "additionalProperties": false,
+            "if": {
+                "required": ["kind"],
+                "properties": {
+                    "kind": {
+                        "enum": ["floppy525"]
+                    }
+                }
+            },
+            "then": {
+                "description": "floppy525 is image-backed and removable. blocks and saveImage may appear only as null.",
+                "properties": {
+                    "backing": {
+                        "enum": ["image"]
+                    },
+                    "removable": {
+                        "enum": [true]
+                    },
+                    "blocks": {
+                        "type": "null"
+                    },
+                    "saveImage": {
+                        "type": "null"
+                    }
+                }
+            },
+            "else": {
+                "if": {
+                    "required": ["mode"]
+                },
+                "then": {
+                    "description": "mode is supported only for kind floppy525.",
+                    "required": ["kind"],
+                    "properties": {
+                        "kind": {
+                            "enum": ["floppy525"]
+                        }
+                    }
+                }
+            }
+        },
         "storageCardDriveRules": {
             "description": "Storage-card drive declarations (keys/values depend on card type)",
             "if": {
@@ -146,7 +236,7 @@
                     "required": ["type"],
                     "properties": {
                         "type": {
-                            "enum": ["smartport", "scsi", "workstation"]
+                            "enum": ["driveport"]
                         }
                     }
                 },
@@ -156,9 +246,62 @@
                             "properties": {
                                 "drives": {
                                     "type": "array",
-                                    "description": "Storage-card drive declarations (keys/values depend on card type)",
+                                    "description": "DrivePort units in profile order. Mixed floppy35, harddisk, ram, and at most two floppy525 units. floppy525 may appear anywhere in the list.",
                                     "items": {
-                                        "$ref": "#/$defs/blockDriveDeclaration"
+                                        "$ref": "#/$defs/drivePortDriveDeclaration"
+                                    }
+                                },
+                                "rom": {
+                                    "type": "string",
+                                    "description": "Optional memory.rom-images name of a user-supplied 256-byte Disk II P5A image. Omitted or blank keeps the clean-room C# firmware. A non-blank value rejects floppy525 mode block."
+                                },
+                                "timing": {
+                                    "type": "string",
+                                    "enum": ["instant", "approximate"],
+                                    "description": "Block-command timing. instant does not wait. approximate waits cyclesPerBlock.",
+                                    "default": "instant"
+                                },
+                                "cyclesPerBlock": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "description": "Cycles to wait per block when timing is approximate. The built-in default is 4096. Rejected when timing is instant or omitted.",
+                                    "default": 4096
+                                }
+                            },
+                            "if": {
+                                "required": ["cyclesPerBlock"]
+                            },
+                            "then": {
+                                "description": "cyclesPerBlock is legal only with timing approximate.",
+                                "required": ["timing"],
+                                "properties": {
+                                    "timing": {
+                                        "enum": ["approximate"]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "else": {
+                    "if": {
+                        "required": ["type"],
+                        "properties": {
+                            "type": {
+                                "enum": ["smartport", "scsi", "workstation"]
+                            }
+                        }
+                    },
+                    "then": {
+                        "properties": {
+                            "config": {
+                                "properties": {
+                                    "drives": {
+                                        "type": "array",
+                                        "description": "Storage-card drive declarations (keys/values depend on card type)",
+                                        "items": {
+                                            "$ref": "#/$defs/blockDriveDeclaration"
+                                        }
                                     }
                                 }
                             }
@@ -504,7 +647,7 @@
                     "type": "string",
                     "minLength": 1,
                     "pattern": "^(?!\\d+$)[^:\\s]+$",
-                    "description": "Optional alias for a disk controller this motherboard device exposes. Commands accept <id>:<unit>. Integer ids are reserved for logical slots. This is not the display name."
+                    "description": "Optional alias for a disk controller this motherboard device exposes. Commands accept <id>:<unit>. A controller may be registered on zero or more logical slots. Integer ids are reserved for logical slots. This is not the display name. A PCIe-style bus:device.function address is not accepted."
                 },
                 "enabled": {
                     "type": "boolean",
@@ -608,7 +751,7 @@
                     "type": "string",
                     "minLength": 1,
                     "pattern": "^(?!\\d+$)[^:\\s]+$",
-                    "description": "Optional alias for a disk controller this card exposes. Commands accept <id>:<unit> as well as <slot>:<unit>. Integer ids are reserved for logical slots."
+                    "description": "Optional alias for a disk controller this card exposes. Commands accept <id>:<unit> as well as <slot>:<unit>. A controller may be registered on zero or more logical slots. Integer ids are reserved for logical slots."
                 },
                 "preset": {
                     "type": "string",
@@ -635,13 +778,13 @@
                 },
                 "type": {
                     "type": "string",
-                    "description": "Card type identifier (e.g., 'pocketwatch', 'disk-ii-compatible')"
+                    "description": "Card type identifier (e.g., 'pocketwatch', 'disk-ii-compatible', 'smartport', 'scsi', 'driveport'). driveport is its own card and does not replace the others."
                 },
                 "id": {
                     "type": "string",
                     "minLength": 1,
                     "pattern": "^(?!\\d+$)[^:\\s]+$",
-                    "description": "Optional alias for a disk controller this card exposes. Commands accept <id>:<unit> as well as <slot>:<unit>. Integer ids are reserved for logical slots."
+                    "description": "Optional alias for a disk controller this card exposes. Commands accept <id>:<unit> as well as <slot>:<unit>. A controller may be registered on zero or more logical slots. Integer ids are reserved for logical slots."
                 },
                 "preset": {
                     "type": "string",
