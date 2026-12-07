@@ -879,7 +879,7 @@ public sealed class DiskCreateCommand : CommandHandlerBase, ICommandHelp
     {
         var image = new byte[TwoImgHeader.AuthoredHeaderLength + payload.Length];
 
-        // Format code: 0 = DOS sector order, 1 = ProDOS sector order, 2 = nibble.
+        // Format code: 0 = DOS sector order, 1 = ProDOS sector order. disk create never authors 2 (nibble).
         // For raw 2MG we pick based on sector order (defaulting to ProDOS for block-only payloads).
         int twoImgFormat = (format == FormatKind.Dos33 || sectorOrder == SectorOrder.Dos33)
             ? TwoImgHeader.DosOrderFormat
