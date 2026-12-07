@@ -453,6 +453,7 @@ public class DiskImageFactory
                             var result = new Image525AndBlockResult(media.As525Media(), media.AsBlockMedia(), order, false, fmt, path, media.IsReadOnly, media)
                             {
                                 MediaFormat = mediaFormat,
+                                TwoImg = header,
                             };
                             result.AttachBackend(backend);
                             opened = true;
@@ -478,6 +479,7 @@ public class DiskImageFactory
                         var blockResult = new ImageBlockResult(blockMedia, fmt, path, blockMedia.IsReadOnly)
                         {
                             MediaFormat = MediaFormats.ResolveBlockCount(blockCount),
+                            TwoImg = header,
                         };
                         blockResult.AttachBackend(backend);
                         opened = true;
@@ -496,6 +498,7 @@ public class DiskImageFactory
                         var result = new Image525Result(media, DiskImageFormat.TwoImgNibble, path, media.IsReadOnly)
                         {
                             MediaFormat = MediaFormats.ResolveGcr62(trackCount),
+                            TwoImg = header,
                         };
                         result.AttachBackend(backend);
                         opened = true;

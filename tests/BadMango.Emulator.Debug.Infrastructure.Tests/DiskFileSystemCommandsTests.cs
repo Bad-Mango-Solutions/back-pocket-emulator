@@ -237,6 +237,8 @@ public sealed class DiskFileSystemCommandsTests
             Assert.That(DiskFileSystemSupport.FormatUnitCount(65535, 512, "block"), Is.EqualTo("32.0M (65535 blocks)"));
             Assert.That(DiskFileSystemSupport.FormatUnitCount(1, 512, "block"), Is.EqualTo("1K (1 block)"));
             Assert.That(DiskFileSystemSupport.FormatByteCount(143360), Is.EqualTo("140K (143360 bytes)"));
+            Assert.That(DiskFileSystemSupport.FormatByteCount(-1), Is.EqualTo("0K (0 bytes)"));
+            Assert.That(DiskFileSystemSupport.FormatUnitCount(-3, 512, "block"), Is.EqualTo("0K (0 blocks)"));
         });
     }
 
@@ -347,6 +349,35 @@ public sealed class DiskFileSystemCommandsTests
             Assert.That(richText, Does.Contain("DOS volume: 254"));
             Assert.That(richText, Does.Contain("Comment: present, 4 bytes at offset 64"));
             Assert.That(richText, Does.Contain("Creator-data: present, 4 bytes at offset 68"));
+        });
+    }
+
+    /// <summary>A mounted 2IMG image reports the header retained by the open result.</summary>
+    [Test]
+    public void FsInfo_MountedTwoImg_UsesTheRetainedHeader()
+    {
+        var image = ProdosFixture.CreateBlank(ProdosLayout.StandardFloppyBlocks, "BLANK").Image.ToArray();
+        var path = this.Write(this.WrapTwoImg(image, 0, string.Empty, []), "mounted.2mg");
+        var counting = new CountingDiskImageFactory();
+        this.context.AttachDiskImageFactory(counting);
+        var open = new DiskImageFactory().Open(path, forceReadOnly: true);
+        this.context.MountedDisks.Track(6, 0, open);
+        Assume.That(open.TwoImg, Is.Not.Null);
+
+        var drive = this.fsInfo.Execute(this.context, ["6:1"]);
+        var driveText = this.output.ToString();
+        this.ClearOutput();
+        var again = this.fsInfo.Execute(this.context, ["--image", path]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(drive.Success, Is.True, drive.Message);
+            Assert.That(driveText, Does.Contain("Container: 2IMG"));
+            Assert.That(driveText, Does.Contain("Creator: BMSL"));
+            Assert.That(driveText, Does.Contain("Version: 1"));
+            Assert.That(again.Success, Is.True, again.Message);
+            Assert.That(this.output.ToString(), Does.Contain("Creator: BMSL"));
+            Assert.That(counting.OpenCount, Is.EqualTo(0));
         });
     }
 

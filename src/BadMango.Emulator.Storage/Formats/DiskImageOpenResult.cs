@@ -60,6 +60,10 @@ public abstract record DiskImageOpenResult : IDisposable
     /// </value>
     public MediaFormat? MediaFormat { get; init; }
 
+    /// <summary>Gets the 2IMG header the factory parsed for this image.</summary>
+    /// <value>The retained header, or <see langword="null"/> when the file is not a 2IMG image.</value>
+    public TwoImgHeader? TwoImg { get; init; }
+
     /// <summary>
     /// Releases the underlying storage backend (and therefore the open file handle)
     /// associated with this result. Safe to call multiple times.

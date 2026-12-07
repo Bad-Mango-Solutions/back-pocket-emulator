@@ -91,11 +91,11 @@ public sealed class DiskCopy42Image : IBlockMedia
     public long DataSize => dataSize;
 
     /// <summary>Gets the data checksum stored in the header.</summary>
-    /// <value>The big-endian word at offset <c>$48</c>.</value>
+    /// <value>The 32-bit big-endian value at offset <c>$48</c>.</value>
     public uint DataChecksum => BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(DataChecksumOffset, 4));
 
     /// <summary>Gets the tag checksum stored in the header.</summary>
-    /// <value>The big-endian word at offset <c>$4C</c>. Named apart from <see cref="TagChecksum(ReadOnlySpan{byte})"/>, which computes a checksum.</value>
+    /// <value>The 32-bit big-endian value at offset <c>$4C</c>. Named apart from <see cref="TagChecksum(ReadOnlySpan{byte})"/>, which computes a checksum.</value>
     public uint StoredTagChecksum => BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(TagChecksumOffset, 4));
 
     /// <summary>Gets the magic word stored in the header.</summary>

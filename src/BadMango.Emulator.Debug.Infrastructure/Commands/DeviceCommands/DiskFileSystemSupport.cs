@@ -689,20 +689,32 @@ internal static class DiskFileSystemSupport
     }
 
     /// <summary>Formats a friendly size plus the byte count.</summary>
-    /// <param name="bytes">The size in bytes.</param>
+    /// <param name="bytes">The size in bytes. A negative value is printed as zero.</param>
     /// <returns>A size such as <c>140K (143360 bytes)</c>.</returns>
-    internal static string FormatByteCount(long bytes) =>
-        string.Format(CultureInfo.InvariantCulture, "{0} ({1} bytes)", FormatByteSize(bytes), bytes);
+    internal static string FormatByteCount(long bytes)
+    {
+        if (bytes < 0)
+        {
+            bytes = 0;
+        }
+
+        return string.Format(CultureInfo.InvariantCulture, "{0} ({1} bytes)", FormatByteSize(bytes), bytes);
+    }
 
     /// <summary>Formats a friendly size plus a block or sector count.</summary>
-    /// <param name="units">The allocation count.</param>
+    /// <param name="units">The allocation count. A negative count is printed as zero.</param>
     /// <param name="bytesPerUnit">512 for a block, 256 for a DOS 3.3 sector.</param>
     /// <param name="unit">The singular unit name, <c>block</c> or <c>sector</c>.</param>
     /// <returns>A size such as <c>100K (200 blocks)</c>.</returns>
     internal static string FormatUnitCount(int units, int bytesPerUnit, string unit)
     {
+        if (units < 0)
+        {
+            units = 0;
+        }
+
         var noun = units == 1 ? unit : unit + "s";
-        var bytes = units < 0 ? 0 : (long)units * bytesPerUnit;
+        var bytes = bytesPerUnit < 0 ? 0 : (long)units * bytesPerUnit;
         return string.Format(CultureInfo.InvariantCulture, "{0} ({1} {2})", FormatByteSize(bytes), units, noun);
     }
 
@@ -986,28 +998,10 @@ internal static class DiskFileSystemSupport
         return true;
     }
 
-    private static TwoImgHeader? TryReadTwoImg(DiskImageOpenResult open)
-    {
-        if (open.Format is not (DiskImageFormat.TwoImgDos or DiskImageFormat.TwoImgProDos or DiskImageFormat.TwoImgNibble))
-        {
-            return null;
-        }
-
-        try
-        {
-            var head = ReadFirstBytes(open.Path, 64);
-            if (head.Length < 64 || !head.AsSpan(0, 4).SequenceEqual(TwoImgHeader.Magic))
-            {
-                return null;
-            }
-
-            return TwoImgHeader.Parse(head);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return null;
-        }
-    }
+    private static TwoImgHeader? TryReadTwoImg(DiskImageOpenResult open) =>
+        open.Format is DiskImageFormat.TwoImgDos or DiskImageFormat.TwoImgProDos or DiskImageFormat.TwoImgNibble
+            ? open.TwoImg
+            : null;
 
     private static long FileLength(DiskImageOpenResult open)
     {
@@ -1024,26 +1018,6 @@ internal static class DiskFileSystemSupport
                 _ => 0,
             };
         }
-    }
-
-    private static byte[] ReadFirstBytes(string path, int count)
-    {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        var length = (int)Math.Min(count, stream.Length);
-        var buffer = new byte[length];
-        var read = 0;
-        while (read < length)
-        {
-            var n = stream.Read(buffer.AsSpan(read));
-            if (n <= 0)
-            {
-                break;
-            }
-
-            read += n;
-        }
-
-        return read == length ? buffer : buffer[..read];
     }
 
     private static string FormatProdosCatalog(DiskCatalogPayload payload)
