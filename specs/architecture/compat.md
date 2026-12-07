@@ -154,6 +154,9 @@ None of that exists. `SystemRegisters` has no COMPATID field. `Cpu65832`
 does not step, so it cannot enter a personality. Pocket2e is not that guest
 window. The privileged draft still describes the register at
 [COMPATID system register (K-only)](../../reference/Privileged%20architecture%20spec%20v0.1%20for%2065832.md#compatid-system-register-k-only).
+COMPATID is an M2-kernel mechanism. A protected 65816 kernel runs M0 or M1
+tasks directly and does not use it
+([`protected-65816.md`](protected-65816.md)).
 
 Source sketch:
 [§8.1 Compatibility Context](../Architecture%20Spec%20v1.0%20Part%202.md#81-compatibility-context).

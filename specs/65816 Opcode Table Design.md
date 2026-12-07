@@ -10,7 +10,7 @@ Grounded at `5437591` (`main` after #567 removed the legacy closure path). `Cpu6
 
 Build five immutable `OpcodeTable`s for the 65816: one emulation table, and one native table for each M/X pair. Build them from one opcode list. Width-sensitive handlers are the #288 methods with two extra type arguments, `TAcc` and `TIndex`. Addressing modes that differ between emulation and native mode are different `IAddressingMode` structs, the same way `ImmediateMode` and `AbsoluteXMode` are different structs today. Each closed generic gets one `static readonly OpcodeDispatch`, cached the way `LDAImmediateDispatch` is cached now.
 
-Each CPU instance holds the active table in an instance field. `Step` loads that field and calls `OpcodeTable.Execute`. The field is replaced at the end of `REP`, `SEP`, `XCE`, `PLP`, and (recommended) `RTI` and `Reset`. The hot loop does not test M, X, or E.
+Each CPU instance holds the active table in an instance field. `Step` loads that field and calls `OpcodeTable.Execute`. The field is replaced at the end of `REP`, `SEP`, `XCE`, `PLP`, and (recommended) `RTI` and `Reset`, and, on a protected profile, at trap entry from U and at `RTE`. The hot loop does not test M, X, or E.
 
 `$42` stays a named `DispatchWdm` slot on every CPU. The stock 65C02 slot is
 the existing 2-byte NOP and a stock 65816 remains WDM. When a host-call,

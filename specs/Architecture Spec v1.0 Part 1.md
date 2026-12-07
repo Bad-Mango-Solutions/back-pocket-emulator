@@ -572,7 +572,7 @@ From privileged spec v0.4:
 
 ### 3.5 Fault Status Codes
 
-**Status: Aspirational.** The enum below was never added to the tree. Numbered FSC is the architectural encoding for the protected profile. Value 0 means no fault, so a cleared register is unambiguous. `FaultKind` stays the host/debug view. The one FSC-to-`FaultKind` mapping table is in [`protected-65816.md`](architecture/protected-65816.md). This section does not copy it.
+**Status: Aspirational.** The enum below was never added to the tree. Numbered FSC is the architectural encoding for the protected profile. Value 0 means no fault, so a cleared register is unambiguous. `FaultKind` stays the host/debug view. The one FSC-to-`FaultKind` mapping table is in [`protected-65816.md`](architecture/protected-65816.md). This section does not copy it. The architectural FSC register is 16 bits; the `uint` below only matches the stored `DWord`.
 
 ```csharp
 public enum FaultStatusCode : uint

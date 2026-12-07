@@ -541,6 +541,7 @@ Must trap in U (v0.7 is the full list for both profiles):
 - writes to **CR0, VBAR, PTBR, ASID, FAR, FSC**, and `MRS`/`MSR` on those registers plus USP/SSP
 - `RTE`
 - `TLBI`
+- `PROBER`/`PROBEW` (`$42 $F6`/`$42 $F7`)
 - `WAI` and `STP`
 - `XCE` that would change `E`
 - `SEI`/`CLI`/`REP`/`SEP`/`PLP`/`RTI` only when they would change `I` (other flags, including M and X, may be restored)
@@ -1739,6 +1740,7 @@ In U, with `CR0.UM`=1, the following trap. A sensitive operation is never a sile
 
 - `MRS` / `MSR` on CR0, PTBR, VBAR, ASID, FAR, FSC, USP, and SSP
 - `TLBI`
+- `PROBER` and `PROBEW` (`$42 $F6`/`$42 $F7`)
 - `RTE`
 - `WAI` and `STP`
 - `XCE` that would change `E` (a no-op `XCE` is allowed)

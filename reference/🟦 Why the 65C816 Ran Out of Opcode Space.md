@@ -711,7 +711,7 @@ The chip would reset into **65C816‑compatible native mode** (or even 6502 emul
 
 Introduce a new instruction (using an extended opcode):
 
-- `42 F0` — `XCE32` (exchange carry and 32‑bit mode flag)
+- `42 F0` — `XCE32` (exchange carry and 32‑bit mode flag) (historical: `$42 $F0 $EA` is now PFEAT, and `XCE32` is not assigned)
 
 Mechanics:
 
