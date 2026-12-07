@@ -51,6 +51,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private readonly byte[] decodedTrack = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
     private readonly byte[] blockTransfer = new byte[BootBlockSize];
     private readonly Drive525[] floppyDrives = new Drive525[MaxFloppyUnits];
+    private readonly Dictionary<int, FloppyRuntimeState> floppyRuntimeStates = [];
     private UnitTable unitTable = UnitTable.Empty;
     private byte[] nibbleTrack = [];
     private DiskIIBootRom? bootRom;
@@ -494,6 +495,100 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     }
 
     /// <summary>
+    /// Attempts to read the current runtime mode for a DrivePort <c>floppy525</c> profile unit.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <param name="mode">The active runtime mode when found.</param>
+    /// <returns><see langword="true"/> when the profile unit is a configured <c>floppy525</c> unit.</returns>
+    public bool TryGetFloppyProfileUnitMode(int profileUnit, out Floppy525Mode mode)
+    {
+        if (TryGetFloppyRuntimeState(profileUnit, out FloppyRuntimeState? state) && state is not null)
+        {
+            mode = state.ActiveMode;
+            return true;
+        }
+
+        mode = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Attempts to read one host-layer busy reason for a DrivePort <c>floppy525</c> profile unit.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <param name="reason">A user-facing busy reason when the unit is busy.</param>
+    /// <returns><see langword="true"/> when the profile unit is busy.</returns>
+    public bool TryGetFloppyProfileUnitBusyReason(int profileUnit, out string? reason)
+    {
+        reason = null;
+        if (!TryGetFloppyRuntimeState(profileUnit, out FloppyRuntimeState? state))
+        {
+            return false;
+        }
+
+        if (state is null)
+        {
+            return false;
+        }
+
+        if (state.ActiveMode == Floppy525Mode.Nibble)
+        {
+            if (!TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out _, out DriveSnapshot snapshot))
+            {
+                return false;
+            }
+
+            if (snapshot.MotorOn)
+            {
+                reason = "motor is on";
+                return true;
+            }
+
+            if (snapshot.UnflushedChanges)
+            {
+                reason = "current track has unsaved writes";
+                return true;
+            }
+
+            return false;
+        }
+
+        if (!TryGetSmartPortUnitForProfileUnit(profileUnit, out int smartPortUnit))
+        {
+            return false;
+        }
+
+        if (runtime.IsBusy)
+        {
+            reason = "a block write is in flight";
+            return true;
+        }
+
+        if (runtime.HasPendingWrite(smartPortUnit - 1))
+        {
+            reason = "block writes are unflushed";
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Sets the runtime mode for one DrivePort <c>floppy525</c> profile unit.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <param name="mode">The requested runtime mode.</param>
+    /// <returns>The resolved active mode after the switch.</returns>
+    public Floppy525Mode SetFloppyProfileUnitMode(int profileUnit, Floppy525Mode mode)
+    {
+        FloppyRuntimeState state = GetFloppyRuntimeState(profileUnit);
+        state.RequestedMode = mode;
+        state.ActiveMode = ResolveMountedMode(profileUnit, state);
+        ApplyFloppyRouting(profileUnit, state, markDiskSwitched: true);
+        return state.ActiveMode;
+    }
+
+    /// <summary>
     /// Mounts a 5.25" medium on the profile unit that routes through the IWM side.
     /// </summary>
     /// <param name="profileUnit">The profile unit id.</param>
@@ -509,8 +604,19 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
     /// <exception cref="InvalidOperationException">The mounted disk could not be flushed, so the new medium was not installed.</exception>
     public void MountFloppyProfileUnit(int profileUnit, I525Media media, string? imagePath)
+        => MountFloppyProfileUnit(profileUnit, media, media as IBlockMedia, mediaFormat: null, imagePath);
+
+    /// <summary>
+    /// Mounts one 5.25" medium with optional block and format views on one DrivePort profile unit.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <param name="trackMedia">The 5.25" track media to mount.</param>
+    /// <param name="blockMedia">The block view for the same medium, if available.</param>
+    /// <param name="mediaFormat">The mounted media format descriptor, if available.</param>
+    /// <param name="imagePath">The mounted image path, or <see langword="null"/>.</param>
+    public void MountFloppyProfileUnit(int profileUnit, I525Media trackMedia, IBlockMedia? blockMedia, MediaFormat? mediaFormat, string? imagePath)
     {
-        ArgumentNullException.ThrowIfNull(media);
+        ArgumentNullException.ThrowIfNull(trackMedia);
         int driveIndex = RequireFloppyDriveIndex(profileUnit);
         Drive525 mounted = floppyDrives[driveIndex];
         if (mounted.Media is not null)
@@ -532,26 +638,14 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             }
         }
 
-        Post(() =>
-        {
-            Drive525 drive = floppyDrives[driveIndex];
-            try
-            {
-                drive.FlushOrThrow();
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
-            {
-                logger.Warning(
-                    ex,
-                    "DrivePort (slot {Slot}): deferred re-insert flush of floppy525 unit {Unit} failed. Data may be lost.",
-                    slotNumber,
-                    profileUnit);
-            }
+        FloppyRuntimeState state = GetFloppyRuntimeState(profileUnit);
+        state.TrackMedia = trackMedia;
+        state.BlockMedia = blockMedia ?? trackMedia as IBlockMedia;
+        state.MediaFormat = mediaFormat;
+        state.ImagePath = imagePath;
+        state.ActiveMode = ResolveMountedMode(profileUnit, state);
 
-            drive.ResetTransientState();
-            drive.Media = media;
-            drive.ImagePath = imagePath;
-        });
+        ApplyFloppyRouting(profileUnit, state, markDiskSwitched: false);
     }
 
     /// <summary>
@@ -788,17 +882,13 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             cardType: DeviceType,
             imagePath);
 
-        Drive525 drive = floppyDrives[driveIndex];
-        if (mountedMode == Floppy525Mode.Nibble)
-        {
-            drive.Media = trackMedia;
-            drive.ImagePath = imagePath;
-        }
-        else
-        {
-            drive.Media = null;
-            drive.ImagePath = null;
-        }
+        floppyRuntimeStates[declaration.Unit] = new FloppyRuntimeState(
+            declaration.Mode,
+            mountedMode,
+            trackMedia,
+            blockMedia,
+            mediaFormat,
+            imagePath);
 
         if (descriptor.SmartPortNumber is int smartPortUnit)
         {
@@ -809,6 +899,8 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 mountedMode == Floppy525Mode.Block ? imagePath : null);
             RegenerateFirmwareRomIfMachineOff();
         }
+
+        ApplyFloppyRouting(declaration.Unit, floppyRuntimeStates[declaration.Unit], markDiskSwitched: false);
     }
 
     private UnitDescriptor Remember(DriveDeclaration declaration)
@@ -834,6 +926,104 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         return driveIndex;
+    }
+
+    private bool TryGetFloppyRuntimeState(int profileUnit, out FloppyRuntimeState? state)
+    {
+        if (!TryGetFloppyDriveIndexForProfileUnit(profileUnit, out _))
+        {
+            state = null;
+            return false;
+        }
+
+        if (floppyRuntimeStates.TryGetValue(profileUnit, out state) && state is not null)
+        {
+            return true;
+        }
+
+        state = new FloppyRuntimeState(
+            Floppy525Mode.Nibble,
+            Floppy525Mode.Nibble,
+            null,
+            null,
+            null,
+            null);
+        floppyRuntimeStates[profileUnit] = state;
+        return true;
+    }
+
+    private FloppyRuntimeState GetFloppyRuntimeState(int profileUnit)
+    {
+        if (TryGetFloppyRuntimeState(profileUnit, out FloppyRuntimeState? state) && state is not null)
+        {
+            return state;
+        }
+
+        throw new ArgumentOutOfRangeException(
+            nameof(profileUnit),
+            profileUnit,
+            "The profile unit is not a configured DrivePort floppy525 unit.");
+    }
+
+    private Floppy525Mode ResolveMountedMode(int profileUnit, FloppyRuntimeState state)
+    {
+        if (!unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(profileUnit),
+                profileUnit,
+                "The profile unit is not configured on this DrivePort card.");
+        }
+
+        DriveDeclaration declaration = descriptor.Declaration with { Mode = state.RequestedMode };
+        Floppy525Mode resolved = Floppy525UnitPolicy.ResolveMountedMode(
+            declaration,
+            hasTrackView: state.TrackMedia is not null,
+            hasBlockView: state.BlockMedia is not null,
+            state.MediaFormat,
+            state.TrackMedia?.Geometry,
+            p5aOverride: bootRom is not null,
+            slot: slotNumber,
+            cardType: DeviceType,
+            state.ImagePath);
+        if (resolved == Floppy525Mode.Block && descriptor.SmartPortNumber is not int)
+        {
+            throw new InvalidOperationException(
+                $"Profile unit {profileUnit} cannot switch to mode 'block' because no SmartPort unit is reserved.");
+        }
+
+        return resolved;
+    }
+
+    private void ApplyFloppyRouting(int profileUnit, FloppyRuntimeState state, bool markDiskSwitched)
+    {
+        int driveIndex = RequireFloppyDriveIndex(profileUnit);
+        Drive525 drive = floppyDrives[driveIndex];
+        if (state.ActiveMode == Floppy525Mode.Nibble)
+        {
+            drive.ResetTransientState();
+            drive.Media = state.TrackMedia;
+            drive.ImagePath = state.ImagePath;
+        }
+        else
+        {
+            drive.ResetTransientState();
+            drive.Media = null;
+            drive.ImagePath = null;
+        }
+
+        if (!TryGetSmartPortUnitForProfileUnit(profileUnit, out int smartPortUnit))
+        {
+            return;
+        }
+
+        IBlockMedia? media = state.ActiveMode == Floppy525Mode.Block ? state.BlockMedia : null;
+        runtime.SetMountedMedia(
+            smartPortUnit - 1,
+            media,
+            media is not null ? state.ImagePath : null,
+            markDiskSwitched);
+        RegenerateFirmwareRomIfMachineOff();
     }
 
     private void RegisterTrapsIfReady()
@@ -1186,6 +1376,27 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         action();
+    }
+
+    private sealed class FloppyRuntimeState(
+        Floppy525Mode requestedMode,
+        Floppy525Mode activeMode,
+        I525Media? trackMedia,
+        IBlockMedia? blockMedia,
+        MediaFormat? mediaFormat,
+        string? imagePath)
+    {
+        public Floppy525Mode RequestedMode { get; set; } = requestedMode;
+
+        public Floppy525Mode ActiveMode { get; set; } = activeMode;
+
+        public I525Media? TrackMedia { get; set; } = trackMedia;
+
+        public IBlockMedia? BlockMedia { get; set; } = blockMedia;
+
+        public MediaFormat? MediaFormat { get; set; } = mediaFormat;
+
+        public string? ImagePath { get; set; } = imagePath;
     }
 
     private sealed class FirmwareRom : IBusTarget

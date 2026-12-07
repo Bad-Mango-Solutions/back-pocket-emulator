@@ -154,6 +154,11 @@ public sealed class BlockDeviceRuntime
     public int UnitCount => unitCount;
 
     /// <summary>
+    /// Gets a value indicating whether a block command is currently in flight.
+    /// </summary>
+    public bool IsBusy => busy;
+
+    /// <summary>
     /// Gets the highest 1-based unit number that is configured, or zero when no unit is configured.
     /// </summary>
     public int HighestConfiguredUnit
@@ -262,7 +267,35 @@ public sealed class BlockDeviceRuntime
         unit.Declaration = unit.Declaration with { Removable = removable };
         unit.Media = media;
         unit.ImagePath = imagePath;
+        unit.WritePending = false;
         unit.DiskSwitched |= replacingMountedMedia;
+    }
+
+    /// <summary>
+    /// Replaces the mounted media reference for one configured unit.
+    /// </summary>
+    /// <param name="unitIndex">The zero-based unit index.</param>
+    /// <param name="media">The mounted media, or <see langword="null"/> to expose no disk.</param>
+    /// <param name="imagePath">The mounted image path, if any.</param>
+    /// <param name="markDiskSwitched">Whether to set the disk-switched condition.</param>
+    public void SetMountedMedia(int unitIndex, IBlockMedia? media, string? imagePath, bool markDiskSwitched)
+    {
+        if (media is not null)
+        {
+            ValidateMount(unitIndex, media);
+        }
+        else if ((uint)unitIndex >= MaxUnits || units[unitIndex] is null)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(unitIndex),
+                $"Unit index must be in the range 0..{MaxUnits - 1}.");
+        }
+
+        UnitState unit = GetConfiguredUnitByIndex(unitIndex);
+        unit.Media = media;
+        unit.ImagePath = imagePath;
+        unit.WritePending = false;
+        unit.DiskSwitched |= markDiskSwitched;
     }
 
     /// <summary>
@@ -300,6 +333,22 @@ public sealed class BlockDeviceRuntime
         }
 
         configured.Media?.Flush();
+        configured.WritePending = false;
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether one configured unit has unflushed block writes.
+    /// </summary>
+    /// <param name="unitIndex">The zero-based unit index.</param>
+    /// <returns><see langword="true"/> when the configured unit has unflushed writes.</returns>
+    public bool HasPendingWrite(int unitIndex)
+    {
+        if ((uint)unitIndex >= MaxUnits || units[unitIndex] is not UnitState configured)
+        {
+            return false;
+        }
+
+        return configured.WritePending;
     }
 
     /// <summary>
@@ -634,6 +683,7 @@ public sealed class BlockDeviceRuntime
     {
         unit.Media = null;
         unit.ImagePath = null;
+        unit.WritePending = false;
         unit.DiskSwitched = false;
     }
 
@@ -945,6 +995,7 @@ public sealed class BlockDeviceRuntime
         try
         {
             media.Flush();
+            unit.WritePending = false;
             return true;
         }
         catch (ObjectDisposedException ex)
@@ -1472,6 +1523,7 @@ public sealed class BlockDeviceRuntime
         try
         {
             unit.Media.WriteBlock(mediaBlock, transferBuffer);
+            unit.WritePending = true;
             return SmartPortError.Ok;
         }
         catch (InvalidOperationException)
@@ -1510,6 +1562,7 @@ public sealed class BlockDeviceRuntime
                 unit.Media.WriteBlock(index, zeroBlock);
             }
 
+            unit.WritePending = true;
             return SmartPortError.Ok;
         }
         catch (InvalidOperationException)
@@ -1674,5 +1727,7 @@ public sealed class BlockDeviceRuntime
         public string? ImagePath { get; set; }
 
         public bool DiskSwitched { get; set; }
+
+        public bool WritePending { get; set; }
     }
 }

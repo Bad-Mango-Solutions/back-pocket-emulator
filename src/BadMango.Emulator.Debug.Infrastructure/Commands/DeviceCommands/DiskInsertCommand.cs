@@ -46,7 +46,7 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
     public override IReadOnlyList<string> Aliases { get; } = ["diskinsert"];
 
     /// <inheritdoc/>
-    public override string Usage => "disk-insert <slot|alias>:<unit> <path> [--write-protect]";
+    public override string Usage => "disk-insert <slot|alias>:<unit> <path> [--write-protect] [--force]";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -68,6 +68,12 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
             "flag",
             "Open the image read-only so the mounted medium reports write-protect.",
             null),
+        new CommandOption(
+            "--force",
+            null,
+            "flag",
+            "Override DrivePort busy-lock checks. A forced insert flushes first.",
+            null),
     ];
 
     /// <inheritdoc/>
@@ -75,6 +81,7 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
     [
         "disk-insert 6:1 game.dsk",
         "disk-insert 6:2 library://disks/utilities.dsk --write-protect",
+        "disk-insert driveport:1 game.dsk --force",
     ];
 
     /// <inheritdoc/>
@@ -105,6 +112,7 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
         var target = args[0];
         var rawPath = args[1];
         var writeProtect = false;
+        var force = false;
 
         for (var i = 2; i < args.Length; i++)
         {
@@ -112,6 +120,9 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
             {
                 case "--write-protect":
                     writeProtect = true;
+                    break;
+                case "--force":
+                    force = true;
                     break;
                 default:
                     return CommandResult.Error($"Unknown option: '{args[i]}'.");
@@ -136,7 +147,7 @@ public sealed class DiskInsertCommand : CommandHandlerBase, ICommandHelp
 
         try
         {
-            session.MountDisk(address, drive, rawPath, writeProtect);
+            session.MountDisk(address, drive, rawPath, writeProtect, force);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or FileNotFoundException or IOException or UnauthorizedAccessException)
         {

@@ -683,11 +683,24 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
         ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
-        MountDisk(new LogicalSlotAddress(slot), drive, path, writeProtect);
+        MountDisk(new LogicalSlotAddress(slot), drive, path, writeProtect, force: false);
+    }
+
+    /// <inheritdoc />
+    public void MountDisk(int slot, int drive, string path, bool writeProtect, bool force)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
+        ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
+        MountDisk(new LogicalSlotAddress(slot), drive, path, writeProtect, force);
     }
 
     /// <inheritdoc />
     public void MountDisk(ControllerAddress address, int unit, string path, bool writeProtect = false)
+        => MountDisk(address, unit, path, writeProtect, force: false);
+
+    /// <inheritdoc />
+    public void MountDisk(ControllerAddress address, int unit, string path, bool writeProtect, bool force)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
@@ -725,7 +738,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         if (target.Binding.Controller is DrivePortCard drivePort)
         {
-            MountOnDrivePortController(drivePort, target, resolvedPath, open);
+            MountOnDrivePortController(drivePort, target, resolvedPath, open, force);
             return;
         }
 
@@ -879,6 +892,35 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         }
 
         return controllers;
+    }
+
+    /// <inheritdoc />
+    public Floppy525Mode SetDiskMode(int slot, int drive, Floppy525Mode mode, bool force = false)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(slot, PeripheralSlots.Minimum);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, PeripheralSlots.Maximum);
+        ArgumentOutOfRangeException.ThrowIfLessThan(drive, 1);
+        return SetDiskMode(new LogicalSlotAddress(slot), drive, mode, force);
+    }
+
+    /// <inheritdoc />
+    public Floppy525Mode SetDiskMode(ControllerAddress address, int unit, Floppy525Mode mode, bool force = false)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
+        DriveTarget target = RequireDriveTarget(address, unit);
+        if (target.Binding.Controller is not DrivePortCard drivePort)
+        {
+            throw new InvalidOperationException($"{address.SentenceLabel} is not a DrivePort controller.");
+        }
+
+        if (!drivePort.TryGetFloppyDriveIndexForProfileUnit(unit, out _))
+        {
+            throw new InvalidOperationException($"{target.Sentence} drive {target.Unit} is not a floppy525 profile unit.");
+        }
+
+        EnsureDrivePortHostOperationReady(drivePort, target, "mode switch", force);
+        return drivePort.SetFloppyProfileUnitMode(unit, mode);
     }
 
     /// <inheritdoc />
@@ -1331,26 +1373,33 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         TrackMounted(target, open, () => block.Eject(target.RuntimeIndex, EjectKind.Force));
     }
 
-    private void MountOnDrivePortController(DrivePortCard drivePort, DriveTarget target, string resolvedPath, DiskImageOpenResult open)
+    private void MountOnDrivePortController(DrivePortCard drivePort, DriveTarget target, string resolvedPath, DiskImageOpenResult open, bool force)
     {
         if (drivePort.TryGetFloppyDriveIndexForProfileUnit(target.Unit, out _))
         {
-            I525Media? media = open switch
+            I525Media? trackMedia = open switch
             {
                 Image525AndBlockResult both => both.TrackMedia,
                 Image525Result trackOnly => trackOnly.Media,
                 _ => null,
             };
-            if (media is null)
+            if (trackMedia is null)
             {
                 open.Dispose();
                 throw new InvalidOperationException(
                     $"Image '{resolvedPath}' has no 5.25\" track view (format: {open.Format}); cannot mount on {target.Phrase} drive {target.Unit} (floppy525).");
             }
 
+            IBlockMedia? blockMedia = open switch
+            {
+                Image525AndBlockResult both => both.BlockMedia,
+                ImageBlockResult blockOnly => blockOnly.Media,
+                _ => trackMedia as IBlockMedia,
+            };
+            EnsureDrivePortHostOperationReady(drivePort, target, "insert", force);
             try
             {
-                drivePort.MountFloppyProfileUnit(target.Unit, media, resolvedPath);
+                drivePort.MountFloppyProfileUnit(target.Unit, trackMedia, blockMedia, mediaFormat: null, resolvedPath);
             }
             catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
             {
@@ -1485,6 +1534,20 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
 
         if (drivePort.TryGetFloppyDriveIndexForProfileUnit(target.Unit, out _))
         {
+            if (drivePort.TryGetFloppyProfileUnitMode(target.Unit, out Floppy525Mode mode)
+                && mode == Floppy525Mode.Block)
+            {
+                if (!drivePort.TryGetSmartPortUnitForProfileUnit(target.Unit, out int blockSmartPortUnit))
+                {
+                    throw new InvalidOperationException($"Drive {target.Unit} is not configured for {target.Phrase}.");
+                }
+
+                EnsureDrivePortHostOperationReady(drivePort, target, "eject", kind == EjectKind.Force);
+                return EjectBlockController(drivePort, target with { SmartPortIndex = blockSmartPortUnit - 1 }, kind);
+            }
+
+            bool force = kind == EjectKind.Force;
+            EnsureDrivePortHostOperationReady(drivePort, target, "eject", force);
             bool ejected = drivePort.EjectFloppyProfileUnit(target.Unit);
             if (!ejected)
             {
@@ -1569,6 +1632,18 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
     {
         if (drivePort.TryGetFloppyDriveIndexForProfileUnit(target.Unit, out _))
         {
+            if (drivePort.TryGetFloppyProfileUnitMode(target.Unit, out Floppy525Mode mode)
+                && mode == Floppy525Mode.Block)
+            {
+                if (!drivePort.TryGetSmartPortUnitForProfileUnit(target.Unit, out int blockSmartPortUnit))
+                {
+                    throw new InvalidOperationException($"Drive {target.Unit} is not configured for {target.Phrase}.");
+                }
+
+                FlushBlockController(drivePort, target with { SmartPortIndex = blockSmartPortUnit - 1 });
+                return;
+            }
+
             drivePort.TryGetFloppyDriveSnapshotForProfileUnit(target.Unit, out _, out DriveSnapshot snapshot);
             if (!snapshot.HasMedia)
             {
@@ -1593,6 +1668,39 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         }
 
         FlushBlockController(drivePort, target with { SmartPortIndex = smartPortUnit - 1 });
+    }
+
+    private void EnsureDrivePortHostOperationReady(DrivePortCard drivePort, DriveTarget target, string operation, bool force)
+    {
+        if (!drivePort.TryGetFloppyDriveIndexForProfileUnit(target.Unit, out _)
+            || !drivePort.TryGetFloppyProfileUnitBusyReason(target.Unit, out string? reason)
+            || string.IsNullOrWhiteSpace(reason))
+        {
+            return;
+        }
+
+        if (!force)
+        {
+            throw new InvalidOperationException(
+                $"{ToSentenceCase(operation)} of {target.Phrase} drive {target.Unit} rejected: unit is busy ({reason}).");
+        }
+
+        try
+        {
+            FlushDrivePortController(drivePort, target);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException(
+                $"{ToSentenceCase(operation)} of {target.Phrase} drive {target.Unit} failed: forced flush failed ({ex.Message}).",
+                ex);
+        }
+    }
+
+    private string ToSentenceCase(string text)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(text);
+        return char.ToUpperInvariant(text[0]) + text[1..];
     }
 
     private DiskControllerSnapshot ListBinding(DriveControllerBinding binding)

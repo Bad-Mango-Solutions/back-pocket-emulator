@@ -10,14 +10,14 @@ using BadMango.Emulator.Devices;
 /// <summary>
 /// Top-level <c>disk</c> command that delegates to the offline (<c>create</c>, <c>info</c>),
 /// runtime (<c>drives</c>, <c>insert</c>, <c>eject</c>, <c>force-eject</c>, <c>flush</c>, <c>dump-track</c>,
-/// <c>read-sector</c>, <c>boot</c>), and file-system (<c>fsinfo</c>, <c>cat</c>, <c>read</c>) subcommand handlers.
+/// <c>read-sector</c>, <c>mode</c>, <c>boot</c>), and file-system (<c>fsinfo</c>, <c>cat</c>, <c>read</c>) subcommand handlers.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Each subcommand is also auto-registered as a standalone command handler
 /// (<c>disk-create</c>, <c>disk-info</c>, <c>disk-drives</c>, <c>disk-insert</c>,
 /// <c>disk-eject</c>, <c>disk-force-eject</c>, <c>disk-flush</c>, <c>disk-dump-track</c>, <c>disk-read-sector</c>,
-/// <c>disk-boot</c>, <c>disk-fsinfo</c>, <c>disk-cat</c>, <c>disk-read</c>)
+/// <c>disk-mode</c>, <c>disk-boot</c>, <c>disk-fsinfo</c>, <c>disk-cat</c>, <c>disk-read</c>)
 /// by the <c>DeviceDebugCommandsModule</c>. This parent exists so that the documented
 /// <c>disk &lt;subcommand&gt; ...</c> CLI syntax works out of the box.
 /// <c>fsinfo</c>, <c>cat</c> / <c>catalog</c>, and <c>read</c> are resolved from that
@@ -27,7 +27,7 @@ using BadMango.Emulator.Devices;
 /// <c>create</c> and <c>info</c> do not require a running machine and resolve only the
 /// <see cref="Storage.Formats.DiskImageFactory"/> and <see cref="IDebugPathResolver"/>
 /// from the supplied context. <c>drives</c>, <c>insert</c>, <c>eject</c>, <c>force-eject</c>, <c>flush</c>,
-/// <c>dump-track</c> and <c>read-sector</c> operate on the live
+/// <c>dump-track</c>, <c>read-sector</c>, and <c>mode</c> operate on the live
 /// <see cref="Bus.Interfaces.ISlotManager"/> exposed via
 /// <see cref="IDebugContext.Machine"/> and therefore require a running machine.
 /// <c>boot</c> supports offline image-to-image copies and may also write through live
@@ -46,6 +46,7 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
     private readonly DiskFlushCommand flushCommand = new();
     private readonly DiskDumpTrackCommand dumpTrackCommand = new();
     private readonly DiskReadSectorCommand readSectorCommand = new();
+    private readonly DiskModeCommand modeCommand = new();
     private readonly DiskBootCommand bootCommand = new();
 
     /// <summary>
@@ -62,13 +63,13 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
     /// </summary>
     /// <param name="session">The session used by <c>disk drives</c>, or <see langword="null"/> to open one from the command context.</param>
     public DiskCommand(IMachineIoSession? session)
-        : base("disk", "Author, inspect, mount, update boot regions, and read disk images (create / info / drives / insert / eject / force-eject / flush / dump-track / read-sector / boot / fsinfo / cat / read)")
+        : base("disk", "Author, inspect, mount, update boot regions, and read disk images (create / info / drives / insert / eject / force-eject / flush / dump-track / read-sector / mode / boot / fsinfo / cat / read)")
     {
         this.drivesCommand = new DiskDrivesCommand(session);
     }
 
     /// <inheritdoc/>
-    public override string Usage => "disk <create|info|drives|insert|eject|force-eject|flush|dump-track|read-sector|boot|fsinfo|cat|read> [args]";
+    public override string Usage => "disk <create|info|drives|insert|eject|force-eject|flush|dump-track|read-sector|mode|boot|fsinfo|cat|read> [args]";
 
     /// <inheritdoc/>
     public string Synopsis => this.Usage;
@@ -105,6 +106,7 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
         "disk eject 6:1",
         "disk force-eject 5:1",
         "disk flush 6:2",
+        "disk mode driveport:1 block",
         "disk boot 5:3 --from donor.hdv",
         "disk boot 6:1 --from source.dsk --tracks 0-2",
         "disk dump-track 6:1 --track 0",
@@ -129,7 +131,7 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } =
-        ["disk-create", "disk-info", "disk-drives", "disk-insert", "disk-eject", "disk-force-eject", "disk-flush", "disk-dump-track", "disk-read-sector", "disk-boot", "disk-fsinfo", "disk-cat", "disk-read"];
+        ["disk-create", "disk-info", "disk-drives", "disk-insert", "disk-eject", "disk-force-eject", "disk-flush", "disk-dump-track", "disk-read-sector", "disk-mode", "disk-boot", "disk-fsinfo", "disk-cat", "disk-read"];
 
     /// <inheritdoc/>
     public override CommandResult Execute(ICommandContext context, string[] args)
@@ -140,7 +142,7 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
         if (args.Length == 0)
         {
             return CommandResult.Error(
-                "Usage: disk <create|info|drives|insert|eject|force-eject|flush|dump-track|read-sector|boot|fsinfo|cat|read> [args]. " +
+                "Usage: disk <create|info|drives|insert|eject|force-eject|flush|dump-track|read-sector|mode|boot|fsinfo|cat|read> [args]. " +
                 "Try 'help disk' for details.");
         }
 
@@ -158,13 +160,14 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
             "flush" => this.flushCommand.Execute(context, subArgs),
             "dump-track" or "dumptrack" => this.dumpTrackCommand.Execute(context, subArgs),
             "read-sector" or "readsector" => this.readSectorCommand.Execute(context, subArgs),
+            "mode" => this.modeCommand.Execute(context, subArgs),
             "boot" => this.bootCommand.Execute(context, subArgs),
             "fsinfo" => ExecuteRegistered(context, "disk-fsinfo", subArgs),
             "cat" or "catalog" => ExecuteRegistered(context, "disk-cat", subArgs),
             "read" => ExecuteRegistered(context, "disk-read", subArgs),
             _ => CommandResult.Error(
                 $"Unknown 'disk' subcommand: '{subcommand}'. " +
-                "Use 'create', 'info', 'drives', 'insert', 'eject', 'force-eject', 'flush', 'dump-track', 'read-sector', 'boot', 'fsinfo', 'cat', or 'read'."),
+                "Use 'create', 'info', 'drives', 'insert', 'eject', 'force-eject', 'flush', 'dump-track', 'read-sector', 'mode', 'boot', 'fsinfo', 'cat', or 'read'."),
         };
     }
 

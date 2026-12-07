@@ -97,6 +97,7 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(typeof(DiskEjectCommand).GetCustomAttributes(attr, inherit: false), Is.Not.Empty);
             Assert.That(typeof(DiskForceEjectCommand).GetCustomAttributes(attr, inherit: false), Is.Not.Empty);
             Assert.That(typeof(DiskFlushCommand).GetCustomAttributes(attr, inherit: false), Is.Not.Empty);
+            Assert.That(typeof(DiskModeCommand).GetCustomAttributes(attr, inherit: false), Is.Not.Empty);
             Assert.That(drives.Name, Is.EqualTo("disk-drives"));
             Assert.That(drives.Aliases, Is.EqualTo(new[] { "diskdrives" }));
         });
@@ -2607,6 +2608,111 @@ public sealed class DiskRuntimeCommandsTests
     }
 
     /// <summary>
+    /// DrivePort floppy525 units can switch runtime mode and keep block and nibble writes in sync.
+    /// </summary>
+    [Test]
+    public void DiskMode_DrivePortFloppy_RoundTripPreservesWritesAcrossModes()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Auto), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        string path = this.WriteSizedImage(".do", 280);
+        CommandResult insert = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
+        CommandResult switchToBlock = new DiskModeCommand().Execute(this.debugContext, ["driveport:1", "block"]);
+        Assert.That(insert.Success, Is.True, insert.Message);
+        Assert.That(switchToBlock.Success, Is.True, switchToBlock.Message);
+
+        byte[] fromBlock = new byte[512];
+        fromBlock[0] = 0xA5;
+        fromBlock[1] = 0x5A;
+        IBlockMedia blockMedia = card.GetMedia(0) ?? throw new InvalidOperationException("Block media was not routed.");
+        blockMedia.WriteBlock(0, fromBlock);
+        blockMedia.Flush();
+
+        CommandResult switchToNibble = new DiskModeCommand().Execute(this.debugContext, ["5:1", "nibble"]);
+        Assert.That(switchToNibble.Success, Is.True, switchToNibble.Message);
+        I525Media trackMedia = card.GetFloppyMedia(0) ?? throw new InvalidOperationException("Nibble media was not routed.");
+        byte[] sectors = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
+        sectors[0] = 0x11;
+        sectors[1] = 0x22;
+        byte[] nibbles = new byte[GcrEncoder.StandardTrackLength];
+        GcrEncoder.EncodeTrack(254, 0, sectors, nibbles);
+        trackMedia.WriteTrack(0, nibbles);
+        trackMedia.Flush();
+
+        CommandResult switchBackToBlock = new DiskModeCommand().Execute(this.debugContext, ["5:1", "block"]);
+        Assert.That(switchBackToBlock.Success, Is.True, switchBackToBlock.Message);
+
+        byte[] blockRead = new byte[512];
+        IBlockMedia updatedBlock = card.GetMedia(0) ?? throw new InvalidOperationException("Block media was not routed after switch.");
+        updatedBlock.ReadBlock(0, blockRead);
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(1, out int smartPortUnit), Is.True);
+            Assert.That(smartPortUnit, Is.EqualTo(1));
+            Assert.That(blockRead[0], Is.EqualTo(0x11));
+            Assert.That(blockRead[1], Is.EqualTo(0x22));
+        });
+    }
+
+    /// <summary>
+    /// Busy DrivePort floppy525 units reject host eject, insert, and mode switches unless forced.
+    /// </summary>
+    [Test]
+    public void DrivePortBusyLock_RejectsHostOperationsUntilForced()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Auto), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        string first = this.WriteSizedImage(".do", 280);
+        string second = this.WriteSizedImage(".do", 280);
+        Assert.That(new DiskInsertCommand().Execute(this.debugContext, ["5:1", first]).Success, Is.True);
+
+        SetDrivePortMotor(card, slot: 5, enabled: true);
+        CommandResult blockedEject = new DiskEjectCommand().Execute(this.debugContext, ["5:1"]);
+        CommandResult blockedInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:1", second]);
+        CommandResult blockedMode = new DiskModeCommand().Execute(this.debugContext, ["5:1", "block"]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(blockedEject.Success, Is.False);
+            Assert.That(blockedInsert.Success, Is.False);
+            Assert.That(blockedMode.Success, Is.False);
+            Assert.That(blockedEject.Message, Does.Contain("busy").And.Contain("motor is on"));
+            Assert.That(blockedInsert.Message, Does.Contain("busy").And.Contain("motor is on"));
+            Assert.That(blockedMode.Message, Does.Contain("busy").And.Contain("motor is on"));
+        });
+
+        CommandResult forcedMode = new DiskModeCommand().Execute(this.debugContext, ["5:1", "block", "--force"]);
+        Assert.That(forcedMode.Success, Is.True, forcedMode.Message);
+        IBlockMedia blockMedia = card.GetMedia(0) ?? throw new InvalidOperationException("Expected block media after force mode switch.");
+        blockMedia.WriteBlock(0, new byte[512]);
+
+        CommandResult blockedModeBack = new DiskModeCommand().Execute(this.debugContext, ["5:1", "nibble"]);
+        Assert.That(blockedModeBack.Success, Is.False);
+        Assert.That(blockedModeBack.Message, Does.Contain("busy").And.Contain("unflushed"));
+
+        CommandResult forcedModeBack = new DiskModeCommand().Execute(this.debugContext, ["5:1", "nibble", "--force"]);
+        CommandResult forcedInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:1", second, "--force"]);
+        CommandResult forcedEject = new DiskEjectCommand().Execute(this.debugContext, ["5:1", "--force"]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(forcedModeBack.Success, Is.True, forcedModeBack.Message);
+            Assert.That(forcedInsert.Success, Is.True, forcedInsert.Message);
+            Assert.That(forcedEject.Success, Is.True, forcedEject.Message);
+        });
+    }
+
+    /// <summary>
     /// DrivePort listings expose profile units for addressing and SmartPort numbers only on non-5.25" rows.
     /// </summary>
     [Test]
@@ -2897,6 +3003,24 @@ public sealed class DiskRuntimeCommandsTests
         var write = access with { Intent = AccessIntent.DataWrite };
         dispatcher.Write(0xED, marker, in write);
         dispatcher.Write(0xEC, 0xAA, in write);
+    }
+
+    private static void SetDrivePortMotor(DrivePortCard card, int slot, bool enabled)
+    {
+        var dispatcher = new IOPageDispatcher();
+        SlotIOHandlers handlers = card.IOHandlers ?? throw new InvalidOperationException("DrivePort I/O handlers are missing.");
+        dispatcher.InstallSlotHandlers(slot, handlers);
+        var access = new BusAccess(
+            Address: 0,
+            Value: 0,
+            WidthBits: 8,
+            Mode: BusAccessMode.Decomposed,
+            EmulationFlag: true,
+            Intent: AccessIntent.DataRead,
+            SourceId: 0,
+            Cycle: 0,
+            Flags: AccessFlags.None);
+        _ = dispatcher.Read(enabled ? 0xE9 : 0xE8, in access);
     }
 
     private byte[] ReadShared(string path)

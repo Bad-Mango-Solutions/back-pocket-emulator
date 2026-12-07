@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Debug.Abstractions;
 
+using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Devices;
 
@@ -41,6 +42,16 @@ public interface IMachineIoSession
     void MountDisk(int slot, int drive, string path, bool writeProtect = false);
 
     /// <summary>
+    /// Mounts a disk image into the selected removable drive.
+    /// </summary>
+    /// <param name="slot">The logical slot (1-7). Resolved through the disk-controller registry.</param>
+    /// <param name="drive">The profile unit id (1-based).</param>
+    /// <param name="path">The image path (literal or resolver-supported scheme).</param>
+    /// <param name="writeProtect">Whether to open the image read-only.</param>
+    /// <param name="force">Whether to override DrivePort busy-lock checks.</param>
+    void MountDisk(int slot, int drive, string path, bool writeProtect, bool force);
+
+    /// <summary>
     /// Mounts a disk image into the drive set bound to <paramref name="address"/>.
     /// </summary>
     /// <param name="address">A logical slot, a profile alias, or a later address form.</param>
@@ -48,6 +59,16 @@ public interface IMachineIoSession
     /// <param name="path">The image path (literal or resolver-supported scheme).</param>
     /// <param name="writeProtect">Whether to open the image read-only.</param>
     void MountDisk(ControllerAddress address, int unit, string path, bool writeProtect = false);
+
+    /// <summary>
+    /// Mounts a disk image into the drive set bound to <paramref name="address"/>.
+    /// </summary>
+    /// <param name="address">A logical slot, a profile alias, or a later address form.</param>
+    /// <param name="unit">The profile unit id (1-based).</param>
+    /// <param name="path">The image path (literal or resolver-supported scheme).</param>
+    /// <param name="writeProtect">Whether to open the image read-only.</param>
+    /// <param name="force">Whether to override DrivePort busy-lock checks.</param>
+    void MountDisk(ControllerAddress address, int unit, string path, bool writeProtect, bool force);
 
     /// <summary>
     /// Unmounts or ejects the disk image from the selected drive.
@@ -109,6 +130,26 @@ public interface IMachineIoSession
     /// </summary>
     /// <returns>The live controller and drive list. A per-drive failure is a row with <see cref="DiskDriveSnapshot.Error"/> set.</returns>
     IReadOnlyList<DiskControllerSnapshot> ListDisks();
+
+    /// <summary>
+    /// Sets the runtime mode for a DrivePort <c>floppy525</c> profile unit.
+    /// </summary>
+    /// <param name="slot">The logical slot (1-7). Resolved through the disk-controller registry.</param>
+    /// <param name="drive">The profile unit id (1-based).</param>
+    /// <param name="mode">The requested runtime mode.</param>
+    /// <param name="force">Whether to override DrivePort busy-lock checks.</param>
+    /// <returns>The resolved active mode after the switch.</returns>
+    Floppy525Mode SetDiskMode(int slot, int drive, Floppy525Mode mode, bool force = false);
+
+    /// <summary>
+    /// Sets the runtime mode for a DrivePort <c>floppy525</c> profile unit.
+    /// </summary>
+    /// <param name="address">A logical slot, a profile alias, or a later address form.</param>
+    /// <param name="unit">The profile unit id (1-based).</param>
+    /// <param name="mode">The requested runtime mode.</param>
+    /// <param name="force">Whether to override DrivePort busy-lock checks.</param>
+    /// <returns>The resolved active mode after the switch.</returns>
+    Floppy525Mode SetDiskMode(ControllerAddress address, int unit, Floppy525Mode mode, bool force = false);
 
     /// <summary>
     /// Steps execution until the text screen matches a pattern, or the wait stops for another reason.

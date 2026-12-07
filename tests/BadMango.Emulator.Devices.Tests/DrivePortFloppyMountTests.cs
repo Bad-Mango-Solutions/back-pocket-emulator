@@ -29,7 +29,7 @@ public sealed class DrivePortFloppyMountTests
     private const int ProfileUnit = 1;
 
     /// <summary>
-    /// A failed write-back rejects <see cref="DrivePortCard.MountFloppyProfileUnit"/> and leaves the dirty disk mounted.
+    /// A failed write-back rejects <see cref="DrivePortCard.MountFloppyProfileUnit(int, I525Media, string?)"/> and leaves the dirty disk mounted.
     /// </summary>
     [Test]
     public void MountFloppyProfileUnit_OverDirtyDisk_RejectsWhenFlushFails()
