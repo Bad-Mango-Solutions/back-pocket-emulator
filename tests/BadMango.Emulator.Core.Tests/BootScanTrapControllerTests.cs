@@ -12,6 +12,7 @@ using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Storage;
+using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
 
 using Serilog;
@@ -788,6 +789,75 @@ public sealed class BootScanTrapControllerTests
             StepUntilStop(machine, 512);
 
             AssertPendingBlock(machine, card, unit: 6, signature: 0x66);
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// DrivePort fallback order uses profile-unit precedence: 5.25", then 3.5", then fixed media.
+    /// </summary>
+    [Test]
+    public void ScanBoot_DrivePortFallback_UsesDefaultProfileUnitPrecedence()
+    {
+        string romPath = CreateRomImage();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        try
+        {
+            var card = new DrivePortCard(logger);
+            card.AddUnit(CreateDeclaration(4, VolumeKind.HardDisk, removable: false), new RamVolumeMedia(4, writeProtected: false, saveImagePath: null), imagePath: null);
+            card.AddUnit(CreateDeclaration(1, VolumeKind.Floppy525, removable: true), blockMedia: null, trackMedia: new ConstantTrackMedia(), imagePath: null);
+            card.AddUnit(CreateDeclaration(6, VolumeKind.Floppy35, removable: true), new RamVolumeMedia(800, writeProtected: false, saveImagePath: null), imagePath: null);
+            card.AddUnit(CreateDeclaration(3, VolumeKind.Floppy525, removable: true), blockMedia: null, trackMedia: new ConstantTrackMedia(), imagePath: null);
+
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: null,
+                (5, "driveport", card));
+            BootScanTrapController controller = RequireBootScan(machine);
+
+            Assert.That(controller.EffectiveOrderPreview, Is.EqualTo(new[] { "5:1", "5:3", "5:6", "5:4" }));
+        }
+        finally
+        {
+            File.Delete(romPath);
+        }
+    }
+
+    /// <summary>
+    /// One-shot validation accepts configured DrivePort profile units.
+    /// </summary>
+    [Test]
+    public void OneShotOverride_DrivePortProfileUnit_IsAccepted()
+    {
+        string romPath = CreateRomImage();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        try
+        {
+            var card = new DrivePortCard(logger);
+            card.AddUnit(CreateDeclaration(1, VolumeKind.Floppy525, removable: true), blockMedia: null, trackMedia: new ConstantTrackMedia(), imagePath: null);
+            card.AddUnit(CreateDeclaration(4, VolumeKind.HardDisk, removable: false), new RamVolumeMedia(4, writeProtected: false, saveImagePath: null), imagePath: null);
+            using IMachine machine = BuildMachine(
+                romPath,
+                skipEmptyDrives: true,
+                removableMediaPrecedence: false,
+                bootOrder: null,
+                (5, "driveport", card));
+            BootScanTrapController controller = RequireBootScan(machine);
+
+            bool accepted = controller.TrySetOneShotOverride(["5:1"], out string? error);
+            bool rejected = controller.TrySetOneShotOverride(["5:3"], out string? rejectedError);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(accepted, Is.True, error);
+                Assert.That(rejected, Is.False);
+                Assert.That(rejectedError, Is.EqualTo("Slot 5 unit 3 is not configured."));
+            });
         }
         finally
         {
@@ -1705,6 +1775,45 @@ public sealed class BootScanTrapControllerTests
             cpu.Registers.A.SetByte(SmartPortError.Ok);
             cpu.Registers.P.SetCarry(false);
             return TrapResult.Success(new Cycle(2));
+        }
+    }
+
+    private sealed class ConstantTrackMedia : I525Media
+    {
+        private readonly byte[] track = Enumerable.Repeat((byte)0xFF, GcrEncoder.StandardTrackLength).ToArray();
+
+        public DiskGeometry Geometry => DiskGeometry.Standard525Dos;
+
+        public int OptimalTrackLength => GcrEncoder.StandardTrackLength;
+
+        public bool IsReadOnly => false;
+
+        public void ReadTrack(int quarterTrack, Span<byte> destination)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(quarterTrack);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(quarterTrack, this.Geometry.QuarterTrackCount);
+            if (destination.Length != this.track.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(destination), $"Destination must be exactly {this.track.Length} bytes.");
+            }
+
+            this.track.CopyTo(destination);
+        }
+
+        public void WriteTrack(int quarterTrack, ReadOnlySpan<byte> source)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(quarterTrack);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(quarterTrack, this.Geometry.QuarterTrackCount);
+            if (source.Length != this.track.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(source), $"Source must be exactly {this.track.Length} bytes.");
+            }
+
+            source.CopyTo(this.track);
+        }
+
+        public void Flush()
+        {
         }
     }
 

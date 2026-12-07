@@ -127,7 +127,8 @@ public sealed partial class MachineBuilder
             if (slotProfile.Enabled)
             {
                 var (cards, runtimeState) = ResolveEffectiveSlotCards(slotProfile);
-                AddBootScanOptions(profile, cards);
+                var declarationsByCard = new Dictionary<SlotCardProfile, IReadOnlyList<DriveDeclaration>>();
+                AddBootScanOptions(profile, cards, declarationsByCard);
                 if (runtimeState is not null)
                 {
                     AddComponent(runtimeState);
@@ -135,7 +136,7 @@ public sealed partial class MachineBuilder
 
                 foreach (var cardEntry in cards)
                 {
-                    ConfigureSlotCard(cardEntry, romImages);
+                    ConfigureSlotCard(cardEntry, romImages, declarationsByCard);
                 }
             }
             else
@@ -160,7 +161,8 @@ public sealed partial class MachineBuilder
 
     private static IReadOnlyList<BootScanTarget> ValidateAndParseBootOrder(
         BootProfile? boot,
-        IReadOnlyList<SlotCardProfile> cards)
+        IReadOnlyList<SlotCardProfile> cards,
+        Dictionary<SlotCardProfile, IReadOnlyList<DriveDeclaration>> declarationsByCard)
     {
         if (boot?.BootOrder is not { Count: > 0 } orderTokens)
         {
@@ -181,14 +183,18 @@ public sealed partial class MachineBuilder
                 throw new InvalidOperationException($"boot.bootOrder target '{token}' references slot {target.Slot}, but no card is configured in that slot.");
             }
 
-            ValidateBootOrderTarget(token, card, target);
+            ValidateBootOrderTarget(token, card, target, declarationsByCard);
             order.Add(target);
         }
 
         return order;
     }
 
-    private static void ValidateBootOrderTarget(string token, SlotCardProfile card, BootScanTarget target)
+    private static void ValidateBootOrderTarget(
+        string token,
+        SlotCardProfile card,
+        BootScanTarget target,
+        Dictionary<SlotCardProfile, IReadOnlyList<DriveDeclaration>> declarationsByCard)
     {
         if (!target.Unit.HasValue)
         {
@@ -217,8 +223,8 @@ public sealed partial class MachineBuilder
                     $"boot.bootOrder target '{token}' is invalid: {card.Type} scan boot supports only units 1 through 8.");
             }
 
-            IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
-            if (declarations.Count != 0 && declarations.All(drive => drive.Unit != unit))
+            IReadOnlyList<DriveDeclaration> declarations = DriveDeclarationsFor(card, declarationsByCard);
+            if (declarations.Count != 0 && !BootScanOrder.IsConfiguredUnit(declarations, unit))
             {
                 throw new InvalidOperationException(
                     $"boot.bootOrder target '{token}' is invalid: unit {unit} is not configured in slot {card.Slot}.");
@@ -227,8 +233,34 @@ public sealed partial class MachineBuilder
             return;
         }
 
+        if (string.Equals(card.Type, "driveport", StringComparison.OrdinalIgnoreCase))
+        {
+            IReadOnlyList<DriveDeclaration> declarations = DriveDeclarationsFor(card, declarationsByCard);
+            if (!BootScanOrder.IsConfiguredUnit(declarations, unit))
+            {
+                throw new InvalidOperationException(
+                    $"boot.bootOrder target '{token}' is invalid: {BootScanOrder.UnknownUnitMessage(card.Slot, unit)}");
+            }
+
+            return;
+        }
+
         throw new InvalidOperationException(
             $"boot.bootOrder target '{token}' is invalid: slot {card.Slot} card type '{card.Type}' does not support selecting a boot unit.");
+    }
+
+    private static IReadOnlyList<DriveDeclaration> DriveDeclarationsFor(
+        SlotCardProfile card,
+        Dictionary<SlotCardProfile, IReadOnlyList<DriveDeclaration>> declarationsByCard)
+    {
+        if (declarationsByCard.TryGetValue(card, out IReadOnlyList<DriveDeclaration>? built))
+        {
+            return built;
+        }
+
+        IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
+        declarationsByCard[card] = declarations;
+        return declarations;
     }
 
     private static (IReadOnlyList<SlotCardProfile> Cards, SlotSetRuntimeState? RuntimeState) ResolveEffectiveSlotCards(
@@ -735,11 +767,17 @@ public sealed partial class MachineBuilder
     }
 
     private void AddBootScanOptions(MachineProfile profile, IReadOnlyList<SlotCardProfile> cards)
+        => AddBootScanOptions(profile, cards, new Dictionary<SlotCardProfile, IReadOnlyList<DriveDeclaration>>());
+
+    private void AddBootScanOptions(
+        MachineProfile profile,
+        IReadOnlyList<SlotCardProfile> cards,
+        Dictionary<SlotCardProfile, IReadOnlyList<DriveDeclaration>> declarationsByCard)
     {
         AddComponent(new ProfileBootScanOptions(
             profile.Boot?.SkipEmptyDrives ?? true,
             profile.Boot?.RemovableMediaPrecedence ?? false,
-            ValidateAndParseBootOrder(profile.Boot, cards)));
+            ValidateAndParseBootOrder(profile.Boot, cards, declarationsByCard)));
     }
 
     private void CreatePhysicalMemory(
@@ -1073,7 +1111,10 @@ public sealed partial class MachineBuilder
         });
     }
 
-    private void ConfigureSlotCard(SlotCardProfile cardEntry, Dictionary<string, RomImageInfo> romImages)
+    private void ConfigureSlotCard(
+        SlotCardProfile cardEntry,
+        Dictionary<string, RomImageInfo> romImages,
+        Dictionary<SlotCardProfile, IReadOnlyList<DriveDeclaration>> declarationsByCard)
     {
         if (string.IsNullOrWhiteSpace(cardEntry.Type))
         {
@@ -1088,7 +1129,7 @@ public sealed partial class MachineBuilder
                 $"Slot must be between {PeripheralSlots.Minimum} and {PeripheralSlots.Maximum}.");
         }
 
-        IReadOnlyList<DriveDeclaration> driveDeclarations = SlotCardDriveParser.Parse(cardEntry);
+        IReadOnlyList<DriveDeclaration> driveDeclarations = DriveDeclarationsFor(cardEntry, declarationsByCard);
 
         ISlotCard card;
         try
