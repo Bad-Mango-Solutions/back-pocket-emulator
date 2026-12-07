@@ -579,13 +579,27 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <param name="profileUnit">The profile unit id.</param>
     /// <param name="mode">The requested runtime mode.</param>
     /// <returns>The resolved active mode after the switch.</returns>
+    /// <remarks>
+    /// Profile-unit lookup, mode resolution, and block-mount validation finish before this
+    /// method returns. A failure leaves the unit as it was. Drive and SmartPort routing run
+    /// on the machine thread.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
+    /// <exception cref="ArgumentException">Thrown when block mode rejects the mounted block media.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the requested mode cannot be applied to the mounted media.</exception>
     public Floppy525Mode SetFloppyProfileUnitMode(int profileUnit, Floppy525Mode mode)
     {
         FloppyRuntimeState state = GetFloppyRuntimeState(profileUnit);
-        state.RequestedMode = mode;
-        state.ActiveMode = ResolveMountedMode(profileUnit, state);
-        ApplyFloppyRouting(profileUnit, state, markDiskSwitched: true);
-        return state.ActiveMode;
+        return ApplyFloppyRouting(
+            profileUnit,
+            state,
+            requestedMode: mode,
+            trackMedia: state.TrackMedia,
+            blockMedia: state.BlockMedia,
+            mediaFormat: state.MediaFormat,
+            imagePath: state.ImagePath,
+            markDiskSwitched: true,
+            reinsertFlush: false);
     }
 
     /// <summary>
@@ -597,11 +611,15 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <remarks>
     /// Re-insert over a mounted disk flushes that disk before the swap is posted, matching
     /// <see cref="DiskIIController.Mount(int, I525Media, string?)"/>. A failed write-back rejects
-    /// the mount and leaves the current disk in place. <see cref="Drive525.Flush"/> is not used:
-    /// it logs and drops the failure, and a queued swap cannot throw that failure back to the caller.
+    /// the mount and leaves the current disk in place. The posted swap flushes the nibble side
+    /// again, best-effort, so a write that lands after the probe is not dropped. That second
+    /// flush logs a warning (<c>deferred re-insert flush</c>, <c>Data may be lost</c>) and
+    /// continues when it fails. <see cref="Drive525.Flush"/> is not used: it logs and drops the
+    /// failure, and a queued swap cannot throw that failure back to the caller.
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="media"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
+    /// <exception cref="ArgumentException">Thrown when block mode rejects the mounted block media.</exception>
     /// <exception cref="InvalidOperationException">The mounted disk could not be flushed, so the new medium was not installed.</exception>
     public void MountFloppyProfileUnit(int profileUnit, I525Media media, string? imagePath)
         => MountFloppyProfileUnit(profileUnit, media, media as IBlockMedia, mediaFormat: null, imagePath);
@@ -614,6 +632,15 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <param name="blockMedia">The block view for the same medium, if available.</param>
     /// <param name="mediaFormat">The mounted media format descriptor, if available.</param>
     /// <param name="imagePath">The mounted image path, or <see langword="null"/>.</param>
+    /// <remarks>
+    /// Profile-unit lookup, mode resolution, and block-mount validation finish before this
+    /// method returns. A failure leaves the current disk in place. See
+    /// <see cref="MountFloppyProfileUnit(int, I525Media, string?)"/> for the re-insert flush.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="trackMedia"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
+    /// <exception cref="ArgumentException">Thrown when block mode rejects the mounted block media.</exception>
+    /// <exception cref="InvalidOperationException">The mounted disk could not be flushed, or the media cannot be routed in the current mode.</exception>
     public void MountFloppyProfileUnit(int profileUnit, I525Media trackMedia, IBlockMedia? blockMedia, MediaFormat? mediaFormat, string? imagePath)
     {
         ArgumentNullException.ThrowIfNull(trackMedia);
@@ -639,13 +666,16 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         FloppyRuntimeState state = GetFloppyRuntimeState(profileUnit);
-        state.TrackMedia = trackMedia;
-        state.BlockMedia = blockMedia ?? trackMedia as IBlockMedia;
-        state.MediaFormat = mediaFormat;
-        state.ImagePath = imagePath;
-        state.ActiveMode = ResolveMountedMode(profileUnit, state);
-
-        ApplyFloppyRouting(profileUnit, state, markDiskSwitched: false);
+        ApplyFloppyRouting(
+            profileUnit,
+            state,
+            requestedMode: null,
+            trackMedia,
+            blockMedia: blockMedia ?? trackMedia as IBlockMedia,
+            mediaFormat,
+            imagePath,
+            markDiskSwitched: false,
+            reinsertFlush: true);
     }
 
     /// <summary>
@@ -900,7 +930,17 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             RegenerateFirmwareRomIfMachineOff();
         }
 
-        ApplyFloppyRouting(declaration.Unit, floppyRuntimeStates[declaration.Unit], markDiskSwitched: false);
+        FloppyRuntimeState state = floppyRuntimeStates[declaration.Unit];
+        ApplyFloppyRouting(
+            declaration.Unit,
+            state,
+            requestedMode: null,
+            trackMedia: state.TrackMedia,
+            blockMedia: state.BlockMedia,
+            mediaFormat: state.MediaFormat,
+            imagePath: state.ImagePath,
+            markDiskSwitched: false,
+            reinsertFlush: false);
     }
 
     private UnitDescriptor Remember(DriveDeclaration declaration)
@@ -965,7 +1005,13 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             "The profile unit is not a configured DrivePort floppy525 unit.");
     }
 
-    private Floppy525Mode ResolveMountedMode(int profileUnit, FloppyRuntimeState state)
+    private Floppy525Mode ResolveMountedMode(
+        int profileUnit,
+        Floppy525Mode requestedMode,
+        I525Media? trackMedia,
+        IBlockMedia? blockMedia,
+        MediaFormat? mediaFormat,
+        string? imagePath)
     {
         if (!unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor))
         {
@@ -975,17 +1021,17 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 "The profile unit is not configured on this DrivePort card.");
         }
 
-        DriveDeclaration declaration = descriptor.Declaration with { Mode = state.RequestedMode };
+        DriveDeclaration declaration = descriptor.Declaration with { Mode = requestedMode };
         Floppy525Mode resolved = Floppy525UnitPolicy.ResolveMountedMode(
             declaration,
-            hasTrackView: state.TrackMedia is not null,
-            hasBlockView: state.BlockMedia is not null,
-            state.MediaFormat,
-            state.TrackMedia?.Geometry,
+            hasTrackView: trackMedia is not null,
+            hasBlockView: blockMedia is not null,
+            mediaFormat,
+            trackMedia?.Geometry,
             p5aOverride: bootRom is not null,
             slot: slotNumber,
             cardType: DeviceType,
-            state.ImagePath);
+            imagePath);
         if (resolved == Floppy525Mode.Block && descriptor.SmartPortNumber is not int)
         {
             throw new InvalidOperationException(
@@ -995,35 +1041,87 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         return resolved;
     }
 
-    private void ApplyFloppyRouting(int profileUnit, FloppyRuntimeState state, bool markDiskSwitched)
+    private Floppy525Mode ApplyFloppyRouting(
+        int profileUnit,
+        FloppyRuntimeState state,
+        Floppy525Mode? requestedMode,
+        I525Media? trackMedia,
+        IBlockMedia? blockMedia,
+        MediaFormat? mediaFormat,
+        string? imagePath,
+        bool markDiskSwitched,
+        bool reinsertFlush)
     {
         int driveIndex = RequireFloppyDriveIndex(profileUnit);
-        Drive525 drive = floppyDrives[driveIndex];
-        if (state.ActiveMode == Floppy525Mode.Nibble)
+        Floppy525Mode requested = requestedMode ?? state.RequestedMode;
+        Floppy525Mode activeMode = ResolveMountedMode(
+            profileUnit,
+            requested,
+            trackMedia,
+            blockMedia,
+            mediaFormat,
+            imagePath);
+        IBlockMedia? routedBlock = activeMode == Floppy525Mode.Block ? blockMedia : null;
+        int? runtimeIndex = null;
+        if (TryGetSmartPortUnitForProfileUnit(profileUnit, out int smartPortUnit))
         {
-            drive.ResetTransientState();
-            drive.Media = state.TrackMedia;
-            drive.ImagePath = state.ImagePath;
-        }
-        else
-        {
-            drive.ResetTransientState();
-            drive.Media = null;
-            drive.ImagePath = null;
+            runtimeIndex = smartPortUnit - 1;
+            if (routedBlock is not null)
+            {
+                runtime.ValidateMount(runtimeIndex.Value, routedBlock);
+            }
         }
 
-        if (!TryGetSmartPortUnitForProfileUnit(profileUnit, out int smartPortUnit))
+        // Captured before Post so a later mount or mode switch cannot change the queued swap.
+        I525Media? routedTrack = trackMedia;
+        string? routedPath = imagePath;
+        Floppy525Mode routedMode = activeMode;
+        if (requestedMode is Floppy525Mode updatedRequest)
         {
-            return;
+            state.RequestedMode = updatedRequest;
         }
 
-        IBlockMedia? media = state.ActiveMode == Floppy525Mode.Block ? state.BlockMedia : null;
-        runtime.SetMountedMedia(
-            smartPortUnit - 1,
-            media,
-            media is not null ? state.ImagePath : null,
-            markDiskSwitched);
-        RegenerateFirmwareRomIfMachineOff();
+        state.ActiveMode = routedMode;
+        state.TrackMedia = routedTrack;
+        state.BlockMedia = blockMedia;
+        state.MediaFormat = mediaFormat;
+        state.ImagePath = routedPath;
+
+        Post(() =>
+        {
+            Drive525 drive = floppyDrives[driveIndex];
+            if (reinsertFlush)
+            {
+                try
+                {
+                    drive.FlushOrThrow();
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+                {
+                    logger.Warning(
+                        ex,
+                        "DrivePort (slot {Slot}): deferred re-insert flush of floppy525 unit {Unit} failed. Data may be lost.",
+                        slotNumber,
+                        profileUnit);
+                }
+            }
+
+            drive.ResetTransientState();
+            drive.Media = routedMode == Floppy525Mode.Nibble ? routedTrack : null;
+            drive.ImagePath = routedMode == Floppy525Mode.Nibble ? routedPath : null;
+            if (runtimeIndex is not int index)
+            {
+                return;
+            }
+
+            runtime.SetMountedMedia(
+                index,
+                routedBlock,
+                routedBlock is not null ? routedPath : null,
+                markDiskSwitched);
+            RegenerateFirmwareRomIfMachineOff();
+        });
+        return routedMode;
     }
 
     private void RegisterTrapsIfReady()
