@@ -4,13 +4,14 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 
+using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Storage.FileSystems;
 
 using Serilog;
 
 /// <summary>
-/// Reports which read-only file system a mounted drive or an offline image contains.
+/// Reports the container, volume identity, and used, free, and total space of a mounted drive or an offline image.
 /// </summary>
 [DeviceDebugCommand]
 public sealed class DiskFsInfoCommand : CommandHandlerBase, ICommandHelp
@@ -27,7 +28,7 @@ public sealed class DiskFsInfoCommand : CommandHandlerBase, ICommandHelp
     /// <param name="logger">Logger for media failures. <see langword="null"/> discards those messages.</param>
     /// <exception cref="ArgumentNullException">If <paramref name="detector"/> is <see langword="null"/>.</exception>
     public DiskFsInfoCommand(IAppleFileSystemDetector detector, IDebugOutputRenderer? renderer, ILogger? logger)
-        : base("disk-fsinfo", "Report the file system on a mounted drive or an offline image")
+        : base("disk-fsinfo", "Report container, volume, and space for a mounted drive or an offline image")
     {
         ArgumentNullException.ThrowIfNull(detector);
         this.detector = detector;
@@ -46,10 +47,14 @@ public sealed class DiskFsInfoCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public string DetailedDescription =>
-        "Recognizes a DOS 3.3, ProDOS, or Pascal volume and prints the volume name plus every " +
-        "probe that ran and why it was accepted or rejected. The source is a mounted slot:drive " +
-        "or --image with no machine. Names that contain inverse or flashing catalog characters " +
-        "are escaped. JSON is an emudbg/v1 envelope.";
+        "Reports the container, the DOS 3.3, ProDOS, or Pascal volume, and used, free, and total " +
+        "space. A 2IMG image prints the full header. A DiskCopy 4.2 image prints its header. A " +
+        "headerless image prints the kind, size, and, for a 5.25\" image, the sector order. ProDOS " +
+        "adds the volume creation stamp and header file count. Pascal adds the header file count. " +
+        "Space comes from the volume bitmap and is a friendly size plus a block or sector count. " +
+        "An unrecognized image lists every probe and omits space. The source is a mounted slot:drive " +
+        "or --image. A path that is already mounted is read from that live image. Names that contain " +
+        "inverse or flashing catalog characters are escaped. JSON is an emudbg/v1 envelope.";
 
     /// <inheritdoc/>
     public IReadOnlyList<CommandOption> Options { get; } =
@@ -63,11 +68,12 @@ public sealed class DiskFsInfoCommand : CommandHandlerBase, ICommandHelp
     [
         "disk fsinfo 6:1",
         "disk fsinfo --image game.dsk --json",
-        "disk-fsinfo --image volume.hdv",
+        "disk-fsinfo --image volume.2mg",
     ];
 
     /// <inheritdoc/>
-    public string? SideEffects => "None. The image is opened read-only and is not mounted.";
+    public string? SideEffects =>
+        "Read-only. The command does not edit the image, the header, or the volume. A dirty mounted drive is flushed first so the report matches the guest.";
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } = ["disk", "disk-cat", "disk-read", "disk-info"];
@@ -89,7 +95,21 @@ public sealed class DiskFsInfoCommand : CommandHandlerBase, ICommandHelp
 
         using (session)
         {
-            var payload = DiskFileSystemSupport.DescribeInfo(session);
+            DiskFileSystemInfoPayload payload;
+            try
+            {
+                payload = DiskFileSystemSupport.DescribeInfo(session);
+            }
+            catch (Exception ex) when (ex is IOException
+                                       or UnauthorizedAccessException
+                                       or InvalidDataException
+                                       or ArgumentException
+                                       or InvalidOperationException)
+            {
+                this.logger.Warning(ex, "disk fsinfo could not describe {Location}", session.Location);
+                return CommandResult.Error($"Cannot read the file system: {ex.Message}");
+            }
+
             var text = DiskFileSystemSupport.FormatInfo(payload);
             this.renderer.WriteDiskFileSystemInfo(context.Output, payload, text, request.Json || this.renderer.JsonOutput);
             return CommandResult.Ok();

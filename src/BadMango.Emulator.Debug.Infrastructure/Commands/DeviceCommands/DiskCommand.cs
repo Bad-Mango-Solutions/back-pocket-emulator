@@ -85,7 +85,8 @@ public sealed class DiskCommand : CommandHandlerBase, ICommandHelp
         "'disk boot' to copy a boot region from another mounted or offline image, " +
         "and 'disk dump-track' / 'disk read-sector' to inspect the raw nibble stream and " +
         "decoded sector contents of a mounted drive for diagnostic purposes. " +
-        "'disk fsinfo', 'disk cat' (alias 'disk catalog'), and 'disk read' list and read " +
+        "'disk fsinfo' reports the container, volume identity, and used/free/total space. " +
+        "'disk cat' (alias 'disk catalog') and 'disk read' list and read " +
         "DOS 3.3, ProDOS, and Pascal files on a mounted drive or an offline --image. " +
         "'disk read' does not replace the memory 'read' command.";
 

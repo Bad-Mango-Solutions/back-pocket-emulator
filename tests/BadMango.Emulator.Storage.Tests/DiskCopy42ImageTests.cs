@@ -76,6 +76,10 @@ public class DiskCopy42ImageTests
                 Assert.That(media.BlockCount, Is.EqualTo(blocks));
                 Assert.That(media.BlockSize, Is.EqualTo(512));
                 Assert.That(media.Name, Is.EqualTo("SYNTH"));
+                Assert.That(media.DataSize, Is.EqualTo(payload.Length));
+                Assert.That(media.DataChecksum, Is.EqualTo(DiskCopy42Image.Checksum(payload)));
+                Assert.That(media.StoredTagChecksum, Is.EqualTo(0u));
+                Assert.That(media.Magic, Is.EqualTo((ushort)0x0100));
                 Assert.That(first[0], Is.EqualTo(0x42));
             });
         }
