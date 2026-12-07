@@ -173,6 +173,12 @@ public class MachineProfileSchemaTests
         AssertInvalid(
             DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "timing": "instant", "cyclesPerBlock": 4096 } }"""),
             "$.devices.slots.cards[0].config.timing");
+        AssertInvalid(
+            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drive1": "disk.dsk", "drives": [ { "unit": 1, "kind": "floppy525" } ] } }"""),
+            "$.devices.slots.cards[0].config.drive1");
+        AssertInvalid(
+            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drive2": "disk.dsk" } }"""),
+            "$.devices.slots.cards[0].config.drive2");
     }
 
     /// <summary>

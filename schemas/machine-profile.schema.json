@@ -118,7 +118,7 @@
         },
         "drivePortDriveDeclaration": {
             "type": "object",
-            "description": "One DrivePort unit. kind is floppy525, floppy35, harddisk, or ram. network is rejected. At most two floppy525 units are allowed, in any list position. unit is the profile id used by disk insert and disk mode (1 through 8), not the SmartPort number. mode is only for floppy525: auto (the default), nibble, or block. floppy525 is always removable and image-backed, starts empty when image is omitted, and rejects a non-null blocks or saveImage. mode block is rejected when config.rom names a P5A image.",
+            "description": "One DrivePort unit. kind is floppy525, floppy35, harddisk, or ram. network is rejected. unit is the profile id used by disk insert and disk mode (1 through 8), not the SmartPort number. mode is only for floppy525: auto (the default), nibble, or block. floppy525 is always removable and image-backed, starts empty when image is omitted, and rejects a non-null blocks or saveImage. Profile parse rejects a third floppy525 unit, and rejects mode block when config.rom names a P5A image. This schema does not count units or cross-check rom and mode.",
             "required": ["unit"],
             "properties": {
                 "unit": {
@@ -161,7 +161,7 @@
                 "mode": {
                     "type": "string",
                     "enum": ["auto", "nibble", "block"],
-                    "description": "floppy525 access mode. auto (the default) resolves from MediaFormats at mount: nibble for Apple 6-and-2 GCR, including 40-track 160K, and block for other known 5.25 inch block media. nibble uses the IWM. block uses SmartPort. Rejected on every other kind. block is rejected when config.rom enables the P5A override.",
+                    "description": "floppy525 access mode. auto (the default) resolves from MediaFormats at mount: nibble for Apple 6-and-2 GCR, including 40-track 160K, and block for other known 5.25 inch block media. nibble uses the IWM. block uses SmartPort. This schema rejects mode on every other kind. Profile parse also rejects block when config.rom names a P5A image; this schema does not cross-check rom and mode.",
                     "default": "auto"
                 }
             },
@@ -246,14 +246,14 @@
                             "properties": {
                                 "drives": {
                                     "type": "array",
-                                    "description": "DrivePort units in profile order. Mixed floppy35, harddisk, ram, and at most two floppy525 units. floppy525 may appear anywhere in the list.",
+                                    "description": "DrivePort units in profile order. Mixed floppy35, harddisk, ram, and floppy525. floppy525 may appear anywhere in the list. Profile parse allows at most two floppy525 units; this schema does not count them.",
                                     "items": {
                                         "$ref": "#/$defs/drivePortDriveDeclaration"
                                     }
                                 },
                                 "rom": {
                                     "type": "string",
-                                    "description": "Optional memory.rom-images name of a user-supplied 256-byte Disk II P5A image. Omitted or blank keeps the clean-room C# firmware. A non-blank value rejects floppy525 mode block."
+                                    "description": "Optional memory.rom-images name of a user-supplied 256-byte Disk II P5A image. Omitted or blank keeps the clean-room C# firmware. Profile parse rejects floppy525 mode block when this name is non-blank; this schema does not cross-check rom and mode."
                                 },
                                 "timing": {
                                     "type": "string",
@@ -268,6 +268,7 @@
                                     "default": 4096
                                 }
                             },
+                            "additionalProperties": false,
                             "if": {
                                 "required": ["cyclesPerBlock"]
                             },
