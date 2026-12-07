@@ -106,7 +106,6 @@ public static class SlotCardDriveParser
     private static IReadOnlyList<DriveDeclaration> ParseDiskIi(SlotCardProfile card)
     {
         JsonElement config = ReadConfigObject(card);
-        bool p5aOverride = HasP5aOverride(config);
         RejectLegacyDriveKeys(config, card);
         if (!TryGetDrivesArray(config, card, out JsonElement drives))
         {
