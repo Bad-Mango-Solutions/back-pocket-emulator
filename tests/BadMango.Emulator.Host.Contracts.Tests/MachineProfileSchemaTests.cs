@@ -156,6 +156,10 @@ public class MachineProfileSchemaTests
     [Test]
     public void StorageCardConfig_RejectsUnsupportedKeys()
     {
+        Assert.That(
+            () => MachineProfileSchema.Validate(
+                StorageProfile("""{ "slot": 4, "type": "pocketwatch", "config": { "custom": true } }""")),
+            Throws.Nothing);
         AssertInvalid(
             StorageProfile("""{ "slot": 6, "type": "disk-ii-compatible", "config": { "drive1": "disk.dsk" } }"""),
             "$.devices.slots.cards[0].config.drive1");
@@ -211,6 +215,12 @@ public class MachineProfileSchemaTests
         AssertInvalid(
             StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "blocks": 1600 } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].blocks");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "backing": "ram" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].backing");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "ram", "backing": "image" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].backing");
         Assert.That(
             () => MachineProfileSchema.Validate(
                 StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "blocks": null }, { "unit": 2, "kind": "floppy525", "blocks": null } ] } }""")),
