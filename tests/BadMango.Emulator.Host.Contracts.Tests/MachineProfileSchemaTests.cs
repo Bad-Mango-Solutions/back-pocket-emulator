@@ -336,6 +336,40 @@ public class MachineProfileSchemaTests
     }
 
     /// <summary>
+    /// A DrivePort <c>floppy35</c> unit, explicit or inferred from an omitted <c>kind</c> with <c>removable</c> true,
+    /// limits <c>blocks</c> to the 3.5" sizes or null. A <c>backing</c> of <c>ram</c> infers <c>ram</c>, which has no size list.
+    /// </summary>
+    [Test]
+    public void DrivePortFloppy35_SizeListIsValidated()
+    {
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "blocks": 280 } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].blocks");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "removable": true, "blocks": 280 } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].blocks");
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "blocks": 800 }, { "unit": 2, "kind": "floppy35", "blocks": null } ] } }""")),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "removable": true, "blocks": 2880 } ] } }""")),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "removable": true, "backing": "ram", "blocks": 280 } ] } }""")),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "blocks": 280 }, { "unit": 2, "kind": "harddisk", "blocks": 8192 } ] } }""")),
+                Throws.Nothing);
+        });
+    }
+
+    /// <summary>
     /// A block-storage drive may declare <c>blocks</c>.
     /// </summary>
     [Test]

@@ -302,6 +302,57 @@
                             "enum": ["floppy525"]
                         }
                     }
+                },
+                "else": {
+                    "if": {
+                        "required": ["kind"],
+                        "properties": {
+                            "kind": {
+                                "enum": ["floppy35"]
+                            }
+                        }
+                    },
+                    "then": {
+                        "description": "floppy35 blocks must be a 3.5\" size or null.",
+                        "properties": {
+                            "blocks": {
+                                "enum": [800, 1440, 1600, 2880, null]
+                            }
+                        }
+                    },
+                    "else": {
+                        "if": {
+                            "required": ["kind"]
+                        },
+                        "else": {
+                            "if": {
+                                "required": ["removable"],
+                                "properties": {
+                                    "removable": {
+                                        "enum": [true]
+                                    }
+                                }
+                            },
+                            "then": {
+                                "if": {
+                                    "required": ["backing"],
+                                    "properties": {
+                                        "backing": {
+                                            "enum": ["ram"]
+                                        }
+                                    }
+                                },
+                                "else": {
+                                    "description": "An omitted kind with removable true and backing image or omitted infers floppy35.",
+                                    "properties": {
+                                        "blocks": {
+                                            "enum": [800, 1440, 1600, 2880, null]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
