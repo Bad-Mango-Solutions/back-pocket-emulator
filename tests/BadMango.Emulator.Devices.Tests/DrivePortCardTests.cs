@@ -11,6 +11,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Devices.GuestOs;
 using BadMango.Emulator.Emulation.Cpu;
@@ -368,7 +369,7 @@ public sealed class DrivePortCardTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(handed.Handled, Is.True);
+            Assert.That(handed, Is.EqualTo(TrapResult.NotHandled));
             Assert.That(vectors.LastRwtsCallValid, Is.True);
             Assert.That(entry.LastRwtsCallValid, Is.Null);
             Assert.That(registry.GetTrapInfo(0x03D9, TrapOperation.Write)?.Name, Is.EqualTo("DRIVEPORT_RWTS_VECTOR"));
@@ -379,7 +380,7 @@ public sealed class DrivePortCardTests
         TrapResult afterDispose = registry.TryExecute(target, cpu, machine.Bus, machine);
         Assert.Multiple(() =>
         {
-            Assert.That(afterDispose.Handled, Is.True);
+            Assert.That(afterDispose, Is.EqualTo(TrapResult.NotHandled));
             Assert.That(vectors.LastRwtsCallValid, Is.True);
             Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
             Assert.That(registry.GetTrapInfo(0x03D9, TrapOperation.Write)?.Name, Is.EqualTo("DRIVEPORT_RWTS_VECTOR"));
@@ -414,8 +415,7 @@ public sealed class DrivePortCardTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(result.Handled, Is.True);
-            Assert.That(cpu.Peek8(RwtsIob + 0x0D), Is.EqualTo(0x40));
+            Assert.That(result, Is.EqualTo(TrapResult.NotHandled));
             Assert.That(CardIn(machine, 7).LastRwtsCallValid, Is.True);
             Assert.That(machine.GetComponent<ITrapRegistry>()!.HasTrap(target), Is.True);
         });
@@ -622,6 +622,137 @@ public sealed class DrivePortCardTests
             Assert.That(result.Handled, Is.True);
             Assert.That(backend.WriteCount, Is.EqualTo(1));
             Assert.That(machine.Cpu.Peek8(RwtsIob + 0x0D), Is.Zero);
+        });
+    }
+
+    /// <summary>
+    /// Host eject drops the sector image, so a later trapped READ is left to guest RWTS.
+    /// </summary>
+    [Test]
+    public void RwtsService_AfterEject_DoesNotReadTheEjectedImage()
+    {
+        using IMachine machine = RwtsDrivePort();
+        DrivePortCard card = CardIn(machine, 7);
+        const ushort target = 0xA123;
+        const ushort buffer = 0x3000;
+        const int track = 4;
+        const int sector = 9;
+        Power(machine);
+        using var fixture = MountRwtsImage(machine, card, SectorOrder.Dos33);
+        byte[] imageSector = new byte[256];
+        imageSector[0] = 0xA5;
+        int physical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, sector);
+        fixture.Image.WriteSectorPhysical(track, physical, imageSector);
+        PlantRwts(machine.Cpu, target);
+        PlantRwtsCall(machine.Cpu, 0x01, track, sector, buffer, expectedVolume: 254);
+        FillGuest(machine.Cpu, buffer, 256, 0x11);
+        machine.Cpu.Poke8(RwtsIob + 0x0D, 0xEE);
+        byte[] sentinel = new byte[256];
+        Array.Fill(sentinel, (byte)0x11);
+
+        StorageEjectReceipt receipt = ((IStorageController)card).Eject(1, new StorageEjectOptions(StorageEjectKind.Soft));
+        TrapResult result = InvokeRwts(machine, target);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt, Is.EqualTo(StorageEjectReceipt.Completed));
+            Assert.That(result, Is.EqualTo(TrapResult.NotHandled));
+            Assert.That(card.LastRwtsCallValid, Is.True);
+            Assert.That(card.GetFloppyMedia(0), Is.Null);
+            Assert.That(machine.Cpu.Peek8(RwtsIob + 0x0D), Is.EqualTo(0xEE));
+            Assert.That(ReadGuest(machine.Cpu, buffer, 256), Is.EqualTo(sentinel));
+        });
+    }
+
+    /// <summary>
+    /// A direct re-insert flushes unflushed sector writes before the old image is dropped.
+    /// </summary>
+    [Test]
+    public void RwtsService_Remount_FlushesPendingSectorWritesBeforeSwap()
+    {
+        using IMachine machine = RwtsDrivePort();
+        DrivePortCard card = CardIn(machine, 7);
+        const ushort target = 0xA123;
+        const int track = 3;
+        const int sector = 4;
+        byte[] sourceBytes = new Dos33ImageBuilder(35, 254).Build().Image.ToArray();
+        using var durable = new RamStorageBackend(sourceBytes);
+        using var cache = new RamCachedStorageBackend(durable, StorageCacheMode.WriteBack, blockSize: 256);
+        var image = new SectorImageMedia(cache, DiskGeometry.Standard525Dos);
+        I525Media mounted = image.As525Media();
+        Power(machine);
+        card.MountFloppyProfileUnit(1, mounted, image.AsBlockMedia(), MediaFormats.Apple140K, "synthetic://rwts-pending.image");
+        PlantRwts(machine.Cpu, target);
+        PlantRwtsCall(machine.Cpu, 0x02, track, sector, 0x3000, expectedVolume: 254);
+        FillGuest(machine.Cpu, 0x3000, 256, 0x5C);
+
+        TrapResult written = InvokeRwts(machine, target);
+        int physical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, sector);
+        byte[] beforeFlush = new byte[256];
+        new SectorImageMedia(durable, DiskGeometry.Standard525Dos).ReadSectorPhysical(track, physical, beforeFlush);
+
+        using var replacementBackend = new RamStorageBackend(DiskGeometry.Standard525Dos.TotalBytes);
+        var replacement = new SectorImageMedia(replacementBackend, DiskGeometry.Standard525Dos);
+        I525Media replacementMedia = replacement.As525Media();
+        card.MountFloppyProfileUnit(
+            1,
+            replacementMedia,
+            replacement.AsBlockMedia(),
+            MediaFormats.Apple140K,
+            "synthetic://rwts-replacement.image");
+        byte[] afterFlush = new byte[256];
+        new SectorImageMedia(durable, DiskGeometry.Standard525Dos).ReadSectorPhysical(track, physical, afterFlush);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(written.Handled, Is.True);
+            Assert.That(beforeFlush[0], Is.Not.EqualTo(0x5C));
+            Assert.That(afterFlush, Is.All.EqualTo(0x5C));
+            Assert.That(card.GetFloppyMedia(0), Is.SameAs(replacementMedia));
+            Assert.That(card.TryGetFloppyProfileUnitBusyReason(1, out _), Is.False);
+            Assert.That(card.GetUnitSnapshot(1).MountedImagePath, Is.EqualTo("synthetic://rwts-replacement.image"));
+        });
+    }
+
+    /// <summary>
+    /// A failed sector-image flush rejects the re-insert and keeps the unflushed image mounted.
+    /// </summary>
+    [Test]
+    public void RwtsService_Remount_WhenSectorFlushFails_KeepsTheMountedImage()
+    {
+        using IMachine machine = RwtsDrivePort();
+        DrivePortCard card = CardIn(machine, 7);
+        const ushort target = 0xA123;
+        byte[] sourceBytes = new Dos33ImageBuilder(35, 254).Build().Image.ToArray();
+        using var durable = new FailWriteAfterArmBackend(sourceBytes);
+        using var cache = new RamCachedStorageBackend(durable, StorageCacheMode.WriteBack, blockSize: 256);
+        var image = new SectorImageMedia(cache, DiskGeometry.Standard525Dos);
+        I525Media mounted = image.As525Media();
+        Power(machine);
+        card.MountFloppyProfileUnit(1, mounted, image.AsBlockMedia(), MediaFormats.Apple140K, "synthetic://rwts-keep.image");
+        PlantRwts(machine.Cpu, target);
+        PlantRwtsCall(machine.Cpu, 0x02, 3, 4, 0x3000, expectedVolume: 254);
+        FillGuest(machine.Cpu, 0x3000, 256, 0x5C);
+        Assert.That(InvokeRwts(machine, target).Handled, Is.True);
+        durable.FailWrites = true;
+
+        using var replacementBackend = new RamStorageBackend(DiskGeometry.Standard525Dos.TotalBytes);
+        var replacement = new SectorImageMedia(replacementBackend, DiskGeometry.Standard525Dos);
+        Assert.That(
+            () => card.MountFloppyProfileUnit(
+                1,
+                replacement.As525Media(),
+                replacement.AsBlockMedia(),
+                MediaFormats.Apple140K,
+                "synthetic://rwts-rejected.image"),
+            Throws.TypeOf<InvalidOperationException>().With.Message.Contains("flush of currently mounted disk failed"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.GetFloppyMedia(0), Is.SameAs(mounted));
+            Assert.That(card.GetUnitSnapshot(1).MountedImagePath, Is.EqualTo("synthetic://rwts-keep.image"));
+            Assert.That(card.TryGetFloppyProfileUnitBusyReason(1, out string? reason), Is.True);
+            Assert.That(reason, Is.EqualTo("sector writes are unflushed"));
         });
     }
 
@@ -2420,6 +2551,33 @@ public sealed class DrivePortCardTests
         public SectorImageMedia Image { get; } = image;
 
         public void Dispose() => backend.Dispose();
+    }
+
+    private sealed class FailWriteAfterArmBackend(byte[] bytes) : IStorageBackend
+    {
+        private readonly RamStorageBackend inner = new(bytes);
+
+        public bool FailWrites { get; set; }
+
+        public long Length => inner.Length;
+
+        public bool CanWrite => inner.CanWrite;
+
+        public void Read(long offset, Span<byte> destination) => inner.Read(offset, destination);
+
+        public void Write(long offset, ReadOnlySpan<byte> source)
+        {
+            if (FailWrites)
+            {
+                throw new IOException("synthetic sector write-back failure");
+            }
+
+            inner.Write(offset, source);
+        }
+
+        public void Flush() => inner.Flush();
+
+        public void Dispose() => inner.Dispose();
     }
 
     private sealed class BusyObservingBackend(byte[] bytes) : IStorageBackend
