@@ -2661,6 +2661,35 @@ public sealed class DiskRuntimeCommandsTests
     }
 
     /// <summary>
+    /// DrivePort disk mode accepts the sector token and keeps floppy525 media on the nibble side.
+    /// </summary>
+    [Test]
+    public void DiskMode_DrivePortFloppy_AcceptsSectorToken()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        string path = this.WriteSizedImage(".do", 280);
+        CommandResult insert = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
+        CommandResult switchToSector = new DiskModeCommand().Execute(this.debugContext, ["driveport:1", "sector"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(insert.Success, Is.True, insert.Message);
+            Assert.That(switchToSector.Success, Is.True, switchToSector.Message);
+            Assert.That(card.TryGetFloppyProfileUnitMode(1, out Floppy525Mode mode), Is.True);
+            Assert.That(mode, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(card.GetFloppyMedia(0), Is.Not.Null);
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(1, out _), Is.False);
+        });
+    }
+
+    /// <summary>
     /// A dirty DrivePort nibble unit rejects insert, eject, and mode switch until <c>--force</c>.
     /// </summary>
     [Test]
@@ -2694,7 +2723,7 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(rejectedMode.Message, Is.EqualTo($"Mode switch of slot 5 drive 1 rejected: {busy}"));
             Assert.That(card.GetFloppyMedia(0), Is.Not.Null);
             Assert.That(card.TryGetFloppyProfileUnitMode(1, out Floppy525Mode mode), Is.True);
-            Assert.That(mode, Is.EqualTo(Floppy525Mode.Nibble));
+            Assert.That(mode, Is.EqualTo(Floppy525Mode.Sector));
         });
 
         CommandResult forcedMode = new DiskModeCommand().Execute(this.debugContext, ["driveport:1", "block", "--force"]);

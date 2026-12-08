@@ -150,20 +150,21 @@ public class MachineProfileSchemaTests
     }
 
     /// <summary>
-    /// A DrivePort <c>floppy525</c> unit rejects a block count, and <c>mode</c> is rejected on other kinds.
+    /// A DrivePort <c>floppy525</c> unit rejects a block count, accepts sector mode, and rejects <c>mode</c> on other kinds.
     /// </summary>
     [Test]
-    public void DrivePortFloppy525_RejectsBlockCountAndForeignMode()
+    public void DrivePortFloppy525_ModeValidation()
     {
+        Assert.That(
+            () => MachineProfileSchema.Validate(
+                DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "mode": "sector" } ] } }""")),
+            Throws.Nothing);
         AssertInvalid(
             DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "blocks": 280 } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].blocks");
         AssertInvalid(
             DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "harddisk", "mode": "block" } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].kind");
-        AssertInvalid(
-            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "mode": "sector" } ] } }"""),
-            "$.devices.slots.cards[0].config.drives[0].mode");
         AssertInvalid(
             DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "network" } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].kind");

@@ -10,7 +10,7 @@ namespace BadMango.Emulator.Core.Configuration;
 public enum Floppy525Mode
 {
     /// <summary>
-    /// Resolve at mount time: nibble for supported Apple GCR media, block for other known 5.25" block media.
+    /// Resolve at mount time from media format and sector order.
     /// </summary>
     Auto,
 
@@ -18,6 +18,11 @@ public enum Floppy525Mode
     /// Use the IWM nibble stream path.
     /// </summary>
     Nibble,
+
+    /// <summary>
+    /// Use the IWM nibble stream path with DOS 3.3 sector-mode offering.
+    /// </summary>
+    Sector,
 
     /// <summary>
     /// Use the SmartPort block path.
