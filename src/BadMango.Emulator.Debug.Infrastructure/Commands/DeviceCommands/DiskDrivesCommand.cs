@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Text;
 
 using BadMango.Emulator.Bus;
+using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Devices;
 
@@ -178,6 +179,15 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
                         YesNo(snap.MotorOn),
                         snap.QuarterTrack,
                         smartPortLabel));
+                    if (snap.OfferedMode is Floppy525Mode emptyOffered && snap.ActiveMode is Floppy525Mode emptyActive)
+                    {
+                        text.AppendLine(string.Format(
+                            CultureInfo.InvariantCulture,
+                            "      offered={0} active={1}",
+                            emptyOffered.ToString().ToLowerInvariant(),
+                            emptyActive.ToString().ToLowerInvariant()));
+                    }
+
                     continue;
                 }
 
@@ -209,6 +219,15 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
                         geom.BytesPerSector,
                         geom.SectorOrder,
                         geom.TotalBytes));
+                }
+
+                if (snap.OfferedMode is Floppy525Mode mountedOffered && snap.ActiveMode is Floppy525Mode mountedActive)
+                {
+                    text.AppendLine(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "      offered={0} active={1}",
+                        mountedOffered.ToString().ToLowerInvariant(),
+                        mountedActive.ToString().ToLowerInvariant()));
                 }
             }
         }

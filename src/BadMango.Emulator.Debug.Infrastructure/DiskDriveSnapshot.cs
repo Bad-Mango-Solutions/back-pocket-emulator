@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Debug.Abstractions;
 
+using BadMango.Emulator.Core.Configuration;
+
 /// <summary>
 /// Represents a drive snapshot.
 /// </summary>
@@ -39,6 +41,8 @@ namespace BadMango.Emulator.Debug.Abstractions;
 /// <param name="SmartPortUnit">
 /// 1-based SmartPort unit number when mapped, or <see langword="null"/> when not applicable.
 /// </param>
+/// <param name="OfferedMode">The mode offered by a floppy525 mount, or <see langword="null"/> for other units.</param>
+/// <param name="ActiveMode">The active runtime mode for a floppy525 mount, or <see langword="null"/> for other units.</param>
 public sealed record DiskDriveSnapshot(
     int Drive,
     string Kind,
@@ -55,4 +59,6 @@ public sealed record DiskDriveSnapshot(
     int? BlockCount,
     string? Error = null,
     bool MotorOffPending = false,
-    int? SmartPortUnit = null);
+    int? SmartPortUnit = null,
+    Floppy525Mode? OfferedMode = null,
+    Floppy525Mode? ActiveMode = null);

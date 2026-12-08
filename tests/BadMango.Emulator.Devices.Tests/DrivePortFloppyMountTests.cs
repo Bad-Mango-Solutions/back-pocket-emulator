@@ -38,6 +38,13 @@ public sealed class DrivePortFloppyMountTests
         ("Apple 160K", new DiskGeometry(40, 16, 256, SectorOrder.ProDos), MediaFormats.Apple160K),
     ];
 
+    private static readonly (string Name, DiskGeometry Geometry, MediaFormat Format)[] DosAutoCases =
+    [
+        ("Apple 140K", DiskGeometry.Standard525Dos, MediaFormats.Apple140K),
+        ("Apple 147K", DiskGeometry.ExtraTrack525Dos, MediaFormats.Apple147K),
+        ("Apple 160K", new DiskGeometry(40, 16, 256, SectorOrder.Dos33), MediaFormats.Apple160K),
+    ];
+
     /// <summary>
     /// A failed write-back rejects <see cref="DrivePortCard.MountFloppyProfileUnit(int, I525Media, string?)"/> and leaves the dirty disk mounted.
     /// </summary>
@@ -374,6 +381,36 @@ public sealed class DrivePortFloppyMountTests
             Assert.That(Snapshot(card).MountedImagePath, Is.EqualTo(replacementPath));
             Assert.That(card.TryGetSmartPortUnitForProfileUnit(ProfileUnit, out _), Is.False);
         });
+    }
+
+    /// <summary>
+    /// Auto mode offers sector but stays active on nibble for DOS-order Apple 140K/147K/160K mounts.
+    /// </summary>
+    [Test]
+    public void AddUnit_AutoMode_DosAppleFormatsOfferSectorAndStayNibble()
+    {
+        foreach ((string name, DiskGeometry geometry, MediaFormat format) in DosAutoCases)
+        {
+            using RamStorageBackend backend = new(geometry.TotalBytes);
+            var image = new SectorImageMedia(backend, geometry);
+            I525Media track = image.As525Media();
+            IBlockMedia block = image.AsBlockMedia();
+            using Logger logger = new LoggerConfiguration().CreateLogger();
+            using DrivePortCard card = new(logger);
+
+            card.AddUnit(Floppy(Floppy525Mode.Auto), block, track, format, $"library://disks/{name}.dsk");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.TryGetFloppyProfileUnitModes(ProfileUnit, out Floppy525Mode offered, out Floppy525Mode active), Is.True, name);
+                Assert.That(offered, Is.EqualTo(Floppy525Mode.Sector), name);
+                Assert.That(active, Is.EqualTo(Floppy525Mode.Nibble), name);
+                Assert.That(card.TryGetSmartPortUnitForProfileUnit(ProfileUnit, out int smartPortUnit), Is.True, name);
+                Assert.That(smartPortUnit, Is.EqualTo(1), name);
+                Assert.That(card.GetFloppyMedia(0), Is.SameAs(track), name);
+                Assert.That(card.GetMedia(0), Is.Null, name);
+            });
+        }
     }
 
     /// <summary>

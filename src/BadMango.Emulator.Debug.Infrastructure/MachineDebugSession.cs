@@ -930,6 +930,35 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
     }
 
     /// <inheritdoc />
+    public bool TryGetDiskModes(int slot, int drive, out Floppy525Mode offeredMode, out Floppy525Mode activeMode)
+    {
+        offeredMode = default;
+        activeMode = default;
+        DriveTarget target = RequireDriveTarget(new LogicalSlotAddress(slot), drive);
+        if (target.Binding.Controller is not DrivePortCard drivePort)
+        {
+            return false;
+        }
+
+        return drivePort.TryGetFloppyProfileUnitModes(drive, out offeredMode, out activeMode);
+    }
+
+    /// <inheritdoc />
+    public bool TryGetDiskModes(ControllerAddress address, int drive, out Floppy525Mode offeredMode, out Floppy525Mode activeMode)
+    {
+        offeredMode = default;
+        activeMode = default;
+        ArgumentNullException.ThrowIfNull(address);
+        DriveTarget target = RequireDriveTarget(address, drive);
+        if (target.Binding.Controller is not DrivePortCard drivePort)
+        {
+            return false;
+        }
+
+        return drivePort.TryGetFloppyProfileUnitModes(drive, out offeredMode, out activeMode);
+    }
+
+    /// <inheritdoc />
     public ScreenTextWaitResult WaitForScreenText(string regexPattern, RunBudget budget, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(regexPattern);
@@ -1031,7 +1060,12 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
     private static bool IsCriticalException(Exception ex) =>
         ex is OutOfMemoryException or AccessViolationException or InvalidProgramException or BadImageFormatException;
 
-    private static BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot ToDriveSnapshot(int drive, DriveSnapshot snapshot, int? smartPortUnit = null)
+    private static BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot ToDriveSnapshot(
+        int drive,
+        DriveSnapshot snapshot,
+        int? smartPortUnit = null,
+        Floppy525Mode? offeredMode = null,
+        Floppy525Mode? activeMode = null)
     {
         DiskGeometrySnapshot? geometry = snapshot.Geometry is null
             ? null
@@ -1056,7 +1090,9 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             BlockSize: null,
             BlockCount: null,
             MotorOffPending: snapshot.MotorOffPending,
-            SmartPortUnit: smartPortUnit);
+            SmartPortUnit: smartPortUnit,
+            OfferedMode: offeredMode,
+            ActiveMode: activeMode);
     }
 
     private static BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot UnreadableDrive(
@@ -1767,7 +1803,12 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
                         unit.Geometry,
                         UnflushedChanges: false,
                         unit.MotorOffPending);
-                    drives.Add(ToDriveSnapshot(profileUnit, floppySnapshot, unit.SmartPortUnit));
+                    drives.Add(ToDriveSnapshot(
+                        profileUnit,
+                        floppySnapshot,
+                        unit.SmartPortUnit,
+                        unit.OfferedMode,
+                        unit.ActiveMode));
                     continue;
                 }
 

@@ -2727,7 +2727,7 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(rejectedMode.Message, Is.EqualTo($"Mode switch of slot 5 drive 1 rejected: {busy}"));
             Assert.That(card.GetFloppyMedia(0), Is.Not.Null);
             Assert.That(card.TryGetFloppyProfileUnitMode(1, out Floppy525Mode mode), Is.True);
-            Assert.That(mode, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(mode, Is.EqualTo(Floppy525Mode.Nibble));
         });
 
         CommandResult forcedMode = new DiskModeCommand().Execute(this.debugContext, ["driveport:1", "block", "--force"]);
@@ -2860,6 +2860,44 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(drives[1].GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(2));
             Assert.That(drives[2].GetProperty("drive").GetInt32(), Is.EqualTo(8));
             Assert.That(drives[2].GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(3));
+        });
+    }
+
+    /// <summary>
+    /// An auto DOS-order mount retains its reserved SmartPort number while active nibble, and a declared sector unit does not.
+    /// </summary>
+    [Test]
+    public void DiskDrives_DrivePortAutoNibbleAndDeclaredSector_ShowExpectedReservations()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(new DriveDeclaration(4, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Auto), null, null, null);
+        card.AddUnit(new DriveDeclaration(8, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Sector), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        string image = this.WriteSizedImage(".do", 280);
+        CommandResult autoInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:4", image]);
+        CommandResult sectorInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:8", image]);
+        CommandResult result = new DiskDrivesCommand().Execute(this.debugContext, []);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(autoInsert.Success, Is.True, autoInsert.Message);
+            Assert.That(sectorInsert.Success, Is.True, sectorInsert.Message);
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.TryGetFloppyProfileUnitModes(4, out Floppy525Mode offered, out Floppy525Mode active), Is.True);
+            Assert.That(offered, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(active, Is.EqualTo(Floppy525Mode.Nibble));
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(4, out int autoSmartPort), Is.True);
+            Assert.That(autoSmartPort, Is.EqualTo(1));
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(8, out _), Is.False);
+            Assert.That(this.outputWriter.ToString(), Does.Contain("Drive 4: mounted"));
+            Assert.That(this.outputWriter.ToString(), Does.Contain("kind=floppy525 smartport-unit=1"));
+            Assert.That(this.outputWriter.ToString(), Does.Contain("offered=sector active=nibble"));
+            Assert.That(this.outputWriter.ToString(), Does.Contain("Drive 8: mounted"));
         });
     }
 

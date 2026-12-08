@@ -520,6 +520,27 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     }
 
     /// <summary>
+    /// Attempts to read the offered and active runtime modes for a DrivePort <c>floppy525</c> profile unit.
+    /// </summary>
+    /// <param name="profileUnit">The profile unit id.</param>
+    /// <param name="offeredMode">The mode offered by the mounted media.</param>
+    /// <param name="activeMode">The mode currently routed by the card.</param>
+    /// <returns><see langword="true"/> when the profile unit is configured.</returns>
+    public bool TryGetFloppyProfileUnitModes(int profileUnit, out Floppy525Mode offeredMode, out Floppy525Mode activeMode)
+    {
+        if (TryGetFloppyRuntimeState(profileUnit, out FloppyRuntimeState? state) && state is not null)
+        {
+            offeredMode = state.OfferedMode;
+            activeMode = state.ActiveMode;
+            return true;
+        }
+
+        offeredMode = default;
+        activeMode = default;
+        return false;
+    }
+
+    /// <summary>
     /// Attempts to read one host-layer busy reason for a DrivePort <c>floppy525</c> profile unit.
     /// </summary>
     /// <param name="profileUnit">The profile unit id.</param>
@@ -887,10 +908,13 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                     PhaseLatch: 0,
                     QuarterTrack: 0,
                     MotorOffPending: false,
-                    SmartPortUnit: descriptor.SmartPortNumber);
+                    SmartPortUnit: descriptor.SmartPortNumber,
+                    OfferedMode: Floppy525Mode.Block,
+                    ActiveMode: Floppy525Mode.Block);
             }
 
             _ = TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out _, out DriveSnapshot snapshot);
+            TryGetFloppyProfileUnitModes(profileUnit, out Floppy525Mode offeredMode, out Floppy525Mode activeMode);
             return new StorageUnitSnapshot(
                 Kind: VolumeKind.Floppy525,
                 Removable: true,
@@ -904,7 +928,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 PhaseLatch: (byte)snapshot.PhaseLatch,
                 QuarterTrack: snapshot.QuarterTrack,
                 MotorOffPending: snapshot.MotorOffPending,
-                SmartPortUnit: descriptor.SmartPortNumber);
+                SmartPortUnit: descriptor.SmartPortNumber,
+                OfferedMode: offeredMode,
+                ActiveMode: activeMode);
         }
 
         if (descriptor.SmartPortNumber is not int smartPortUnit)
@@ -1148,7 +1174,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             iwm.SupplyDrives(floppyDrives.Take(unitTable.FloppyDriveCount).ToArray());
         }
 
-        Floppy525Mode mountedMode = Floppy525UnitPolicy.ResolveMountedMode(
+        Floppy525MountResolution mounted = Floppy525UnitPolicy.ResolveMountedMode(
             declaration,
             hasTrackView: trackMedia is not null,
             hasBlockView: blockMedia is not null,
@@ -1161,7 +1187,8 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
         floppyRuntimeStates[declaration.Unit] = new FloppyRuntimeState(
             declaration.Mode,
-            mountedMode,
+            mounted.OfferedMode,
+            mounted.ActiveMode,
             trackMedia,
             blockMedia,
             mediaFormat,
@@ -1169,11 +1196,11 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
         if (descriptor.SmartPortNumber is int smartPortUnit)
         {
-            IBlockMedia? mountedBlockMedia = mountedMode == Floppy525Mode.Block ? blockMedia : null;
+            IBlockMedia? mountedBlockMedia = mounted.ActiveMode == Floppy525Mode.Block ? blockMedia : null;
             runtime.AddUnit(
                 declaration with { Unit = smartPortUnit },
                 mountedBlockMedia,
-                mountedMode == Floppy525Mode.Block ? imagePath : null);
+                mounted.ActiveMode == Floppy525Mode.Block ? imagePath : null);
             RegenerateFirmwareRomIfMachineOff();
         }
 
@@ -1231,6 +1258,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         state = new FloppyRuntimeState(
             Floppy525Mode.Nibble,
             Floppy525Mode.Nibble,
+            Floppy525Mode.Nibble,
             null,
             null,
             null,
@@ -1252,7 +1280,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             "The profile unit is not a configured DrivePort floppy525 unit.");
     }
 
-    private Floppy525Mode ResolveMountedMode(
+    private Floppy525MountResolution ResolveMountedMode(
         int profileUnit,
         Floppy525Mode requestedMode,
         I525Media? trackMedia,
@@ -1269,7 +1297,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         DriveDeclaration declaration = descriptor.Declaration with { Mode = requestedMode };
-        Floppy525Mode resolved = Floppy525UnitPolicy.ResolveMountedMode(
+        Floppy525MountResolution resolved = Floppy525UnitPolicy.ResolveMountedMode(
             declaration,
             hasTrackView: trackMedia is not null,
             hasBlockView: blockMedia is not null,
@@ -1279,7 +1307,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             slot: slotNumber,
             cardType: DeviceType,
             imagePath);
-        if (resolved == Floppy525Mode.Block && descriptor.SmartPortNumber is not int)
+        if (resolved.ActiveMode == Floppy525Mode.Block && descriptor.SmartPortNumber is not int)
         {
             throw new InvalidOperationException(
                 $"Profile unit {profileUnit} cannot switch to mode 'block' because no SmartPort unit is reserved.");
@@ -1345,13 +1373,14 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     {
         int driveIndex = RequireFloppyDriveIndex(profileUnit);
         Floppy525Mode requested = requestedMode ?? state.RequestedMode;
-        Floppy525Mode activeMode = ResolveMountedMode(
+        Floppy525MountResolution mounted = ResolveMountedMode(
             profileUnit,
             requested,
             trackMedia,
             blockMedia,
             mediaFormat,
             imagePath);
+        Floppy525Mode activeMode = mounted.ActiveMode;
         IBlockMedia? routedBlock = activeMode == Floppy525Mode.Block ? blockMedia : null;
         int? runtimeIndex = null;
         if (TryGetSmartPortUnitForProfileUnit(profileUnit, out int smartPortUnit))
@@ -1373,6 +1402,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         state.ActiveMode = routedMode;
+        state.OfferedMode = mounted.OfferedMode;
         state.TrackMedia = routedTrack;
         state.BlockMedia = blockMedia;
         state.MediaFormat = mediaFormat;
@@ -1813,6 +1843,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
     private sealed class FloppyRuntimeState(
         Floppy525Mode requestedMode,
+        Floppy525Mode offeredMode,
         Floppy525Mode activeMode,
         I525Media? trackMedia,
         IBlockMedia? blockMedia,
@@ -1820,6 +1851,8 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         string? imagePath)
     {
         public Floppy525Mode RequestedMode { get; set; } = requestedMode;
+
+        public Floppy525Mode OfferedMode { get; set; } = offeredMode;
 
         public Floppy525Mode ActiveMode { get; set; } = activeMode;
 
