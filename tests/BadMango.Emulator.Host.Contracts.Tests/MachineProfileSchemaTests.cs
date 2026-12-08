@@ -370,6 +370,24 @@ public class MachineProfileSchemaTests
     }
 
     /// <summary>
+    /// A DrivePort <c>floppy35</c> or <c>floppy525</c> unit rejects <c>removable</c> false, as profile parse does.
+    /// </summary>
+    [Test]
+    public void DrivePortFloppy_RemovableFalseIsRejected()
+    {
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "removable": false } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].removable");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "removable": false } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].removable");
+        Assert.That(
+            () => MachineProfileSchema.Validate(
+                StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "removable": true }, { "unit": 2, "kind": "floppy525", "removable": true } ] } }""")),
+            Throws.Nothing);
+    }
+
+    /// <summary>
     /// A block-storage drive may declare <c>blocks</c>.
     /// </summary>
     [Test]

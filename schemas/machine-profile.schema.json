@@ -313,8 +313,11 @@
                         }
                     },
                     "then": {
-                        "description": "floppy35 blocks must be a 3.5\" size or null.",
+                        "description": "floppy35 is removable, and its blocks must be a 3.5\" size or null.",
                         "properties": {
+                            "removable": {
+                                "enum": [true]
+                            },
                             "blocks": {
                                 "enum": [800, 1440, 1600, 2880, null]
                             }
