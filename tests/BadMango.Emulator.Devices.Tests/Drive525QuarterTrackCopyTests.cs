@@ -72,6 +72,38 @@ public sealed class Drive525QuarterTrackCopyTests
         });
     }
 
+    /// <summary>
+    /// The sector path treats only quarter-track <c>track * 4</c> as that whole track.
+    /// </summary>
+    [Test]
+    public void IsTrackCached_MatchesOnlyTheOnAxisQuarterTrack()
+    {
+        var media = new MutableTrackMedia();
+        using var logger = new LoggerConfiguration().CreateLogger();
+        var drive = new Drive525(0, logger, static _ => { }, static (_, _, _) => { });
+        drive.Media = media;
+        byte[] copy = new byte[media.OptimalTrackLength];
+
+        Assert.That(drive.TryCopyQuarterTrack(0, copy), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(drive.IsTrackCached(0), Is.True);
+            Assert.That(drive.IsTrackCached(1), Is.False);
+        });
+
+        Assert.That(drive.TryCopyQuarterTrack(1, copy), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(drive.IsTrackCached(0), Is.False);
+            Assert.That(drive.QuarterTrack, Is.EqualTo(1));
+        });
+
+        Assert.That(drive.TryCopyQuarterTrack(4, copy), Is.True);
+        Assert.That(drive.IsTrackCached(1), Is.True);
+        Assert.That(drive.TryCopyQuarterTrack(5, copy), Is.True);
+        Assert.That(drive.IsTrackCached(1), Is.False);
+    }
+
     private sealed class MutableTrackMedia : I525Media
     {
         private readonly byte[] track = new byte[GcrEncoder.StandardTrackLength];

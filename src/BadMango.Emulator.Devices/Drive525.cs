@@ -461,12 +461,15 @@ public sealed class Drive525 : IDriveLines
     }
 
     /// <summary>
-    /// Determines whether the cached nibble track is on the specified whole track.
+    /// Determines whether the cached nibble track is the on-axis quarter-track of <paramref name="track"/>.
     /// </summary>
     /// <param name="track">The whole-track index.</param>
-    /// <returns><see langword="true"/> when that track is cached.</returns>
+    /// <returns>
+    /// <see langword="true"/> when the cache is loaded at quarter-track <c>track * 4</c>.
+    /// An off-axis quarter-track of the same whole track is not a match.
+    /// </returns>
     internal bool IsTrackCached(int track)
-        => CachedTrack is not null && cachedQuarterTrack >= 0 && (cachedQuarterTrack >> 2) == track;
+        => CachedTrack is not null && cachedQuarterTrack == track * 4;
 
     /// <summary>
     /// Drops a clean cache for the specified whole track without writing it back.
