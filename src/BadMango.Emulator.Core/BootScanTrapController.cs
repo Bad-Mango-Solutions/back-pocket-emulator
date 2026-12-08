@@ -187,13 +187,6 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
         => GetSlotBootOrder(slot, this.activeOverride ?? this.configuredOrder);
 
     /// <summary>
-    /// Reports whether the controller selected this slot during an active autostart scan.
-    /// </summary>
-    /// <param name="slot">The slot number.</param>
-    /// <returns><see langword="true"/> when a pending scan unit exists for the slot.</returns>
-    public bool HasPendingScanSlot(int slot) => this.pendingScanSlots.Contains(slot);
-
-    /// <summary>
     /// Consumes the pending autostart entry for a slot.
     /// </summary>
     /// <param name="slot">The slot number.</param>
