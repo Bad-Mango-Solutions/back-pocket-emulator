@@ -224,6 +224,52 @@ public sealed class BlockDeviceRuntime
     }
 
     /// <summary>
+    /// Gets the pending scan boot unit, when one has been armed on this runtime.
+    /// </summary>
+    /// <param name="unit">The 1-based pending unit.</param>
+    /// <returns><see langword="true"/> when a pending unit exists.</returns>
+    public bool TryGetPendingBootUnit(out int unit)
+    {
+        if (pendingBootUnit is int pending)
+        {
+            unit = pending;
+            return true;
+        }
+
+        unit = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Loads block zero from a configured unit for a direct slot boot entry.
+    /// </summary>
+    /// <param name="cpu">The CPU receiving the boot block.</param>
+    /// <param name="unit">The 1-based configured unit.</param>
+    /// <param name="slotToken">The slot token to place in X and <c>$002B</c>.</param>
+    /// <returns><see langword="true"/> when the unit has media and boot block was loaded.</returns>
+    public bool TryBootUnit(ICpu cpu, int unit, int slotToken)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentOutOfRangeException.ThrowIfLessThan(unit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(unit, MaxUnits);
+
+        UnitState? state = TryGetConfiguredUnit(unit);
+        if (state?.Media is not IBlockMedia media)
+        {
+            return false;
+        }
+
+        media.ReadBlock(0, transferBuffer);
+        BusBlockCopy.Write(cpu, 0x0800, transferBuffer);
+        pendingBootUnit = null;
+        bootUnitSwap = unit >= 3 ? unit : null;
+        cpu.Registers.X.SetByte((byte)slotToken);
+        cpu.Poke8(0x002B, (byte)slotToken);
+        cpu.Poke8(ProdosUnitAddress, (byte)(slotToken | (unit == 2 ? ProdosDriveMask : 0)));
+        return true;
+    }
+
+    /// <summary>
     /// Adds or replaces one configured unit.
     /// </summary>
     /// <param name="declaration">The unit declaration.</param>

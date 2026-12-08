@@ -290,6 +290,55 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Verifies direct slot entry boots nibble 5.25" media in both explicit and automatic modes.
+    /// </summary>
+    /// <param name="mode">The configured floppy525 routing mode.</param>
+    [TestCase("nibble")]
+    [TestCase("auto")]
+    public void DirectFloppy525Boot_LoadsBootBlockWithSlotToken(string mode)
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77, slotPage: 0xC5);
+            using IMachine machine = Build(
+                root,
+                Card(
+                    5,
+                    $$"""
+                    {
+                      "drives": [
+                        { "unit": 1, "kind": "floppy525", "mode": "{{mode}}", "image": "boot.dsk" }
+                      ]
+                    }
+                    """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            cpu.Poke8(0x0000, 0x4C);
+            cpu.Poke8(0x0001, 0x3C);
+            cpu.SetPC(0xC500);
+
+            RunUntilPc(machine, 0x0801);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Peek8(0x0800), Is.EqualTo(0x01));
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0x50));
+            });
+            RunUntilHalt(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Peek8(0x0240), Is.EqualTo(0x33));
+                Assert.That(cpu.Peek8(0x0241), Is.EqualTo(0x77));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies a scan boot reads the drive cache, including nibbles that have not been flushed.
     /// </summary>
     [Test]
@@ -378,6 +427,98 @@ public sealed class DrivePortCardTests
                 Assert.That(machine.Cpu.Peek8(0x0800), Is.EqualTo(0x01));
                 Assert.That(machine.Cpu.Peek8(0x0240), Is.EqualTo(0x33));
                 Assert.That(machine.Cpu.Peek8(0x0241), Is.EqualTo(0x77));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies direct entry skips an empty leading unit and uses the same card order as scan boot.
+    /// </summary>
+    [Test]
+    public void DirectBoot_SkipsEmptyLeadingUnitAndUsesNibbleFloppy()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77, slotPage: 0xC5);
+            using IMachine machine = Build(
+                root,
+                Card(
+                    5,
+                    """
+                    {
+                      "drives": [
+                        { "unit": 1, "kind": "floppy35", "removable": true },
+                        { "unit": 2, "kind": "floppy525", "mode": "nibble", "image": "boot.dsk" }
+                      ]
+                    }
+                    """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            cpu.Poke8(0x0000, 0x4C);
+            cpu.Poke8(0x0001, 0x3C);
+            cpu.SetPC(0xC500);
+
+            RunUntilPc(machine, 0x0801);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Peek8(0x0800), Is.EqualTo(0x01));
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0x50));
+            });
+            RunUntilHalt(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Peek8(0x0240), Is.EqualTo(0x33));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies direct entry honors a profile unit named by boot order.
+    /// </summary>
+    [Test]
+    public void DirectBoot_ConfiguredUnitOrder_SelectsNamedUnit()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "unit1.hdv", fill: 0x11, blocks: 2);
+            WriteSyntheticBootDsk(Path.Join(root, "unit2.dsk"), marker0: 0x44, marker1: 0x55, slotPage: 0xC5);
+            using IMachine machine = BuildWithBoot(
+                root,
+                new BootProfile { BootOrder = ["5:2"] },
+                Card(
+                    5,
+                    """
+                    {
+                      "drives": [
+                        { "unit": 1, "image": "unit1.hdv" },
+                        { "unit": 2, "kind": "floppy525", "mode": "nibble", "image": "unit2.dsk" }
+                      ]
+                    }
+                    """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            cpu.Poke8(0x0000, 0x4C);
+            cpu.Poke8(0x0001, 0x3C);
+            cpu.SetPC(0xC500);
+
+            RunUntilPc(machine, 0x0801);
+            RunUntilHalt(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Peek8(0x0800), Is.EqualTo(0x01));
+                Assert.That(cpu.Peek8(0x0240), Is.EqualTo(0x44));
             });
         }
         finally
@@ -931,7 +1072,7 @@ public sealed class DrivePortCardTests
         Assert.Fail("Machine did not halt within the step budget.");
     }
 
-    private static void WriteSyntheticBootDsk(string path, byte marker0, byte marker1)
+    private static void WriteSyntheticBootDsk(string path, byte marker0, byte marker1, byte slotPage = 0xC7)
     {
         const int tracks = 35;
         const int sectorsPerTrack = 16;
@@ -939,7 +1080,7 @@ public sealed class DrivePortCardTests
         byte[] image = new byte[tracks * sectorsPerTrack * bytesPerSector];
 
         byte[] sector0 = new byte[bytesPerSector];
-        FillBootSector(sector0, marker0);
+        FillBootSector(sector0, marker0, slotPage);
         byte[] sector1 = new byte[bytesPerSector];
         sector1[0x00] = marker1;
 
@@ -977,7 +1118,7 @@ public sealed class DrivePortCardTests
         return nibbles;
     }
 
-    private static void FillBootSector(Span<byte> sector, byte marker0)
+    private static void FillBootSector(Span<byte> sector, byte marker0, byte slotPage = 0xC7)
     {
         sector[0x00] = 0x01;
         sector[0x01] = 0xA5; // LDA $3D
@@ -1008,7 +1149,7 @@ public sealed class DrivePortCardTests
         sector[0x1A] = 0x85; // STA $41
         sector[0x1B] = 0x41;
         sector[0x1C] = 0xA9; // LDA #$C7
-        sector[0x1D] = 0xC7;
+        sector[0x1D] = slotPage;
         sector[0x1E] = 0x48; // PHA
         sector[0x1F] = 0xA9; // LDA #$5B
         sector[0x20] = 0x5B;
@@ -1133,6 +1274,18 @@ public sealed class DrivePortCardTests
         }
 
         return builder.FromProfile(Profile(cards), Resolver(directory)).Build();
+    }
+
+    private static IMachine BuildWithBoot(string? directory, BootProfile boot, params SlotCardProfile[] cards)
+    {
+        MachineProfile profile = Profile(cards);
+        profile.Boot = boot;
+        return new MachineBuilder()
+            .WithCpuFactory(context => new Cpu65C02(context))
+            .RegisterCompositeIOHandler()
+            .RegisterStandardDeviceFactories()
+            .FromProfile(profile, Resolver(directory))
+            .Build();
     }
 
     private static IMachine BuildWithRom(string root, SlotCardProfile card, string romPath)

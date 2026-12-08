@@ -23,6 +23,7 @@ using Serilog;
 [DeviceType("smartport")]
 public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushableStorage, IResetReceiver, IDisposable, IProfileStorageCard, IProfileIdentified
 {
+    private const byte BootEntryOffset = 0x10;
     private const byte ProdosEntryOffset = 0x80;
     private const byte SmartPortEntryOffset = 0x83;
     private readonly SlotIOHandlers handlers = new();
@@ -334,6 +335,13 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
 
         Addr slotBase = 0xC000u + ((uint)slotNumber << 8);
         registry.RegisterSlotDependent(
+            slotBase + BootEntryOffset,
+            slotNumber,
+            "SP_BOOT_ENTRY",
+            TrapCategory.SlotFirmware,
+            HandleBootEntryTrap,
+            "SmartPort ordered scan and direct boot entry.");
+        registry.RegisterSlotDependent(
             slotBase + ProdosEntryOffset,
             slotNumber,
             "SP_PRODOS",
@@ -356,6 +364,54 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
             "SmartPort non-scan boot failure. Reboots, unless this card already rebooted within five emulated seconds.");
         trapsRegistered = true;
     }
+
+    private TrapResult HandleBootEntryTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentNullException.ThrowIfNull(bus);
+        ArgumentNullException.ThrowIfNull(context);
+
+        BootScanTrapController? policy = eventContext?.GetComponent<BootScanTrapController>();
+        int? selectedUnit = null;
+        bool scanEntry = policy?.ConsumePendingScanSlot(slotNumber, out selectedUnit) == true;
+        if (!scanEntry && runtime.TryGetPendingBootUnit(out int pendingUnit))
+        {
+            scanEntry = true;
+            selectedUnit = pendingUnit;
+        }
+
+        IReadOnlyList<int> units = scanEntry
+            ? selectedUnit.HasValue
+                ? [selectedUnit.Value]
+                : policy!.GetScanSlotBootOrder(slotNumber)
+            : selectedUnit.HasValue
+                ? [selectedUnit.Value]
+                : policy?.GetDirectSlotBootOrder(slotNumber) ?? DefaultBootOrder();
+
+        foreach (int unit in units)
+        {
+            if (runtime.TryBootUnit(cpu, unit, slotNumber << 4))
+            {
+                return TrapResult.SuccessWithRedirect(new Cycle(8), 0x0801);
+            }
+        }
+
+        Addr destination = scanEntry ? 0xFABA : (Addr)(SlotBase() + BlockFirmwareImage.NonScanFailureOffset);
+        return TrapResult.SuccessWithRedirect(new Cycle(3), destination);
+    }
+
+    private IReadOnlyList<int> DefaultBootOrder()
+    {
+        var units = new int[runtime.HighestConfiguredUnit];
+        for (int unit = 1; unit <= units.Length; unit++)
+        {
+            units[unit - 1] = unit;
+        }
+
+        return units;
+    }
+
+    private uint SlotBase() => 0xC000u + ((uint)slotNumber << 8);
 
     private TrapResult HandlePrFailureTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
     {

@@ -12,6 +12,68 @@ using BadMango.Emulator.Core.Configuration;
 public static class BootScanOrder
 {
     /// <summary>
+    /// Builds the ordered unit ids for one slot using the profile boot policy.
+    /// </summary>
+    /// <param name="slot">The slot number.</param>
+    /// <param name="candidates">The card's configured candidates in declaration order.</param>
+    /// <param name="skipEmptyDrives">Whether candidates without media are omitted.</param>
+    /// <param name="removableMediaPrecedence">Whether removable media rank ahead of fixed media.</param>
+    /// <param name="configuredOrder">The configured per-slot boot order.</param>
+    /// <param name="rankWithinSlot">Whether kind rank always applies within this slot.</param>
+    /// <returns>The ordered 1-based unit ids.</returns>
+    public static IReadOnlyList<int> BuildSlotOrder(
+        int slot,
+        IReadOnlyList<BootableUnit> candidates,
+        bool skipEmptyDrives,
+        bool removableMediaPrecedence,
+        IReadOnlyList<BootScanTarget> configuredOrder,
+        bool rankWithinSlot)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+        ArgumentNullException.ThrowIfNull(configuredOrder);
+
+        var available = candidates
+            .Where(candidate => !skipEmptyDrives || candidate.HasMedia)
+            .ToDictionary(static candidate => candidate.Unit);
+        var fallback = candidates
+            .Where(candidate => !skipEmptyDrives || candidate.HasMedia)
+            .OrderBy(candidate => rankWithinSlot || removableMediaPrecedence ? Rank(candidate.Kind) : 0)
+            .Select(static candidate => candidate.Unit)
+            .ToArray();
+        var result = new List<int>(candidates.Count);
+        var seen = new HashSet<int>();
+
+        foreach (BootScanTarget target in configuredOrder.Where(target => target.Slot == slot))
+        {
+            if (!target.Unit.HasValue)
+            {
+                AddFallback();
+                return result;
+            }
+
+            int unit = target.Unit.Value;
+            if (available.ContainsKey(unit) && seen.Add(unit))
+            {
+                result.Add(unit);
+            }
+        }
+
+        AddFallback();
+        return result;
+
+        void AddFallback()
+        {
+            foreach (int unit in fallback)
+            {
+                if (seen.Add(unit))
+                {
+                    result.Add(unit);
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Ranks a volume for scan boot: 5.25", then 3.5", then every other kind.
     /// </summary>
     /// <param name="kind">The volume kind.</param>
