@@ -538,7 +538,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             return false;
         }
 
-        if (state.ActiveMode == Floppy525Mode.Nibble)
+        if (state.ActiveMode is Floppy525Mode.Nibble or Floppy525Mode.Sector)
         {
             if (!TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out _, out DriveSnapshot snapshot))
             {
@@ -1398,8 +1398,8 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             }
 
             drive.ResetTransientState();
-            drive.Media = routedMode == Floppy525Mode.Nibble ? routedTrack : null;
-            drive.ImagePath = routedMode == Floppy525Mode.Nibble ? routedPath : null;
+            drive.Media = routedMode is Floppy525Mode.Nibble or Floppy525Mode.Sector ? routedTrack : null;
+            drive.ImagePath = routedMode is Floppy525Mode.Nibble or Floppy525Mode.Sector ? routedPath : null;
             if (runtimeIndex is not int index)
             {
                 return;

@@ -210,7 +210,7 @@ public sealed class SlotCardDriveParserDrivePortTests
             """
             {
               "drives": [
-                { "unit": 1, "kind": "floppy525", "mode": "nibble" },
+                { "unit": 1, "kind": "floppy525", "mode": "sector" },
                 { "unit": 2, "kind": "floppy525", "mode": "block" },
                 { "unit": 3, "kind": "floppy525" }
               ]
@@ -226,7 +226,7 @@ public sealed class SlotCardDriveParserDrivePortTests
             """
             {
               "drives": [
-                { "unit": 1, "kind": "floppy525", "mode": "nibble" },
+                { "unit": 1, "kind": "floppy525", "mode": "sector" },
                 { "unit": 2, "kind": "floppy525" }
               ]
             }
@@ -235,7 +235,7 @@ public sealed class SlotCardDriveParserDrivePortTests
         IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(twoDrives);
         Assert.Multiple(() =>
         {
-            Assert.That(declarations[0].Mode, Is.EqualTo(Floppy525Mode.Nibble));
+            Assert.That(declarations[0].Mode, Is.EqualTo(Floppy525Mode.Sector));
             Assert.That(declarations[1].Mode, Is.EqualTo(Floppy525Mode.Auto));
         });
     }
@@ -262,25 +262,27 @@ public sealed class SlotCardDriveParserDrivePortTests
     }
 
     /// <summary>
-    /// Verifies block mode is rejected when config.rom enables P5A override.
+    /// Verifies block and sector modes are rejected when config.rom enables P5A override.
     /// </summary>
-    [Test]
-    public void Parse_DrivePort_RejectsBlockModeWhenP5aOverrideIsEnabled()
+    /// <param name="mode">The rejected floppy525 mode.</param>
+    [TestCase("block")]
+    [TestCase("sector")]
+    public void Parse_DrivePort_RejectsBlockAndSectorModesWhenP5aOverrideIsEnabled(string mode)
     {
         SlotCardProfile card = CreateCard(
             5,
             "driveport",
-            """
+            $$"""
             {
               "rom": "driveport-p5a",
               "drives": [
-                { "unit": 1, "kind": "floppy525", "mode": "block" }
+                { "unit": 1, "kind": "floppy525", "mode": "{{mode}}" }
               ]
             }
             """);
 
         InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
-        Assert.That(error.Message, Does.Contain("mode 'block' is not allowed"));
+        Assert.That(error.Message, Does.Contain($"mode '{mode}' is not allowed"));
     }
 
     /// <summary>

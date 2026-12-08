@@ -160,8 +160,8 @@
                 },
                 "mode": {
                     "type": "string",
-                    "enum": ["auto", "nibble", "block"],
-                    "description": "floppy525 access mode. auto (the default) resolves from MediaFormats at mount: nibble for Apple 6-and-2 GCR, including 40-track 160K, and block for other known 5.25 inch block media. nibble uses the IWM. block uses SmartPort. This schema rejects mode on every other kind. Profile parse also rejects block when config.rom names a P5A image; this schema does not cross-check rom and mode.",
+                    "enum": ["auto", "nibble", "sector", "block"],
+                    "description": "floppy525 access mode. auto (the default) resolves from MediaFormats and SectorOrder at mount: sector offered for DOS-order Apple 140K/147K/160K images, block for ProDOS-order variants of those same formats, nibble for track-only media, and block for other known 5.25 inch block media. nibble uses the IWM. sector is nibble-side and requires an Apple 140K/147K/160K 16x256 GCR image. block uses SmartPort. This schema rejects mode on every other kind. Profile parse also rejects block and sector when config.rom names a P5A image; this schema does not cross-check rom and mode.",
                     "default": "auto"
                 }
             },

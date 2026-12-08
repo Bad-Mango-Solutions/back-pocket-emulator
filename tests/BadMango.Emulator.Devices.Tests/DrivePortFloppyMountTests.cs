@@ -31,6 +31,12 @@ public sealed class DrivePortFloppyMountTests
     private const byte WrittenNibble = 0xD5;
     private const byte LateNibble = 0x3C;
     private const int ProfileUnit = 1;
+    private static readonly (string Name, DiskGeometry Geometry, MediaFormat Format)[] ProDosAutoCases =
+    [
+        ("Apple 140K", DiskGeometry.Standard525ProDos, MediaFormats.Apple140K),
+        ("Apple 147K", DiskGeometry.ExtraTrack525ProDos, MediaFormats.Apple147K),
+        ("Apple 160K", new DiskGeometry(40, 16, 256, SectorOrder.ProDos), MediaFormats.Apple160K),
+    ];
 
     /// <summary>
     /// A failed write-back rejects <see cref="DrivePortCard.MountFloppyProfileUnit(int, I525Media, string?)"/> and leaves the dirty disk mounted.
@@ -368,6 +374,110 @@ public sealed class DrivePortFloppyMountTests
             Assert.That(Snapshot(card).MountedImagePath, Is.EqualTo(replacementPath));
             Assert.That(card.TryGetSmartPortUnitForProfileUnit(ProfileUnit, out _), Is.False);
         });
+    }
+
+    /// <summary>
+    /// Auto mode resolves ProDOS-order Apple 140K/147K/160K mounts to block routing.
+    /// </summary>
+    [Test]
+    public void AddUnit_AutoMode_ProDosAppleFormatsResolveToBlock()
+    {
+        foreach ((string name, DiskGeometry geometry, MediaFormat format) in ProDosAutoCases)
+        {
+            using RamStorageBackend backend = new(geometry.TotalBytes);
+            var image = new SectorImageMedia(backend, geometry);
+            I525Media track = image.As525Media();
+            IBlockMedia block = image.AsBlockMedia();
+            using Logger logger = new LoggerConfiguration().CreateLogger();
+            using DrivePortCard card = new(logger);
+
+            card.AddUnit(Floppy(Floppy525Mode.Auto), block, track, format, $"library://disks/{name}.dsk");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.TryGetFloppyProfileUnitMode(ProfileUnit, out Floppy525Mode mode), Is.True);
+                Assert.That(mode, Is.EqualTo(Floppy525Mode.Block), name);
+                Assert.That(card.GetMedia(0), Is.Not.Null, name);
+                Assert.That(card.GetFloppyMedia(0), Is.Null, name);
+            });
+        }
+    }
+
+    /// <summary>
+    /// Nibble-only units can switch between nibble and sector but cannot switch to block without a reserved SmartPort number.
+    /// </summary>
+    [Test]
+    public void SetFloppyProfileUnitMode_NibbleAndSectorRoundTrip_ThenBlockFailsWithoutReservation()
+    {
+        using RamStorageBackend backend = new(DiskGeometry.Standard525Dos.TotalBytes);
+        var image = new SectorImageMedia(backend, DiskGeometry.Standard525Dos);
+        I525Media track = image.As525Media();
+        IBlockMedia block = image.AsBlockMedia();
+        using Logger logger = new LoggerConfiguration().CreateLogger();
+        using DrivePortCard card = new(logger);
+        card.AddUnit(Floppy(Floppy525Mode.Nibble), block, track, MediaFormats.Apple140K, "library://disks/nibble.do");
+
+        Floppy525Mode toSector = card.SetFloppyProfileUnitMode(ProfileUnit, Floppy525Mode.Sector);
+        Floppy525Mode toNibble = card.SetFloppyProfileUnitMode(ProfileUnit, Floppy525Mode.Nibble);
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+            () => card.SetFloppyProfileUnitMode(ProfileUnit, Floppy525Mode.Block))!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(toSector, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(toNibble, Is.EqualTo(Floppy525Mode.Nibble));
+            Assert.That(card.GetFloppyMedia(0), Is.SameAs(track));
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(ProfileUnit, out _), Is.False);
+            Assert.That(error.Message, Does.Contain("no SmartPort unit is reserved"));
+        });
+    }
+
+    /// <summary>
+    /// A unit that reserved a SmartPort number through auto mode keeps that number after switching to sector.
+    /// </summary>
+    [Test]
+    public void SetFloppyProfileUnitMode_AutoToSector_KeepsReservedSmartPortNumber()
+    {
+        using RamStorageBackend backend = new(DiskGeometry.Standard525ProDos.TotalBytes);
+        var image = new SectorImageMedia(backend, DiskGeometry.Standard525ProDos);
+        I525Media track = image.As525Media();
+        IBlockMedia block = image.AsBlockMedia();
+        using Logger logger = new LoggerConfiguration().CreateLogger();
+        using DrivePortCard card = new(logger);
+        card.AddUnit(Floppy(Floppy525Mode.Auto), block, track, MediaFormats.Apple140K, "library://disks/prodos.po");
+
+        Assert.That(card.TryGetSmartPortUnitForProfileUnit(ProfileUnit, out int before), Is.True);
+        Assert.That(before, Is.EqualTo(1));
+        Assert.That(card.TryGetFloppyProfileUnitMode(ProfileUnit, out Floppy525Mode initial), Is.True);
+        Assert.That(initial, Is.EqualTo(Floppy525Mode.Block));
+
+        Floppy525Mode switched = card.SetFloppyProfileUnitMode(ProfileUnit, Floppy525Mode.Sector);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(switched, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(card.TryGetSmartPortUnitForProfileUnit(ProfileUnit, out int after), Is.True);
+            Assert.That(after, Is.EqualTo(before));
+            Assert.That(card.GetFloppyMedia(0), Is.SameAs(track));
+            Assert.That(card.GetMedia(0), Is.Null);
+        });
+    }
+
+    /// <summary>
+    /// P5A override rejects sector mode at runtime.
+    /// </summary>
+    [Test]
+    public void SetFloppyProfileUnitMode_P5aOverride_RejectsSectorMode()
+    {
+        using Logger logger = new LoggerConfiguration().CreateLogger();
+        using DrivePortCard card = new(logger);
+        card.LoadBootRom(new byte[DiskIIBootRom.RomSize]);
+        card.AddUnit(Floppy(Floppy525Mode.Nibble), blockMedia: null, trackMedia: null, mediaFormat: null, imagePath: null);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+            () => card.SetFloppyProfileUnitMode(ProfileUnit, Floppy525Mode.Sector))!;
+
+        Assert.That(error.Message, Does.Contain("mode 'sector' is not allowed"));
     }
 
     /// <summary>

@@ -29,10 +29,10 @@ public static class Floppy525UnitPolicy
                 $"Slot {slot} ({cardType}) drive unit {unit}: mode is supported only for kind 'floppy525'.");
         }
 
-        if (kind == VolumeKind.Floppy525 && p5aOverride && mode == Floppy525Mode.Block)
+        if (kind == VolumeKind.Floppy525 && p5aOverride && mode is Floppy525Mode.Block or Floppy525Mode.Sector)
         {
             throw new InvalidOperationException(
-                $"Slot {slot} ({cardType}) drive unit {unit}: mode 'block' is not allowed when config.rom enables P5A override.");
+                $"Slot {slot} ({cardType}) drive unit {unit}: mode '{mode.ToString().ToLowerInvariant()}' is not allowed when config.rom enables P5A override.");
         }
     }
 
@@ -71,7 +71,9 @@ public static class Floppy525UnitPolicy
 
         if (!hasTrackView && !hasBlockView)
         {
-            return declaration.Mode == Floppy525Mode.Nibble ? Floppy525Mode.Nibble : Floppy525Mode.Block;
+            return declaration.Mode is Floppy525Mode.Nibble or Floppy525Mode.Sector
+                ? declaration.Mode
+                : Floppy525Mode.Block;
         }
 
         if (declaration.Mode == Floppy525Mode.Nibble)
@@ -82,6 +84,21 @@ public static class Floppy525UnitPolicy
             }
 
             return Floppy525Mode.Nibble;
+        }
+
+        if (declaration.Mode == Floppy525Mode.Sector)
+        {
+            if (!SupportsSectorMode(mediaFormat, geometry, hasTrackView, hasBlockView))
+            {
+                throw MountError(
+                    slot,
+                    cardType,
+                    declaration.Unit,
+                    imagePath,
+                    "mode 'sector' requires a 16-sector 256-byte 6-and-2 image (Apple 140K, 147K, or 160K).");
+            }
+
+            return Floppy525Mode.Sector;
         }
 
         if (declaration.Mode == Floppy525Mode.Block)
@@ -125,6 +142,13 @@ public static class Floppy525UnitPolicy
                 "mode 'auto' could not resolve: media format is unknown.");
         }
 
+        if (SupportsSectorMode(mediaFormat, geometry, hasTrackView, hasBlockView))
+        {
+            return geometry!.Value.SectorOrder == SectorOrder.Dos33
+                ? Floppy525Mode.Sector
+                : Floppy525Mode.Block;
+        }
+
         if (nibbleCapable)
         {
             return Floppy525Mode.Nibble;
@@ -162,6 +186,28 @@ public static class Floppy525UnitPolicy
 
         return mediaFormat is null
             || (mediaFormat.FormFactor == MediaFormFactor.Floppy525 && mediaFormat.Encoding == MediaEncoding.Gcr62);
+    }
+
+    private static bool SupportsSectorMode(MediaFormat? mediaFormat, DiskGeometry? geometry, bool hasTrackView, bool hasBlockView)
+    {
+        if (!hasTrackView || !hasBlockView || mediaFormat is null || geometry is null)
+        {
+            return false;
+        }
+
+        if (geometry.Value.SectorsPerTrack != 16 || geometry.Value.BytesPerSector != 256)
+        {
+            return false;
+        }
+
+        if (geometry.Value.SectorOrder is not (SectorOrder.Dos33 or SectorOrder.ProDos))
+        {
+            return false;
+        }
+
+        return mediaFormat.FormFactor == MediaFormFactor.Floppy525
+            && mediaFormat.Encoding == MediaEncoding.Gcr62
+            && mediaFormat.Cylinders is 35 or 36 or 40;
     }
 
     private static InvalidOperationException MountError(

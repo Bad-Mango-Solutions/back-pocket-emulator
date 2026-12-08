@@ -101,8 +101,8 @@ public sealed class UnitTableTests
     {
         UnitTable table = UnitTable.Create(
         [
-            Declaration(2, VolumeKind.Floppy525),
-            Declaration(1, VolumeKind.Floppy525),
+            Declaration(2, VolumeKind.Floppy525, Floppy525Mode.Sector),
+            Declaration(1, VolumeKind.Floppy525, Floppy525Mode.Nibble),
         ]);
 
         Assert.Multiple(() =>
@@ -114,6 +114,23 @@ public sealed class UnitTableTests
             Assert.That(first!.ProfileUnit, Is.EqualTo(2));
             Assert.That(table.TryGetByFloppyDriveIndex(1, out UnitDescriptor? second), Is.True);
             Assert.That(second!.ProfileUnit, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// Verifies replacing a floppy525 declaration can switch between nibble and sector without changing numbering.
+    /// </summary>
+    [Test]
+    public void WithDeclaration_AllowsNibbleAndSectorCategorySwap()
+    {
+        UnitTable original = UnitTable.Create([Declaration(2, VolumeKind.Floppy525, Floppy525Mode.Nibble)]);
+        UnitTable updated = original.WithDeclaration(Declaration(2, VolumeKind.Floppy525, Floppy525Mode.Sector));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(updated[0].Mode, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(updated[0].SmartPortNumber, Is.Null);
+            Assert.That(updated[0].FloppyDriveIndex, Is.EqualTo(0));
         });
     }
 
@@ -136,6 +153,26 @@ public sealed class UnitTableTests
             expectedProfileUnits: [4, 1, 8, 3],
             expectedSmartPort: [3, 1, 4, 2],
             expectedDriveIndex: [0, null, 1, null]);
+    }
+
+    /// <summary>
+    /// Verifies sector-mode floppy525 units stay off SmartPort like nibble units.
+    /// </summary>
+    [Test]
+    public void Create_SectorFloppy525_DoesNotReserveSmartPortNumber()
+    {
+        UnitTable table = UnitTable.Create(
+        [
+            Declaration(4, VolumeKind.Floppy525, Floppy525Mode.Sector),
+            Declaration(1, VolumeKind.HardDisk),
+            Declaration(8, VolumeKind.Floppy525, Floppy525Mode.Block),
+        ]);
+
+        AssertNumbering(
+            table,
+            expectedProfileUnits: [4, 1, 8],
+            expectedSmartPort: [null, 1, 2],
+            expectedDriveIndex: [0, null, 1]);
     }
 
     /// <summary>

@@ -17,7 +17,7 @@ using BadMango.Emulator.Core.Configuration;
 /// Descriptors stay in profile order. SmartPort numbers first go to units whose kind is not
 /// <see cref="VolumeKind.Floppy525"/>, in profile order, starting at 1. Then any
 /// <see cref="VolumeKind.Floppy525"/> unit whose declaration mode is not
-/// <see cref="Floppy525Mode.Nibble"/> receives a SmartPort number, in profile order, appended
+/// <see cref="Floppy525Mode.Nibble"/> or <see cref="Floppy525Mode.Sector"/> receives a SmartPort number, in profile order, appended
 /// after non-5.25&quot; units. Every <see cref="VolumeKind.Floppy525"/> unit receives drive indexes
 /// 0 and 1 in profile order. At most two 5.25" units are accepted. Numbers are fixed for the life
 /// of a table: a reset that keeps the same declarations builds the same numbers, and replacing a
@@ -186,10 +186,10 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
             }
 
             if (existing.Kind == VolumeKind.Floppy525
-                && (existing.Mode == Floppy525Mode.Nibble) != (declaration.Mode == Floppy525Mode.Nibble))
+                && IsNibbleSideMode(existing.Mode) != IsNibbleSideMode(declaration.Mode))
             {
                 throw new ArgumentException(
-                    $"Profile unit {declaration.Unit} is already configured and its floppy525 mode cannot change between nibble and block/auto.",
+                    $"Profile unit {declaration.Unit} is already configured and its floppy525 mode cannot change between nibble/sector and block/auto.",
                     nameof(declaration));
             }
 
@@ -253,6 +253,9 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
 
         return assignedCount;
     }
+
+    private static bool IsNibbleSideMode(Floppy525Mode mode)
+        => mode is Floppy525Mode.Nibble or Floppy525Mode.Sector;
 
     private bool TryGet(Dictionary<int, int> indexByKey, int key, [NotNullWhen(true)] out UnitDescriptor? descriptor)
     {

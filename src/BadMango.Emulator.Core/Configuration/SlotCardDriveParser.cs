@@ -528,6 +528,7 @@ public static class SlotCardDriveParser
         {
             "auto" => Floppy525Mode.Auto,
             "nibble" => Floppy525Mode.Nibble,
+            "sector" => Floppy525Mode.Sector,
             "block" => Floppy525Mode.Block,
             _ => throw new InvalidOperationException(
                 $"Slot {card.Slot} ({card.Type}) drive unit {unit}: unsupported mode '{modeValue.GetString()}'."),

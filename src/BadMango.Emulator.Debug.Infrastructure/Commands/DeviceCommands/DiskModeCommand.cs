@@ -28,14 +28,14 @@ public sealed class DiskModeCommand : CommandHandlerBase, ICommandHelp
     public override IReadOnlyList<string> Aliases { get; } = ["diskmode"];
 
     /// <inheritdoc />
-    public override string Usage => "disk-mode <slot|alias>:<unit> <nibble|block|auto> [--force]";
+    public override string Usage => "disk-mode <slot|alias>:<unit> <nibble|sector|block|auto> [--force]";
 
     /// <inheritdoc />
     public string Synopsis => this.Usage;
 
     /// <inheritdoc />
     public string DetailedDescription =>
-        "Switches one DrivePort floppy525 profile unit between nibble and block routing at runtime. " +
+        "Switches one DrivePort floppy525 profile unit between nibble-side and block routing at runtime. " +
         "The switch is rejected when the unit is busy unless --force is supplied.";
 
     /// <inheritdoc />
@@ -53,6 +53,7 @@ public sealed class DiskModeCommand : CommandHandlerBase, ICommandHelp
     public IReadOnlyList<string> Examples { get; } =
     [
         "disk-mode driveport:1 block",
+        "disk-mode driveport:1 sector",
         "disk mode 5:1 auto --force",
     ];
 
@@ -81,7 +82,7 @@ public sealed class DiskModeCommand : CommandHandlerBase, ICommandHelp
 
         if (!TryParseMode(args[1], out Floppy525Mode mode))
         {
-            return CommandResult.Error($"Unknown mode '{args[1]}'. Expected nibble, block, or auto.");
+            return CommandResult.Error($"Unknown mode '{args[1]}'. Expected nibble, sector, block, or auto.");
         }
 
         bool force = false;
@@ -131,6 +132,12 @@ public sealed class DiskModeCommand : CommandHandlerBase, ICommandHelp
         if (string.Equals(raw, "block", StringComparison.OrdinalIgnoreCase))
         {
             mode = Floppy525Mode.Block;
+            return true;
+        }
+
+        if (string.Equals(raw, "sector", StringComparison.OrdinalIgnoreCase))
+        {
+            mode = Floppy525Mode.Sector;
             return true;
         }
 
