@@ -42,6 +42,27 @@ public class BusBlockCopySectorTests
     }
 
     /// <summary>
+    /// Verifies a sector is read through <see cref="ICpu.Read8"/>.
+    /// </summary>
+    [Test]
+    public void ReadSector_Reads256BytesThroughCpu()
+    {
+        var cpu = new Mock<ICpu>();
+        cpu.Setup(c => c.Read8(It.IsAny<Addr>()))
+            .Returns((Addr address) => (byte)(address - 0x0800));
+
+        byte[] destination = new byte[256];
+        BusBlockCopy.ReadSector(cpu.Object, 0x0800, destination);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(destination[0], Is.EqualTo(0));
+            Assert.That(destination[255], Is.EqualTo(255));
+            cpu.Verify(c => c.Read8(It.IsAny<Addr>()), Times.Exactly(256));
+        });
+    }
+
+    /// <summary>
     /// Verifies a sector copy rejects a 512-byte buffer.
     /// </summary>
     [Test]

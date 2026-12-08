@@ -200,7 +200,7 @@ public sealed class SectorImageMedia
     /// <summary>
     /// I525Media view over the parent image.
     /// </summary>
-    private sealed class TrackView : I525Media, ITrackWriteDiagnostic, IVolumeReaders
+    private sealed class TrackView : I525Media, ITrackWriteDiagnostic, IVolumeReaders, ISectorImageMediaProvider
     {
         private readonly SectorImageMedia parent;
         private IReadOnlyList<int> lastWriteUndecodedSectors = Array.Empty<int>();
@@ -219,6 +219,9 @@ public sealed class SectorImageMedia
 
         /// <inheritdoc />
         public ISectorReader Sectors => this.sectors ??= new SectorImageSectorReader(this.parent);
+
+        /// <inheritdoc />
+        public SectorImageMedia SectorImage => this.parent;
 
         /// <inheritdoc />
         public DiskGeometry Geometry => this.parent.geometry;

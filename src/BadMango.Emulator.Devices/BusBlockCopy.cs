@@ -62,6 +62,28 @@ public static class BusBlockCopy
             throw new ArgumentException("A block copy must contain exactly 512 bytes.", nameof(data));
         }
 
+        ReadBytes(cpu, address, data);
+    }
+
+    /// <summary>
+    /// Reads a 256-byte sector from CPU-visible memory.
+    /// </summary>
+    /// <param name="cpu">The CPU used to perform each byte read.</param>
+    /// <param name="address">The starting 16-bit address.</param>
+    /// <param name="data">The destination for the sector bytes.</param>
+    public static void ReadSector(ICpu cpu, ushort address, Span<byte> data)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        if (data.Length != SectorSize)
+        {
+            throw new ArgumentException("A sector copy must contain exactly 256 bytes.", nameof(data));
+        }
+
+        ReadBytes(cpu, address, data);
+    }
+
+    private static void ReadBytes(ICpu cpu, ushort address, Span<byte> data)
+    {
         ushort current = address;
         for (int index = 0; index < data.Length; index++)
         {

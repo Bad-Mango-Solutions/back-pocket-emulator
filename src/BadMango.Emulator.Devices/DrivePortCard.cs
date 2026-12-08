@@ -17,6 +17,7 @@ using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Storage;
+using BadMango.Emulator.Storage.FileSystems;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
@@ -58,10 +59,12 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
     private readonly SlotIOHandlers handlers = new();
     private readonly ILogger logger;
+    private readonly BlockTimingOptions timing;
     private readonly BlockDeviceRuntime runtime;
     private readonly IwmRegisterBlock iwm;
     private readonly byte[] decodedTrack = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
     private readonly byte[] blockTransfer = new byte[BootBlockSize];
+    private readonly byte[] sectorTransfer = new byte[GcrEncoder.BytesPerSector];
     private readonly Drive525[] floppyDrives = new Drive525[MaxFloppyUnits];
     private readonly Dictionary<int, FloppyRuntimeState> floppyRuntimeStates = [];
     private readonly BlockPrFailureGuard prFailureGuard = new();
@@ -108,6 +111,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
         this.logger = logger.ForContext<DrivePortCard>();
+        this.timing = timing;
         runtime = new BlockDeviceRuntime(timing, this.logger);
         iwm = new IwmRegisterBlock(this.logger);
         iwm.AttachToIoPage(handlers);
@@ -610,6 +614,18 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 return true;
             }
 
+            if (state.SectorCommandInFlight)
+            {
+                reason = "a sector command is in flight";
+                return true;
+            }
+
+            if (state.SectorWritePending)
+            {
+                reason = "sector writes are unflushed";
+                return true;
+            }
+
             return false;
         }
 
@@ -675,12 +691,13 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <param name="imagePath">The mounted image path, or <see langword="null"/>.</param>
     /// <remarks>
     /// Re-insert over a mounted disk flushes that disk before the swap is posted, matching
-    /// <see cref="DiskIIController.Mount(int, I525Media, string?)"/>. A failed write-back rejects
-    /// the mount and leaves the current disk in place. The posted swap flushes the nibble side
-    /// again, best-effort, so a write that lands after the probe is not dropped. That second
-    /// flush logs a warning (<c>deferred re-insert flush</c>, <c>Data may be lost</c>) and
-    /// continues when it fails. <see cref="Drive525.Flush"/> is not used: it logs and drops the
-    /// failure, and a queued swap cannot throw that failure back to the caller.
+    /// <see cref="DiskIIController.Mount(int, I525Media, string?)"/>. Unflushed trapped sector
+    /// writes are flushed with the same rejection: a failed write-back leaves the current disk
+    /// in place. The posted swap flushes the nibble side again, best-effort, so a write that
+    /// lands after the probe is not dropped. That second flush logs a warning
+    /// (<c>deferred re-insert flush</c>, <c>Data may be lost</c>) and continues when it fails.
+    /// <see cref="Drive525.Flush"/> is not used: it logs and drops the failure, and a queued
+    /// swap cannot throw that failure back to the caller.
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="media"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
@@ -731,6 +748,22 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         FloppyRuntimeState state = GetFloppyRuntimeState(profileUnit);
+        try
+        {
+            CommitPendingSectorWrites(state);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            logger.Warning(
+                ex,
+                "DrivePort (slot {Slot}): implicit eject of floppy525 unit {Unit} for re-insert rejected. Flush of the mounted sector image failed.",
+                slotNumber,
+                profileUnit);
+            throw new InvalidOperationException(
+                $"Cannot mount over existing disk in drive {profileUnit}: flush of currently mounted disk failed: {ex.Message}",
+                ex);
+        }
+
         ApplyFloppyRouting(
             profileUnit,
             state,
@@ -756,18 +789,48 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     {
         int driveIndex = RequireFloppyDriveIndex(profileUnit);
         iwm.Flush(driveIndex);
+        CommitPendingSectorWrites(GetFloppyRuntimeState(profileUnit));
     }
 
     /// <summary>
     /// Ejects one profile unit on the IWM side.
     /// </summary>
     /// <param name="profileUnit">The profile unit id.</param>
-    /// <returns><see langword="true"/> when the eject was accepted.</returns>
+    /// <returns>
+    /// <see langword="true"/> when the eject was accepted. A failed sector-image or nibble
+    /// flush returns <see langword="false"/> and leaves the image mounted.
+    /// </returns>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="profileUnit"/> is not a configured floppy unit.</exception>
+    /// <remarks>
+    /// Pending sector writes are flushed before the mechanism unmounts. A successful eject
+    /// drops the runtime sector image, track media, cached volume, and unflushed-write flag
+    /// so a later RWTS call is not serviced against the ejected disk.
+    /// </remarks>
     public bool EjectFloppyProfileUnit(int profileUnit)
     {
         int driveIndex = RequireFloppyDriveIndex(profileUnit);
-        return iwm.Eject(driveIndex);
+        FloppyRuntimeState state = GetFloppyRuntimeState(profileUnit);
+        try
+        {
+            CommitPendingSectorWrites(state);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            logger.Warning(
+                ex,
+                "DrivePort (slot {Slot}): eject of floppy525 unit {Unit} rejected. Sector image flush failed.",
+                slotNumber,
+                profileUnit);
+            return false;
+        }
+
+        if (!iwm.Eject(driveIndex))
+        {
+            return false;
+        }
+
+        ClearEjectedFloppyImage(state);
+        return true;
     }
 
     /// <inheritdoc />
@@ -1233,6 +1296,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private static TrapResult GiveUpScan()
         => TrapResult.SuccessWithRedirect(new Cycle(3), ScanGiveUpAddress);
 
+    private static bool IsValidRwtsVtoc(ReadOnlySpan<byte> sector, DiskGeometry geometry)
+        => Dos33Layout.IsVtoc(sector, geometry.TrackCount, geometry.SectorsPerTrack);
+
     private static BlockTimingOptions ParseTimingOptions(JsonElement? cardConfig)
     {
         if (cardConfig is not { ValueKind: JsonValueKind.Object } config)
@@ -1495,6 +1561,38 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         FlushFloppyProfileUnit(profileUnit);
     }
 
+    /// <summary>
+    /// Writes pending trapped sector changes through to the backing store.
+    /// </summary>
+    /// <param name="state">The floppy unit whose sector image may be unflushed.</param>
+    /// <exception cref="InvalidOperationException">The medium rejected the write.</exception>
+    /// <exception cref="ArgumentException">The medium rejected the sector address or buffer.</exception>
+    /// <exception cref="IOException">The backing store failed.</exception>
+    /// <exception cref="UnauthorizedAccessException">The host denied the write.</exception>
+    private void CommitPendingSectorWrites(FloppyRuntimeState state)
+    {
+        if (state.SectorWritePending && state.SectorImage is SectorImageMedia image)
+        {
+            image.Flush();
+            state.SectorWritePending = false;
+        }
+    }
+
+    /// <summary>
+    /// Drops the mounted image from a floppy unit after the mechanism has accepted an eject.
+    /// </summary>
+    /// <param name="state">The runtime state cleared so RWTS is not serviced against the ejected image.</param>
+    private void ClearEjectedFloppyImage(FloppyRuntimeState state)
+    {
+        state.TrackMedia = null;
+        state.BlockMedia = null;
+        state.MediaFormat = null;
+        state.ImagePath = null;
+        state.SectorImage = null;
+        state.CachedVolume = null;
+        state.SectorWritePending = false;
+    }
+
     private Floppy525Mode ApplyFloppyRouting(
         int profileUnit,
         FloppyRuntimeState state,
@@ -1506,6 +1604,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         bool markDiskSwitched,
         bool reinsertFlush)
     {
+        CommitPendingSectorWrites(state);
         int driveIndex = RequireFloppyDriveIndex(profileUnit);
         Floppy525Mode requested = requestedMode ?? state.RequestedMode;
         Floppy525MountResolution mounted = ResolveMountedMode(
@@ -1542,6 +1641,11 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         state.BlockMedia = blockMedia;
         state.MediaFormat = mediaFormat;
         state.ImagePath = routedPath;
+        state.SectorImage = (trackMedia as ISectorImageMediaProvider)?.SectorImage;
+        state.WriteProtect = unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor)
+            && descriptor.Declaration.WriteProtect;
+        state.SectorWritePending = false;
+        RefreshRwtsVolume(state);
         UpdateRwtsRecognitionTraps();
 
         Post(() =>
@@ -1900,7 +2004,14 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             return TrapResult.NotHandled;
         }
 
-        lastRwtsCallValid = IsValidRwtsCall(cpu, context);
+        lastRwtsCallValid = TryResolveRwtsCall(
+            cpu,
+            context,
+            out Addr iob,
+            out DrivePortCard? selectedCard,
+            out int profileUnit,
+            out FloppyRuntimeState? state,
+            out byte command);
         if (logger.IsEnabled(LogEventLevel.Debug))
         {
             logger.Debug(
@@ -1909,7 +2020,15 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 lastRwtsCallValid == true ? "passed" : "failed");
         }
 
-        return TrapResult.NotHandled;
+        if (lastRwtsCallValid != true
+            || selectedCard is null
+            || state is null
+            || command == 0x04)
+        {
+            return TrapResult.NotHandled;
+        }
+
+        return selectedCard.ServiceRwtsCall(cpu, iob, profileUnit, state, command);
     }
 
     private bool TryReadRwtsTarget(ICpu? cpu, IMemoryBus bus, out Addr target)
@@ -1955,11 +2074,22 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         return bus.Read8(in access);
     }
 
-    private bool IsValidRwtsCall(ICpu cpu, IEventContext context)
+    private bool TryResolveRwtsCall(
+        ICpu cpu,
+        IEventContext context,
+        out Addr iob,
+        out DrivePortCard? selectedCard,
+        out int profileUnit,
+        out FloppyRuntimeState? state,
+        out byte command)
     {
-        Addr iob = (Addr)(cpu.Registers.Y.GetByte() | (cpu.Registers.A.GetByte() << 8));
+        iob = (Addr)(cpu.Registers.Y.GetByte() | (cpu.Registers.A.GetByte() << 8));
+        selectedCard = null;
+        profileUnit = 0;
+        state = null;
+        command = cpu.Peek8(iob + 0x0C);
         if (cpu.Peek8(iob) != 0x01
-            || cpu.Peek8(iob + 0x0C) is not (0x00 or 0x01 or 0x02 or 0x04))
+            || command is not (0x00 or 0x01 or 0x02 or 0x04))
         {
             return false;
         }
@@ -1977,7 +2107,8 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             return false;
         }
 
-        IDriveControllerRegistry? controllers = context.GetComponent<IDriveControllerRegistry>();
+        IDriveControllerRegistry? controllers =
+            (eventContext ?? context).GetComponent<IDriveControllerRegistry>();
         if (controllers is null)
         {
             return false;
@@ -1987,8 +2118,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         {
             if (binding.Host is DrivePortCard card
                 && binding.PrimarySlot == slot
-                && card.HasRwtsSectorDrive(drive))
+                && card.TryGetRwtsSectorState(drive, out profileUnit, out state))
             {
+                selectedCard = card;
                 return true;
             }
         }
@@ -1996,20 +2128,190 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         return false;
     }
 
-    private bool HasRwtsSectorDrive(int drive)
+    private bool TryGetRwtsSectorState(int drive, out int profileUnit, out FloppyRuntimeState? state)
     {
         int driveIndex = drive - 1;
         foreach (UnitDescriptor descriptor in unitTable)
         {
             if (descriptor.FloppyDriveIndex == driveIndex
-                && floppyRuntimeStates.TryGetValue(descriptor.ProfileUnit, out FloppyRuntimeState? state)
-                && state?.OfferedMode == Floppy525Mode.Sector)
+                && floppyRuntimeStates.TryGetValue(descriptor.ProfileUnit, out FloppyRuntimeState? candidate)
+                && candidate?.OfferedMode == Floppy525Mode.Sector
+                && candidate.ActiveMode == Floppy525Mode.Sector)
             {
+                profileUnit = descriptor.ProfileUnit;
+                state = candidate;
                 return true;
             }
         }
 
+        profileUnit = 0;
+        state = null;
         return false;
+    }
+
+    private TrapResult ServiceRwtsCall(
+        ICpu cpu,
+        Addr iob,
+        int profileUnit,
+        FloppyRuntimeState state,
+        byte command)
+    {
+        // An empty sector bay, or a mount with no 16x256 sector image, stays on the IWM.
+        // The shared entry trap stays armed; this call falls through to guest RWTS.
+        if (state.SectorImage is null)
+        {
+            return TrapResult.NotHandled;
+        }
+
+        state.SectorCommandInFlight = true;
+        try
+        {
+            cpu.Poke8(iob + 0x0F, cpu.Peek8(iob + 0x01));
+            cpu.Poke8(iob + 0x10, cpu.Peek8(iob + 0x02));
+            byte result = ExecuteRwtsCommand(cpu, iob, profileUnit, state, command);
+            cpu.Poke8(iob + 0x0D, result);
+            cpu.Registers.P.SetCarry(result != 0);
+            if (result is 0 or 0x20 && state.CachedVolume is byte volume)
+            {
+                cpu.Poke8(iob + 0x0E, volume);
+            }
+
+            return TrapResult.Success(GetRwtsCycles(command));
+        }
+        finally
+        {
+            state.SectorCommandInFlight = false;
+        }
+    }
+
+    private byte ExecuteRwtsCommand(
+        ICpu cpu,
+        Addr iob,
+        int profileUnit,
+        FloppyRuntimeState state,
+        byte command)
+    {
+        int track = cpu.Peek8(iob + 0x04);
+        int sector = cpu.Peek8(iob + 0x05);
+        byte expectedVolume = cpu.Peek8(iob + 0x03);
+        SectorImageMedia image = state.SectorImage
+            ?? throw new InvalidOperationException("A trapped sector call requires a mounted sector image.");
+        if ((uint)track >= (uint)image.Geometry.TrackCount
+            || (uint)sector >= (uint)image.Geometry.SectorsPerTrack)
+        {
+            return 0x40;
+        }
+
+        if (expectedVolume != 0 && state.CachedVolume is null)
+        {
+            return 0x20;
+        }
+
+        if (expectedVolume != 0 && expectedVolume != state.CachedVolume)
+        {
+            return 0x20;
+        }
+
+        if (command == 0x02
+            && (state.WriteProtect || image.IsReadOnly))
+        {
+            return 0x10;
+        }
+
+        try
+        {
+            int physical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, sector);
+            int driveIndex = RequireFloppyDriveIndex(profileUnit);
+            Drive525 drive = floppyDrives[driveIndex];
+            if (command == 0x00)
+            {
+                return 0;
+            }
+
+            if (drive.IsTrackCached(track) && drive.IsTrackDirty)
+            {
+                drive.FlushOrThrow();
+            }
+
+            ushort buffer = (ushort)(cpu.Peek8(iob + 0x08) | (cpu.Peek8(iob + 0x09) << 8));
+            if (command == 0x01)
+            {
+                image.ReadSectorPhysical(track, physical, sectorTransfer);
+                BusBlockCopy.WriteSector(cpu, buffer, sectorTransfer);
+                return 0;
+            }
+
+            BusBlockCopy.ReadSector(cpu, buffer, sectorTransfer);
+            image.WriteSectorPhysical(track, physical, sectorTransfer);
+            drive.DropTrackCache(track);
+            if (iwm.SelectedDriveIndex == driveIndex)
+            {
+                iwm.InvalidateByteReady();
+            }
+
+            state.SectorWritePending = true;
+            if (track == Dos33Layout.VtocTrack && sector == Dos33Layout.VtocSector)
+            {
+                state.CachedVolume = IsValidRwtsVtoc(sectorTransfer, image.Geometry)
+                    ? sectorTransfer[Dos33Layout.Vtoc.VolumeOffset]
+                    : null;
+            }
+
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            if (logger.IsEnabled(LogEventLevel.Debug))
+            {
+                logger.Debug(ex, "DrivePort RWTS command {Command:X2} failed for unit {Unit}.", command, profileUnit);
+            }
+
+            return 0x40;
+        }
+    }
+
+    private Cycle GetRwtsCycles(byte command)
+    {
+        ulong cycles = command switch
+        {
+            0x00 => (ulong)timing.StatusCycles,
+            0x01 => (ulong)timing.ReadCycles,
+            0x02 => (ulong)timing.WriteCycles,
+            _ => 0,
+        };
+        if (command is 0x01 or 0x02 && timing.Mode == BlockTimingMode.Approximate)
+        {
+            cycles += (ulong)timing.CyclesPerBlock;
+        }
+
+        return new Cycle(cycles);
+    }
+
+    private void RefreshRwtsVolume(FloppyRuntimeState state)
+    {
+        state.CachedVolume = null;
+        if (state.SectorImage is not SectorImageMedia image
+            || image.Geometry.TrackCount <= Dos33Layout.VtocTrack)
+        {
+            return;
+        }
+
+        try
+        {
+            int physical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, Dos33Layout.VtocSector);
+            image.ReadSectorPhysical(Dos33Layout.VtocTrack, physical, sectorTransfer);
+            if (IsValidRwtsVtoc(sectorTransfer, image.Geometry))
+            {
+                state.CachedVolume = sectorTransfer[Dos33Layout.Vtoc.VolumeOffset];
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            if (logger.IsEnabled(LogEventLevel.Debug))
+            {
+                logger.Debug(ex, "DrivePort could not cache the mounted DOS volume.");
+            }
+        }
     }
 
     private bool HasOtherRwtsSectorCard()
@@ -2680,6 +2982,16 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         public MediaFormat? MediaFormat { get; set; } = mediaFormat;
 
         public string? ImagePath { get; set; } = imagePath;
+
+        public SectorImageMedia? SectorImage { get; set; }
+
+        public byte? CachedVolume { get; set; }
+
+        public bool WriteProtect { get; set; }
+
+        public bool SectorCommandInFlight { get; set; }
+
+        public bool SectorWritePending { get; set; }
     }
 
     private sealed class FirmwareRom : IBusTarget
