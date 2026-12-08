@@ -528,6 +528,57 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Verifies scan-armed and direct DrivePort entry produce the same boot state.
+    /// </summary>
+    [Test]
+    public void ScanAndDirectBoot_ProduceIdenticalBootState()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteHdv(root, "unit2.hdv", fill: 0x59, blocks: 2);
+            SlotCardProfile cardProfile = Card(
+                5,
+                """
+                {
+                  "drives": [
+                    { "unit": 1, "kind": "floppy35", "removable": true },
+                    { "unit": 2, "kind": "harddisk", "image": "unit2.hdv" }
+                  ]
+                }
+                """);
+
+            using (IMachine scanMachine = Build(root, cardProfile))
+            {
+                Power(scanMachine);
+                ((IBootableStorageSurface)CardIn(scanMachine, 5)).SetPendingBootCandidate(null);
+                ArmScanEntry(scanMachine.Cpu, 0xC5);
+                scanMachine.Cpu.SetPC(0xC500);
+                RunUntilPc(scanMachine, 0x0801);
+                byte[] expected = [scanMachine.Cpu.Registers.X.GetByte(), scanMachine.Cpu.Peek8(0x0800)];
+
+                using IMachine directMachine = Build(root, cardProfile);
+                Power(directMachine);
+                directMachine.Cpu.Poke8(0x0000, 0x4C);
+                directMachine.Cpu.Poke8(0x0001, 0x3C);
+                directMachine.Cpu.SetPC(0xC500);
+                RunUntilPc(directMachine, 0x0801);
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(directMachine.Cpu.GetPC(), Is.EqualTo(scanMachine.Cpu.GetPC()));
+                    Assert.That(directMachine.Cpu.Registers.X.GetByte(), Is.EqualTo(expected[0]));
+                    Assert.That(directMachine.Cpu.Peek8(0x0800), Is.EqualTo(expected[1]));
+                });
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies a targeted boot of an empty unit gives up at <c>$FABA</c> and does not boot another unit.
     /// </summary>
     [Test]
