@@ -477,6 +477,256 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// A trapped sector write commits a dirty cache on another whole track or an off-axis
+    /// quarter, keeps that cache, and does not move the head. An on-axis flush stores the
+    /// edited 0x95 sector in the image. An off-axis flush does not: that quarter is not
+    /// decoded into the sector image. The trapped sector write is intact either way.
+    /// </summary>
+    /// <param name="quarterTrack">The dirty cache's quarter-track.</param>
+    [TestCase(1)]
+    [TestCase(4)]
+    public void RwtsService_Write_FlushesAndKeepsDifferentQuarterTrackCache(int quarterTrack)
+    {
+        using IMachine machine = RwtsDrivePort();
+        DrivePortCard card = CardIn(machine, 7);
+        const ushort target = 0xA123;
+        const int editedPhysical = 0;
+        int writtenPhysical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, 1);
+        int cachedWholeTrack = quarterTrack >> 2;
+        bool onAxis = (quarterTrack & 0x03) == 0;
+        Power(machine);
+        using var fixture = MountRwtsImage(machine, card, SectorOrder.Dos33);
+        Drive525 drive = card.GetFloppyDrive(0);
+        byte[] editedBefore = new byte[GcrEncoder.BytesPerSector];
+        fixture.Image.ReadSectorPhysical(cachedWholeTrack, editedPhysical, editedBefore);
+        byte[] nibbleSector = new byte[GcrEncoder.BytesPerSector];
+        Array.Fill(nibbleSector, (byte)0x95);
+        byte[] encoded = EncodeTrackReplacingSector(fixture.Image, cachedWholeTrack, editedPhysical, nibbleSector);
+        byte[] loaded = new byte[encoded.Length];
+        Assert.That(drive.TryCopyQuarterTrack(quarterTrack, loaded), Is.True);
+        byte[]? cached = drive.CachedTrack;
+        WriteCachedNibbles(drive, encoded);
+        PlantRwts(machine.Cpu, target);
+        PlantRwtsCall(machine.Cpu, 0x02, 0, 1, 0x3000, expectedVolume: 254);
+        byte[] writtenExpected = new byte[GcrEncoder.BytesPerSector];
+        Array.Fill(writtenExpected, (byte)0xCC);
+        PlantBytes(machine.Cpu, 0x3000, writtenExpected);
+
+        TrapResult result = InvokeRwts(machine, target);
+        byte[] editedAfter = new byte[GcrEncoder.BytesPerSector];
+        fixture.Image.ReadSectorPhysical(cachedWholeTrack, editedPhysical, editedAfter);
+        byte[] written = new byte[GcrEncoder.BytesPerSector];
+        fixture.Image.ReadSectorPhysical(0, writtenPhysical, written);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Handled, Is.True);
+            Assert.That(drive.IsTrackDirty, Is.False);
+            Assert.That(drive.CachedTrack, Is.SameAs(cached));
+            Assert.That(drive.CachedTrack, Is.EqualTo(encoded));
+            Assert.That(drive.QuarterTrack, Is.EqualTo(quarterTrack));
+            Assert.That(editedBefore, Is.Not.EqualTo(nibbleSector));
+            Assert.That(editedAfter, Is.EqualTo(onAxis ? nibbleSector : editedBefore));
+            Assert.That(written, Is.EqualTo(writtenExpected));
+        });
+    }
+
+    /// <summary>
+    /// A kept off-axis cache can still hold the written track's pre-write nibbles.
+    /// Editing that cache and flushing it does not put those sectors back: an off-axis
+    /// quarter does not decode into the sector image.
+    /// </summary>
+    [Test]
+    public void RwtsService_Write_OffAxisFlushDoesNotRestoreSectorWrite()
+    {
+        using IMachine machine = RwtsDrivePort();
+        DrivePortCard card = CardIn(machine, 7);
+        const ushort target = 0xA123;
+        const int track = 4;
+        const int sector = 9;
+        const int quarterTrack = (track * 4) + 1;
+        int physical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, sector);
+        Power(machine);
+        using var fixture = MountRwtsImage(machine, card, SectorOrder.Dos33);
+        Drive525 drive = card.GetFloppyDrive(0);
+        byte[] preWrite = new byte[GcrEncoder.BytesPerSector];
+        Array.Fill(preWrite, (byte)0x36);
+        fixture.Image.WriteSectorPhysical(track, physical, preWrite);
+        byte[] preWriteNibbles = EncodeTrackReplacingSector(fixture.Image, track, physical, preWrite);
+        byte[] loaded = new byte[preWriteNibbles.Length];
+        Assert.That(drive.TryCopyQuarterTrack(quarterTrack, loaded), Is.True);
+        byte[]? cached = drive.CachedTrack;
+        WriteCachedNibbles(drive, preWriteNibbles);
+        byte[] expected = new byte[GcrEncoder.BytesPerSector];
+        Array.Fill(expected, (byte)0xC9);
+        PlantBytes(machine.Cpu, 0x3000, expected);
+        PlantRwts(machine.Cpu, target);
+        PlantRwtsCall(machine.Cpu, 0x02, track, sector, 0x3000, expectedVolume: 254);
+
+        TrapResult result = InvokeRwts(machine, target);
+        drive.SetWriteRequest(true);
+        bool unrelatedStored = drive.WriteData(0x95, now: null).Stored;
+        drive.SetWriteRequest(false);
+        bool dirtyBeforeFlush = drive.IsTrackDirty;
+        drive.FlushOrThrow();
+        byte[] stored = new byte[GcrEncoder.BytesPerSector];
+        fixture.Image.ReadSectorPhysical(track, physical, stored);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Handled, Is.True);
+            Assert.That(loaded, Is.All.EqualTo(GcrEncoder.GapByte));
+            Assert.That(unrelatedStored, Is.True);
+            Assert.That(dirtyBeforeFlush, Is.True);
+            Assert.That(drive.IsTrackDirty, Is.False);
+            Assert.That(drive.QuarterTrack, Is.EqualTo(quarterTrack));
+            Assert.That(cached, Is.Not.Null);
+            Assert.That(drive.CachedTrack, Is.SameAs(cached));
+            Assert.That(cached![0], Is.EqualTo((byte)0x95));
+            Assert.That(cached.AsSpan(1).ToArray(), Is.EqualTo(preWriteNibbles.AsSpan(1).ToArray()));
+            Assert.That(stored, Is.EqualTo(expected));
+        });
+    }
+
+    /// <summary>
+    /// A trapped read flushes dirty on-axis nibble edits and returns those sector bytes.
+    /// </summary>
+    [Test]
+    public void RwtsService_Read_SeesUnflushedNibbleEdits()
+    {
+        using IMachine machine = RwtsDrivePort();
+        DrivePortCard card = CardIn(machine, 7);
+        const ushort target = 0xA123;
+        const int track = 4;
+        const int sector = 9;
+        int physical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, sector);
+        const ushort buffer = 0x3000;
+        Power(machine);
+        using var fixture = MountRwtsImage(machine, card, SectorOrder.Dos33);
+        byte[] expected = new byte[256];
+        for (int index = 0; index < expected.Length; index++)
+        {
+            expected[index] = (byte)(index ^ 0xA5);
+        }
+
+        WriteNibbleSector(card.GetFloppyDrive(0), fixture.Image, track, physical, expected);
+        PlantRwts(machine.Cpu, target);
+        PlantRwtsCall(machine.Cpu, 0x01, track, sector, buffer, expectedVolume: 254);
+
+        TrapResult result = InvokeRwts(machine, target);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Handled, Is.True);
+            Assert.That(ReadGuest(machine.Cpu, buffer, 256), Is.EqualTo(expected));
+        });
+    }
+
+    /// <summary>
+    /// A trapped read commits a dirty cache on a different track, keeps that cache,
+    /// leaves the head where it is, and returns the requested sector.
+    /// </summary>
+    [Test]
+    public void RwtsService_Read_FlushesAndKeepsDifferentTrackCache()
+    {
+        using IMachine machine = RwtsDrivePort();
+        DrivePortCard card = CardIn(machine, 7);
+        const ushort target = 0xA123;
+        const int cachedTrack = 1;
+        const int readTrack = 4;
+        const int readSector = 9;
+        const int editedPhysical = 0;
+        const ushort buffer = 0x3000;
+        int readPhysical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, readSector);
+        Power(machine);
+        using var fixture = MountRwtsImage(machine, card, SectorOrder.Dos33);
+        Drive525 drive = card.GetFloppyDrive(0);
+        byte[] readExpected = new byte[GcrEncoder.BytesPerSector];
+        Array.Fill(readExpected, (byte)0x5A);
+        fixture.Image.WriteSectorPhysical(readTrack, readPhysical, readExpected);
+        byte[] nibbleSector = new byte[GcrEncoder.BytesPerSector];
+        Array.Fill(nibbleSector, (byte)0x95);
+        byte[] encoded = EncodeTrackReplacingSector(fixture.Image, cachedTrack, editedPhysical, nibbleSector);
+        byte[] loaded = new byte[encoded.Length];
+        Assert.That(drive.TryCopyQuarterTrack(cachedTrack * 4, loaded), Is.True);
+        byte[]? cached = drive.CachedTrack;
+        WriteCachedNibbles(drive, encoded);
+        PlantRwts(machine.Cpu, target);
+        PlantRwtsCall(machine.Cpu, 0x01, readTrack, readSector, buffer, expectedVolume: 254);
+
+        TrapResult result = InvokeRwts(machine, target);
+        byte[] edited = new byte[GcrEncoder.BytesPerSector];
+        fixture.Image.ReadSectorPhysical(cachedTrack, editedPhysical, edited);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Handled, Is.True);
+            Assert.That(ReadGuest(machine.Cpu, buffer, GcrEncoder.BytesPerSector), Is.EqualTo(readExpected));
+            Assert.That(edited, Is.EqualTo(nibbleSector));
+            Assert.That(drive.IsTrackDirty, Is.False);
+            Assert.That(drive.CachedTrack, Is.SameAs(cached));
+            Assert.That(drive.CachedTrack, Is.EqualTo(encoded));
+            Assert.That(drive.QuarterTrack, Is.EqualTo(cachedTrack * 4));
+        });
+    }
+
+    /// <summary>
+    /// A trapped sector write commits the matching dirty cache and then drops it, so a
+    /// later nibble read and an unrelated flush cannot restore the pre-write track.
+    /// </summary>
+    [Test]
+    public void RwtsService_Write_NextNibbleReadUsesSectorWrite()
+    {
+        // Arrange
+        using IMachine machine = RwtsDrivePort();
+        DrivePortCard card = CardIn(machine, 7);
+        const ushort target = 0xA123;
+        const int track = 4;
+        const int sector = 9;
+        int physical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, sector);
+        Power(machine);
+        using var fixture = MountRwtsImage(machine, card, SectorOrder.Dos33);
+        Drive525 drive = card.GetFloppyDrive(0);
+        byte[] preWrite = new byte[GcrEncoder.BytesPerSector];
+        Array.Fill(preWrite, (byte)0x36);
+        WriteNibbleSector(drive, fixture.Image, track, physical, preWrite);
+        byte[] expected = new byte[GcrEncoder.BytesPerSector];
+        Array.Fill(expected, (byte)0xC9);
+        PlantBytes(machine.Cpu, 0x3000, expected);
+        PlantRwts(machine.Cpu, target);
+        PlantRwtsCall(machine.Cpu, 0x02, track, sector, 0x3000, expectedVolume: 254);
+
+        // Act
+        TrapResult result = InvokeRwts(machine, target);
+        byte[] nibbles = new byte[fixture.Image.As525Media().OptimalTrackLength];
+        bool copied = drive.TryCopyQuarterTrack(track * 4, nibbles);
+        byte[] decoded = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
+        int decodedMask = GcrEncoder.DecodeTrack(nibbles, decoded);
+        drive.SetWriteRequest(true);
+        bool unrelatedStored = drive.WriteData(0x95, now: null).Stored;
+        drive.SetWriteRequest(false);
+        bool dirtyBeforeFlush = drive.IsTrackDirty;
+        drive.FlushOrThrow();
+        byte[] stored = new byte[GcrEncoder.BytesPerSector];
+        fixture.Image.ReadSectorPhysical(track, physical, stored);
+
+        // Assert
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Handled, Is.True);
+            Assert.That(copied, Is.True);
+            Assert.That(unrelatedStored, Is.True);
+            Assert.That(dirtyBeforeFlush, Is.True);
+            Assert.That(decodedMask & (1 << physical), Is.Not.Zero);
+            Assert.That(
+                decoded.AsSpan(physical * GcrEncoder.BytesPerSector, GcrEncoder.BytesPerSector).ToArray(),
+                Is.EqualTo(expected));
+            Assert.That(drive.IsTrackDirty, Is.False);
+            Assert.That(stored, Is.EqualTo(expected));
+        });
+    }
+
+    /// <summary>
     /// Write errors and bad addresses return the DOS RWTS codes without changing the image.
     /// </summary>
     [Test]
@@ -2295,6 +2545,51 @@ public sealed class DrivePortCardTests
     {
         Assert.That(card.TryGetFloppyDriveSnapshotForProfileUnit(1, out _, out DriveSnapshot snapshot), Is.True);
         return snapshot;
+    }
+
+    private static void WriteNibbleSector(
+        Drive525 drive,
+        SectorImageMedia image,
+        int track,
+        int physical,
+        ReadOnlySpan<byte> sector)
+    {
+        byte[] updated = EncodeTrackReplacingSector(image, track, physical, sector);
+        byte[] initial = new byte[updated.Length];
+        Assert.That(drive.TryCopyQuarterTrack(track * 4, initial), Is.True);
+        WriteCachedNibbles(drive, updated);
+        Assert.That(drive.IsTrackDirty, Is.True);
+    }
+
+    private static byte[] EncodeTrackReplacingSector(
+        SectorImageMedia image,
+        int track,
+        int physical,
+        ReadOnlySpan<byte> sector)
+    {
+        int sectorLength = GcrEncoder.BytesPerSector;
+        byte[] sectors = new byte[SectorSkew.SectorsPerTrack * sectorLength];
+        for (int index = 0; index < SectorSkew.SectorsPerTrack; index++)
+        {
+            image.ReadSectorPhysical(track, index, sectors.AsSpan(index * sectorLength, sectorLength));
+        }
+
+        sector.CopyTo(sectors.AsSpan(physical * sectorLength, sectorLength));
+        byte[] encoded = new byte[image.As525Media().OptimalTrackLength];
+        GcrEncoder.EncodeTrack(image.Volume, track, sectors, encoded);
+        return encoded;
+    }
+
+    private static void WriteCachedNibbles(Drive525 drive, ReadOnlySpan<byte> nibbles)
+    {
+        Assert.That(drive.SpinPosition, Is.Zero);
+        drive.SetWriteRequest(true);
+        foreach (byte value in nibbles)
+        {
+            Assert.That(drive.WriteData(value, now: null).Stored, Is.True);
+        }
+
+        drive.SetWriteRequest(false);
     }
 
     private static void PlantRwtsCall(
