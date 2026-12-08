@@ -432,7 +432,8 @@ public sealed class DrivePortFloppyMountTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(card.TryGetFloppyProfileUnitMode(ProfileUnit, out Floppy525Mode mode), Is.True);
+                Assert.That(card.TryGetFloppyProfileUnitModes(ProfileUnit, out Floppy525Mode offered, out Floppy525Mode mode), Is.True);
+                Assert.That(offered, Is.EqualTo(Floppy525Mode.Block), name);
                 Assert.That(mode, Is.EqualTo(Floppy525Mode.Block), name);
                 Assert.That(card.GetMedia(0), Is.Not.Null, name);
                 Assert.That(card.GetFloppyMedia(0), Is.Null, name);

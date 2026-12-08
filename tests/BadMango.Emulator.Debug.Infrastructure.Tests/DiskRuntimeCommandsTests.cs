@@ -2778,6 +2778,11 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(mounted.HasMedia, Is.True);
             Assert.That(mounted.MountedImagePath, Is.EqualTo(path));
             Assert.That(mounted.Kind, Is.EqualTo(VolumeKind.Floppy525));
+            Assert.That(card.TryGetFloppyProfileUnitModes(1, out Floppy525Mode offered, out Floppy525Mode storedActive), Is.True);
+            Assert.That(mounted.OfferedMode, Is.EqualTo(offered));
+            Assert.That(mounted.ActiveMode, Is.EqualTo(storedActive));
+            Assert.That(offered, Is.EqualTo(Floppy525Mode.Block));
+            Assert.That(storedActive, Is.EqualTo(Floppy525Mode.Block));
             Assert.That(eject.Success, Is.True, eject.Message);
             Assert.That(card.GetMedia(0), Is.Null);
             Assert.That(card.GetUnitSnapshot(1).HasMedia, Is.False);
@@ -2844,8 +2849,13 @@ public sealed class DiskRuntimeCommandsTests
 
         CommandResult textResult = new DiskDrivesCommand().Execute(this.debugContext, []);
         Assert.That(textResult.Success, Is.True, textResult.Message);
-        Assert.That(this.outputWriter.ToString(), Does.Contain("Drive 4: empty (kind=floppy525 smartport-unit=2"));
-        Assert.That(this.outputWriter.ToString(), Does.Contain("Drive 8: empty (kind=floppy525 smartport-unit=3"));
+        string listing = this.outputWriter.ToString();
+        string emptyAuto = DriveListing(listing, 4);
+        string emptyBlock = DriveListing(listing, 8);
+        Assert.That(emptyAuto, Does.Contain("Drive 4: empty (kind=floppy525 smartport-unit=2"));
+        Assert.That(emptyAuto, Does.Contain("offered=block active=block"));
+        Assert.That(emptyBlock, Does.Contain("Drive 8: empty (kind=floppy525 smartport-unit=3"));
+        Assert.That(emptyBlock, Does.Contain("offered=block active=block"));
 
         this.outputWriter.GetStringBuilder().Clear();
         CommandResult jsonResult = new DiskDrivesCommand().Execute(this.debugContext, ["--json"]);
@@ -2882,6 +2892,9 @@ public sealed class DiskRuntimeCommandsTests
         CommandResult autoInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:4", image]);
         CommandResult sectorInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:8", image]);
         CommandResult result = new DiskDrivesCommand().Execute(this.debugContext, []);
+        string listing = this.outputWriter.ToString();
+        string autoDrive = DriveListing(listing, 4);
+        string sectorDrive = DriveListing(listing, 8);
 
         Assert.Multiple(() =>
         {
@@ -2894,10 +2907,133 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(card.TryGetSmartPortUnitForProfileUnit(4, out int autoSmartPort), Is.True);
             Assert.That(autoSmartPort, Is.EqualTo(1));
             Assert.That(card.TryGetSmartPortUnitForProfileUnit(8, out _), Is.False);
-            Assert.That(this.outputWriter.ToString(), Does.Contain("Drive 4: mounted"));
-            Assert.That(this.outputWriter.ToString(), Does.Contain("kind=floppy525 smartport-unit=1"));
-            Assert.That(this.outputWriter.ToString(), Does.Contain("offered=sector active=nibble"));
-            Assert.That(this.outputWriter.ToString(), Does.Contain("Drive 8: mounted"));
+            Assert.That(autoDrive, Does.Contain("Drive 4: mounted"));
+            Assert.That(autoDrive, Does.Contain("kind=floppy525 smartport-unit=1"));
+            Assert.That(autoDrive, Does.Contain("offered=sector active=nibble"));
+            Assert.That(sectorDrive, Does.Contain("Drive 8: mounted"));
+            Assert.That(sectorDrive, Does.Contain("kind=floppy525 blocks="));
+            Assert.That(sectorDrive, Does.Not.Contain("smartport-unit="));
+            Assert.That(sectorDrive, Does.Contain("offered=sector active=sector"));
+        });
+    }
+
+    /// <summary>
+    /// <c>disk drives --json</c> writes floppy525 modes as enum names, matching the other debug enum fields.
+    /// </summary>
+    [Test]
+    public void DiskDrives_Json_FloppyModesSerializeAsEnumNames()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(new DriveDeclaration(4, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Auto), null, null, null);
+        card.AddUnit(new DriveDeclaration(8, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Sector), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+        string image = this.WriteSizedImage(".do", 280);
+
+        CommandResult autoInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:4", image]);
+        CommandResult sectorInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:8", image]);
+        this.outputWriter.GetStringBuilder().Clear();
+        CommandResult result = new DiskDrivesCommand().Execute(this.debugContext, ["--json"]);
+
+        Assert.That(autoInsert.Success, Is.True, autoInsert.Message);
+        Assert.That(sectorInsert.Success, Is.True, sectorInsert.Message);
+        Assert.That(result.Success, Is.True, result.Message);
+        using JsonDocument json = JsonDocument.Parse(this.outputWriter.ToString());
+        JsonElement drives = json.RootElement.GetProperty("payload")[0].GetProperty("drives");
+        JsonElement auto = DriveElement(drives, 4);
+        JsonElement sector = DriveElement(drives, 8);
+        Assert.Multiple(() =>
+        {
+            Assert.That(auto.GetProperty("offeredMode").ValueKind, Is.EqualTo(JsonValueKind.String));
+            Assert.That(auto.GetProperty("activeMode").ValueKind, Is.EqualTo(JsonValueKind.String));
+            Assert.That(auto.GetProperty("offeredMode").GetString(), Is.EqualTo("Sector"));
+            Assert.That(auto.GetProperty("activeMode").GetString(), Is.EqualTo("Nibble"));
+            Assert.That(auto.GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(1));
+            Assert.That(sector.GetProperty("offeredMode").GetString(), Is.EqualTo("Sector"));
+            Assert.That(sector.GetProperty("activeMode").GetString(), Is.EqualTo("Sector"));
+            Assert.That(sector.TryGetProperty("smartPortUnit", out _), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// <c>disk mode</c> confirms both the offered mode and the active mode.
+    /// </summary>
+    [Test]
+    public void DiskMode_AutoDosOrder_ConfirmationReportsOfferedAndActive()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Auto), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+        string image = this.WriteSizedImage(".do", 280);
+
+        CommandResult insert = new DiskInsertCommand().Execute(this.debugContext, ["5:1", image]);
+        this.outputWriter.GetStringBuilder().Clear();
+        CommandResult mode = new DiskModeCommand().Execute(this.debugContext, ["5:1", "auto"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(insert.Success, Is.True, insert.Message);
+            Assert.That(mode.Success, Is.True, mode.Message);
+            Assert.That(
+                this.outputWriter.ToString().Trim(),
+                Is.EqualTo("Set slot 5 drive 1 mode: offered=sector active=nibble."));
+        });
+    }
+
+    /// <summary>
+    /// <see cref="MachineDebugSession.TryGetDiskModes"/> returns false for a bad drive, an empty slot, or a non-DrivePort controller.
+    /// </summary>
+    [Test]
+    public void TryGetDiskModes_InvalidSlotDriveOrController_ReturnsFalse()
+    {
+        var (card, _) = MakeMockController(slot: 6, driveCount: 2);
+        this.slotManager.Setup(m => m.GetCard(6)).Returns(card.Object);
+        var session = new MachineDebugSession(this.debugContext, this.logger);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(session.TryGetDiskModes(new LogicalSlotAddress(4), 1, out _, out _), Is.False);
+            Assert.That(session.TryGetDiskModes(new LogicalSlotAddress(6), 1, out _, out _), Is.False);
+            Assert.That(session.TryGetDiskModes(new LogicalSlotAddress(6), 0, out _, out _), Is.False);
+            Assert.That(session.TryGetDiskModes(new LogicalSlotAddress(6), 3, out _, out _), Is.False);
+            Assert.That(session.TryGetDiskModes(new ProfileAliasAddress("missing"), 1, out _, out _), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// An auto DOS-order mount is readable as offered sector and active nibble.
+    /// </summary>
+    [Test]
+    public void TryGetDiskModes_AutoDosOrder_ReturnsOfferedSectorAndActiveNibble()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Auto), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+        string image = this.WriteSizedImage(".do", 280);
+        var session = new MachineDebugSession(this.debugContext, this.logger);
+        session.MountDisk(new LogicalSlotAddress(5), 1, image);
+
+        bool found = session.TryGetDiskModes(new LogicalSlotAddress(5), 1, out Floppy525Mode offered, out Floppy525Mode active);
+        Assert.Multiple(() =>
+        {
+            Assert.That(found, Is.True);
+            Assert.That(offered, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(active, Is.EqualTo(Floppy525Mode.Nibble));
+            Assert.That(session.TryGetDiskModes(new LogicalSlotAddress(5), 2, out _, out _), Is.False);
+            Assert.That(session.TryGetDiskModes(new ProfileAliasAddress("driveport"), 1, out Floppy525Mode aliasOffered, out Floppy525Mode aliasActive), Is.True);
+            Assert.That(aliasOffered, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(aliasActive, Is.EqualTo(Floppy525Mode.Nibble));
         });
     }
 
@@ -3001,6 +3137,29 @@ public sealed class DiskRuntimeCommandsTests
         var registry = new DriveControllerRegistry();
         registry.Replace(card, card, card.Name, [slot], alias);
         machine.Setup(m => m.GetComponent<IDriveControllerRegistry>()).Returns(registry);
+    }
+
+    private static string DriveListing(string listing, int drive)
+    {
+        string header = $"Drive {drive}:";
+        int start = listing.IndexOf(header, StringComparison.Ordinal);
+        Assert.That(start, Is.GreaterThanOrEqualTo(0), header);
+        int next = listing.IndexOf("Drive ", start + header.Length, StringComparison.Ordinal);
+        return next < 0 ? listing[start..] : listing[start..next];
+    }
+
+    private static JsonElement DriveElement(JsonElement drives, int drive)
+    {
+        foreach (JsonElement row in drives.EnumerateArray())
+        {
+            if (row.GetProperty("drive").GetInt32() == drive)
+            {
+                return row;
+            }
+        }
+
+        Assert.Fail($"Drive {drive} was not listed.");
+        return default;
     }
 
     private static DiskDriveSnapshot FindDrive(IReadOnlyList<DiskControllerSnapshot> controllers, int slot, int drive)
