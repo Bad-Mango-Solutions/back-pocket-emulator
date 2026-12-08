@@ -28,9 +28,6 @@ public sealed class ScsiCardTests
     private const ushort Program = 0x0300;
     private const ushort BlockBuffer = 0x2000;
     private const ushort ParameterList = 0x0400;
-    private const ushort BootEntry = 0x0801;
-    private const ushort BootMarkerAddress = 0x0240;
-    private const byte StpOpcode = 0xDB;
 
     /// <summary>
     /// Verifies an empty SCSI card reboots from a non-scan boot failure.
@@ -366,11 +363,11 @@ public sealed class ScsiCardTests
         {
             const byte marker = 0x5C;
             const int slot = 5;
-            WriteSyntheticBootBlockImage(root, "disk.hdv", blockCount: 2, marker);
+            SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "disk.hdv", blockCount: 2, marker);
             using IMachine machine = Build(root, Card(slot, """{ "drives": [ { "unit": 1, "kind": "harddisk", "image": "disk.hdv" } ] }"""));
             Power(machine);
 
-            AssertSyntheticBoot(machine, slot, marker);
+            SyntheticBootSupport.AssertSyntheticBoot(machine, slot, marker);
         }
         finally
         {
@@ -389,13 +386,13 @@ public sealed class ScsiCardTests
         {
             const byte marker = 0x76;
             const int slot = 6;
-            WriteSyntheticBootBlockImage(root, "ram.po", blockCount: 2, marker);
+            SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "ram.po", blockCount: 2, marker);
             using IMachine machine = Build(
                 root,
                 Card(slot, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.po" } ] }"""));
             Power(machine);
 
-            AssertSyntheticBoot(machine, slot, marker);
+            SyntheticBootSupport.AssertSyntheticBoot(machine, slot, marker);
         }
         finally
         {
@@ -575,26 +572,6 @@ public sealed class ScsiCardTests
         }
 
         Assert.That(cpu.GetPC(), Is.EqualTo(0x0801u));
-    }
-
-    private static void AssertSyntheticBoot(IMachine machine, int slot, byte marker)
-    {
-        RunUntilBootEntry(machine, slot);
-        ICpu cpu = machine.Cpu;
-        Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
-
-        for (int step = 0; step < 4096 && !cpu.Halted; step++)
-        {
-            machine.Step();
-        }
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(cpu.Halted, Is.True);
-            Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
-            Assert.That(cpu.GetPC(), Is.EqualTo((uint)(BootEntry + 6)));
-            Assert.That(cpu.Read8(BootMarkerAddress), Is.EqualTo(marker));
-        });
     }
 
     private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer, ushort block)
@@ -830,20 +807,6 @@ public sealed class ScsiCardTests
         }
 
         File.WriteAllBytes(path, data);
-        return path;
-    }
-
-    private static string WriteSyntheticBootBlockImage(string root, string name, int blockCount, byte marker)
-    {
-        var image = new byte[blockCount * BlockDriveMediaSizes.BlockSize];
-        image[1] = 0xA9;
-        image[2] = marker;
-        image[3] = 0x8D;
-        image[4] = (byte)(BootMarkerAddress & 0xFF);
-        image[5] = (byte)(BootMarkerAddress >> 8);
-        image[6] = StpOpcode;
-        string path = Path.Join(root, name);
-        File.WriteAllBytes(path, image);
         return path;
     }
 
