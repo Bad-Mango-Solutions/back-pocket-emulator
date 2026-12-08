@@ -23,8 +23,10 @@ using BadMango.Emulator.Storage.Media;
 /// <param name="QuarterTrack">The current quarter-track position.</param>
 /// <param name="MotorOffPending">Whether motor off is pending.</param>
 /// <param name="SmartPortUnit">The 1-based SmartPort unit number, when applicable.</param>
+/// <param name="Mode">The declared floppy525 mode, when applicable.</param>
 /// <param name="OfferedMode">The offered floppy525 mode, when applicable.</param>
 /// <param name="ActiveMode">The active floppy525 mode, when applicable.</param>
+/// <param name="RwtsEntryAddress">The recognized DOS 3.3 RWTS entry address, when armed.</param>
 public readonly record struct StorageUnitSnapshot(
     VolumeKind Kind,
     bool Removable,
@@ -39,5 +41,7 @@ public readonly record struct StorageUnitSnapshot(
     int QuarterTrack,
     bool MotorOffPending,
     int? SmartPortUnit,
+    Floppy525Mode? Mode = null,
     Floppy525Mode? OfferedMode = null,
-    Floppy525Mode? ActiveMode = null);
+    Floppy525Mode? ActiveMode = null,
+    uint? RwtsEntryAddress = null);

@@ -1005,8 +1005,10 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                     QuarterTrack: 0,
                     MotorOffPending: false,
                     SmartPortUnit: descriptor.SmartPortNumber,
+                    Mode: descriptor.Mode,
                     OfferedMode: knownModes ? blockOffered : Floppy525Mode.Block,
-                    ActiveMode: knownModes ? blockActive : Floppy525Mode.Block);
+                    ActiveMode: knownModes ? blockActive : Floppy525Mode.Block,
+                    RwtsEntryAddress: blockOffered == Floppy525Mode.Sector ? rwtsEntryAddress : null);
             }
 
             _ = TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out _, out DriveSnapshot snapshot);
@@ -1025,8 +1027,10 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 QuarterTrack: snapshot.QuarterTrack,
                 MotorOffPending: snapshot.MotorOffPending,
                 SmartPortUnit: descriptor.SmartPortNumber,
+                Mode: descriptor.Mode,
                 OfferedMode: offeredMode,
-                ActiveMode: activeMode);
+                ActiveMode: activeMode,
+                RwtsEntryAddress: offeredMode == Floppy525Mode.Sector ? rwtsEntryAddress : null);
         }
 
         if (descriptor.SmartPortNumber is not int smartPortUnit)

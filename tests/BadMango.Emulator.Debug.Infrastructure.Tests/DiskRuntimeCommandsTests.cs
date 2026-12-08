@@ -2853,9 +2853,11 @@ public sealed class DiskRuntimeCommandsTests
         string emptyAuto = DriveListing(listing, 4);
         string emptyBlock = DriveListing(listing, 8);
         Assert.That(emptyAuto, Does.Contain("Drive 4: empty (kind=floppy525 smartport-unit=2"));
-        Assert.That(emptyAuto, Does.Contain("offered=block active=block"));
+        Assert.That(emptyAuto, Does.Contain("mode=auto active=block"));
+        Assert.That(emptyAuto, Does.Not.Contain("rwts="));
         Assert.That(emptyBlock, Does.Contain("Drive 8: empty (kind=floppy525 smartport-unit=3"));
-        Assert.That(emptyBlock, Does.Contain("offered=block active=block"));
+        Assert.That(emptyBlock, Does.Contain("mode=block active=block"));
+        Assert.That(emptyBlock, Does.Not.Contain("rwts="));
 
         this.outputWriter.GetStringBuilder().Clear();
         CommandResult jsonResult = new DiskDrivesCommand().Execute(this.debugContext, ["--json"]);
@@ -2909,11 +2911,11 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(card.TryGetSmartPortUnitForProfileUnit(8, out _), Is.False);
             Assert.That(autoDrive, Does.Contain("Drive 4: mounted"));
             Assert.That(autoDrive, Does.Contain("kind=floppy525 smartport-unit=1"));
-            Assert.That(autoDrive, Does.Contain("offered=sector active=nibble"));
+            Assert.That(autoDrive, Does.Contain("mode=auto active=nibble rwts=off"));
             Assert.That(sectorDrive, Does.Contain("Drive 8: mounted"));
             Assert.That(sectorDrive, Does.Contain("kind=floppy525 blocks="));
             Assert.That(sectorDrive, Does.Not.Contain("smartport-unit="));
-            Assert.That(sectorDrive, Does.Contain("offered=sector active=sector"));
+            Assert.That(sectorDrive, Does.Contain("mode=sector active=sector rwts=off"));
         });
     }
 
@@ -2949,12 +2951,74 @@ public sealed class DiskRuntimeCommandsTests
         {
             Assert.That(auto.GetProperty("offeredMode").ValueKind, Is.EqualTo(JsonValueKind.String));
             Assert.That(auto.GetProperty("activeMode").ValueKind, Is.EqualTo(JsonValueKind.String));
+            Assert.That(auto.GetProperty("mode").GetString(), Is.EqualTo("Auto"));
             Assert.That(auto.GetProperty("offeredMode").GetString(), Is.EqualTo("Sector"));
             Assert.That(auto.GetProperty("activeMode").GetString(), Is.EqualTo("Nibble"));
             Assert.That(auto.GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(1));
+            Assert.That(auto.TryGetProperty("rwtsEntryAddress", out _), Is.False);
+            Assert.That(auto.GetProperty("rwts").GetString(), Is.EqualTo("off"));
+            Assert.That(sector.GetProperty("mode").GetString(), Is.EqualTo("Sector"));
             Assert.That(sector.GetProperty("offeredMode").GetString(), Is.EqualTo("Sector"));
             Assert.That(sector.GetProperty("activeMode").GetString(), Is.EqualTo("Sector"));
             Assert.That(sector.TryGetProperty("smartPortUnit", out _), Is.False);
+            Assert.That(sector.TryGetProperty("rwtsEntryAddress", out _), Is.False);
+            Assert.That(sector.GetProperty("rwts").GetString(), Is.EqualTo("off"));
+        });
+    }
+
+    /// <summary>
+    /// Armed sector mode includes the recognized RWTS entry address in text and JSON.
+    /// </summary>
+    [Test]
+    public void DiskDrives_ArmedSector_ShowsRwtsEntryAddress()
+    {
+        const uint entryAddress = 0xA123;
+        var session = new Mock<IMachineIoSession>();
+        session.Setup(s => s.ListDisks()).Returns(
+        [
+            new DiskControllerSnapshot(
+                5,
+                "DrivePort",
+                1,
+                [
+                    new DiskDriveSnapshot(
+                        Drive: 1,
+                        Kind: "floppy525",
+                        Removable: true,
+                        Selected: false,
+                        MotorOn: false,
+                        PhaseLatch: 0,
+                        QuarterTrack: 0,
+                        WriteProtect: false,
+                        HasMedia: true,
+                        MountedImagePath: "/tmp/sector.do",
+                        Geometry: null,
+                        BlockSize: null,
+                        BlockCount: null,
+                        Mode: Floppy525Mode.Auto,
+                        OfferedMode: Floppy525Mode.Sector,
+                        ActiveMode: Floppy525Mode.Sector,
+                        RwtsEntryAddress: entryAddress,
+                        Rwts: "$A123"),
+                ],
+                "driveport"),
+        ]);
+
+        CommandResult textResult = new DiskDrivesCommand(session.Object).Execute(this.debugContext, []);
+        Assert.That(textResult.Success, Is.True, textResult.Message);
+        Assert.That(this.outputWriter.ToString(), Does.Contain("mode=auto active=sector rwts=$A123"));
+
+        this.outputWriter.GetStringBuilder().Clear();
+        CommandResult jsonResult = new DiskDrivesCommand(session.Object).Execute(this.debugContext, ["--json"]);
+        Assert.That(jsonResult.Success, Is.True, jsonResult.Message);
+        using JsonDocument json = JsonDocument.Parse(this.outputWriter.ToString());
+        JsonElement drive = json.RootElement.GetProperty("payload")[0].GetProperty("drives")[0];
+        Assert.Multiple(() =>
+        {
+            Assert.That(drive.GetProperty("mode").GetString(), Is.EqualTo("Auto"));
+            Assert.That(drive.GetProperty("activeMode").GetString(), Is.EqualTo("Sector"));
+            Assert.That(drive.GetProperty("rwtsEntryAddress").GetUInt32(), Is.EqualTo(entryAddress));
+            Assert.That(drive.GetProperty("rwts").GetString(), Is.EqualTo("$A123"));
         });
     }
 

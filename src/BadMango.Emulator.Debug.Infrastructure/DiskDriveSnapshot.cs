@@ -43,6 +43,9 @@ using BadMango.Emulator.Core.Configuration;
 /// <param name="SmartPortUnit">
 /// 1-based SmartPort unit number when mapped, or <see langword="null"/> when not applicable.
 /// </param>
+/// <param name="Mode">
+/// The declared floppy525 mode, or <see langword="null"/> when the unit is not floppy525.
+/// </param>
 /// <param name="OfferedMode">
 /// The mode a configured floppy525 drive offers, including when the bay is empty.
 /// <see langword="null"/> when the unit is not floppy525.
@@ -50,6 +53,13 @@ using BadMango.Emulator.Core.Configuration;
 /// <param name="ActiveMode">
 /// The mode a configured floppy525 drive is routed on, including when the bay is empty.
 /// <see langword="null"/> when the unit is not floppy525.
+/// </param>
+/// <param name="RwtsEntryAddress">
+/// The recognized DOS 3.3 RWTS entry address, when a sector-offered unit is armed.
+/// </param>
+/// <param name="Rwts">
+/// <c>off</c> or the formatted entry address for a sector-offered unit; otherwise
+/// <see langword="null"/>.
 /// </param>
 public sealed record DiskDriveSnapshot(
     int Drive,
@@ -68,5 +78,8 @@ public sealed record DiskDriveSnapshot(
     string? Error = null,
     bool MotorOffPending = false,
     int? SmartPortUnit = null,
+    [property: JsonConverter(typeof(JsonStringEnumConverter<Floppy525Mode>))] Floppy525Mode? Mode = null,
     [property: JsonConverter(typeof(JsonStringEnumConverter<Floppy525Mode>))] Floppy525Mode? OfferedMode = null,
-    [property: JsonConverter(typeof(JsonStringEnumConverter<Floppy525Mode>))] Floppy525Mode? ActiveMode = null);
+    [property: JsonConverter(typeof(JsonStringEnumConverter<Floppy525Mode>))] Floppy525Mode? ActiveMode = null,
+    uint? RwtsEntryAddress = null,
+    string? Rwts = null);

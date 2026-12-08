@@ -61,6 +61,8 @@ public sealed class DrivePortCardTests
             Assert.That(registry.GetTrapInfo(target)?.Scope, Is.EqualTo(TrapScope.GuestOsSession));
             Assert.That(registry.HasTrap(0x03D9), Is.False);
             Assert.That(registry.HasTrap(0xB7B5), Is.False);
+            Assert.That(CardIn(machine, 7).GetUnitSnapshot(1).RwtsEntryAddress, Is.EqualTo(target));
+            Assert.That(CardIn(machine, 7).GetUnitSnapshot(1).ActiveMode, Is.EqualTo(Floppy525Mode.Sector));
         });
     }
 
