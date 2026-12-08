@@ -1031,7 +1031,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
     private static bool IsCriticalException(Exception ex) =>
         ex is OutOfMemoryException or AccessViolationException or InvalidProgramException or BadImageFormatException;
 
-    private static BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot ToDriveSnapshot(int drive, DriveSnapshot snapshot)
+    private static BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot ToDriveSnapshot(int drive, DriveSnapshot snapshot, int? smartPortUnit = null)
     {
         DiskGeometrySnapshot? geometry = snapshot.Geometry is null
             ? null
@@ -1055,7 +1055,8 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             Geometry: geometry,
             BlockSize: null,
             BlockCount: null,
-            MotorOffPending: snapshot.MotorOffPending);
+            MotorOffPending: snapshot.MotorOffPending,
+            SmartPortUnit: smartPortUnit);
     }
 
     private static BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot UnreadableDrive(
@@ -1766,7 +1767,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
                         unit.Geometry,
                         UnflushedChanges: false,
                         unit.MotorOffPending);
-                    drives.Add(ToDriveSnapshot(profileUnit, floppySnapshot));
+                    drives.Add(ToDriveSnapshot(profileUnit, floppySnapshot, unit.SmartPortUnit));
                     continue;
                 }
 

@@ -961,6 +961,49 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Verifies floppy525 snapshots publish reserved SmartPort numbers for block/auto profile modes.
+    /// </summary>
+    [Test]
+    public void GetUnitSnapshot_Floppy525_ReportsReservedSmartPortByProfileMode()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            WriteSyntheticBootDsk(Path.Join(root, "apple.dsk"), marker0: 0x33, marker1: 0x77);
+            WriteHdv(root, "pc360.hdv", fill: 0x5A, blocks: 720);
+
+            using IMachine nibbleMachine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "apple.dsk" } ] }"""));
+            using IMachine autoEmptyMachine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "auto" } ] }"""));
+            using IMachine autoNibbleMachine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "auto", "image": "apple.dsk" } ] }"""));
+            using IMachine autoBlockMachine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "auto", "image": "pc360.hdv" } ] }"""));
+            using IMachine blockMachine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "block", "image": "pc360.hdv" } ] }"""));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(CardIn(nibbleMachine, 7).GetUnitSnapshot(1).SmartPortUnit, Is.Null);
+                Assert.That(CardIn(autoEmptyMachine, 7).GetUnitSnapshot(1).SmartPortUnit, Is.EqualTo(1));
+                Assert.That(CardIn(autoNibbleMachine, 7).GetUnitSnapshot(1).SmartPortUnit, Is.EqualTo(1));
+                Assert.That(CardIn(autoBlockMachine, 7).GetUnitSnapshot(1).SmartPortUnit, Is.EqualTo(1));
+                Assert.That(CardIn(blockMachine, 7).GetUnitSnapshot(1).SmartPortUnit, Is.EqualTo(1));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies DrivePort unit-0 STATUS returns the full host status list and transferred-byte count.
     /// </summary>
     [Test]
