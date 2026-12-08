@@ -930,32 +930,16 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
     }
 
     /// <inheritdoc />
-    public bool TryGetDiskModes(int slot, int drive, out Floppy525Mode offeredMode, out Floppy525Mode activeMode)
-    {
-        offeredMode = default;
-        activeMode = default;
-        DriveTarget target = RequireDriveTarget(new LogicalSlotAddress(slot), drive);
-        if (target.Binding.Controller is not DrivePortCard drivePort)
-        {
-            return false;
-        }
-
-        return drivePort.TryGetFloppyProfileUnitModes(drive, out offeredMode, out activeMode);
-    }
-
-    /// <inheritdoc />
     public bool TryGetDiskModes(ControllerAddress address, int drive, out Floppy525Mode offeredMode, out Floppy525Mode activeMode)
     {
         offeredMode = default;
         activeMode = default;
         ArgumentNullException.ThrowIfNull(address);
-        DriveTarget target = RequireDriveTarget(address, drive);
-        if (target.Binding.Controller is not DrivePortCard drivePort)
-        {
-            return false;
-        }
-
-        return drivePort.TryGetFloppyProfileUnitModes(drive, out offeredMode, out activeMode);
+        return drive >= 1
+            && debugContext.Machine is IMachine attached
+            && DriveControllerLookup.TryResolve(attached, address, out DriveControllerBinding? binding, out _)
+            && binding?.Controller is DrivePortCard drivePort
+            && drivePort.TryGetFloppyProfileUnitModes(drive, out offeredMode, out activeMode);
     }
 
     /// <inheritdoc />
