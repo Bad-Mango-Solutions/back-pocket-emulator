@@ -75,8 +75,8 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
     /// <inheritdoc/>
     public string DetailedDescription =>
         "Lists every installed disk controller, one row per profile unit, showing mount " +
-        "state, drive kind, and image details. Non-5.25\" rows also include the mapped " +
-        "SmartPort unit number. A drive that cannot be read is reported on its own row. " +
+        "state, drive kind, and image details. Rows with a SmartPort mapping also include " +
+        "the mapped SmartPort unit number. A drive that cannot be read is reported on its own row. " +
         "Requires a running machine.";
 
     /// <inheritdoc/>

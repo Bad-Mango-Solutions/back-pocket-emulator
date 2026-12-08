@@ -37,7 +37,7 @@ namespace BadMango.Emulator.Debug.Abstractions;
 /// Block rows are <see langword="false"/>.
 /// </param>
 /// <param name="SmartPortUnit">
-/// 1-based SmartPort unit number for non-<c>floppy525</c> units, or <see langword="null"/> when not applicable.
+/// 1-based SmartPort unit number when mapped, or <see langword="null"/> when not applicable.
 /// </param>
 public sealed record DiskDriveSnapshot(
     int Drive,

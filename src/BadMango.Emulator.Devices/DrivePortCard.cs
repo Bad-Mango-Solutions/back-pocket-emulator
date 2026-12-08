@@ -887,7 +887,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                     PhaseLatch: 0,
                     QuarterTrack: 0,
                     MotorOffPending: false,
-                    SmartPortUnit: null);
+                    SmartPortUnit: descriptor.SmartPortNumber);
             }
 
             _ = TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out _, out DriveSnapshot snapshot);
@@ -904,7 +904,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 PhaseLatch: (byte)snapshot.PhaseLatch,
                 QuarterTrack: snapshot.QuarterTrack,
                 MotorOffPending: snapshot.MotorOffPending,
-                SmartPortUnit: null);
+                SmartPortUnit: descriptor.SmartPortNumber);
         }
 
         if (descriptor.SmartPortNumber is not int smartPortUnit)

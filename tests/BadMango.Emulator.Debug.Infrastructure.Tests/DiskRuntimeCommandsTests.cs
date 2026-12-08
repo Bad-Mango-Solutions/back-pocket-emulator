@@ -2620,12 +2620,14 @@ public sealed class DiskRuntimeCommandsTests
         };
         card.AddUnit(new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Auto), null, null, null);
         AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+        Assert.That(card.GetUnitSnapshot(1).SmartPortUnit, Is.EqualTo(1));
 
         string path = this.WriteSizedImage(".do", 280);
         CommandResult insert = new DiskInsertCommand().Execute(this.debugContext, ["5:1", path]);
         CommandResult switchToBlock = new DiskModeCommand().Execute(this.debugContext, ["driveport:1", "block"]);
         Assert.That(insert.Success, Is.True, insert.Message);
         Assert.That(switchToBlock.Success, Is.True, switchToBlock.Message);
+        Assert.That(card.GetUnitSnapshot(1).SmartPortUnit, Is.EqualTo(1));
 
         byte[] fromBlock = new byte[512];
         fromBlock[0] = 0xA5;
@@ -2636,6 +2638,7 @@ public sealed class DiskRuntimeCommandsTests
 
         CommandResult switchToNibble = new DiskModeCommand().Execute(this.debugContext, ["5:1", "nibble"]);
         Assert.That(switchToNibble.Success, Is.True, switchToNibble.Message);
+        Assert.That(card.GetUnitSnapshot(1).SmartPortUnit, Is.EqualTo(1));
         I525Media trackMedia = card.GetFloppyMedia(0) ?? throw new InvalidOperationException("Nibble media was not routed.");
         byte[] sectors = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
         sectors[0] = 0x11;
@@ -2647,6 +2650,7 @@ public sealed class DiskRuntimeCommandsTests
 
         CommandResult switchBackToBlock = new DiskModeCommand().Execute(this.debugContext, ["5:1", "block"]);
         Assert.That(switchBackToBlock.Success, Is.True, switchBackToBlock.Message);
+        Assert.That(card.GetUnitSnapshot(1).SmartPortUnit, Is.EqualTo(1));
 
         byte[] blockRead = new byte[512];
         IBlockMedia updatedBlock = card.GetMedia(0) ?? throw new InvalidOperationException("Block media was not routed after switch.");
@@ -2819,6 +2823,43 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(drives[2].GetProperty("drive").GetInt32(), Is.EqualTo(3));
             Assert.That(drives[2].GetProperty("kind").GetString(), Is.EqualTo("hardDisk"));
             Assert.That(drives[2].GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(2));
+        });
+    }
+
+    /// <summary>
+    /// DrivePort <c>floppy525</c> rows print SmartPort numbers when profile mode reserves them.
+    /// </summary>
+    [Test]
+    public void DiskDrives_DrivePortFloppy525BlockAndAuto_ShowSmartPortUnit()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.HardDisk, VolumeBacking.Image, null, null, null, false, false), null, null, null);
+        card.AddUnit(new DriveDeclaration(4, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Auto), null, null, null);
+        card.AddUnit(new DriveDeclaration(8, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Block), null, null, null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        CommandResult textResult = new DiskDrivesCommand().Execute(this.debugContext, []);
+        Assert.That(textResult.Success, Is.True, textResult.Message);
+        Assert.That(this.outputWriter.ToString(), Does.Contain("Drive 4: empty (kind=floppy525 smartport-unit=2"));
+        Assert.That(this.outputWriter.ToString(), Does.Contain("Drive 8: empty (kind=floppy525 smartport-unit=3"));
+
+        this.outputWriter.GetStringBuilder().Clear();
+        CommandResult jsonResult = new DiskDrivesCommand().Execute(this.debugContext, ["--json"]);
+        Assert.That(jsonResult.Success, Is.True, jsonResult.Message);
+        using JsonDocument json = JsonDocument.Parse(this.outputWriter.ToString());
+        JsonElement drives = json.RootElement.GetProperty("payload")[0].GetProperty("drives");
+        Assert.Multiple(() =>
+        {
+            Assert.That(drives[0].GetProperty("drive").GetInt32(), Is.EqualTo(1));
+            Assert.That(drives[0].GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(1));
+            Assert.That(drives[1].GetProperty("drive").GetInt32(), Is.EqualTo(4));
+            Assert.That(drives[1].GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(2));
+            Assert.That(drives[2].GetProperty("drive").GetInt32(), Is.EqualTo(8));
+            Assert.That(drives[2].GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(3));
         });
     }
 
