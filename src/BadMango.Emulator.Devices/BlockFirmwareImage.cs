@@ -9,6 +9,37 @@ namespace BadMango.Emulator.Devices;
 /// </summary>
 public static class BlockFirmwareImage
 {
+    /// <summary>
+    /// Offset of the non-scan boot-failure sequence.
+    /// </summary>
+    /// <remarks>
+    /// <c>LDA $03F3</c> / <c>EOR #$5A</c> / <c>STA $03F4</c> / <c>JMP ($FFFC)</c>.
+    /// A call trap may also be registered at this address.
+    /// </remarks>
+    public const int NonScanFailureOffset = 0x3E;
+
+    /// <summary>
+    /// Offset of the reboot-loop fallback stub.
+    /// </summary>
+    /// <remarks>
+    /// The stub turns 80-column off, calls SETVID, SETKBD, SETTXT, HOME, and BELL, prints
+    /// <see cref="NoBootMessageOffset"/>, then <c>JMP $E003</c>. It starts at <c>$60</c> so
+    /// <c>$Cn5C</c> stays the unused NOP DrivePort traps as its sector reader.
+    /// </remarks>
+    public const int RebootFallbackOffset = 0x60;
+
+    /// <summary>
+    /// Offset of the high-bit <c>NO BOOT VOLUME FOUND</c> string, including the CR and the zero terminator.
+    /// </summary>
+    public const int NoBootMessageOffset = 0x87;
+
+    /// <summary>
+    /// Stored length of <see cref="NoBootMessageOffset"/>, including the CR (<c>$8D</c>) and the zero terminator.
+    /// </summary>
+    public const int NoBootMessageLength = 22;
+
+    private const string NoBootMessage = "NO BOOT VOLUME FOUND";
+
     private const byte StpOpcode = 0xDB;
     private const byte NopOpcode = 0xEA;
 
@@ -99,12 +130,18 @@ public static class BlockFirmwareImage
         image[0x2E] = 0x01;
         image[0x2F] = 0x08;
 
-        // $30-$3E, $80, and $83: boot-failure path and STP sentinels for the ProDOS entry,
-        // and the SmartPort entry. The host trap handles these entries; these
-        // bytes are not Apple driver firmware.
+        // $30-$48, $60-$7E, $84-$9C, $80, and $83: boot-failure path, the warm-start fallback,
+        // and STP sentinels for the ProDOS and SmartPort entries. These bytes are
+        // not Apple driver firmware. The host trap handles $Cn80 and $Cn83.
         // Boot failure checks whether $00/$01 still points at this slot's $Cn00.
         // If so, this is scan-initiated entry and the card gives up via JMP $FABA.
-        // Otherwise (PR#n, IN#n, direct jump), STP preserves the existing behavior.
+        // The rebooted scan enters the card already armed, so that give-up prevents
+        // the scan itself from looping.
+        // Otherwise (PR#n, IN#n, direct jump), spoil the power-up byte and reboot
+        // the whole machine through the RESET vector. EOR #$5A is anything but
+        // #$A5, so $03F4 cannot become the valid $03F3^$A5 pair even when it
+        // started invalid. A call trap at $Cn3E may instead redirect to the
+        // fallback stub when this card already rebooted within five emulated seconds.
         image[0x30] = 0xA5; // LDA $01
         image[0x31] = 0x01;
         image[0x32] = 0xC9; // CMP #page
@@ -118,7 +155,69 @@ public static class BlockFirmwareImage
         image[0x3A] = 0x4C; // JMP $FABA
         image[0x3B] = 0xBA;
         image[0x3C] = 0xFA;
-        image[0x3E] = StpOpcode;
+        image[NonScanFailureOffset] = 0xAD; // LDA $03F3
+        image[NonScanFailureOffset + 1] = 0xF3;
+        image[NonScanFailureOffset + 2] = 0x03;
+        image[NonScanFailureOffset + 3] = 0x49; // EOR #$5A
+        image[NonScanFailureOffset + 4] = 0x5A;
+        image[NonScanFailureOffset + 5] = 0x8D; // STA $03F4
+        image[NonScanFailureOffset + 6] = 0xF4;
+        image[NonScanFailureOffset + 7] = 0x03;
+        image[NonScanFailureOffset + 8] = 0x6C; // JMP ($FFFC)
+        image[NonScanFailureOffset + 9] = 0xFC;
+        image[NonScanFailureOffset + 10] = 0xFF;
+
+        // $60-$7E, then $84: fallback when the $Cn3E trap suppresses a reboot loop.
+        // 80-column off, SETVID, SETKBD, SETTXT, HOME, BELL, then the message through
+        // COUT, then BASIC warm start. The BEQ skips the STP sentinels at $80 and $83.
+        // $Cn5C stays NOP. The LDA abs,X high byte is this slot's page.
+        image[RebootFallbackOffset] = 0x8D; // STA $C00C (80COL off)
+        image[RebootFallbackOffset + 1] = 0x0C;
+        image[RebootFallbackOffset + 2] = 0xC0;
+        image[RebootFallbackOffset + 3] = 0x20; // JSR $FE93 (SETVID)
+        image[RebootFallbackOffset + 4] = 0x93;
+        image[RebootFallbackOffset + 5] = 0xFE;
+        image[RebootFallbackOffset + 6] = 0x20; // JSR $FE89 (SETKBD)
+        image[RebootFallbackOffset + 7] = 0x89;
+        image[RebootFallbackOffset + 8] = 0xFE;
+        image[RebootFallbackOffset + 9] = 0x20; // JSR $FB39 (SETTXT)
+        image[RebootFallbackOffset + 10] = 0x39;
+        image[RebootFallbackOffset + 11] = 0xFB;
+        image[RebootFallbackOffset + 12] = 0x20; // JSR $FC58 (HOME)
+        image[RebootFallbackOffset + 13] = 0x58;
+        image[RebootFallbackOffset + 14] = 0xFC;
+        image[RebootFallbackOffset + 15] = 0x20; // JSR $FF3A (BELL)
+        image[RebootFallbackOffset + 16] = 0x3A;
+        image[RebootFallbackOffset + 17] = 0xFF;
+        image[0x72] = 0xA2; // LDX #$00
+        image[0x73] = 0x00;
+        image[0x74] = 0xBD; // LDA msg,X
+        image[0x75] = (byte)NoBootMessageOffset;
+        image[0x76] = page;
+        int branchToWarmStart = 0x77;
+        int warmStart = 0x84;
+        image[branchToWarmStart] = 0xF0; // BEQ $84, over the STP sentinels
+        image[branchToWarmStart + 1] = (byte)(warmStart - (branchToWarmStart + 2));
+        image[0x79] = 0x20; // JSR $FDED (COUT)
+        image[0x7A] = 0xED;
+        image[0x7B] = 0xFD;
+        image[0x7C] = 0xE8; // INX
+        int branchToMessage = 0x7D;
+        int messageLoad = 0x74;
+        image[branchToMessage] = 0xD0; // BNE $74
+        image[branchToMessage + 1] = unchecked((byte)(messageLoad - (branchToMessage + 2)));
+        image[warmStart] = 0x4C; // JMP $E003 (BASIC warm start)
+        image[warmStart + 1] = 0x03;
+        image[warmStart + 2] = 0xE0;
+        int message = NoBootMessageOffset;
+        foreach (char character in NoBootMessage)
+        {
+            image[message] = (byte)(character | 0x80);
+            message++;
+        }
+
+        image[message] = 0x8D; // CR
+        image[message + 1] = 0x00;
         image[0x80] = StpOpcode;
         image[0x83] = StpOpcode;
 

@@ -10,6 +10,7 @@ using System.Text.Json;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Storage;
@@ -27,6 +28,84 @@ public sealed class ScsiCardTests
     private const ushort Program = 0x0300;
     private const ushort BlockBuffer = 0x2000;
     private const ushort ParameterList = 0x0400;
+
+    /// <summary>
+    /// Verifies an empty SCSI card reboots from a non-scan boot failure.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_Reboots()
+    {
+        using IMachine machine = EmptyScsi();
+        Power(machine);
+        BlockBootFailureSupport.AssertReboots(machine, slot: 5, validPowerUp: true);
+    }
+
+    /// <summary>
+    /// Verifies an already-invalid SCSI power-up byte stays invalid after the reboot.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_RebootsWhenPowerUpAlreadyInvalid()
+    {
+        using IMachine machine = EmptyScsi();
+        Power(machine);
+        BlockBootFailureSupport.AssertReboots(machine, slot: 5, validPowerUp: false);
+    }
+
+    /// <summary>
+    /// Verifies a second SCSI non-scan failure inside the window warm-starts BASIC.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_SecondFailureWithinWindow_WarmStartsBasic()
+    {
+        var warnings = new List<string>();
+        using IMachine machine = EmptyScsi(BlockBootFailureSupport.CreateLogger(warnings));
+        Power(machine);
+        BlockBootFailureSupport.AssertSecondFailureWarmStarts(machine, slot: 5, warnings);
+    }
+
+    /// <summary>
+    /// Verifies a second SCSI non-scan failure after the window reboots again.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_SecondFailureAfterWindow_Reboots()
+    {
+        using IMachine machine = EmptyScsi();
+        Power(machine);
+        BlockBootFailureSupport.AssertSecondFailureAfterWindowReboots(machine, slot: 5);
+    }
+
+    /// <summary>
+    /// Verifies soft RESET keeps the SCSI reboot window.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_SoftReset_KeepsGuard()
+    {
+        using IMachine machine = EmptyScsi();
+        Power(machine);
+        BlockBootFailureSupport.AssertSoftResetKeepsGuard(machine, slot: 5);
+    }
+
+    /// <summary>
+    /// Verifies power-off and power-on clear the SCSI reboot window.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_NonScan_PowerCycle_ClearsGuard()
+    {
+        using IMachine machine = EmptyScsi();
+        Power(machine);
+        BlockBootFailureSupport.AssertPowerCycleClearsGuard(machine, slot: 5);
+    }
+
+    /// <summary>
+    /// Verifies a scan-initiated SCSI failure still returns to <c>$FABA</c>.
+    /// </summary>
+    [Test]
+    public void FirmwareEntry_EmptyCard_Scan_ReturnsToMonitor()
+    {
+        using IMachine machine = EmptyScsi();
+        Power(machine);
+        BlockBootFailureSupport.AssertScanGivesUp(machine, slot: 5);
+    }
 
     /// <summary>
     /// Verifies STATUS code $03 reports SCSI for hard disk units and keeps RAM identity for RAM units.
@@ -505,6 +584,9 @@ public sealed class ScsiCardTests
 
         return bytes;
     }
+
+    private static IMachine EmptyScsi(ILogger? logger = null)
+        => Build(null, logger, Card(5, """{ "drives": [ { "unit": 1, "removable": true } ] }"""));
 
     private static void Power(IMachine machine)
     {

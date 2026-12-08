@@ -42,9 +42,6 @@ public sealed class SmartPortCardTests
     private const ushort BootMarkerAddress = 0x0240;
     private const byte StpOpcode = 0xDB;
 
-    /// <summary>Offset of the clean-room stub's non-scan boot-failure <c>STP</c>. The PC after that instruction is one byte later.</summary>
-    private const int BootFailureStpOffset = 0x3E;
-
     /// <summary>Motherboard window at <c>$D000-$FFFF</c>.</summary>
     private const int SystemRomLength = 0x3000;
 
@@ -2257,37 +2254,81 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
-    /// Verifies an empty Floppy35 bay halts at the slot stub failure <c>STP</c> (<c>$Cn30</c>; PC <c>$Cn31</c>) and does not jump to <c>$0801</c>.
+    /// Verifies a non-scan failure in a SmartPort firmware image reboots through the reset vector.
     /// </summary>
     [Test]
-    public void Floppy35SyntheticBoot_EmptyUnit_HaltsAtFailureStp()
+    public void Floppy35SyntheticBoot_EmptyUnit_NonScan_Reboots()
     {
-        string root = CreateTempRoot();
-        try
-        {
-            const int slot = 5;
-            using IMachine machine = Build(root, Card(slot, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
-            Power(machine);
-            ICpu cpu = machine.Cpu;
-            cpu.Poke8(BootMarkerAddress, 0x00);
+        using IMachine machine = EmptySmartPort();
+        Power(machine);
+        BlockBootFailureSupport.AssertReboots(machine, slot: 5, validPowerUp: true);
+    }
 
-            bool reachedBootEntry = RunBootToEntry(machine, slot);
-            RunUntilHalt(machine);
+    /// <summary>
+    /// Verifies an already-invalid SmartPort power-up byte stays invalid after the reboot.
+    /// </summary>
+    [Test]
+    public void Floppy35SyntheticBoot_EmptyUnit_NonScan_RebootsWhenPowerUpAlreadyInvalid()
+    {
+        using IMachine machine = EmptySmartPort();
+        Power(machine);
+        BlockBootFailureSupport.AssertReboots(machine, slot: 5, validPowerUp: false);
+    }
 
-            Assert.Multiple(() =>
-            {
-                Assert.That(reachedBootEntry, Is.False);
-                Assert.That(cpu.Halted, Is.True);
-                Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
-                Assert.That(cpu.GetPC(), Is.EqualTo(PcAfterBootFailureStp(slot)));
-                Assert.That(cpu.Read8((uint)(0xC000 | (slot << 8) | BootFailureStpOffset)), Is.EqualTo(StpOpcode));
-                Assert.That(cpu.Read8(BootMarkerAddress), Is.EqualTo(0x00));
-            });
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
+    /// <summary>
+    /// Verifies a second SmartPort non-scan failure inside the window warm-starts BASIC.
+    /// </summary>
+    [Test]
+    public void Floppy35SyntheticBoot_EmptyUnit_NonScan_SecondFailureWithinWindow_WarmStartsBasic()
+    {
+        var warnings = new List<string>();
+        using IMachine machine = EmptySmartPort(BlockBootFailureSupport.CreateLogger(warnings));
+        Power(machine);
+        BlockBootFailureSupport.AssertSecondFailureWarmStarts(machine, slot: 5, warnings);
+    }
+
+    /// <summary>
+    /// Verifies a second SmartPort non-scan failure after the window reboots again.
+    /// </summary>
+    [Test]
+    public void Floppy35SyntheticBoot_EmptyUnit_NonScan_SecondFailureAfterWindow_Reboots()
+    {
+        using IMachine machine = EmptySmartPort();
+        Power(machine);
+        BlockBootFailureSupport.AssertSecondFailureAfterWindowReboots(machine, slot: 5);
+    }
+
+    /// <summary>
+    /// Verifies soft RESET keeps the SmartPort reboot window.
+    /// </summary>
+    [Test]
+    public void Floppy35SyntheticBoot_EmptyUnit_NonScan_SoftReset_KeepsGuard()
+    {
+        using IMachine machine = EmptySmartPort();
+        Power(machine);
+        BlockBootFailureSupport.AssertSoftResetKeepsGuard(machine, slot: 5);
+    }
+
+    /// <summary>
+    /// Verifies power-off and power-on clear the SmartPort reboot window.
+    /// </summary>
+    [Test]
+    public void Floppy35SyntheticBoot_EmptyUnit_NonScan_PowerCycle_ClearsGuard()
+    {
+        using IMachine machine = EmptySmartPort();
+        Power(machine);
+        BlockBootFailureSupport.AssertPowerCycleClearsGuard(machine, slot: 5);
+    }
+
+    /// <summary>
+    /// Verifies a scan-initiated empty SmartPort unit still returns to $FABA.
+    /// </summary>
+    [Test]
+    public void Floppy35SyntheticBoot_EmptyUnit_Scan_ReturnsToMonitor()
+    {
+        using IMachine machine = EmptySmartPort();
+        Power(machine);
+        BlockBootFailureSupport.AssertScanGivesUp(machine, slot: 5);
     }
 
     /// <summary>
@@ -2499,6 +2540,9 @@ public sealed class SmartPortCardTests
         Assert.Fail("Boot did not reach $0801 or halt within 4096 steps.");
         return false;
     }
+
+    private static IMachine EmptySmartPort(ILogger? logger = null)
+        => Build(null, logger, Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
 
     private static void RunUntilHalt(IMachine machine)
     {
@@ -3005,12 +3049,6 @@ public sealed class SmartPortCardTests
 
         return image;
     }
-
-    /// <summary>PC after the boot-failure <c>STP</c> at <c>$Cn30</c>.</summary>
-    /// <param name="slot">The card slot, 1 through 7.</param>
-    /// <returns>The address of the byte after that <c>STP</c>.</returns>
-    private static uint PcAfterBootFailureStp(int slot)
-        => (uint)((0xC000 | (slot << 8)) + BootFailureStpOffset + 1);
 
     private static DebugContext CreateDiskSession()
     {

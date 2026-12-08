@@ -55,6 +55,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private readonly byte[] blockTransfer = new byte[BootBlockSize];
     private readonly Drive525[] floppyDrives = new Drive525[MaxFloppyUnits];
     private readonly Dictionary<int, FloppyRuntimeState> floppyRuntimeStates = [];
+    private readonly BlockPrFailureGuard prFailureGuard = new();
     private UnitTable unitTable = UnitTable.Empty;
     private byte[] nibbleTrack = [];
     private DiskIIBootRom? bootRom;
@@ -981,6 +982,10 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         pendingScanBootProfileUnit = null;
         activeFloppyScanBootProfileUnit = null;
         iwm.Reset();
+
+        // Power-on drops the PR# reboot window. Soft RESET leaves it: the reboot
+        // this guard just allowed has to stay inside the window.
+        prFailureGuard.Clear();
     }
 
     /// <inheritdoc />
@@ -1452,7 +1457,30 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             TrapCategory.SlotFirmware,
             HandleDiskSectorTrap,
             "DrivePort trapped Disk II sector-reader entry for scan boot.");
+        registry.RegisterSlotDependent(
+            slotBase + (uint)BlockFirmwareImage.NonScanFailureOffset,
+            slotNumber,
+            "DRIVEPORT_PR_FAILURE",
+            TrapCategory.SlotFirmware,
+            HandlePrFailureTrap,
+            "DrivePort non-scan boot failure. Reboots, unless this card already rebooted within five emulated seconds.");
         trapsRegistered = true;
+    }
+
+    private TrapResult HandlePrFailureTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentNullException.ThrowIfNull(bus);
+        ArgumentNullException.ThrowIfNull(context);
+        if (bootRom is not null)
+        {
+            return TrapResult.NotHandled;
+        }
+
+        // The CPU passes its own event context, which is not the machine, so the
+        // clock comes from the context stored at initialization.
+        IEventContext clock = eventContext ?? context;
+        return prFailureGuard.Handle(cpu, clock, slotNumber, BlockPrFailureGuard.FallbackAddress(slotNumber), logger);
     }
 
     private TrapResult HandleBootEntryTrap(ICpu cpu, IMemoryBus bus, IEventContext context)

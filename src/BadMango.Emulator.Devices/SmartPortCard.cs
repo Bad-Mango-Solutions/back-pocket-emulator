@@ -28,6 +28,7 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     private readonly SlotIOHandlers handlers = new();
     private readonly ILogger logger;
     private readonly BlockDeviceRuntime runtime;
+    private readonly BlockPrFailureGuard prFailureGuard = new();
     private IEventContext? eventContext;
     private string? profileId;
     private IBusTarget? romRegion;
@@ -231,6 +232,10 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
     {
         runtime.ClearBusyFlag();
         runtime.ClearPendingBootUnit();
+
+        // Power-on drops the PR# reboot window. Soft RESET leaves it: the reboot
+        // this guard just allowed has to stay inside the window.
+        prFailureGuard.Clear();
     }
 
     /// <inheritdoc />
@@ -342,7 +347,26 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
             TrapCategory.SlotFirmware,
             HandleSmartPortTrap,
             "SmartPort command entry (standard and extended).");
+        registry.RegisterSlotDependent(
+            slotBase + (uint)BlockFirmwareImage.NonScanFailureOffset,
+            slotNumber,
+            "SP_PR_FAILURE",
+            TrapCategory.SlotFirmware,
+            HandlePrFailureTrap,
+            "SmartPort non-scan boot failure. Reboots, unless this card already rebooted within five emulated seconds.");
         trapsRegistered = true;
+    }
+
+    private TrapResult HandlePrFailureTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentNullException.ThrowIfNull(bus);
+        ArgumentNullException.ThrowIfNull(context);
+
+        // The CPU passes its own event context, which is not the machine, so the
+        // clock comes from the context stored at initialization.
+        IEventContext clock = eventContext ?? context;
+        return prFailureGuard.Handle(cpu, clock, slotNumber, BlockPrFailureGuard.FallbackAddress(slotNumber), logger);
     }
 
     private TrapResult HandleProdosTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
