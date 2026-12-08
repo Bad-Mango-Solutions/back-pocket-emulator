@@ -53,9 +53,20 @@ public sealed partial class MainBus
     /// </summary>
     /// <param name="address">The address being written.</param>
     /// <returns><see langword="true"/> when a write trap is registered at the address.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool RequiresSlowWrite(Addr address)
-        => dataTrapRegistry?.HasWriteTraps == true
-            && dataTrapRegistry.ContainsOperation(address, TrapOperation.Write);
+    {
+        TrapRegistry? registry = dataTrapRegistry;
+        if (registry is null)
+        {
+            return false;
+        }
+
+        bool pageWatched = address <= 0xFFFF
+            ? (registry.WriteTrapPageMask & (ushort)(1u << (int)(address >> 12))) != 0
+            : registry.HasWriteTrapsAbove64K;
+        return pageWatched && registry.ContainsOperation(address, TrapOperation.Write);
+    }
 
     /// <summary>
     /// Runs a read or write trap after a data access. Fetch and debug intents return immediately.

@@ -1819,6 +1819,47 @@ public class TrapRegistryTests
         Assert.That(executed.Handled, Is.False);
     }
 
+    /// <summary>
+    /// Write traps set a 4KB page bit in the low 64KB and a separate flag above it.
+    /// The CPU fast path uses that mask to skip the address lookup on every other page.
+    /// </summary>
+    [Test]
+    public void WriteTrapPageMask_SkipsUnwatchedPages()
+    {
+        TrapHandler handler = (_, _, _) => TrapResult.NotHandled;
+        registry.Register(0x03D9, TrapOperation.Write, "LOW", TrapCategory.OperatingSystem, handler);
+        registry.Register(0x03DA, TrapOperation.Write, "LOW2", TrapCategory.OperatingSystem, handler);
+        registry.Register(0x2000, TrapOperation.Write, "PAGE", TrapCategory.OperatingSystem, handler);
+        registry.Register(0x10000, TrapOperation.Write, "HIGH", TrapCategory.OperatingSystem, handler);
+
+        var bus = new MainBus(24);
+        bus.AttachTrapDispatch(registry, mockCpu.Object, mockContext.Object);
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.WriteTrapPageMask, Is.EqualTo((ushort)((1 << 0) | (1 << 2))));
+            Assert.That(registry.HasWriteTrapsAbove64K, Is.True);
+            Assert.That(bus.RequiresSlowWrite(0x03D9), Is.True);
+            Assert.That(bus.RequiresSlowWrite(0x0100), Is.False);
+            Assert.That(bus.RequiresSlowWrite(0x1000), Is.False);
+            Assert.That(bus.RequiresSlowWrite(0x2000), Is.True);
+            Assert.That(bus.RequiresSlowWrite(0x10000), Is.True);
+            Assert.That(bus.RequiresSlowWrite(0x20000), Is.False);
+        });
+
+        Assert.That(registry.Unregister(0x03D9, TrapOperation.Write), Is.True);
+        Assert.That((registry.WriteTrapPageMask & 1) != 0, Is.True);
+        Assert.That(registry.Unregister(0x03DA, TrapOperation.Write), Is.True);
+        Assert.That((registry.WriteTrapPageMask & 1) != 0, Is.False);
+        registry.Clear();
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.WriteTrapPageMask, Is.EqualTo((ushort)0));
+            Assert.That(registry.HasWriteTrapsAbove64K, Is.False);
+            Assert.That(bus.RequiresSlowWrite(0x2000), Is.False);
+            Assert.That(bus.RequiresSlowWrite(0x10000), Is.False);
+        });
+    }
+
     // ─── Helper Methods ─────────────────────────────────────────────────────────
 
     /// <summary>
