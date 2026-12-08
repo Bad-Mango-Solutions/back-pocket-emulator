@@ -62,12 +62,7 @@ public static class BusBlockCopy
             throw new ArgumentException("A block copy must contain exactly 512 bytes.", nameof(data));
         }
 
-        ushort current = address;
-        for (int index = 0; index < data.Length; index++)
-        {
-            data[index] = cpu.Read8(current);
-            current = (ushort)(current + 1);
-        }
+        ReadBytes(cpu, address, data);
     }
 
     /// <summary>
@@ -84,6 +79,11 @@ public static class BusBlockCopy
             throw new ArgumentException("A sector copy must contain exactly 256 bytes.", nameof(data));
         }
 
+        ReadBytes(cpu, address, data);
+    }
+
+    private static void ReadBytes(ICpu cpu, ushort address, Span<byte> data)
+    {
         ushort current = address;
         for (int index = 0; index < data.Length; index++)
         {
