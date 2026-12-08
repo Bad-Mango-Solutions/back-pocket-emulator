@@ -27,6 +27,154 @@ public sealed class DrivePortCardTests
     private const ushort Program = 0x0300;
     private const ushort BlockBuffer = 0x2000;
     private const ushort ParameterList = 0x0400;
+    private const ushort RwtsIob = 0x0500;
+    private const ushort RwtsDct = 0x0600;
+    private static readonly byte[] RwtsEnterWts =
+    [
+        0x08, 0x78, 0x20, 0x00, 0xBD, 0xB0, 0x03,
+        0x28, 0x18, 0x60, 0x28, 0x38, 0x60,
+    ];
+
+    /// <summary>
+    /// The DOS 3.3 signature arms the trap at the vector target rather than a fixed address.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_StockSignature_ArmsAtVectorTarget()
+    {
+        using IMachine machine = RwtsDrivePort();
+        ICpu cpu = machine.Cpu;
+        const ushort target = 0xA123;
+        PlantRwts(cpu, target);
+
+        ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+            Assert.That(registry.GetTrapInfo(target)?.Scope, Is.EqualTo(TrapScope.GuestOsSession));
+            Assert.That(registry.HasTrap(0x03D9), Is.False);
+            Assert.That(registry.HasTrap(0xB7B5), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Recognition rejects every variant that is outside the exact stock 48K signature.
+    /// </summary>
+    /// <param name="changedByte">The signature byte to corrupt.</param>
+    [TestCase(0)]
+    [TestCase(3)]
+    [TestCase(4)]
+    public void RwtsRecognition_ChangedPrologue_DoesNotArm(int changedByte)
+    {
+        using IMachine machine = RwtsDrivePort();
+        ICpu cpu = machine.Cpu;
+        const ushort target = 0xA123;
+        PlantRwts(cpu, target);
+        cpu.Poke8((ushort)(target + changedByte), (byte)(RwtsEnterWts[changedByte] ^ 0x01));
+        WriteRwtsVector(cpu, target);
+
+        Assert.That(machine.GetComponent<ITrapRegistry>()!.HasTrap(target), Is.False);
+    }
+
+    /// <summary>
+    /// Recognition requires the page-3 opcode to be an absolute JMP and the target to be below language card ROM.
+    /// </summary>
+    /// <param name="opcode">The page-3 opcode.</param>
+    /// <param name="targetValue">The vector target.</param>
+    [TestCase(0x20, 0xA123)]
+    [TestCase(0x4C, 0xD000)]
+    public void RwtsRecognition_InvalidVector_DoesNotArm(int opcode, int targetValue)
+    {
+        using IMachine machine = RwtsDrivePort();
+        ICpu cpu = machine.Cpu;
+        ushort target = (ushort)targetValue;
+        PlantBytes(cpu, target, RwtsEnterWts);
+        cpu.Write8(0x03D9, (byte)opcode);
+        cpu.Write8(0x03DA, (byte)target);
+        cpu.Write8(0x03DB, (byte)(target >> 8));
+
+        Assert.That(machine.GetComponent<ITrapRegistry>()!.HasTrap(target), Is.False);
+    }
+
+    /// <summary>
+    /// A vector written before its code is detected by the first fetch through the page-3 vector.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_VectorWrittenBeforePrologue_FirstFetchArms()
+    {
+        using IMachine machine = RwtsDrivePort();
+        ICpu cpu = machine.Cpu;
+        const ushort target = 0xA123;
+        WriteRwtsVector(cpu, target);
+        ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+        Assert.That(registry.HasTrap(target), Is.False);
+
+        PlantBytes(cpu, target, RwtsEnterWts);
+        TrapResult probe = registry.TryExecute(0x03D9, cpu, machine.Bus, machine);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(probe.Handled, Is.False);
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+            Assert.That(registry.HasTrap(0x03D9), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Session scope removal and reset remove stale entries while retaining the page-3 re-arm traps.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_ScopeRemovalAndReset_CanRearmFromVectorWrite()
+    {
+        using IMachine machine = RwtsDrivePort();
+        ICpu cpu = machine.Cpu;
+        ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+        const ushort target = 0xA123;
+        PlantRwts(cpu, target);
+        Assert.That(registry.HasTrap(target), Is.True);
+
+        registry.UnregisterScope(TrapScope.GuestOsSession);
+        Assert.That(registry.HasTrap(target), Is.False);
+        WriteRwtsVector(cpu, target);
+        Assert.That(registry.HasTrap(target), Is.True);
+
+        cpu.Poke8(target, (byte)(RwtsEnterWts[0] ^ 0x01));
+        Power(machine);
+        machine.Reset();
+        Assert.That(registry.HasTrap(target), Is.False);
+
+        PlantRwts(cpu, target);
+        Assert.That(registry.HasTrap(target), Is.True);
+    }
+
+    /// <summary>
+    /// Invalid IOB and DCT fields decline the recognized entry so native RWTS executes.
+    /// </summary>
+    /// <param name="tableType">The IOB table type.</param>
+    /// <param name="deviceType">The DCT device type.</param>
+    /// <param name="phases">The DCT phases-per-track value.</param>
+    /// <param name="command">The RWTS command.</param>
+    [TestCase(0x00, 0x00, 0x01, 0x00)]
+    [TestCase(0x01, 0x01, 0x01, 0x03)]
+    [TestCase(0x01, 0x02, 0x00, 0x00)]
+    public void RwtsRecognition_InvalidCall_ReturnsNotHandled(byte tableType, byte deviceType, byte phases, byte command)
+    {
+        using IMachine machine = RwtsDrivePort();
+        ICpu cpu = machine.Cpu;
+        const ushort target = 0xA123;
+        PlantRwts(cpu, target);
+        PlantRwtsIob(cpu, tableType, deviceType, phases, command);
+        cpu.Registers.Y.SetByte(unchecked((byte)RwtsIob));
+        cpu.Registers.A.SetByte((byte)(RwtsIob >> 8));
+
+        TrapResult result = machine.GetComponent<ITrapRegistry>()!
+            .TryExecute(target, cpu, machine.Bus, machine);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(TrapResult.NotHandled));
+            Assert.That(machine.GetComponent<ITrapRegistry>()!.HasTrap(target), Is.True);
+        });
+    }
 
     /// <summary>
     /// Verifies the default DrivePort ROM publishes the clean-room block-device entries and metadata.
@@ -1334,6 +1482,44 @@ public sealed class DrivePortCardTests
         cpu.Poke8(ParameterList + 4, 0x00);
         cpu.Poke8(ParameterList + 5, 0x00);
         cpu.Poke8(ParameterList + 6, controlCode);
+    }
+
+    private static IMachine RwtsDrivePort()
+        => Build(
+            null,
+            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "sector" } ] }"""));
+
+    private static void PlantRwts(ICpu cpu, ushort target)
+    {
+        PlantBytes(cpu, target, RwtsEnterWts);
+        WriteRwtsVector(cpu, target);
+    }
+
+    private static void WriteRwtsVector(ICpu cpu, ushort target)
+    {
+        cpu.Write8(0x03D9, 0x4C);
+        cpu.Write8(0x03DA, (byte)target);
+        cpu.Write8(0x03DB, (byte)(target >> 8));
+    }
+
+    private static void PlantBytes(ICpu cpu, ushort address, ReadOnlySpan<byte> bytes)
+    {
+        for (int index = 0; index < bytes.Length; index++)
+        {
+            cpu.Poke8((ushort)(address + index), bytes[index]);
+        }
+    }
+
+    private static void PlantRwtsIob(ICpu cpu, byte tableType, byte deviceType, byte phases, byte command)
+    {
+        cpu.Poke8(RwtsIob, tableType);
+        cpu.Poke8(RwtsIob + 0x01, 0x70);
+        cpu.Poke8(RwtsIob + 0x02, 0x01);
+        cpu.Poke8(RwtsIob + 0x06, unchecked((byte)RwtsDct));
+        cpu.Poke8(RwtsIob + 0x07, (byte)(RwtsDct >> 8));
+        cpu.Poke8(RwtsIob + 0x0C, command);
+        cpu.Poke8(RwtsDct, deviceType);
+        cpu.Poke8(RwtsDct + 1, phases);
     }
 
     private static IMachine EmptyDrivePort(ILogger? logger = null)

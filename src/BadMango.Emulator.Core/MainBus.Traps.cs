@@ -49,6 +49,15 @@ public sealed partial class MainBus
     }
 
     /// <summary>
+    /// Gets whether the CPU must use the checked bus path for a data write.
+    /// </summary>
+    /// <param name="address">The address being written.</param>
+    /// <returns><see langword="true"/> when a write trap is registered at the address.</returns>
+    internal bool RequiresSlowWrite(Addr address)
+        => dataTrapRegistry?.HasWriteTraps == true
+            && dataTrapRegistry.ContainsOperation(address, TrapOperation.Write);
+
+    /// <summary>
     /// Runs a read or write trap after a data access. Fetch and debug intents return immediately.
     /// </summary>
     /// <param name="access">The access that just completed.</param>

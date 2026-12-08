@@ -829,6 +829,11 @@ public abstract class CpuBase : ICpu
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryWriteFastByte(Addr address, byte value)
     {
+        if (bus is MainBus mainBus && mainBus.RequiresSlowWrite(address))
+        {
+            return false;
+        }
+
         if (!TryGetFastIndex(address, FastPathOps.Write, out byte[]? backing, out int index))
         {
             return false;

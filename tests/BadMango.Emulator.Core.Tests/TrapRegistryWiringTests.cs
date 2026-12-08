@@ -67,7 +67,7 @@ public class TrapRegistryWiringTests
         Assert.Multiple(() =>
         {
             Assert.That(reads, Is.EqualTo(2), "Data reads should run the read trap.");
-            Assert.That(writes, Is.EqualTo(2), "Data writes should run the write trap.");
+            Assert.That(writes, Is.EqualTo(3), "Data writes should run the write trap, including CPU writes.");
             Assert.That(calls, Is.EqualTo(1), "Only instruction fetch should run the call trap.");
             Assert.That(cpu.Read8(WatchedAddress), Is.EqualTo(0xEA), "The opcode byte remains after the call trap.");
         });

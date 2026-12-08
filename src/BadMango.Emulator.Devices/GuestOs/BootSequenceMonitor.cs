@@ -363,6 +363,11 @@ public sealed class BootSequenceMonitor : IBootSequenceMonitor, IResetReceiver, 
             return;
         }
 
+        if (this.registry.GetTrapInfo(address)?.Name == "DRIVEPORT_RWTS")
+        {
+            return;
+        }
+
         var captured = address;
         this.ramTraps.Add(captured, scope);
         this.registry.Register(
