@@ -61,6 +61,7 @@ public sealed class SmartPortCardTests
     private const string ProfileMonitorRomUri = "library://roms/a2-enh-monitor.rom";
     private const string SingleSystemRomUri = "library://roms/apple2e.rom";
     private const string ProdosImageUri = "library://disks/prodos-800k.po";
+    private const string ProdosHardDiskImageUri = "library://disks/prodos.hdv";
     private static readonly int[] Floppy35BootBlockCounts = BlockDriveMediaSizes.Floppy35.ToArray();
 
     /// <summary>
@@ -2062,6 +2063,80 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
+    /// Boots a synthetic non-removable hard-disk image from the slot-7 clean-room firmware.
+    /// </summary>
+    [Test]
+    public void SyntheticBoot_HardDiskSlot7_Enters0801WithSlotXAndStops()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0xC7;
+            const int slot = 7;
+            WriteSyntheticBootBlockImage(root, "hard.hdv", blockCount: 2, marker);
+            using IMachine machine = Build(root, Card(slot, """{ "drives": [ { "unit": 1, "kind": "harddisk", "image": "hard.hdv" } ] }"""));
+            Power(machine);
+
+            AssertSyntheticBoot(machine, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Boots a synthetic host-backed RAM volume from the clean-room firmware.
+    /// </summary>
+    [Test]
+    public void SyntheticBoot_RamVolume_Enters0801WithSlotXAndStops()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0x62;
+            const int slot = 6;
+            WriteSyntheticBootBlockImage(root, "ram.po", blockCount: 2, marker);
+            using IMachine machine = Build(
+                root,
+                Card(slot, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.po" } ] }"""));
+            Power(machine);
+
+            AssertSyntheticBoot(machine, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Boots the block view of a synthetic listed-size Floppy525 image from the clean-room firmware.
+    /// </summary>
+    [Test]
+    public void SyntheticBoot_Floppy525_Enters0801WithSlotXAndStops()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0x45;
+            const int slot = 4;
+            int blockCount = BlockDriveMediaSizes.Floppy525[0];
+            WriteSyntheticBootBlockImage(root, "floppy525.po", blockCount, marker);
+            using IMachine machine = Build(
+                root,
+                Card(slot, """{ "drives": [ { "unit": 1, "kind": "floppy525", "image": "floppy525.po" } ] }"""));
+            Power(machine);
+
+            AssertSyntheticBoot(machine, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Boots the clean-room slot firmware from <c>$C500</c> on a removable Floppy35 unit whose media is present at build time.
     /// </summary>
     /// <param name="blockCount">Floppy35 block count from <see cref="BlockDriveMediaSizes.Floppy35"/>.</param>
@@ -2431,6 +2506,48 @@ public sealed class SmartPortCardTests
         }
     }
 
+    /// <summary>
+    /// Opt-in boot of a user-supplied ProDOS hard-disk image and system ROM.
+    /// </summary>
+    [Test]
+    [Explicit("Requires a user-supplied system ROM and ProDOS hard-disk image. CI does not run this test.")]
+    public void HardDiskSyntheticBoot_OptIn_UserSuppliedProDosImage()
+    {
+        const int slot = 7;
+        byte[] systemRom = LoadUserSystemRom(Environment.GetEnvironmentVariable("BMS_APPLE_ROM_PATH"));
+        string imagePath = ResolveUserPath(Environment.GetEnvironmentVariable("BMS_PRODOS_HD_IMAGE_PATH"), ProdosHardDiskImageUri);
+        Assume.That(File.Exists(imagePath), $"Missing user-supplied ProDOS hard-disk image path: {imagePath}");
+        byte[] block = ReadFirstBlock(imagePath);
+
+        string root = CreateTempRoot();
+        try
+        {
+            string mountedName = $"prodos{Path.GetExtension(imagePath)}";
+            string mountedPath = Path.Join(root, mountedName);
+            File.Copy(imagePath, mountedPath);
+            string stagedRom = Path.Join(root, "system-rom.bin");
+            File.WriteAllBytes(stagedRom, systemRom);
+            using IMachine machine = BuildWithSystemRom(
+                root,
+                stagedRom,
+                Card(slot, $$"""{ "drives": [ { "unit": 1, "kind": "harddisk", "image": "{{mountedName}}" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            bool reachedBootEntry = RunBootToEntry(machine, slot);
+            Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
+                AssertBusBytes(cpu, BootEntry - 1, block);
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>A DOS-order 140K image mounted on Floppy525 is read and written through the skewed block view.</summary>
     [Test]
     public void Floppy525_DosOrder140K_ReadWriteUsesSectorSkew()
@@ -2580,6 +2697,23 @@ public sealed class SmartPortCardTests
 
         Assert.Fail("Boot did not reach $0801 or halt within 4096 steps.");
         return false;
+    }
+
+    private static void AssertSyntheticBoot(IMachine machine, int slot, byte marker)
+    {
+        ICpu cpu = machine.Cpu;
+        bool reachedBootEntry = RunBootToEntry(machine, slot);
+        Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
+        Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
+
+        RunUntilHalt(machine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Halted, Is.True);
+            Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
+            Assert.That(cpu.GetPC(), Is.EqualTo((uint)(BootEntry + 6)));
+            Assert.That(cpu.Read8(BootMarkerAddress), Is.EqualTo(marker));
+        });
     }
 
     private static IMachine EmptySmartPort(ILogger? logger = null)
