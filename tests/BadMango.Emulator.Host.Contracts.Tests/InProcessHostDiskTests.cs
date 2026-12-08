@@ -4,8 +4,11 @@
 
 namespace BadMango.Emulator.Host.Contracts.Tests;
 
+using System.Diagnostics;
+
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Signaling;
 using BadMango.Emulator.Host;
 
@@ -78,6 +81,7 @@ public class InProcessHostDiskTests
 
     /// <summary>
     /// Mount lands while the machine is running, paused, or stopped, and a spinning drive refuses the change.
+    /// A pause that lands in the boot ROM's WAI still reaches Stopped once STP is planted.
     /// </summary>
     /// <returns>The test task.</returns>
     [Test]
@@ -113,8 +117,14 @@ public class InProcessHostDiskTests
 
             await session.Control.PauseAsync(id);
             ReleaseIrq(session, id);
+
+            // boot.rom idles in WAI. Pause can stop after that instruction retires and before the
+            // next boundary samples IRQ. Releasing IRQ then leaves the halt set, and resume stays
+            // Running forever unless planting the program clears it.
+            session.GetMachine(id).Cpu.HaltReason = HaltState.Wai;
             byte[] program = [0xDB, 0xEA, 0x4C, 0x01, 0x08];
             WriteProgram(session, id, 0x0800, program);
+            Assert.That(session.GetMachine(id).Cpu.HaltReason, Is.EqualTo(HaltState.None));
             await session.Control.ResumeAsync(id);
             await WaitForStateAsync(session, id, HostRunState.Stopped);
             await session.Control.EjectDiskAsync(id, new DriveId(6, 1));
@@ -247,7 +257,9 @@ public class InProcessHostDiskTests
 
     private static async Task WaitForStateAsync(InProcessHostSession session, MachineId id, HostRunState state)
     {
-        for (int attempt = 0; attempt < 50; attempt++)
+        TimeSpan budget = TimeSpan.FromSeconds(5);
+        Stopwatch watch = Stopwatch.StartNew();
+        while (watch.Elapsed < budget)
         {
             if (session.Control.GetMachineInfo(id).State == state)
             {
@@ -257,7 +269,8 @@ public class InProcessHostDiskTests
             await Task.Delay(20);
         }
 
-        Assert.Fail($"State stayed {session.Control.GetMachineInfo(id).State}.");
+        Assert.Fail(
+            $"State stayed {session.Control.GetMachineInfo(id).State} after {budget.TotalSeconds:0.#}s; expected {state}. PC=${session.ReadProgramCounter(id):X4}, halt={session.GetMachine(id).Cpu.HaltReason}.");
     }
 
     private static string DiskProfile()

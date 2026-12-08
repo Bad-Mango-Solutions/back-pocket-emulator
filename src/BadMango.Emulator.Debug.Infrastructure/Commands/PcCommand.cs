@@ -36,8 +36,9 @@ public sealed class PcCommand : CommandHandlerBase, ICommandHelp
     public string DetailedDescription =>
         "Gets or sets the Program Counter (PC) register. Without arguments, displays " +
         "the current PC value and the instruction at that address. With an address " +
-        "argument, sets PC to the specified value. Useful for redirecting execution " +
-        "to a specific memory location.";
+        "argument, sets PC to the specified value and clears a WAI halt so the next " +
+        "fetch uses that address. An STP halt stays set until reset. Useful for " +
+        "redirecting execution to a specific memory location.";
 
     /// <inheritdoc/>
     public IReadOnlyList<CommandOption> Options { get; } = [];
@@ -52,7 +53,8 @@ public sealed class PcCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public string? SideEffects =>
-        "When an address is provided, modifies the CPU program counter.";
+        "When an address is provided, sets the program counter and clears a WAI halt so the next fetch uses that address. " +
+        "An STP halt is left in place.";
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } = ["regs", "step", "run", "dasm"];
