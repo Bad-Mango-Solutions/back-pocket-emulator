@@ -35,6 +35,16 @@ public sealed class TrapRegistry : ITrapRegistry, ITrapRegistryObserver
     private const int SlotIndependent = 0;
 
     /// <summary>
+    /// 4KB pages in the low 64KB. The CPU write fast path tests one bit of this mask.
+    /// </summary>
+    private const int LowWriteTrapPages = 16;
+
+    /// <summary>
+    /// Page shift for the write-trap mask. Matches <see cref="MainBus"/> 4KB pages.
+    /// </summary>
+    private const int WriteTrapPageShift = 12;
+
+    /// <summary>
     /// O(1) lookup for traps by address, operation, and memory context.
     /// </summary>
     private readonly Dictionary<TrapKey, TrapEntry> traps = [];
@@ -72,6 +82,11 @@ public sealed class TrapRegistry : ITrapRegistry, ITrapRegistryObserver
     private readonly Func<Addr, MemoryContext>? memoryContextResolver;
 
     /// <summary>
+    /// Write-trap counts for the sixteen 4KB pages of the low 64KB.
+    /// </summary>
+    private readonly int[] lowWriteTrapPageCounts = new int[LowWriteTrapPages];
+
+    /// <summary>
     /// Internal ROM overlay state for slot ROM trap gating.
     /// Assigned again when the I/O page is mapped after this registry is constructed.
     /// </summary>
@@ -86,6 +101,16 @@ public sealed class TrapRegistry : ITrapRegistry, ITrapRegistryObserver
     /// How many write traps are registered. The bus checks this before any address lookup.
     /// </summary>
     private int writeTrapCount;
+
+    /// <summary>
+    /// Write traps registered above <c>$FFFF</c>. The low-64KB page mask does not cover them.
+    /// </summary>
+    private int highWriteTrapCount;
+
+    /// <summary>
+    /// Bit <c>n</c> is set while page <c>n</c> of the low 64KB has a write trap.
+    /// </summary>
+    private ushort writeTrapPageMask;
 
     /// <summary>
     /// How many call traps are registered. The CPU fetch path checks this before any address lookup.
@@ -195,6 +220,16 @@ public sealed class TrapRegistry : ITrapRegistry, ITrapRegistryObserver
     /// Gets a value indicating whether any write trap is registered.
     /// </summary>
     internal bool HasWriteTraps => writeTrapCount != 0;
+
+    /// <summary>
+    /// Gets the 4KB-page mask of write traps in the low 64KB. Bit <c>n</c> is page <c>n</c>.
+    /// </summary>
+    internal ushort WriteTrapPageMask => writeTrapPageMask;
+
+    /// <summary>
+    /// Gets a value indicating whether a write trap is registered above <c>$FFFF</c>.
+    /// </summary>
+    internal bool HasWriteTrapsAbove64K => highWriteTrapCount != 0;
 
     /// <inheritdoc />
     public void Register(
@@ -696,6 +731,9 @@ public sealed class TrapRegistry : ITrapRegistry, ITrapRegistryObserver
         readTrapCount = 0;
         writeTrapCount = 0;
         callTrapCount = 0;
+        Array.Clear(lowWriteTrapPageCounts);
+        highWriteTrapCount = 0;
+        writeTrapPageMask = 0;
     }
 
     /// <summary>
@@ -950,6 +988,7 @@ public sealed class TrapRegistry : ITrapRegistry, ITrapRegistryObserver
                 break;
             case TrapOperation.Write:
                 writeTrapCount++;
+                NoteWriteTrapPage(address, 1);
                 break;
             case TrapOperation.Call:
                 callTrapCount++;
@@ -994,6 +1033,7 @@ public sealed class TrapRegistry : ITrapRegistry, ITrapRegistryObserver
                     writeTrapCount--;
                 }
 
+                NoteWriteTrapPage(address, -1);
                 break;
             case TrapOperation.Call:
                 if (callTrapCount > 0)
@@ -1003,6 +1043,33 @@ public sealed class TrapRegistry : ITrapRegistry, ITrapRegistryObserver
 
                 break;
         }
+    }
+
+    /// <summary>
+    /// Keeps the low-64KB page mask and the high-address counter aligned with one write trap.
+    /// </summary>
+    /// <param name="address">The write-trap address.</param>
+    /// <param name="delta"><c>1</c> when the trap is added and <c>-1</c> when it is removed.</param>
+    private void NoteWriteTrapPage(Addr address, int delta)
+    {
+        if (address <= 0xFFFF)
+        {
+            int page = (int)(address >> WriteTrapPageShift);
+            int count = lowWriteTrapPageCounts[page] + delta;
+            if (count < 0)
+            {
+                count = 0;
+            }
+
+            lowWriteTrapPageCounts[page] = count;
+            ushort bit = (ushort)(1u << page);
+            writeTrapPageMask = count > 0
+                ? (ushort)(writeTrapPageMask | bit)
+                : (ushort)(writeTrapPageMask & (ushort)~bit);
+            return;
+        }
+
+        highWriteTrapCount = Math.Max(0, highWriteTrapCount + delta);
     }
 
     /// <summary>

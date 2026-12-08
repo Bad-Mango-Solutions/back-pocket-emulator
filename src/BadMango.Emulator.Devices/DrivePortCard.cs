@@ -22,6 +22,7 @@ using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
 
 using Serilog;
+using Serilog.Events;
 
 /// <summary>
 /// DrivePort slot card that routes SmartPort calls to block units and $C0nX soft switches to IWM 5.25" drives.
@@ -41,12 +42,20 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private const Addr SectorAddress = 0x003D;
     private const Addr HeaderTrackAddress = 0x0040;
     private const Addr TrackAddress = 0x0041;
+    private const Addr RwtsVectorAddress = 0x03D9;
+    private const Addr RwtsVectorLimit = 0xD000;
     private const Addr BootBlockAddress = 0x0800;
     private const Addr BootEntryAddress = 0x0801;
     private const Addr ScanGiveUpAddress = 0xFABA;
     private const int BootPageSize = 256;
     private const int BootBlockSize = 512;
     private const int MaxFloppyUnits = UnitTable.MaximumFloppyDrives;
+    private static readonly byte[] RwtsEnterWts =
+    [
+        0x08, 0x78, 0x20, 0x00, 0xBD, 0xB0, 0x03,
+        0x28, 0x18, 0x60, 0x28, 0x38, 0x60,
+    ];
+
     private readonly SlotIOHandlers handlers = new();
     private readonly ILogger logger;
     private readonly BlockDeviceRuntime runtime;
@@ -64,6 +73,18 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private string? profileId;
     private int slotNumber;
     private bool trapsRegistered;
+    private bool rwtsRecognitionTrapsRegistered;
+    private bool rwtsRecognitionTrapsOwned;
+    private bool rwtsProbeRegistered;
+    private bool rwtsProbeOwned;
+    private bool rwtsEntryOwned;
+    private Addr? rwtsEntryAddress;
+    private TrapInfo? shadowedRwtsTrap;
+    private TrapInfo? rwtsSessionObserver;
+    private bool rwtsUnregisterWatching;
+    private bool suppressRwtsUnregister;
+    private bool? lastRwtsCallValid;
+    private bool disposed;
     private bool pendingScanBootArmed;
     private int? pendingScanBootProfileUnit;
     private int? activeFloppyScanBootProfileUnit;
@@ -167,6 +188,16 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     public UnitTable UnitTable => unitTable;
 
     /// <summary>
+    /// Gets whether the most recent recognized RWTS entry passed the IOB and DCT check.
+    /// </summary>
+    /// <value>
+    /// <see langword="true"/> when the call matched a sector-offered drive,
+    /// <see langword="false"/> when the check declined it, or <see langword="null"/>
+    /// until a recognized entry is fetched. Servicing the call is a later issue.
+    /// </value>
+    internal bool? LastRwtsCallValid => lastRwtsCallValid;
+
+    /// <summary>
     /// Creates a driveport card from profile configuration.
     /// </summary>
     /// <param name="cardConfig">The card configuration object.</param>
@@ -202,6 +233,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         ArgumentNullException.ThrowIfNull(bootRomBytes);
         bootRom = new DiskIIBootRom(bootRomBytes);
         romRegion = bootRom;
+        UpdateRwtsRecognitionTraps();
     }
 
     /// <inheritdoc />
@@ -997,6 +1029,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         eventContext = context;
         iwm.BindClock(context);
         RegisterTrapsIfReady();
+        UpdateRwtsRecognitionTraps();
         DriveControllerRegistry.Sync(eventContext, this, slotNumber, profileId);
     }
 
@@ -1024,6 +1057,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         pendingScanBootProfileUnit = null;
         activeFloppyScanBootProfileUnit = null;
         iwm.OnResetAsserted(cycle);
+        DisarmRwtsEntry();
     }
 
     /// <inheritdoc />
@@ -1034,6 +1068,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         pendingScanBootArmed = false;
         pendingScanBootProfileUnit = null;
         activeFloppyScanBootProfileUnit = null;
+        TryArmRwts(cpu: null);
     }
 
     /// <inheritdoc />
@@ -1049,6 +1084,12 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// <inheritdoc />
     public void Dispose()
     {
+        if (disposed)
+        {
+            return;
+        }
+
+        disposed = true;
         foreach (var failure in runtime.FlushAndDisposeRamUnits())
         {
             logger.Warning(
@@ -1075,9 +1116,102 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         iwm.BindClock(null);
+        DetachRwtsUnregisterWatch();
         DriveControllerRegistry.Detach(eventContext, this);
+        RemoveRwtsRecognitionTraps();
         trapsRegistered = false;
         eventContext = null;
+    }
+
+    /// <summary>
+    /// Chains a guest-OS session observer onto the armed RWTS entry without replacing it.
+    /// </summary>
+    /// <param name="context">The machine that owns the drive registry.</param>
+    /// <param name="address">The recognized entry address.</param>
+    /// <param name="handler">The observe-only session handler.</param>
+    /// <param name="name">The session trap name.</param>
+    /// <param name="scope">The scope the observer would have used on its own.</param>
+    /// <returns><see langword="true"/> when the card that owns the entry accepted the observer.</returns>
+    internal static bool TryChainSessionObserver(
+        IEventContext? context,
+        Addr address,
+        TrapHandler handler,
+        string name,
+        TrapScope scope)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        ArgumentNullException.ThrowIfNull(name);
+        if (context?.GetComponent<IDriveControllerRegistry>() is not IDriveControllerRegistry controllers)
+        {
+            return false;
+        }
+
+        foreach (DriveControllerBinding binding in controllers.Bindings)
+        {
+            if (binding.Host is not DrivePortCard card
+                || !card.rwtsEntryOwned
+                || card.rwtsEntryAddress != address)
+            {
+                continue;
+            }
+
+            card.rwtsSessionObserver = new TrapInfo(
+                address,
+                name,
+                TrapCategory.OperatingSystem,
+                TrapOperation.Call,
+                handler,
+                "Guest OS session trap.",
+                true,
+                null,
+                scope);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Drops a chained session observer so disarming the monitor leaves the RWTS entry in place.
+    /// </summary>
+    /// <param name="context">The machine that owns the drive registry.</param>
+    /// <param name="address">The entry address the observer was chained at.</param>
+    /// <param name="handler">The same delegate passed to <see cref="TryChainSessionObserver"/>.</param>
+    /// <returns><see langword="true"/> when an owning card released that handler.</returns>
+    internal static bool TryReleaseSessionObserver(IEventContext? context, Addr address, TrapHandler handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        if (context?.GetComponent<IDriveControllerRegistry>() is not IDriveControllerRegistry controllers)
+        {
+            return false;
+        }
+
+        bool released = false;
+        foreach (DriveControllerBinding binding in controllers.Bindings)
+        {
+            if (binding.Host is not DrivePortCard card)
+            {
+                continue;
+            }
+
+            if (card.rwtsSessionObserver is TrapInfo observer
+                && observer.Address == address
+                && observer.Handler == handler)
+            {
+                card.rwtsSessionObserver = null;
+                released = true;
+            }
+
+            if (card.shadowedRwtsTrap is TrapInfo shadow
+                && shadow.Address == address
+                && shadow.Handler == handler)
+            {
+                card.shadowedRwtsTrap = null;
+                released = true;
+            }
+        }
+
+        return released;
     }
 
     /// <summary>
@@ -1408,6 +1542,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         state.BlockMedia = blockMedia;
         state.MediaFormat = mediaFormat;
         state.ImagePath = routedPath;
+        UpdateRwtsRecognitionTraps();
 
         Post(() =>
         {
@@ -1496,6 +1631,687 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             HandlePrFailureTrap,
             "DrivePort non-scan boot failure. Reboots, unless this card already rebooted within five emulated seconds.");
         trapsRegistered = true;
+    }
+
+    private void UpdateRwtsRecognitionTraps()
+    {
+        ITrapRegistry? registry = eventContext?.GetComponent<ITrapRegistry>();
+        if (registry is null)
+        {
+            return;
+        }
+
+        EnsureRwtsUnregisterWatch(registry);
+        bool offered = OffersRwtsSector();
+        if (!offered)
+        {
+            RemoveRwtsRecognitionTraps();
+            return;
+        }
+
+        if (!rwtsRecognitionTrapsRegistered)
+        {
+            int existingCount = 0;
+            for (uint offset = 0; offset < 3; offset++)
+            {
+                TrapInfo? existing = registry.GetTrapInfo(
+                    RwtsVectorAddress + offset,
+                    TrapOperation.Write);
+                if (existing is not null)
+                {
+                    if (existing.Value.Name != "DRIVEPORT_RWTS_VECTOR")
+                    {
+                        throw new InvalidOperationException(
+                            $"A write trap is already registered at ${RwtsVectorAddress + offset:X4}.");
+                    }
+
+                    existingCount++;
+                }
+            }
+
+            if (existingCount is not (0 or 3))
+            {
+                throw new InvalidOperationException("DrivePort RWTS vector write traps are only partially registered.");
+            }
+
+            if (existingCount == 0)
+            {
+                for (uint offset = 0; offset < 3; offset++)
+                {
+                    registry.Register(
+                        RwtsVectorAddress + offset,
+                        TrapOperation.Write,
+                        "DRIVEPORT_RWTS_VECTOR",
+                        TrapCategory.OperatingSystem,
+                        HandleRwtsVectorWrite,
+                        "Re-checks the DOS 3.3 RWTS entry signature after a page-3 vector write.",
+                        TrapScope.Machine);
+                }
+            }
+
+            rwtsRecognitionTrapsRegistered = true;
+            rwtsRecognitionTrapsOwned = existingCount == 0;
+        }
+
+        if (rwtsEntryAddress.HasValue
+            && registry.GetTrapInfo(rwtsEntryAddress.Value)?.Name == "DRIVEPORT_RWTS")
+        {
+            ApplyRwtsActive(armed: true);
+            return;
+        }
+
+        rwtsEntryAddress = null;
+        RegisterRwtsProbe(registry);
+        TryArmRwts(cpu: null, registry);
+    }
+
+    private void RemoveRwtsRecognitionTraps()
+    {
+        ITrapRegistry? registry = eventContext?.GetComponent<ITrapRegistry>();
+        if (registry is not null && HasOtherRwtsSectorCard())
+        {
+            TransferRwtsRecognitionTraps(registry);
+            ClearRwtsLocalState();
+            return;
+        }
+
+        if (registry is not null)
+        {
+            DisarmRwtsEntry(registry);
+            UnregisterRwtsProbe(registry);
+            UnregisterOwnedVectorTraps(registry);
+        }
+
+        ClearRwtsLocalState();
+    }
+
+    private void RegisterRwtsProbe(ITrapRegistry registry)
+    {
+        if (rwtsProbeRegistered)
+        {
+            return;
+        }
+
+        TrapInfo? existing = registry.GetTrapInfo(RwtsVectorAddress);
+        if (existing is not null)
+        {
+            if (existing.Value.Name != "DRIVEPORT_RWTS_PROBE")
+            {
+                return;
+            }
+
+            rwtsProbeRegistered = true;
+            rwtsProbeOwned = false;
+            return;
+        }
+
+        registry.Register(
+            RwtsVectorAddress,
+            "DRIVEPORT_RWTS_PROBE",
+            TrapCategory.OperatingSystem,
+            HandleRwtsFirstUse,
+            "Re-checks a previously written DOS 3.3 RWTS vector on first fetch.",
+            TrapScope.Machine);
+        rwtsProbeRegistered = true;
+        rwtsProbeOwned = true;
+    }
+
+    private void UnregisterRwtsProbe(ITrapRegistry registry)
+    {
+        if (rwtsProbeRegistered && rwtsProbeOwned)
+        {
+            registry.Unregister(RwtsVectorAddress);
+        }
+
+        rwtsProbeRegistered = false;
+        rwtsProbeOwned = false;
+    }
+
+    private void RetireRwtsProbe(ITrapRegistry registry)
+    {
+        if (registry.GetTrapInfo(RwtsVectorAddress)?.Name == "DRIVEPORT_RWTS_PROBE")
+        {
+            registry.Unregister(RwtsVectorAddress);
+        }
+
+        rwtsProbeRegistered = false;
+        rwtsProbeOwned = false;
+        IDriveControllerRegistry? controllers = eventContext?.GetComponent<IDriveControllerRegistry>();
+        if (controllers is null)
+        {
+            return;
+        }
+
+        foreach (DriveControllerBinding binding in controllers.Bindings)
+        {
+            if (binding.Host is DrivePortCard other && !ReferenceEquals(other, this))
+            {
+                other.rwtsProbeRegistered = false;
+                other.rwtsProbeOwned = false;
+            }
+        }
+    }
+
+    private TrapResult HandleRwtsVectorWrite(ICpu cpu, IMemoryBus bus, IEventContext context)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentNullException.ThrowIfNull(bus);
+        ArgumentNullException.ThrowIfNull(context);
+        TryArmRwts(cpu);
+        return TrapResult.NotHandled;
+    }
+
+    private TrapResult HandleRwtsFirstUse(ICpu cpu, IMemoryBus bus, IEventContext context)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentNullException.ThrowIfNull(bus);
+        ArgumentNullException.ThrowIfNull(context);
+        TryArmRwts(cpu);
+        return TrapResult.NotHandled;
+    }
+
+    private void TryArmRwts(ICpu? cpu, ITrapRegistry? registry = null)
+    {
+        registry ??= eventContext?.GetComponent<ITrapRegistry>();
+        if (registry is null || !rwtsRecognitionTrapsRegistered || eventContext is null)
+        {
+            return;
+        }
+
+        if (!TryReadRwtsTarget(cpu, eventContext.Bus, out Addr target)
+            || !MatchesRwtsPrologue(cpu, eventContext.Bus, target))
+        {
+            DisarmRwtsEntry(registry);
+            RegisterRwtsProbe(registry);
+            return;
+        }
+
+        if (rwtsEntryAddress == target
+            && registry.GetTrapInfo(target)?.Name == "DRIVEPORT_RWTS")
+        {
+            ApplyRwtsActive(armed: true);
+            return;
+        }
+
+        DisarmRwtsEntry(registry);
+        TrapInfo? existing = registry.GetTrapInfo(target);
+        if (existing?.Name == "DRIVEPORT_RWTS")
+        {
+            rwtsEntryAddress = target;
+            rwtsEntryOwned = false;
+            RetireRwtsProbe(registry);
+            ApplyRwtsActive(armed: true);
+            return;
+        }
+
+        shadowedRwtsTrap = existing;
+        if (existing is not null)
+        {
+            registry.Unregister(target);
+        }
+
+        registry.Register(
+            target,
+            "DRIVEPORT_RWTS",
+            TrapCategory.OperatingSystem,
+            HandleRwtsEntry,
+            "Recognized stock 48K DOS 3.3 RWTS entry.",
+            TrapScope.GuestOsSession);
+        rwtsEntryAddress = target;
+        rwtsEntryOwned = true;
+        RetireRwtsProbe(registry);
+        PublishRwtsActive(armed: true);
+    }
+
+    private TrapResult HandleRwtsEntry(ICpu cpu, IMemoryBus bus, IEventContext context)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentNullException.ThrowIfNull(bus);
+        ArgumentNullException.ThrowIfNull(context);
+
+        TrapResult shadowed = shadowedRwtsTrap is TrapInfo prior && prior.IsEnabled
+            ? prior.Handler(cpu, bus, context)
+            : TrapResult.NotHandled;
+        if (shadowed.Handled)
+        {
+            return shadowed;
+        }
+
+        if (rwtsSessionObserver is TrapInfo observer && observer.IsEnabled)
+        {
+            TrapResult observed = observer.Handler(cpu, bus, context);
+            if (observed.Handled)
+            {
+                return observed;
+            }
+        }
+
+        ITrapRegistry? registry = context.GetComponent<ITrapRegistry>();
+        if (!TryReadRwtsTarget(cpu, context.Bus, out Addr target)
+            || !MatchesRwtsPrologue(cpu, context.Bus, target)
+            || rwtsEntryAddress != target)
+        {
+            DisarmRwtsEntry(registry);
+            if (registry is not null)
+            {
+                RegisterRwtsProbe(registry);
+            }
+
+            return TrapResult.NotHandled;
+        }
+
+        lastRwtsCallValid = IsValidRwtsCall(cpu, context);
+        if (logger.IsEnabled(LogEventLevel.Debug))
+        {
+            logger.Debug(
+                "DrivePort RWTS call at ${Address:X4} {Outcome} the IOB and DCT check.",
+                target,
+                lastRwtsCallValid == true ? "passed" : "failed");
+        }
+
+        return TrapResult.NotHandled;
+    }
+
+    private bool TryReadRwtsTarget(ICpu? cpu, IMemoryBus bus, out Addr target)
+    {
+        byte opcode = ReadRwtsByte(cpu, bus, RwtsVectorAddress);
+        target = opcode == 0x4C
+            ? (Addr)(ReadRwtsByte(cpu, bus, RwtsVectorAddress + 1)
+                | (ReadRwtsByte(cpu, bus, RwtsVectorAddress + 2) << 8))
+            : 0;
+        return opcode == 0x4C && target < RwtsVectorLimit;
+    }
+
+    private bool MatchesRwtsPrologue(ICpu? cpu, IMemoryBus bus, Addr target)
+    {
+        for (int index = 0; index < RwtsEnterWts.Length; index++)
+        {
+            if (ReadRwtsByte(cpu, bus, target + (uint)index) != RwtsEnterWts[index])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private byte ReadRwtsByte(ICpu? cpu, IMemoryBus bus, Addr address)
+    {
+        if (cpu is not null)
+        {
+            return cpu.Peek8(address);
+        }
+
+        var access = new BusAccess(
+            address,
+            0,
+            8,
+            BusAccessMode.Decomposed,
+            true,
+            AccessIntent.DebugRead,
+            0,
+            default,
+            AccessFlags.NoSideEffects);
+        return bus.Read8(in access);
+    }
+
+    private bool IsValidRwtsCall(ICpu cpu, IEventContext context)
+    {
+        Addr iob = (Addr)(cpu.Registers.Y.GetByte() | (cpu.Registers.A.GetByte() << 8));
+        if (cpu.Peek8(iob) != 0x01
+            || cpu.Peek8(iob + 0x0C) is not (0x00 or 0x01 or 0x02 or 0x04))
+        {
+            return false;
+        }
+
+        Addr dct = (Addr)(cpu.Peek8(iob + 0x06) | (cpu.Peek8(iob + 0x07) << 8));
+        if (cpu.Peek8(dct) != 0x00 || cpu.Peek8(dct + 1) != 0x01)
+        {
+            return false;
+        }
+
+        int slot = cpu.Peek8(iob + 0x01) >> 4;
+        int drive = cpu.Peek8(iob + 0x02);
+        if (slot is < 1 or > 7 || drive is < 1 or > 2)
+        {
+            return false;
+        }
+
+        IDriveControllerRegistry? controllers = context.GetComponent<IDriveControllerRegistry>();
+        if (controllers is null)
+        {
+            return false;
+        }
+
+        foreach (DriveControllerBinding binding in controllers.Bindings)
+        {
+            if (binding.Host is DrivePortCard card
+                && binding.PrimarySlot == slot
+                && card.HasRwtsSectorDrive(drive))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool HasRwtsSectorDrive(int drive)
+    {
+        int driveIndex = drive - 1;
+        foreach (UnitDescriptor descriptor in unitTable)
+        {
+            if (descriptor.FloppyDriveIndex == driveIndex
+                && floppyRuntimeStates.TryGetValue(descriptor.ProfileUnit, out FloppyRuntimeState? state)
+                && state?.OfferedMode == Floppy525Mode.Sector)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool HasOtherRwtsSectorCard()
+    {
+        IDriveControllerRegistry? controllers = eventContext?.GetComponent<IDriveControllerRegistry>();
+        if (controllers is null)
+        {
+            return false;
+        }
+
+        foreach (DriveControllerBinding binding in controllers.Bindings)
+        {
+            if (binding.Host is DrivePortCard other
+                && !ReferenceEquals(other, this)
+                && other.OffersRwtsSector())
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool OffersRwtsSector()
+        => bootRom is null && floppyRuntimeStates.Values.Any(
+            static state => state.OfferedMode == Floppy525Mode.Sector);
+
+    private void TransferRwtsRecognitionTraps(ITrapRegistry registry)
+    {
+        DrivePortCard? replacement = FindOfferingReplacement();
+        if (replacement is null)
+        {
+            return;
+        }
+
+        bool ownedEntry = rwtsEntryOwned;
+        bool ownedProbe = rwtsProbeOwned;
+        bool ownedVectors = rwtsRecognitionTrapsOwned;
+        if (ownedEntry)
+        {
+            DisarmRwtsEntry(registry);
+        }
+
+        if (ownedProbe)
+        {
+            UnregisterRwtsProbe(registry);
+        }
+
+        if (ownedVectors)
+        {
+            UnregisterOwnedVectorTraps(registry);
+        }
+
+        if (ownedVectors)
+        {
+            replacement.rwtsRecognitionTrapsRegistered = false;
+            replacement.rwtsRecognitionTrapsOwned = false;
+        }
+
+        if (ownedProbe)
+        {
+            replacement.rwtsProbeRegistered = false;
+            replacement.rwtsProbeOwned = false;
+        }
+
+        if (ownedEntry)
+        {
+            replacement.rwtsEntryAddress = null;
+            replacement.rwtsEntryOwned = false;
+            replacement.shadowedRwtsTrap = null;
+            replacement.rwtsSessionObserver = null;
+        }
+
+        if (ownedEntry || ownedProbe || ownedVectors)
+        {
+            replacement.UpdateRwtsRecognitionTraps();
+        }
+    }
+
+    private void DisarmRwtsEntry(ITrapRegistry? registry = null)
+    {
+        registry ??= eventContext?.GetComponent<ITrapRegistry>();
+        bool dropped = false;
+        if (registry is not null && rwtsEntryAddress is Addr address && rwtsEntryOwned)
+        {
+            TrapInfo? current = registry.GetTrapInfo(address);
+            if (current?.Name == "DRIVEPORT_RWTS")
+            {
+                suppressRwtsUnregister = true;
+                try
+                {
+                    registry.Unregister(address);
+                }
+                finally
+                {
+                    suppressRwtsUnregister = false;
+                }
+
+                RestoreDisplacedObservers(registry);
+                dropped = true;
+            }
+            else if (current is null)
+            {
+                RestoreDisplacedObservers(registry);
+                dropped = true;
+            }
+        }
+
+        rwtsEntryAddress = null;
+        rwtsEntryOwned = false;
+        shadowedRwtsTrap = null;
+        rwtsSessionObserver = null;
+        if (dropped)
+        {
+            PublishRwtsActive(armed: false);
+        }
+    }
+
+    private void RestoreShadowedRwtsTrap(ITrapRegistry registry)
+    {
+        if (shadowedRwtsTrap is not TrapInfo shadowed)
+        {
+            return;
+        }
+
+        if (shadowed.SlotNumber is int slot)
+        {
+            registry.RegisterSlotDependent(
+                shadowed.Address,
+                shadowed.Operation,
+                slot,
+                shadowed.Name,
+                shadowed.Category,
+                shadowed.Handler,
+                shadowed.Description,
+                shadowed.Scope);
+            return;
+        }
+
+        registry.RegisterWithContext(
+            shadowed.Address,
+            shadowed.Operation,
+            shadowed.MemoryContext,
+            shadowed.Name,
+            shadowed.Category,
+            shadowed.Handler,
+            shadowed.Description,
+            shadowed.Scope);
+        if (!shadowed.IsEnabled)
+        {
+            registry.SetEnabled(
+                shadowed.Address,
+                shadowed.Operation,
+                false,
+                shadowed.MemoryContext);
+        }
+    }
+
+    private void RestoreDisplacedObservers(ITrapRegistry registry)
+    {
+        RestoreShadowedRwtsTrap(registry);
+        if (rwtsSessionObserver is not TrapInfo observer || registry.GetTrapInfo(observer.Address) is not null)
+        {
+            return;
+        }
+
+        registry.Register(
+            observer.Address,
+            observer.Name,
+            observer.Category,
+            observer.Handler,
+            observer.Description,
+            observer.Scope);
+    }
+
+    private void UnregisterOwnedVectorTraps(ITrapRegistry registry)
+    {
+        if (!rwtsRecognitionTrapsRegistered || !rwtsRecognitionTrapsOwned)
+        {
+            return;
+        }
+
+        for (uint offset = 0; offset < 3; offset++)
+        {
+            registry.Unregister(RwtsVectorAddress + offset, TrapOperation.Write);
+        }
+    }
+
+    private void ClearRwtsLocalState()
+    {
+        rwtsRecognitionTrapsRegistered = false;
+        rwtsRecognitionTrapsOwned = false;
+        rwtsProbeRegistered = false;
+        rwtsProbeOwned = false;
+        rwtsEntryAddress = null;
+        rwtsEntryOwned = false;
+        shadowedRwtsTrap = null;
+        rwtsSessionObserver = null;
+    }
+
+    private DrivePortCard? FindOfferingReplacement()
+    {
+        IDriveControllerRegistry? controllers = eventContext?.GetComponent<IDriveControllerRegistry>();
+        if (controllers is null)
+        {
+            return null;
+        }
+
+        foreach (DriveControllerBinding binding in controllers.Bindings)
+        {
+            if (binding.Host is DrivePortCard other
+                && !ReferenceEquals(other, this)
+                && other.OffersRwtsSector())
+            {
+                return other;
+            }
+        }
+
+        return null;
+    }
+
+    private void ApplyRwtsActive(bool armed)
+    {
+        foreach (FloppyRuntimeState state in floppyRuntimeStates.Values)
+        {
+            if (state.OfferedMode != Floppy525Mode.Sector || state.RequestedMode == Floppy525Mode.Sector)
+            {
+                continue;
+            }
+
+            state.ActiveMode = armed ? Floppy525Mode.Sector : Floppy525Mode.Nibble;
+        }
+    }
+
+    private void PublishRwtsActive(bool armed)
+    {
+        ApplyRwtsActive(armed);
+        IDriveControllerRegistry? controllers = eventContext?.GetComponent<IDriveControllerRegistry>();
+        if (controllers is null)
+        {
+            return;
+        }
+
+        foreach (DriveControllerBinding binding in controllers.Bindings)
+        {
+            if (binding.Host is DrivePortCard other && !ReferenceEquals(other, this))
+            {
+                other.ApplyRwtsActive(armed);
+            }
+        }
+    }
+
+    private void EnsureRwtsUnregisterWatch(ITrapRegistry registry)
+    {
+        if (rwtsUnregisterWatching || registry is not ITrapRegistryObserver observer)
+        {
+            return;
+        }
+
+        observer.TrapUnregistered += OnRwtsTrapUnregistered;
+        rwtsUnregisterWatching = true;
+    }
+
+    private void DetachRwtsUnregisterWatch()
+    {
+        if (!rwtsUnregisterWatching
+            || eventContext?.GetComponent<ITrapRegistry>() is not ITrapRegistryObserver observer)
+        {
+            rwtsUnregisterWatching = false;
+            return;
+        }
+
+        observer.TrapUnregistered -= OnRwtsTrapUnregistered;
+        rwtsUnregisterWatching = false;
+    }
+
+    private void OnRwtsTrapUnregistered(Addr address, TrapOperation operation, MemoryContext memoryContext)
+    {
+        if (suppressRwtsUnregister
+            || operation != TrapOperation.Call
+            || rwtsEntryAddress != address
+            || !rwtsEntryOwned)
+        {
+            return;
+        }
+
+        ITrapRegistry? registry = eventContext?.GetComponent<ITrapRegistry>();
+        if (registry is not null)
+        {
+            if (shadowedRwtsTrap is TrapInfo shadow && shadow.Scope != TrapScope.GuestOsSession)
+            {
+                RestoreShadowedRwtsTrap(registry);
+            }
+
+            RegisterRwtsProbe(registry);
+        }
+
+        rwtsEntryAddress = null;
+        rwtsEntryOwned = false;
+        shadowedRwtsTrap = null;
+        rwtsSessionObserver = null;
+        PublishRwtsActive(armed: false);
     }
 
     private TrapResult HandlePrFailureTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
