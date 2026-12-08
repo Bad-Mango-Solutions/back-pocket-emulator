@@ -152,6 +152,19 @@ public interface IMachineIoSession
     Floppy525Mode SetDiskMode(ControllerAddress address, int unit, Floppy525Mode mode, bool force = false);
 
     /// <summary>
+    /// Attempts to read the offered and active modes for a DrivePort floppy525 profile unit.
+    /// </summary>
+    /// <param name="address">The controller address.</param>
+    /// <param name="drive">The 1-based profile unit number.</param>
+    /// <param name="offeredMode">The offered mode when the call succeeds; otherwise the default value.</param>
+    /// <param name="activeMode">The active runtime mode when the call succeeds; otherwise the default value.</param>
+    /// <returns>
+    /// <see langword="true"/> when <paramref name="drive"/> is a configured DrivePort floppy525 unit.
+    /// <see langword="false"/> when the address, drive, or controller cannot supply modes.
+    /// </returns>
+    bool TryGetDiskModes(ControllerAddress address, int drive, out Floppy525Mode offeredMode, out Floppy525Mode activeMode);
+
+    /// <summary>
     /// Steps execution until the text screen matches a pattern, or the wait stops for another reason.
     /// </summary>
     /// <param name="regexPattern">The regular-expression pattern to match. The match has a timeout.</param>

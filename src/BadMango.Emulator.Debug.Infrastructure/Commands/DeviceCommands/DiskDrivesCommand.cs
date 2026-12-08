@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Text;
 
 using BadMango.Emulator.Bus;
+using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Devices;
 
@@ -178,6 +179,7 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
                         YesNo(snap.MotorOn),
                         snap.QuarterTrack,
                         smartPortLabel));
+                    AppendFloppyModes(text, snap);
                     continue;
                 }
 
@@ -210,6 +212,8 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
                         geom.SectorOrder,
                         geom.TotalBytes));
                 }
+
+                AppendFloppyModes(text, snap);
             }
         }
 
@@ -222,6 +226,20 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
         text.AppendLine();
         this.renderer.WriteDiskControllers(context.Output, controllers, text.ToString(), emitJson || this.renderer.JsonOutput);
         return CommandResult.Ok();
+    }
+
+    private static void AppendFloppyModes(StringBuilder text, DiskDriveSnapshot snap)
+    {
+        if (snap.OfferedMode is not Floppy525Mode offered || snap.ActiveMode is not Floppy525Mode active)
+        {
+            return;
+        }
+
+        text.AppendLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "      offered={0} active={1}",
+            offered.ToString().ToLowerInvariant(),
+            active.ToString().ToLowerInvariant()));
     }
 
     private static string YesNo(bool value) => value ? "yes" : "no";
