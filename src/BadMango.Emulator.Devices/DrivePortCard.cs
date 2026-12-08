@@ -2000,9 +2000,6 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         return bus.Read8(in access);
     }
 
-    private bool IsValidRwtsCall(ICpu cpu, IEventContext context)
-        => TryResolveRwtsCall(cpu, context, out _, out _, out _, out _, out _);
-
     private bool TryResolveRwtsCall(
         ICpu cpu,
         IEventContext context,
@@ -2056,9 +2053,6 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
         return false;
     }
-
-    private bool HasRwtsSectorDrive(int drive)
-        => TryGetRwtsSectorState(drive, out _, out _);
 
     private bool TryGetRwtsSectorState(int drive, out int profileUnit, out FloppyRuntimeState? state)
     {
@@ -2135,8 +2129,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             return 0x40;
         }
 
-        if (expectedVolume != 0
-            && state.CachedVolume is not byte cachedVolume)
+        if (expectedVolume != 0 && state.CachedVolume is null)
         {
             return 0x20;
         }
@@ -2155,7 +2148,8 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         try
         {
             int physical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, sector);
-            Drive525 drive = floppyDrives[RequireFloppyDriveIndex(profileUnit)];
+            int driveIndex = RequireFloppyDriveIndex(profileUnit);
+            Drive525 drive = floppyDrives[driveIndex];
             if (command == 0x00)
             {
                 return 0;
@@ -2177,6 +2171,11 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             BusBlockCopy.ReadSector(cpu, buffer, sectorTransfer);
             image.WriteSectorPhysical(track, physical, sectorTransfer);
             drive.DropTrackCache(track);
+            if (iwm.SelectedDriveIndex == driveIndex)
+            {
+                iwm.InvalidateByteReady();
+            }
+
             state.SectorWritePending = true;
             if (track == Dos33Layout.VtocTrack && sector == Dos33Layout.VtocSector)
             {

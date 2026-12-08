@@ -14,6 +14,7 @@ using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Devices.GuestOs;
 using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Storage;
 using BadMango.Emulator.Storage.Backends;
 using BadMango.Emulator.Storage.FileSystems;
 using BadMango.Emulator.Storage.Formats;
