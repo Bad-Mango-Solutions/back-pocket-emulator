@@ -235,28 +235,19 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
             return;
         }
 
-        var modes = new StringBuilder();
-        modes.AppendFormat(
+        string rwts = snap.OfferedMode == Floppy525Mode.Sector
+            ? " rwts=" + RwtsLabel(snap.RwtsEntryAddress)
+            : string.Empty;
+        text.AppendLine(string.Format(
             CultureInfo.InvariantCulture,
-            "      mode={0} active={1}",
+            "      mode={0} active={1}{2}",
             mode.ToString().ToLowerInvariant(),
-            active.ToString().ToLowerInvariant());
-        string? rwts = snap.Rwts;
-        if (rwts is null && snap.OfferedMode == Floppy525Mode.Sector)
-        {
-            rwts = snap.RwtsEntryAddress is uint address
-                ? $"${address:X4}"
-                : "off";
-        }
-
-        if (rwts is not null)
-        {
-            modes.Append(" rwts=");
-            modes.Append(rwts);
-        }
-
-        text.AppendLine(modes.ToString());
+            active.ToString().ToLowerInvariant(),
+            rwts));
     }
+
+    private static string RwtsLabel(uint? entryAddress) =>
+        entryAddress is uint address ? $"${address:X4}" : "off";
 
     private static string YesNo(bool value) => value ? "yes" : "no";
 }

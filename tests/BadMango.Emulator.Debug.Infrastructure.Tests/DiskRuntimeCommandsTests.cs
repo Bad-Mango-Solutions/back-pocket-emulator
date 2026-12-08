@@ -2920,6 +2920,38 @@ public sealed class DiskRuntimeCommandsTests
     }
 
     /// <summary>
+    /// A declared nibble unit prints its active path and omits <c>rwts=</c>.
+    /// </summary>
+    [Test]
+    public void DiskDrives_DeclaredNibble_PrintsActivePathWithoutRwts()
+    {
+        using var card = new DrivePortCard(this.logger)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(
+            new DriveDeclaration(1, VolumeKind.Floppy525, VolumeBacking.Image, null, null, null, true, false, Floppy525Mode.Nibble),
+            null,
+            null,
+            null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        CommandResult result = new DiskDrivesCommand().Execute(this.debugContext, []);
+        string listing = DriveListing(this.outputWriter.ToString(), 1);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(card.TryGetFloppyProfileUnitModes(1, out Floppy525Mode offered, out Floppy525Mode active), Is.True);
+            Assert.That(offered, Is.EqualTo(Floppy525Mode.Nibble));
+            Assert.That(active, Is.EqualTo(Floppy525Mode.Nibble));
+            Assert.That(listing, Does.Contain("mode=nibble active=nibble"));
+            Assert.That(listing, Does.Not.Contain("rwts="));
+        });
+    }
+
+    /// <summary>
     /// <c>disk drives --json</c> writes floppy525 modes as enum names, matching the other debug enum fields.
     /// </summary>
     [Test]
@@ -2955,19 +2987,19 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(auto.GetProperty("offeredMode").GetString(), Is.EqualTo("Sector"));
             Assert.That(auto.GetProperty("activeMode").GetString(), Is.EqualTo("Nibble"));
             Assert.That(auto.GetProperty("smartPortUnit").GetInt32(), Is.EqualTo(1));
+            Assert.That(auto.TryGetProperty("rwts", out _), Is.False);
             Assert.That(auto.TryGetProperty("rwtsEntryAddress", out _), Is.False);
-            Assert.That(auto.GetProperty("rwts").GetString(), Is.EqualTo("off"));
             Assert.That(sector.GetProperty("mode").GetString(), Is.EqualTo("Sector"));
             Assert.That(sector.GetProperty("offeredMode").GetString(), Is.EqualTo("Sector"));
             Assert.That(sector.GetProperty("activeMode").GetString(), Is.EqualTo("Sector"));
             Assert.That(sector.TryGetProperty("smartPortUnit", out _), Is.False);
+            Assert.That(sector.TryGetProperty("rwts", out _), Is.False);
             Assert.That(sector.TryGetProperty("rwtsEntryAddress", out _), Is.False);
-            Assert.That(sector.GetProperty("rwts").GetString(), Is.EqualTo("off"));
         });
     }
 
     /// <summary>
-    /// Armed sector mode includes the recognized RWTS entry address in text and JSON.
+    /// Text formats an armed RWTS entry from the numeric address alone.
     /// </summary>
     [Test]
     public void DiskDrives_ArmedSector_ShowsRwtsEntryAddress()
@@ -2998,8 +3030,7 @@ public sealed class DiskRuntimeCommandsTests
                         Mode: Floppy525Mode.Auto,
                         OfferedMode: Floppy525Mode.Sector,
                         ActiveMode: Floppy525Mode.Sector,
-                        RwtsEntryAddress: entryAddress,
-                        Rwts: "$A123"),
+                        RwtsEntryAddress: entryAddress),
                 ],
                 "driveport"),
         ]);
@@ -3017,8 +3048,8 @@ public sealed class DiskRuntimeCommandsTests
         {
             Assert.That(drive.GetProperty("mode").GetString(), Is.EqualTo("Auto"));
             Assert.That(drive.GetProperty("activeMode").GetString(), Is.EqualTo("Sector"));
+            Assert.That(drive.TryGetProperty("rwts", out _), Is.False);
             Assert.That(drive.GetProperty("rwtsEntryAddress").GetUInt32(), Is.EqualTo(entryAddress));
-            Assert.That(drive.GetProperty("rwts").GetString(), Is.EqualTo("$A123"));
         });
     }
 

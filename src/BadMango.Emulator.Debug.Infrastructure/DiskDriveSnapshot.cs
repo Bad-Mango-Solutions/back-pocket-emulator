@@ -55,11 +55,8 @@ using BadMango.Emulator.Core.Configuration;
 /// <see langword="null"/> when the unit is not floppy525.
 /// </param>
 /// <param name="RwtsEntryAddress">
-/// The recognized DOS 3.3 RWTS entry address, when a sector-offered unit is armed.
-/// </param>
-/// <param name="Rwts">
-/// <c>off</c> or the formatted entry address for a sector-offered unit; otherwise
-/// <see langword="null"/>.
+/// The recognized DOS 3.3 RWTS entry address when a sector-offered unit is armed;
+/// otherwise <see langword="null"/>. Text formats this as <c>rwts=$XXXX</c> or <c>rwts=off</c>.
 /// </param>
 public sealed record DiskDriveSnapshot(
     int Drive,
@@ -81,5 +78,4 @@ public sealed record DiskDriveSnapshot(
     [property: JsonConverter(typeof(JsonStringEnumConverter<Floppy525Mode>))] Floppy525Mode? Mode = null,
     [property: JsonConverter(typeof(JsonStringEnumConverter<Floppy525Mode>))] Floppy525Mode? OfferedMode = null,
     [property: JsonConverter(typeof(JsonStringEnumConverter<Floppy525Mode>))] Floppy525Mode? ActiveMode = null,
-    uint? RwtsEntryAddress = null,
-    string? Rwts = null);
+    uint? RwtsEntryAddress = null);

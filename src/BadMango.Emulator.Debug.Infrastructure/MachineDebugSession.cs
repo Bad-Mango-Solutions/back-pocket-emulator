@@ -1080,14 +1080,8 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             Mode: mode,
             OfferedMode: offeredMode,
             ActiveMode: activeMode,
-            RwtsEntryAddress: rwtsEntryAddress,
-            Rwts: RwtsLabel(offeredMode, rwtsEntryAddress));
+            RwtsEntryAddress: rwtsEntryAddress);
     }
-
-    private static string? RwtsLabel(Floppy525Mode? offeredMode, uint? entryAddress) =>
-        offeredMode == Floppy525Mode.Sector
-            ? entryAddress is uint address ? $"${address:X4}" : "off"
-            : null;
 
     private static BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot UnreadableDrive(
         int drive,

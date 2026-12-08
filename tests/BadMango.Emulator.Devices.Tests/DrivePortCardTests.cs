@@ -13,6 +13,8 @@ using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Debug.Infrastructure.Commands;
+using BadMango.Emulator.Debug.Infrastructure.Commands.DeviceCommands;
 using BadMango.Emulator.Devices.GuestOs;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Storage;
@@ -63,6 +65,51 @@ public sealed class DrivePortCardTests
             Assert.That(registry.HasTrap(0xB7B5), Is.False);
             Assert.That(CardIn(machine, 7).GetUnitSnapshot(1).RwtsEntryAddress, Is.EqualTo(target));
             Assert.That(CardIn(machine, 7).GetUnitSnapshot(1).ActiveMode, Is.EqualTo(Floppy525Mode.Sector));
+        });
+    }
+
+    /// <summary>
+    /// After the synthetic prologue arms the trap, <c>disk drives</c> prints <c>active=sector</c> and the entry address.
+    /// </summary>
+    [Test]
+    public void DiskDrives_AfterRwtsPrologue_PrintsActiveSectorAndEntryAddress()
+    {
+        using IMachine machine = Build(
+            null,
+            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "auto" } ] }"""));
+        DrivePortCard card = CardIn(machine, 7);
+        using RwtsImageFixture image = MountRwtsImage(machine, card, SectorOrder.Dos33);
+        const ushort target = 0xA123;
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        using var context = new DebugContext(new CommandDispatcher(), output, error);
+        context.AttachMachine(machine);
+
+        CommandResult before = new DiskDrivesCommand().Execute(context, []);
+        string beforeListing = output.ToString();
+        output.GetStringBuilder().Clear();
+        PlantRwts(machine.Cpu, target);
+        CommandResult after = new DiskDrivesCommand().Execute(context, []);
+        string afterListing = output.ToString();
+        output.GetStringBuilder().Clear();
+        CommandResult jsonResult = new DiskDrivesCommand().Execute(context, ["--json"]);
+        using JsonDocument json = JsonDocument.Parse(output.ToString());
+        JsonElement drive = json.RootElement.GetProperty("payload")[0].GetProperty("drives")[0];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(image.Image.Geometry.SectorOrder, Is.EqualTo(SectorOrder.Dos33));
+            Assert.That(before.Success, Is.True, before.Message);
+            Assert.That(beforeListing, Does.Contain("mode=auto active=nibble rwts=off"));
+            Assert.That(machine.GetComponent<ITrapRegistry>()!.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+            Assert.That(after.Success, Is.True, after.Message);
+            Assert.That(afterListing, Does.Contain($"mode=auto active=sector rwts=${target:X4}"));
+            Assert.That(card.GetUnitSnapshot(1).RwtsEntryAddress, Is.EqualTo(target));
+            Assert.That(card.GetUnitSnapshot(1).ActiveMode, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(jsonResult.Success, Is.True, jsonResult.Message);
+            Assert.That(drive.GetProperty("activeMode").GetString(), Is.EqualTo("Sector"));
+            Assert.That(drive.TryGetProperty("rwts", out _), Is.False);
+            Assert.That(drive.GetProperty("rwtsEntryAddress").GetUInt32(), Is.EqualTo(target));
         });
     }
 
