@@ -2723,7 +2723,7 @@ public sealed class DiskRuntimeCommandsTests
             Assert.That(rejectedMode.Message, Is.EqualTo($"Mode switch of slot 5 drive 1 rejected: {busy}"));
             Assert.That(card.GetFloppyMedia(0), Is.Not.Null);
             Assert.That(card.TryGetFloppyProfileUnitMode(1, out Floppy525Mode mode), Is.True);
-            Assert.That(mode, Is.EqualTo(Floppy525Mode.Nibble));
+            Assert.That(mode, Is.EqualTo(Floppy525Mode.Sector));
         });
 
         CommandResult forcedMode = new DiskModeCommand().Execute(this.debugContext, ["driveport:1", "block", "--force"]);
