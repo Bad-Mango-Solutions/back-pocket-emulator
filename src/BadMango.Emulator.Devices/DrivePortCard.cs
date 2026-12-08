@@ -2228,6 +2228,13 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 return 0;
             }
 
+            // Commit every dirty quarter-track and leave its buffer loaded, so the head
+            // does not move. DropTrackCache below removes only the on-axis quarter
+            // (track * 4). An off-axis quarter of this same track stays: a read of it is
+            // self-sync gap, not this track's sector encoding, and WriteTrack does not
+            // decode that quarter into the sector image. A later edit and flush therefore
+            // cannot write the pre-write sectors back over this transfer. Reloading the
+            // off-axis cache would discard the nibble stream still under the head.
             if (drive.IsTrackDirty)
             {
                 drive.FlushOrThrow();
