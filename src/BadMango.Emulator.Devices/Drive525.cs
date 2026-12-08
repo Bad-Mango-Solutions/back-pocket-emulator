@@ -461,6 +461,34 @@ public sealed class Drive525 : IDriveLines
     }
 
     /// <summary>
+    /// Determines whether the cached nibble track is on the specified whole track.
+    /// </summary>
+    /// <param name="track">The whole-track index.</param>
+    /// <returns><see langword="true"/> when that track is cached.</returns>
+    internal bool IsTrackCached(int track)
+        => CachedTrack is not null && cachedQuarterTrack >= 0 && (cachedQuarterTrack >> 2) == track;
+
+    /// <summary>
+    /// Drops a clean cache for the specified whole track without writing it back.
+    /// </summary>
+    /// <param name="track">The whole-track index.</param>
+    internal void DropTrackCache(int track)
+    {
+        if (!IsTrackCached(track))
+        {
+            return;
+        }
+
+        if (IsTrackDirty)
+        {
+            throw new InvalidOperationException("Cannot drop a dirty track cache.");
+        }
+
+        CachedTrack = null;
+        cachedQuarterTrack = -1;
+    }
+
+    /// <summary>
     /// Copies the nibble image the read head would return for <paramref name="quarterTrack"/>.
     /// </summary>
     /// <param name="quarterTrack">The quarter-track to copy.</param>
