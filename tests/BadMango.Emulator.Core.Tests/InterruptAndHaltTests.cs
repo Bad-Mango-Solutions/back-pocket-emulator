@@ -566,6 +566,39 @@ public class InterruptAndHaltTests : CpuTestBase
     }
 
     /// <summary>
+    /// Setting the program counter leaves WAI so the new address is fetched, and leaves STP halted.
+    /// </summary>
+    [Test]
+    public void SetPC_ClearsWaiAndLeavesStp()
+    {
+        WriteWord(0xFFFC, 0x1000);
+        Write(0x1000, 0xCB); // WAI
+        Write(0x0800, 0xEA); // NOP
+        Cpu.Reset();
+        Cpu.Step();
+        Assert.That(Cpu.HaltReason, Is.EqualTo(HaltState.Wai));
+
+        Cpu.SetPC(0x0800);
+        Assert.Multiple(() =>
+        {
+            Assert.That(Cpu.HaltReason, Is.EqualTo(HaltState.None));
+            Assert.That(Cpu.Registers.PC.GetWord(), Is.EqualTo(0x0800));
+        });
+
+        Cpu.Step();
+        Assert.That(Cpu.Registers.PC.GetWord(), Is.EqualTo(0x0801), "The instruction at the new PC should retire.");
+
+        Cpu.HaltReason = HaltState.Stp;
+        Cpu.SetPC(0x0800);
+        Cpu.Step();
+        Assert.Multiple(() =>
+        {
+            Assert.That(Cpu.HaltReason, Is.EqualTo(HaltState.Stp));
+            Assert.That(Cpu.Registers.PC.GetWord(), Is.EqualTo(0x0800));
+        });
+    }
+
+    /// <summary>
     /// Verifies that IsWaitingForInterrupt returns false when not in WAI state.
     /// </summary>
     [Test]

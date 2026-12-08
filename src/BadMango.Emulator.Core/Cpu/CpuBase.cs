@@ -268,6 +268,7 @@ public abstract class CpuBase : ICpu
     {
         registers.PC.SetAddr(address);
         this.ClearRetiredInstruction();
+        HaltReason = HaltReason == HaltState.Wai ? HaltState.None : HaltReason;
     }
 
     /// <inheritdoc/>

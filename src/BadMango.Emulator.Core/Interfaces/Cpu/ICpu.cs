@@ -327,6 +327,10 @@ public interface ICpu
     /// Sets the program counter to the specified address.
     /// </summary>
     /// <param name="address">The new program counter value.</param>
+    /// <remarks>
+    /// A <see cref="HaltState.Wai"/> halt is cleared so the next step fetches <paramref name="address"/>.
+    /// <see cref="HaltState.Stp"/> stays set until reset.
+    /// </remarks>
     void SetPC(Addr address);
 
     /// <summary>

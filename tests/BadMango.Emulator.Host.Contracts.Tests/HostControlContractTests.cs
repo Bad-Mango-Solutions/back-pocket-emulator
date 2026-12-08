@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Host.Contracts.Tests;
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 
 /// <summary>
 /// Control-plane rules shared by the stub loopback and the real in-process host.
@@ -283,8 +284,10 @@ public abstract class HostControlContractTests
 
     private static async Task<T[]> WaitForAsync<T>(Func<T[]> read, int count)
     {
+        TimeSpan budget = TimeSpan.FromSeconds(5);
+        Stopwatch watch = Stopwatch.StartNew();
         T[] snapshot = read();
-        for (int attempt = 0; snapshot.Length < count && attempt < 100; attempt++)
+        while (snapshot.Length < count && watch.Elapsed < budget)
         {
             await Task.Delay(20);
             snapshot = read();

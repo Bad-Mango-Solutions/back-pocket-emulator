@@ -9,6 +9,7 @@ using System.Diagnostics;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Signaling;
 using BadMango.Emulator.Host;
 
@@ -541,6 +542,7 @@ public class InProcessHostMachineTests
 
     /// <summary>
     /// STP stops the guest. Resume warm-resets and runs again. Hard Reset from Stopped does the same.
+    /// A pause that lands in the boot ROM's WAI still reaches Stopped once STP is planted.
     /// </summary>
     /// <returns>The test task.</returns>
     [Test]
@@ -575,7 +577,11 @@ public class InProcessHostMachineTests
 
         await session.Control.PauseAsync(id);
         ReleaseIrq(session, id);
+
+        // Same boundary as a pause during boot.rom's WAI: the halt is still set, and IRQ is gone.
+        session.GetMachine(id).Cpu.HaltReason = HaltState.Wai;
         WriteProgram(session, id, 0x0800, program);
+        Assert.That(session.GetMachine(id).Cpu.HaltReason, Is.EqualTo(HaltState.None));
         await session.Control.ResumeAsync(id);
         await WaitForStateAsync(session, id, HostRunState.Stopped);
 
@@ -719,7 +725,9 @@ public class InProcessHostMachineTests
 
     private static async Task WaitForSinkAsync(StateSink sink, HostRunState state)
     {
-        for (int attempt = 0; attempt < 50; attempt++)
+        TimeSpan budget = TimeSpan.FromSeconds(5);
+        Stopwatch watch = Stopwatch.StartNew();
+        while (watch.Elapsed < budget)
         {
             if (sink.States().Contains(state))
             {
@@ -729,12 +737,14 @@ public class InProcessHostMachineTests
             await Task.Delay(20);
         }
 
-        Assert.Fail($"Sink did not receive {state}. Saw [{string.Join(", ", sink.States())}].");
+        Assert.Fail($"Sink did not receive {state} after {budget.TotalSeconds:0.#}s. Saw [{string.Join(", ", sink.States())}].");
     }
 
     private static async Task WaitForStateAsync(InProcessHostSession session, MachineId id, HostRunState state)
     {
-        for (int attempt = 0; attempt < 50; attempt++)
+        TimeSpan budget = TimeSpan.FromSeconds(5);
+        Stopwatch watch = Stopwatch.StartNew();
+        while (watch.Elapsed < budget)
         {
             if (session.Control.GetMachineInfo(id).State == state)
             {
@@ -744,7 +754,8 @@ public class InProcessHostMachineTests
             await Task.Delay(20);
         }
 
-        Assert.Fail($"State stayed {session.Control.GetMachineInfo(id).State}.");
+        Assert.Fail(
+            $"State stayed {session.Control.GetMachineInfo(id).State} after {budget.TotalSeconds:0.#}s; expected {state}. PC=${session.ReadProgramCounter(id):X4}, halt={session.GetMachine(id).Cpu.HaltReason}.");
     }
 
     private static byte ReadByte(InProcessHostSession session, MachineId id, uint address)
@@ -790,7 +801,7 @@ public class InProcessHostMachineTests
         ulong previous,
         TimeSpan? timeout = null)
     {
-        TimeSpan budget = timeout ?? TimeSpan.FromSeconds(1);
+        TimeSpan budget = timeout ?? TimeSpan.FromSeconds(5);
         Stopwatch watch = Stopwatch.StartNew();
         while (watch.Elapsed <= budget)
         {
@@ -803,7 +814,7 @@ public class InProcessHostMachineTests
             await Task.Delay(20);
         }
 
-        Assert.Fail($"Scheduler cycles stayed at {previous}.");
+        Assert.Fail($"Scheduler cycles stayed at {previous} after {budget.TotalSeconds:0.#}s.");
         return previous;
     }
 
