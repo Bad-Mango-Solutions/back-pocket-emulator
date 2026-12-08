@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Debug.Abstractions;
 
+using System.Text.Json.Serialization;
+
 using BadMango.Emulator.Core.Configuration;
 
 /// <summary>
@@ -41,8 +43,14 @@ using BadMango.Emulator.Core.Configuration;
 /// <param name="SmartPortUnit">
 /// 1-based SmartPort unit number when mapped, or <see langword="null"/> when not applicable.
 /// </param>
-/// <param name="OfferedMode">The mode offered by a floppy525 mount, or <see langword="null"/> for other units.</param>
-/// <param name="ActiveMode">The active runtime mode for a floppy525 mount, or <see langword="null"/> for other units.</param>
+/// <param name="OfferedMode">
+/// The mode a configured floppy525 drive offers, including when the bay is empty.
+/// <see langword="null"/> when the unit is not floppy525.
+/// </param>
+/// <param name="ActiveMode">
+/// The mode a configured floppy525 drive is routed on, including when the bay is empty.
+/// <see langword="null"/> when the unit is not floppy525.
+/// </param>
 public sealed record DiskDriveSnapshot(
     int Drive,
     string Kind,
@@ -60,5 +68,5 @@ public sealed record DiskDriveSnapshot(
     string? Error = null,
     bool MotorOffPending = false,
     int? SmartPortUnit = null,
-    Floppy525Mode? OfferedMode = null,
-    Floppy525Mode? ActiveMode = null);
+    [property: JsonConverter(typeof(JsonStringEnumConverter<Floppy525Mode>))] Floppy525Mode? OfferedMode = null,
+    [property: JsonConverter(typeof(JsonStringEnumConverter<Floppy525Mode>))] Floppy525Mode? ActiveMode = null);

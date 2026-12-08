@@ -179,15 +179,7 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
                         YesNo(snap.MotorOn),
                         snap.QuarterTrack,
                         smartPortLabel));
-                    if (snap.OfferedMode is Floppy525Mode emptyOffered && snap.ActiveMode is Floppy525Mode emptyActive)
-                    {
-                        text.AppendLine(string.Format(
-                            CultureInfo.InvariantCulture,
-                            "      offered={0} active={1}",
-                            emptyOffered.ToString().ToLowerInvariant(),
-                            emptyActive.ToString().ToLowerInvariant()));
-                    }
-
+                    AppendFloppyModes(text, snap);
                     continue;
                 }
 
@@ -221,14 +213,7 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
                         geom.TotalBytes));
                 }
 
-                if (snap.OfferedMode is Floppy525Mode mountedOffered && snap.ActiveMode is Floppy525Mode mountedActive)
-                {
-                    text.AppendLine(string.Format(
-                        CultureInfo.InvariantCulture,
-                        "      offered={0} active={1}",
-                        mountedOffered.ToString().ToLowerInvariant(),
-                        mountedActive.ToString().ToLowerInvariant()));
-                }
+                AppendFloppyModes(text, snap);
             }
         }
 
@@ -241,6 +226,20 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
         text.AppendLine();
         this.renderer.WriteDiskControllers(context.Output, controllers, text.ToString(), emitJson || this.renderer.JsonOutput);
         return CommandResult.Ok();
+    }
+
+    private static void AppendFloppyModes(StringBuilder text, DiskDriveSnapshot snap)
+    {
+        if (snap.OfferedMode is not Floppy525Mode offered || snap.ActiveMode is not Floppy525Mode active)
+        {
+            return;
+        }
+
+        text.AppendLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "      offered={0} active={1}",
+            offered.ToString().ToLowerInvariant(),
+            active.ToString().ToLowerInvariant()));
     }
 
     private static string YesNo(bool value) => value ? "yes" : "no";
