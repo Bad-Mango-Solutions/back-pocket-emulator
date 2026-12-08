@@ -116,7 +116,16 @@ public sealed class DiskModeCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error(ex.Message);
         }
 
-        context.Output.WriteLine($"Set {address.PhraseLabel} drive {drive} mode to {resolved.ToString().ToLowerInvariant()}.");
+        if (session.TryGetDiskModes(address, drive, out Floppy525Mode offered, out Floppy525Mode active))
+        {
+            context.Output.WriteLine(
+                $"Set {address.PhraseLabel} drive {drive} mode: offered={offered.ToString().ToLowerInvariant()} active={active.ToString().ToLowerInvariant()}.");
+        }
+        else
+        {
+            context.Output.WriteLine($"Set {address.PhraseLabel} drive {drive} mode to {resolved.ToString().ToLowerInvariant()}.");
+        }
+
         return CommandResult.Ok();
     }
 

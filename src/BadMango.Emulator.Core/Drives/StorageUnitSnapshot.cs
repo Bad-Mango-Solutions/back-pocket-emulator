@@ -23,6 +23,8 @@ using BadMango.Emulator.Storage.Media;
 /// <param name="QuarterTrack">The current quarter-track position.</param>
 /// <param name="MotorOffPending">Whether motor off is pending.</param>
 /// <param name="SmartPortUnit">The 1-based SmartPort unit number, when applicable.</param>
+/// <param name="OfferedMode">The offered floppy525 mode, when applicable.</param>
+/// <param name="ActiveMode">The active floppy525 mode, when applicable.</param>
 public readonly record struct StorageUnitSnapshot(
     VolumeKind Kind,
     bool Removable,
@@ -36,4 +38,6 @@ public readonly record struct StorageUnitSnapshot(
     byte PhaseLatch,
     int QuarterTrack,
     bool MotorOffPending,
-    int? SmartPortUnit);
+    int? SmartPortUnit,
+    Floppy525Mode? OfferedMode = null,
+    Floppy525Mode? ActiveMode = null);

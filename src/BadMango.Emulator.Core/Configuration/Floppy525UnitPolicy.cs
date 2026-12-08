@@ -48,9 +48,9 @@ public static class Floppy525UnitPolicy
     /// <param name="slot">The slot for error text.</param>
     /// <param name="cardType">The card type for error text.</param>
     /// <param name="imagePath">Optional mounted image path for error text.</param>
-    /// <returns>The resolved mounted mode.</returns>
+    /// <returns>The offered and active mounted modes.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the mounted media is not valid for the declaration mode.</exception>
-    public static Floppy525Mode ResolveMountedMode(
+    public static Floppy525MountResolution ResolveMountedMode(
         DriveDeclaration declaration,
         bool hasTrackView,
         bool hasBlockView,
@@ -71,9 +71,10 @@ public static class Floppy525UnitPolicy
 
         if (!hasTrackView && !hasBlockView)
         {
-            return declaration.Mode is Floppy525Mode.Nibble or Floppy525Mode.Sector
+            Floppy525Mode mode = declaration.Mode is Floppy525Mode.Nibble or Floppy525Mode.Sector
                 ? declaration.Mode
                 : Floppy525Mode.Block;
+            return new(mode, mode);
         }
 
         if (declaration.Mode == Floppy525Mode.Nibble)
@@ -83,7 +84,7 @@ public static class Floppy525UnitPolicy
                 throw MountError(slot, cardType, declaration.Unit, imagePath, "mode 'nibble' requires a 5.25\" track view.");
             }
 
-            return Floppy525Mode.Nibble;
+            return new(Floppy525Mode.Nibble, Floppy525Mode.Nibble);
         }
 
         if (declaration.Mode == Floppy525Mode.Sector)
@@ -98,7 +99,7 @@ public static class Floppy525UnitPolicy
                     "mode 'sector' requires a 16-sector 256-byte 6-and-2 image (Apple 140K, 147K, or 160K).");
             }
 
-            return Floppy525Mode.Sector;
+            return new(Floppy525Mode.Sector, Floppy525Mode.Sector);
         }
 
         if (declaration.Mode == Floppy525Mode.Block)
@@ -108,7 +109,7 @@ public static class Floppy525UnitPolicy
                 throw MountError(slot, cardType, declaration.Unit, imagePath, "mode 'block' requires a block view.");
             }
 
-            return Floppy525Mode.Block;
+            return new(Floppy525Mode.Block, Floppy525Mode.Block);
         }
 
         bool nibbleCapable = IsNibbleCapable(mediaFormat, geometry, hasTrackView);
@@ -116,7 +117,7 @@ public static class Floppy525UnitPolicy
         {
             if (nibbleCapable || (hasTrackView && !hasBlockView))
             {
-                return Floppy525Mode.Nibble;
+                return new(Floppy525Mode.Nibble, Floppy525Mode.Nibble);
             }
 
             throw MountError(
@@ -129,7 +130,7 @@ public static class Floppy525UnitPolicy
 
         if (hasTrackView && !hasBlockView)
         {
-            return Floppy525Mode.Nibble;
+            return new(Floppy525Mode.Nibble, Floppy525Mode.Nibble);
         }
 
         if (mediaFormat is null)
@@ -145,13 +146,13 @@ public static class Floppy525UnitPolicy
         if (SupportsSectorMode(mediaFormat, geometry, hasTrackView, hasBlockView))
         {
             return geometry!.Value.SectorOrder == SectorOrder.Dos33
-                ? Floppy525Mode.Sector
-                : Floppy525Mode.Block;
+                ? new(Floppy525Mode.Sector, Floppy525Mode.Nibble)
+                : new(Floppy525Mode.Block, Floppy525Mode.Block);
         }
 
         if (nibbleCapable)
         {
-            return Floppy525Mode.Nibble;
+            return new(Floppy525Mode.Nibble, Floppy525Mode.Nibble);
         }
 
         if (mediaFormat.FormFactor != MediaFormFactor.Floppy525)
@@ -169,7 +170,7 @@ public static class Floppy525UnitPolicy
             throw MountError(slot, cardType, declaration.Unit, imagePath, "mode 'auto' resolved to block, but no block view is available.");
         }
 
-        return Floppy525Mode.Block;
+        return new(Floppy525Mode.Block, Floppy525Mode.Block);
     }
 
     private static bool IsNibbleCapable(MediaFormat? mediaFormat, DiskGeometry? geometry, bool hasTrackView)
