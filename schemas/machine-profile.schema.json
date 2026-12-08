@@ -59,21 +59,23 @@
             "properties": {
                 "unit": {
                     "type": "integer",
-                    "minimum": 1
+                    "minimum": 1,
+                    "maximum": 2
                 },
                 "kind": {
                     "type": "string",
-                    "enum": ["floppy525", "floppy35", "harddisk", "ram", "network"]
+                    "enum": ["floppy525"]
                 },
                 "backing": {
                     "type": "string",
-                    "enum": ["image", "ram"]
+                    "enum": ["image"]
                 },
                 "image": {
                     "type": ["string", "null"]
                 },
                 "removable": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "enum": [true]
                 },
                 "writeProtect": {
                     "type": "boolean"
@@ -88,7 +90,8 @@
             "properties": {
                 "unit": {
                     "type": "integer",
-                    "minimum": 1
+                    "minimum": 1,
+                    "maximum": 8
                 },
                 "kind": {
                     "type": "string",
@@ -114,7 +117,72 @@
                     "type": "boolean"
                 }
             },
-            "additionalProperties": false
+            "additionalProperties": false,
+            "if": {
+                "required": ["kind"],
+                "properties": {
+                    "kind": {
+                        "enum": ["floppy35", "floppy525"]
+                    }
+                }
+            },
+            "then": {
+                "properties": {
+                    "removable": {
+                        "enum": [true]
+                    }
+                },
+                "if": {
+                    "properties": {
+                        "kind": {
+                            "enum": ["floppy35"]
+                        }
+                    }
+                },
+                "then": {
+                    "properties": {
+                        "blocks": {
+                            "enum": [800, 1440, 1600, 2880, null]
+                        }
+                    }
+                },
+                "else": {
+                    "properties": {
+                        "blocks": {
+                            "enum": [280, 288, 320, 360, 640, 720, 1440, 2400, null]
+                        }
+                    }
+                }
+            },
+            "else": {
+                "if": {
+                    "required": ["kind"],
+                    "properties": {
+                        "kind": {
+                            "enum": ["ram"]
+                        }
+                    }
+                },
+                "then": {
+                    "properties": {
+                        "backing": {
+                            "enum": ["ram"]
+                        }
+                    }
+                },
+                "else": {
+                    "if": {
+                        "required": ["kind"]
+                    },
+                    "then": {
+                        "properties": {
+                            "backing": {
+                                "enum": ["image"]
+                            }
+                        }
+                    }
+                }
+            }
         },
         "drivePortDriveDeclaration": {
             "type": "object",
@@ -226,8 +294,13 @@
                                 "items": {
                                     "$ref": "#/$defs/diskIiDriveDeclaration"
                                 }
+                            },
+                            "rom": {
+                                "type": "string",
+                                "description": "Optional memory.rom-images name for the Disk II slot ROM."
                             }
-                        }
+                        },
+                        "additionalProperties": false
                     }
                 }
             },
@@ -302,6 +375,56 @@
                                         "description": "Storage-card drive declarations (keys/values depend on card type)",
                                         "items": {
                                             "$ref": "#/$defs/blockDriveDeclaration"
+                                        }
+                                    },
+                                    "timing": {
+                                        "type": "string",
+                                        "enum": ["instant", "approximate"],
+                                        "description": "Block-command timing. instant does not wait. approximate waits cyclesPerBlock.",
+                                        "default": "instant"
+                                    },
+                                    "cyclesPerBlock": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "description": "Cycles to wait per block when timing is approximate. The built-in default is 4096.",
+                                        "default": 4096
+                                    }
+                                },
+                                "additionalProperties": false,
+                                "if": {
+                                    "required": ["cyclesPerBlock"]
+                                },
+                                "then": {
+                                    "description": "cyclesPerBlock is legal only with timing approximate.",
+                                    "required": ["timing"],
+                                    "properties": {
+                                        "timing": {
+                                            "enum": ["approximate"]
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "if": {
+                            "required": ["type"],
+                            "properties": {
+                                "type": {
+                                    "enum": ["scsi"]
+                                }
+                            }
+                        },
+                        "then": {
+                            "properties": {
+                                "config": {
+                                    "properties": {
+                                        "drives": {
+                                            "items": {
+                                                "properties": {
+                                                    "kind": {
+                                                        "enum": ["floppy525", "floppy35", "harddisk", "ram"]
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
