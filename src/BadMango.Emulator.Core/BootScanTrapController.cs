@@ -56,6 +56,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
     private const byte ProdosSecondDriveMask = 0x80;
 
     private readonly Dictionary<int, int> pendingUnitBySlot = [];
+    private readonly HashSet<int> pendingScanSlots = [];
     private readonly HashSet<int> attemptedSlots = [];
     private readonly HashSet<int> consumedSlotLevel = [];
     private readonly HashSet<BootScanTarget> attemptedTargets = [];
@@ -165,6 +166,48 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
         }
     }
 
+    /// <summary>
+    /// Gets the profile boot units in policy order for a slot.
+    /// </summary>
+    /// <param name="slot">The slot number.</param>
+    /// <returns>The ordered configured unit ids.</returns>
+    /// <remarks>
+    /// One-shot overrides are intentionally excluded because they apply only to the
+    /// autostart scan. Cards use this plan for direct <c>$Cn00</c> entries.
+    /// </remarks>
+    public IReadOnlyList<int> GetDirectSlotBootOrder(int slot)
+        => GetSlotBootOrder(slot, this.configuredOrder);
+
+    /// <summary>
+    /// Gets the active scan boot units in policy order for a slot.
+    /// </summary>
+    /// <param name="slot">The slot number.</param>
+    /// <returns>The ordered configured unit ids.</returns>
+    public IReadOnlyList<int> GetScanSlotBootOrder(int slot)
+        => GetSlotBootOrder(slot, this.activeOverride ?? this.configuredOrder);
+
+    /// <summary>
+    /// Consumes the pending autostart entry for a slot.
+    /// </summary>
+    /// <param name="slot">The slot number.</param>
+    /// <param name="unit">The targeted unit, or <see langword="null"/> for a slot-level entry.</param>
+    /// <returns><see langword="true"/> when the slot was scan-selected.</returns>
+    public bool ConsumePendingScanSlot(int slot, out int? unit)
+    {
+        unit = null;
+        if (!this.pendingScanSlots.Remove(slot))
+        {
+            return false;
+        }
+
+        if (this.pendingUnitBySlot.Remove(slot, out int selected))
+        {
+            unit = selected;
+        }
+
+        return true;
+    }
+
     /// <inheritdoc />
     public void OnMachineBuilt(IMachine machine)
     {
@@ -206,6 +249,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
     {
         _ = cycle;
         this.pendingUnitBySlot.Clear();
+        this.pendingScanSlots.Clear();
     }
 
     /// <inheritdoc />
@@ -213,6 +257,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
     {
         _ = cycle;
         this.pendingUnitBySlot.Clear();
+        this.pendingScanSlots.Clear();
     }
 
     /// <summary>
@@ -307,6 +352,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
         }
 
         this.MarkAttempt(target);
+        this.pendingScanSlots.Add(target.Slot);
         if (this.slots?.GetCard(target.Slot) is IBootableStorageSurface storageSurface)
         {
             storageSurface.SetPendingBootCandidate(target.Unit);
@@ -335,6 +381,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
         this.consumedSlotLevel.Clear();
         this.attemptedTargets.Clear();
         this.pendingUnitBySlot.Clear();
+        this.pendingScanSlots.Clear();
         this.ClearBootUnitOverrides();
         if (consumeOverride && this.pendingOverride is not null)
         {
@@ -351,6 +398,32 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
         this.skipEmptyDrives
         || this.removableMediaPrecedence
         || (this.activeOverride?.Count ?? 0) > 0;
+
+    private IReadOnlyList<int> GetSlotBootOrder(int slot, IReadOnlyList<BootScanTarget> order)
+    {
+        if (!this.TryGetSlotSnapshot(slot, out SlotSnapshot snapshot))
+        {
+            return [];
+        }
+
+        var candidates = new List<BootableUnit>(snapshot.UnitOrder.Count);
+        foreach (int unit in snapshot.UnitOrder)
+        {
+            candidates.Add(new BootableUnit(
+                unit,
+                snapshot.HasMedia(unit),
+                snapshot.KindOf(unit),
+                BootAccessPath.Block));
+        }
+
+        return BootScanOrder.BuildSlotOrder(
+            slot,
+            candidates,
+            this.skipEmptyDrives,
+            this.removableMediaPrecedence,
+            order,
+            rankWithinSlot: snapshot.SupportsStorageBoot);
+    }
 
     private void ClearBootUnitOverrides()
     {

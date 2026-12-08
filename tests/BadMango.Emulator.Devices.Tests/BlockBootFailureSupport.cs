@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Cpu;
@@ -179,6 +180,16 @@ internal static class BlockBootFailureSupport
     {
         ICpu cpu = machine.Cpu;
         PlantScanStop(cpu);
+        ISlotCard? card = machine.GetComponent<ISlotManager>()?.GetCard(slot);
+        if (card is IBootableStorageSurface storage)
+        {
+            storage.SetPendingBootCandidate(null);
+        }
+        else if (card is IBlockBootSurface block)
+        {
+            block.SetPendingBootUnit(1);
+        }
+
         cpu.Poke8(0x0000, 0x00);
         cpu.Poke8(0x0001, (byte)(0xC0 | slot));
         cpu.HaltReason = HaltState.None;

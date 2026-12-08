@@ -389,6 +389,47 @@ public sealed class ScsiCardTests
     }
 
     /// <summary>
+    /// Direct entry skips an empty SCSI unit and boots later mounted media.
+    /// </summary>
+    [Test]
+    public void DirectBoot_EmptyFirstUnit_BootsLaterMedia()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const int slot = 5;
+            WriteHdv(root, "unit2.hdv", fill: 0x44, blocks: 2);
+            using IMachine machine = Build(
+                root,
+                Card(
+                    slot,
+                    """
+                    {
+                      "drives": [
+                        { "unit": 1, "kind": "floppy35", "removable": true },
+                        { "unit": 2, "kind": "harddisk", "image": "unit2.hdv" }
+                      ]
+                    }
+                    """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            RunUntilBootEntry(machine, slot);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(0x0800), Is.EqualTo(0x44));
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
+                Assert.That(cpu.Read8(0x002B), Is.EqualTo((byte)(slot << 4)));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// A pending SCSI unit 3 swaps logical unit 1 with unit 3 on ProDOS and SmartPort, leaves unit 2 in place, and reset restores unit 1.
     /// </summary>
     [Test]
@@ -471,6 +512,18 @@ public sealed class ScsiCardTests
         machine.Cpu.SetPC(Program);
         machine.Step();
         machine.Step();
+    }
+
+    private static void RunUntilBootEntry(IMachine machine, int slot)
+    {
+        ICpu cpu = machine.Cpu;
+        cpu.SetPC((ushort)(0xC000 | (slot << 8)));
+        for (int step = 0; step < 4096 && cpu.GetPC() != 0x0801; step++)
+        {
+            machine.Step();
+        }
+
+        Assert.That(cpu.GetPC(), Is.EqualTo(0x0801u));
     }
 
     private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer, ushort block)

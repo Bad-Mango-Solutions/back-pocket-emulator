@@ -85,9 +85,9 @@ public static class BlockFirmwareImage
 
         // $0B-$0F: padding, filled with NOP ($EA) by the unused-space initialization.
 
-        // $10-$2F: our boot stub. Set ProDOS zero page $42-$47 for a read of unit
-        // slot << 4 at buffer $0800 and block 0, call $Cn80, and branch to STP on failure.
-        // Success loads X from $43 and JMPs to $0801.
+        // $10-$2F: fallback 6502 boot stub for hosts without the slot-firmware trap.
+        // Normally a trap at $Cn10 applies the shared per-slot scan/PR# order and loads
+        // block zero directly. This stub retains unit 1 as its fallback behavior.
         // $10-$17: LDA #$01 and STA $42 select read; LDA #unit and STA $43 select the unit.
         image[0x10] = 0xA9;
         image[0x11] = 0x01;

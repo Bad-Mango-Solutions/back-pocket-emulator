@@ -2220,6 +2220,47 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
+    /// Direct entry skips an empty unit and boots the first later mounted unit.
+    /// </summary>
+    [Test]
+    public void DirectBoot_EmptyFirstUnit_BootsLaterMedia()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const int slot = 5;
+            WriteMarkedBootImage(root, "unit2.hdv", 0x33);
+            using IMachine machine = Build(
+                root,
+                Card(
+                    slot,
+                    """
+                    {
+                      "drives": [
+                        { "unit": 1, "kind": "floppy35", "removable": true },
+                        { "unit": 2, "kind": "harddisk", "image": "unit2.hdv" }
+                      ]
+                    }
+                    """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            bool reachedBootEntry = RunBootToEntry(machine, slot);
+            Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(0x0800), Is.EqualTo(0x33));
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
+                Assert.That(cpu.Read8(0x002B), Is.EqualTo((byte)(slot << 4)));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Machine reset clears an active pending-unit swap.
     /// </summary>
     [Test]

@@ -1489,11 +1489,12 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         ArgumentNullException.ThrowIfNull(bus);
         ArgumentNullException.ThrowIfNull(context);
 
-        if (bootRom is not null || !pendingScanBootArmed)
+        if (bootRom is not null)
         {
             return TrapResult.NotHandled;
         }
 
+        bool scanEntry = pendingScanBootArmed;
         pendingScanBootArmed = false;
         int? targetProfileUnit = pendingScanBootProfileUnit;
         pendingScanBootProfileUnit = null;
@@ -1511,9 +1512,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             return GiveUpScan();
         }
 
-        foreach (BootableUnit candidate in OrderedScanCandidates(skipEmpty: true))
+        foreach (int unit in GetBootEntryOrder(scanEntry))
         {
-            if (!TryBootProfileUnit(cpu, slotToken, candidate.Unit))
+            if (!TryBootProfileUnit(cpu, slotToken, unit))
             {
                 continue;
             }
@@ -1521,9 +1522,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             return TrapResult.SuccessWithRedirect(new Cycle(8), BootEntryAddress);
         }
 
-        // Every candidate was skipped or failed. The stub can still boot a unit
-        // that loop did not select, so exhaustion uses the same give-up.
-        return GiveUpScan();
+        return scanEntry
+            ? GiveUpScan()
+            : GiveUpDirectEntry();
     }
 
     private TrapResult HandleProdosTrap(ICpu cpu, IMemoryBus bus, IEventContext context)
@@ -1583,6 +1584,26 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             .OrderBy(static candidate => BootScanOrder.Rank(candidate.Kind))
             .ThenBy(candidate => DeclarationIndex(candidate.Unit));
     }
+
+    private IReadOnlyList<int> GetBootEntryOrder(bool scanEntry)
+    {
+        BootScanTrapController? policy = eventContext?.GetComponent<BootScanTrapController>();
+        if (policy is not null)
+        {
+            return scanEntry
+                ? policy.GetScanSlotBootOrder(slotNumber)
+                : policy.GetDirectSlotBootOrder(slotNumber);
+        }
+
+        return OrderedScanCandidates(skipEmpty: true)
+            .Select(static candidate => candidate.Unit)
+            .ToArray();
+    }
+
+    private TrapResult GiveUpDirectEntry()
+        => TrapResult.SuccessWithRedirect(
+            new Cycle(3),
+            (Addr)((0xC000u + ((uint)slotNumber << 8)) + BlockFirmwareImage.NonScanFailureOffset));
 
     private int DeclarationIndex(int unit)
     {
