@@ -12,11 +12,15 @@ using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Devices.GuestOs;
 using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Storage.Backends;
+using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
 
 using Serilog;
+using Serilog.Core;
 
 /// <summary>
 /// Machine-level tests for <see cref="DrivePortCard"/>.
@@ -172,6 +176,7 @@ public sealed class DrivePortCardTests
         Assert.Multiple(() =>
         {
             Assert.That(result, Is.EqualTo(TrapResult.NotHandled));
+            Assert.That(CardIn(machine, 7).LastRwtsCallValid, Is.False);
             Assert.That(machine.GetComponent<ITrapRegistry>()!.HasTrap(target), Is.True);
         });
     }
@@ -237,6 +242,275 @@ public sealed class DrivePortCardTests
         {
             Assert.That(registry.HasTrap(target), Is.False);
             Assert.That(registry.HasTrap(0x03D9, TrapOperation.Write), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// An auto DOS-order mount offers sector and stays on nibble until the prologue arms the entry.
+    /// Reset and session-scope removal return that mount to nibble; a later match makes sector active again.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_AutoDosOrderMount_ArmsFromOfferedSectorAndReturnsToNibble()
+    {
+        using IMachine machine = Build(
+            null,
+            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "auto" } ] }"""));
+        using var backend = new RamStorageBackend(DiskGeometry.Standard525Dos.TotalBytes);
+        var image = new SectorImageMedia(backend, DiskGeometry.Standard525Dos);
+        DrivePortCard card = CardIn(machine, 7);
+        Power(machine);
+        card.MountFloppyProfileUnit(
+            1,
+            image.As525Media(),
+            image.AsBlockMedia(),
+            MediaFormats.Apple140K,
+            "library://disks/dos.do");
+        ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+        const ushort target = 0xA123;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.TryGetFloppyProfileUnitModes(1, out Floppy525Mode offered, out Floppy525Mode before), Is.True);
+            Assert.That(offered, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(before, Is.EqualTo(Floppy525Mode.Nibble));
+            Assert.That(registry.GetTrapInfo(0x03D9, TrapOperation.Write)?.Name, Is.EqualTo("DRIVEPORT_RWTS_VECTOR"));
+            Assert.That(registry.HasTrap(target), Is.False);
+        });
+
+        PlantRwts(machine.Cpu, target);
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+            Assert.That(card.TryGetFloppyProfileUnitModes(1, out _, out Floppy525Mode armed), Is.True);
+            Assert.That(armed, Is.EqualTo(Floppy525Mode.Sector));
+        });
+
+        machine.Reset();
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+            Assert.That(card.TryGetFloppyProfileUnitModes(1, out _, out Floppy525Mode afterReset), Is.True);
+            Assert.That(afterReset, Is.EqualTo(Floppy525Mode.Sector));
+        });
+
+        registry.UnregisterScope(TrapScope.GuestOsSession);
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.HasTrap(target), Is.False);
+            Assert.That(card.TryGetFloppyProfileUnitModes(1, out _, out Floppy525Mode disarmed), Is.True);
+            Assert.That(disarmed, Is.EqualTo(Floppy525Mode.Nibble));
+        });
+
+        PlantRwts(machine.Cpu, target);
+        Assert.That(card.TryGetFloppyProfileUnitModes(1, out _, out Floppy525Mode rearmed), Is.True);
+        Assert.That(rearmed, Is.EqualTo(Floppy525Mode.Sector));
+
+        machine.Cpu.Poke8(target, (byte)(RwtsEnterWts[0] ^ 0x01));
+        machine.Reset();
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.HasTrap(target), Is.False);
+            Assert.That(card.TryGetFloppyProfileUnitModes(1, out _, out Floppy525Mode declined), Is.True);
+            Assert.That(declined, Is.EqualTo(Floppy525Mode.Nibble));
+        });
+    }
+
+    /// <summary>
+    /// A declared sector unit stays on the sector path when recognition disarms.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_ExplicitSector_DisarmKeepsActiveSector()
+    {
+        using IMachine machine = RwtsDrivePort();
+        DrivePortCard card = CardIn(machine, 7);
+        const ushort target = 0xA123;
+        PlantRwts(machine.Cpu, target);
+        machine.Cpu.Poke8(target, (byte)(RwtsEnterWts[0] ^ 0x01));
+        _ = machine.GetComponent<ITrapRegistry>()!.TryExecute(target, machine.Cpu, machine.Bus, machine);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.TryGetFloppyProfileUnitModes(1, out Floppy525Mode offered, out Floppy525Mode active), Is.True);
+            Assert.That(offered, Is.EqualTo(Floppy525Mode.Sector));
+            Assert.That(active, Is.EqualTo(Floppy525Mode.Sector));
+        });
+    }
+
+    /// <summary>
+    /// The card that owns the entry but not the page-3 traps hands both sets to the card that still offers sector.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_EntryOwnerHandoff_DisableAndDisposeLeaveOtherCardOwningBothSets()
+    {
+        using IMachine machine = Build(
+            null,
+            Card(6, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "sector" } ] }"""),
+            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
+        DrivePortCard vectors = CardIn(machine, 6);
+        DrivePortCard entry = CardIn(machine, 7);
+        ICpu cpu = machine.Cpu;
+        const ushort target = 0xA123;
+        WriteRwtsVector(cpu, target);
+        PlantBytes(cpu, target, RwtsEnterWts);
+        Assert.That(entry.SetFloppyProfileUnitMode(1, Floppy525Mode.Sector), Is.EqualTo(Floppy525Mode.Sector));
+
+        ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+        Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+        Assert.That(entry.SetFloppyProfileUnitMode(1, Floppy525Mode.Nibble), Is.EqualTo(Floppy525Mode.Nibble));
+        PlantRwtsIob(cpu, 0x01, 0x00, 0x01, 0x01);
+        cpu.Poke8(RwtsIob + 0x01, 0x60);
+        cpu.Registers.Y.SetByte(unchecked((byte)RwtsIob));
+        cpu.Registers.A.SetByte((byte)(RwtsIob >> 8));
+        TrapResult handed = registry.TryExecute(target, cpu, machine.Bus, machine);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(handed, Is.EqualTo(TrapResult.NotHandled));
+            Assert.That(vectors.LastRwtsCallValid, Is.True);
+            Assert.That(entry.LastRwtsCallValid, Is.Null);
+            Assert.That(registry.GetTrapInfo(0x03D9, TrapOperation.Write)?.Name, Is.EqualTo("DRIVEPORT_RWTS_VECTOR"));
+            Assert.That(registry.HasTrap(0x03D9), Is.False);
+        });
+
+        entry.Dispose();
+        TrapResult afterDispose = registry.TryExecute(target, cpu, machine.Bus, machine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(afterDispose, Is.EqualTo(TrapResult.NotHandled));
+            Assert.That(vectors.LastRwtsCallValid, Is.True);
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+            Assert.That(registry.GetTrapInfo(0x03D9, TrapOperation.Write)?.Name, Is.EqualTo("DRIVEPORT_RWTS_VECTOR"));
+        });
+
+        Assert.That(vectors.SetFloppyProfileUnitMode(1, Floppy525Mode.Nibble), Is.EqualTo(Floppy525Mode.Nibble));
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.HasTrap(target), Is.False);
+            Assert.That(registry.HasTrap(0x03D9, TrapOperation.Write), Is.False);
+            Assert.That(registry.HasTrap(0x03DA, TrapOperation.Write), Is.False);
+            Assert.That(registry.HasTrap(0x03DB, TrapOperation.Write), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// A valid IOB is recorded and still left to native RWTS.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_ValidCall_RecordsCheckAndReturnsNotHandled()
+    {
+        using IMachine machine = RwtsDrivePort();
+        ICpu cpu = machine.Cpu;
+        const ushort target = 0xA123;
+        PlantRwts(cpu, target);
+        PlantRwtsIob(cpu, 0x01, 0x00, 0x01, 0x01);
+        cpu.Registers.Y.SetByte(unchecked((byte)RwtsIob));
+        cpu.Registers.A.SetByte((byte)(RwtsIob >> 8));
+
+        TrapResult result = machine.GetComponent<ITrapRegistry>()!
+            .TryExecute(target, cpu, machine.Bus, machine);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(TrapResult.NotHandled));
+            Assert.That(CardIn(machine, 7).LastRwtsCallValid, Is.True);
+            Assert.That(machine.GetComponent<ITrapRegistry>()!.HasTrap(target), Is.True);
+        });
+    }
+
+    /// <summary>
+    /// DrivePort arms first. The DOS 3.3 session observer chains through the entry, is restored when
+    /// the entry disarms, and PrepareForBoot leaves the entry trap after the observer is released.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_SessionObserver_DrivePortThenMonitor()
+    {
+        using IMachine machine = RwtsDrivePort();
+        using Logger logger = new LoggerConfiguration().CreateLogger();
+        ICpu cpu = machine.Cpu;
+        const ushort target = Dos33VectorPage.RwtsTarget;
+        PlantBytes(cpu, target, RwtsEnterWts);
+        WriteRwtsVector(cpu, target);
+        PlantDosVectors(cpu);
+        BootSequenceMonitor monitor = AttachDosMonitor(machine, logger);
+        var log = new OsCallLog(logger);
+        log.Attach(machine, OsCallLogMode.Dos, monitor);
+        int observed = 0;
+        monitor.SessionTrapEntered += (_, _, _) => observed++;
+        ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+
+        Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+        _ = registry.TryExecute(target, cpu, machine.Bus, machine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(observed, Is.EqualTo(1));
+            Assert.That(log.Entries, Has.Count.EqualTo(1));
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+        });
+
+        cpu.Poke8(target, (byte)(RwtsEnterWts[0] ^ 0x01));
+        _ = registry.TryExecute(target, cpu, machine.Bus, machine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(observed, Is.EqualTo(2));
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DOS 3.3 RWTS"));
+        });
+
+        cpu.Poke8(target, RwtsEnterWts[0]);
+        WriteRwtsVector(cpu, target);
+        Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+        monitor.PrepareForBoot();
+        int before = observed;
+        _ = registry.TryExecute(target, cpu, machine.Bus, machine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+            Assert.That(observed, Is.EqualTo(before));
+            Assert.That(log.Entries, Has.Count.EqualTo(2));
+        });
+    }
+
+    /// <summary>
+    /// The DOS 3.3 session trap is installed first. DrivePort displaces it, still chains the observer,
+    /// restores it on disarm, and PrepareForBoot does not remove the entry trap.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_SessionObserver_MonitorThenDrivePort()
+    {
+        using IMachine machine = RwtsDrivePort();
+        using Logger logger = new LoggerConfiguration().CreateLogger();
+        ICpu cpu = machine.Cpu;
+        const ushort target = Dos33VectorPage.RwtsTarget;
+        PlantDosVectors(cpu);
+        BootSequenceMonitor monitor = AttachDosMonitor(machine, logger);
+        int observed = 0;
+        monitor.SessionTrapEntered += (_, _, _) => observed++;
+        ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+        Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DOS 3.3 RWTS"));
+
+        PlantBytes(cpu, target, RwtsEnterWts);
+        WriteRwtsVector(cpu, target);
+        Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+        _ = registry.TryExecute(target, cpu, machine.Bus, machine);
+        Assert.That(observed, Is.EqualTo(1));
+
+        cpu.Poke8(target, (byte)(RwtsEnterWts[0] ^ 0x01));
+        _ = registry.TryExecute(target, cpu, machine.Bus, machine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(observed, Is.EqualTo(2));
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DOS 3.3 RWTS"));
+        });
+
+        cpu.Poke8(target, RwtsEnterWts[0]);
+        WriteRwtsVector(cpu, target);
+        Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+        monitor.PrepareForBoot();
+        int before = observed;
+        _ = registry.TryExecute(target, cpu, machine.Bus, machine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+            Assert.That(observed, Is.EqualTo(before));
         });
     }
 
@@ -1546,6 +1820,34 @@ public sealed class DrivePortCardTests
         cpu.Poke8(ParameterList + 4, 0x00);
         cpu.Poke8(ParameterList + 5, 0x00);
         cpu.Poke8(ParameterList + 6, controlCode);
+    }
+
+    private static BootSequenceMonitor AttachDosMonitor(IMachine machine, ILogger logger)
+    {
+        var monitor = new BootSequenceMonitor(
+            logger,
+            BootSequenceMonitor.CreateDetector(machine, logger),
+            BootSequenceMonitor.CreateStandardProfiles());
+        monitor.Attach(machine);
+        GuestOsInfo info = monitor.PublishFromDetector();
+        Assert.That(info.Id, Is.EqualTo(GuestOsId.Dos33));
+        return monitor;
+    }
+
+    private static void PlantDosVectors(ICpu cpu)
+    {
+        PlantJmp(cpu, Dos33VectorPage.WarmStart, Dos33VectorPage.WarmStartTarget);
+        PlantJmp(cpu, Dos33VectorPage.ColdStart, Dos33VectorPage.ColdStartTarget);
+        PlantJmp(cpu, Dos33VectorPage.FileManager, Dos33VectorPage.FileManagerTarget);
+        PlantJmp(cpu, Dos33VectorPage.Rwts, Dos33VectorPage.RwtsTarget);
+        PlantJmp(cpu, Dos33VectorPage.Reconnect, Dos33VectorPage.ReconnectTarget);
+    }
+
+    private static void PlantJmp(ICpu cpu, ushort address, ushort target)
+    {
+        cpu.Poke8(address, 0x4C);
+        cpu.Poke8((ushort)(address + 1), (byte)target);
+        cpu.Poke8((ushort)(address + 2), (byte)(target >> 8));
     }
 
     private static IMachine RwtsDrivePort()

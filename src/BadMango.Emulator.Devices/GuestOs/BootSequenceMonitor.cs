@@ -63,6 +63,7 @@ public sealed class BootSequenceMonitor : IBootSequenceMonitor, IResetReceiver, 
     private readonly List<BootMilestone> milestones = [];
     private readonly Dictionary<ushort, int> nextStep = [];
     private readonly Dictionary<ushort, TrapScope> ramTraps = [];
+    private readonly Dictionary<ushort, TrapHandler> ramHandlers = [];
     private readonly List<FirmwareTrap> firmwareTraps = [];
 
     private IMachine? machine;
@@ -363,18 +364,24 @@ public sealed class BootSequenceMonitor : IBootSequenceMonitor, IResetReceiver, 
             return;
         }
 
-        if (this.registry.GetTrapInfo(address)?.Name == "DRIVEPORT_RWTS")
+        var captured = address;
+        TrapHandler handler = (cpu, _, context) => this.Dispatch(captured, cpu, context);
+        string trapName = name ?? $"Boot milestone ${captured:X4}";
+        if (this.registry.GetTrapInfo(address)?.Name == "DRIVEPORT_RWTS"
+            && DrivePortCard.TryChainSessionObserver(this.machine, address, handler, trapName, scope))
         {
+            this.ramTraps.Add(captured, scope);
+            this.ramHandlers.Add(captured, handler);
             return;
         }
 
-        var captured = address;
         this.ramTraps.Add(captured, scope);
+        this.ramHandlers.Add(captured, handler);
         this.registry.Register(
             captured,
-            name ?? $"Boot milestone ${captured:X4}",
+            trapName,
             TrapCategory.OperatingSystem,
-            (cpu, _, context) => this.Dispatch(captured, cpu, context),
+            handler,
             scope == TrapScope.GuestOsSession ? "Guest OS session trap." : "Observe-only boot milestone.",
             scope);
     }
@@ -385,19 +392,41 @@ public sealed class BootSequenceMonitor : IBootSequenceMonitor, IResetReceiver, 
         {
             foreach (ushort address in this.ramTraps.Keys)
             {
-                this.registry.Unregister(address);
+                this.ReleaseRamTrap(address);
             }
         }
 
         this.ramTraps.Clear();
+        this.ramHandlers.Clear();
     }
 
     private void DisarmRam(ushort address)
     {
-        if (this.ramTraps.Remove(address))
+        if (!this.ramTraps.Remove(address))
         {
-            this.registry?.Unregister(address);
+            return;
         }
+
+        this.ReleaseRamTrap(address);
+        this.ramHandlers.Remove(address);
+    }
+
+    private void ReleaseRamTrap(ushort address)
+    {
+        if (this.registry is null)
+        {
+            return;
+        }
+
+        if (this.ramHandlers.TryGetValue(address, out TrapHandler? handler)
+            && handler is not null
+            && this.registry.GetTrapInfo(address)?.Name == "DRIVEPORT_RWTS")
+        {
+            DrivePortCard.TryReleaseSessionObserver(this.machine, address, handler);
+            return;
+        }
+
+        this.registry.Unregister(address);
     }
 
     private void DisarmBootWatch()
@@ -410,7 +439,8 @@ public sealed class BootSequenceMonitor : IBootSequenceMonitor, IResetReceiver, 
                 continue;
             }
 
-            this.registry?.Unregister(pair.Key);
+            this.ReleaseRamTrap(pair.Key);
+            this.ramHandlers.Remove(pair.Key);
             remove.Add(pair.Key);
         }
 
@@ -433,7 +463,15 @@ public sealed class BootSequenceMonitor : IBootSequenceMonitor, IResetReceiver, 
 
         foreach (ushort address in remove)
         {
+            if (this.registry?.GetTrapInfo(address)?.Name == "DRIVEPORT_RWTS"
+                && this.ramHandlers.TryGetValue(address, out TrapHandler? handler)
+                && handler is not null)
+            {
+                DrivePortCard.TryReleaseSessionObserver(this.machine, address, handler);
+            }
+
             this.ramTraps.Remove(address);
+            this.ramHandlers.Remove(address);
         }
     }
 
