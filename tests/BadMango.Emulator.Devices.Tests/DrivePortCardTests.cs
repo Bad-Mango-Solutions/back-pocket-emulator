@@ -483,7 +483,7 @@ public sealed class DrivePortCardTests
     /// <param name="quarterTrack">The dirty cache's quarter-track.</param>
     [TestCase(1)]
     [TestCase(4)]
-    public void RwtsService_Read_FlushesAndKeepsDifferentQuarterTrackCache(int quarterTrack)
+    public void RwtsService_Write_FlushesAndKeepsDifferentQuarterTrackCache(int quarterTrack)
     {
         using IMachine machine = RwtsDrivePort();
         DrivePortCard card = CardIn(machine, 7);
@@ -498,7 +498,8 @@ public sealed class DrivePortCardTests
         Assert.That(drive.WriteData(0x95, now: null).Stored, Is.True);
         drive.SetWriteRequest(false);
         PlantRwts(machine.Cpu, target);
-        PlantRwtsCall(machine.Cpu, 0x01, 0, 1, 0x3000, expectedVolume: 254);
+        PlantRwtsCall(machine.Cpu, 0x02, 0, 1, 0x3000, expectedVolume: 254);
+        FillGuest(machine.Cpu, 0x3000, 256, 0xCC);
 
         TrapResult result = InvokeRwts(machine, target);
 
@@ -522,7 +523,7 @@ public sealed class DrivePortCardTests
         const ushort target = 0xA123;
         const int track = 4;
         const int sector = 9;
-        const int physical = 7;
+        int physical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, sector);
         const ushort buffer = 0x3000;
         Power(machine);
         using var fixture = MountRwtsImage(machine, card, SectorOrder.Dos33);
@@ -557,7 +558,7 @@ public sealed class DrivePortCardTests
         const ushort target = 0xA123;
         const int track = 4;
         const int sector = 9;
-        const int physical = 7;
+        int physical = SectorSkew.LogicalToPhysical(SectorOrder.Dos33, sector);
         Power(machine);
         using var fixture = MountRwtsImage(machine, card, SectorOrder.Dos33);
         Drive525 drive = card.GetFloppyDrive(0);
