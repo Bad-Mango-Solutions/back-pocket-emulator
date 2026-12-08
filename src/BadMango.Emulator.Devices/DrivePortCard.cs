@@ -2228,7 +2228,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 return 0;
             }
 
-            if (drive.IsTrackCached(track) && drive.IsTrackDirty)
+            if (drive.IsTrackDirty)
             {
                 drive.FlushOrThrow();
             }
