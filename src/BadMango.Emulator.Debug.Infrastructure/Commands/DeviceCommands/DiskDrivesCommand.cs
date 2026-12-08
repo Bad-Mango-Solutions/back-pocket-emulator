@@ -230,17 +230,24 @@ public sealed class DiskDrivesCommand : CommandHandlerBase, ICommandHelp
 
     private static void AppendFloppyModes(StringBuilder text, DiskDriveSnapshot snap)
     {
-        if (snap.OfferedMode is not Floppy525Mode offered || snap.ActiveMode is not Floppy525Mode active)
+        if (snap.Mode is not Floppy525Mode mode || snap.ActiveMode is not Floppy525Mode active)
         {
             return;
         }
 
+        string rwts = snap.OfferedMode == Floppy525Mode.Sector
+            ? " rwts=" + RwtsLabel(snap.RwtsEntryAddress)
+            : string.Empty;
         text.AppendLine(string.Format(
             CultureInfo.InvariantCulture,
-            "      offered={0} active={1}",
-            offered.ToString().ToLowerInvariant(),
-            active.ToString().ToLowerInvariant()));
+            "      mode={0} active={1}{2}",
+            mode.ToString().ToLowerInvariant(),
+            active.ToString().ToLowerInvariant(),
+            rwts));
     }
+
+    private static string RwtsLabel(uint? entryAddress) =>
+        entryAddress is uint address ? $"${address:X4}" : "off";
 
     private static string YesNo(bool value) => value ? "yes" : "no";
 }

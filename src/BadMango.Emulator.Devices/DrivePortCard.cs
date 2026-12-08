@@ -991,6 +991,8 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             {
                 BlockUnitSnapshot blockUnit = runtime.GetUnit(blockSmartPortUnit - 1);
                 bool knownModes = TryGetFloppyProfileUnitModes(profileUnit, out Floppy525Mode blockOffered, out Floppy525Mode blockActive);
+                Floppy525Mode offered = knownModes ? blockOffered : Floppy525Mode.Block;
+                Floppy525Mode active = knownModes ? blockActive : Floppy525Mode.Block;
                 return new StorageUnitSnapshot(
                     Kind: VolumeKind.Floppy525,
                     Removable: true,
@@ -1005,8 +1007,10 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                     QuarterTrack: 0,
                     MotorOffPending: false,
                     SmartPortUnit: descriptor.SmartPortNumber,
-                    OfferedMode: knownModes ? blockOffered : Floppy525Mode.Block,
-                    ActiveMode: knownModes ? blockActive : Floppy525Mode.Block);
+                    Mode: descriptor.Mode,
+                    OfferedMode: offered,
+                    ActiveMode: active,
+                    RwtsEntryAddress: offered == Floppy525Mode.Sector ? rwtsEntryAddress : null);
             }
 
             _ = TryGetFloppyDriveSnapshotForProfileUnit(profileUnit, out _, out DriveSnapshot snapshot);
@@ -1025,8 +1029,10 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
                 QuarterTrack: snapshot.QuarterTrack,
                 MotorOffPending: snapshot.MotorOffPending,
                 SmartPortUnit: descriptor.SmartPortNumber,
+                Mode: descriptor.Mode,
                 OfferedMode: offeredMode,
-                ActiveMode: activeMode);
+                ActiveMode: activeMode,
+                RwtsEntryAddress: offeredMode == Floppy525Mode.Sector ? rwtsEntryAddress : null);
         }
 
         if (descriptor.SmartPortNumber is not int smartPortUnit)

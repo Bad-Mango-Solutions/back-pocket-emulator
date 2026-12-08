@@ -1048,8 +1048,10 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
         int drive,
         DriveSnapshot snapshot,
         int? smartPortUnit = null,
+        Floppy525Mode? mode = null,
         Floppy525Mode? offeredMode = null,
-        Floppy525Mode? activeMode = null)
+        Floppy525Mode? activeMode = null,
+        uint? rwtsEntryAddress = null)
     {
         DiskGeometrySnapshot? geometry = snapshot.Geometry is null
             ? null
@@ -1075,8 +1077,10 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             BlockCount: null,
             MotorOffPending: snapshot.MotorOffPending,
             SmartPortUnit: smartPortUnit,
+            Mode: mode,
             OfferedMode: offeredMode,
-            ActiveMode: activeMode);
+            ActiveMode: activeMode,
+            RwtsEntryAddress: rwtsEntryAddress);
     }
 
     private static BadMango.Emulator.Debug.Abstractions.DiskDriveSnapshot UnreadableDrive(
@@ -1791,8 +1795,10 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
                         profileUnit,
                         floppySnapshot,
                         unit.SmartPortUnit,
+                        unit.Mode,
                         unit.OfferedMode,
-                        unit.ActiveMode));
+                        unit.ActiveMode,
+                        unit.RwtsEntryAddress));
                     continue;
                 }
 
