@@ -177,6 +177,70 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Disarming DrivePort restores a call observer that existed at the recognized address.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_Disarm_RestoresShadowedTrap()
+    {
+        using IMachine machine = RwtsDrivePort();
+        ICpu cpu = machine.Cpu;
+        ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+        const ushort target = 0xA123;
+        int observed = 0;
+        registry.Register(
+            target,
+            "DOS_OBSERVER",
+            TrapCategory.OperatingSystem,
+            (_, _, _) =>
+            {
+                observed++;
+                return TrapResult.NotHandled;
+            });
+        PlantRwts(cpu, target);
+
+        cpu.Poke8(target, (byte)(RwtsEnterWts[0] ^ 0x01));
+        _ = registry.TryExecute(target, cpu, machine.Bus, machine);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(observed, Is.EqualTo(1));
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DOS_OBSERVER"));
+        });
+    }
+
+    /// <summary>
+    /// One DrivePort leaves the shared recognition traps intact while another still offers sector mode.
+    /// </summary>
+    [Test]
+    public void RwtsRecognition_MultipleCards_ShareRecognitionTraps()
+    {
+        using IMachine machine = Build(
+            null,
+            Card(6, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "sector" } ] }"""),
+            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "sector" } ] }"""));
+        DrivePortCard first = CardIn(machine, 6);
+        DrivePortCard second = CardIn(machine, 7);
+        Assert.That(first.SetFloppyProfileUnitMode(1, Floppy525Mode.Nibble), Is.EqualTo(Floppy525Mode.Nibble));
+
+        const ushort target = 0xA123;
+        PlantRwts(machine.Cpu, target);
+        ITrapRegistry registry = machine.GetComponent<ITrapRegistry>()!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.GetTrapInfo(target)?.Name, Is.EqualTo("DRIVEPORT_RWTS"));
+            Assert.That(registry.GetTrapInfo(0x03D9, TrapOperation.Write)?.Name, Is.EqualTo("DRIVEPORT_RWTS_VECTOR"));
+        });
+
+        Assert.That(second.SetFloppyProfileUnitMode(1, Floppy525Mode.Nibble), Is.EqualTo(Floppy525Mode.Nibble));
+        Assert.Multiple(() =>
+        {
+            Assert.That(registry.HasTrap(target), Is.False);
+            Assert.That(registry.HasTrap(0x03D9, TrapOperation.Write), Is.False);
+        });
+    }
+
+    /// <summary>
     /// Verifies the default DrivePort ROM publishes the clean-room block-device entries and metadata.
     /// </summary>
     [Test]
