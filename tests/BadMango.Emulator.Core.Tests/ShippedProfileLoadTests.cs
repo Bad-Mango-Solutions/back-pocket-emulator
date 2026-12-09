@@ -8,6 +8,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Devices;
+using BadMango.Emulator.Storage.Media;
 
 /// <summary>
 /// Loads every shipped profile through <see cref="MachineFactory.CreateMachine"/>.
