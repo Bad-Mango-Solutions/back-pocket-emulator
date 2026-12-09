@@ -70,6 +70,70 @@ public sealed class DrivePortUnitNumberTests
         });
     }
 
+    /// <summary>
+    /// Verifies DrivePort carries a custom cap through its table and runtime.
+    /// </summary>
+    [Test]
+    public void AddUnit_CustomMaximumUnits_RoutesHighProfileUnits()
+    {
+        using Serilog.Core.Logger logger = new LoggerConfiguration().CreateLogger();
+        using DrivePortCard card = new(logger, maxUnits: 127);
+
+        card.AddUnit(Declaration(9, VolumeKind.HardDisk), media: null, imagePath: null);
+        card.AddUnit(Declaration(127, VolumeKind.HardDisk), media: null, imagePath: null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.MaxUnits, Is.EqualTo(127));
+            Assert.That(card.UnitTable.MaximumProfileUnit, Is.EqualTo(127));
+            Assert.That(card.UnitTable.TryGetByProfileUnit(9, out _), Is.True);
+            Assert.That(card.UnitTable.TryGetByProfileUnit(127, out _), Is.True);
+            Assert.That(card.TryGetBlockUnitForProfileUnit(9, out int unit9, out _), Is.True);
+            Assert.That(unit9, Is.EqualTo(1));
+            Assert.That(card.TryGetBlockUnitForProfileUnit(127, out int unit127, out _), Is.True);
+            Assert.That(unit127, Is.EqualTo(2));
+        });
+    }
+
+    /// <summary>
+    /// Verifies DrivePort retains the default profile-unit cap.
+    /// </summary>
+    [Test]
+    public void AddUnit_DefaultMaximumUnits_RejectsProfileUnitNine()
+    {
+        using Serilog.Core.Logger logger = new LoggerConfiguration().CreateLogger();
+        using DrivePortCard card = new(logger);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+            () => card.AddUnit(Declaration(9, VolumeKind.HardDisk), media: null, imagePath: null))!;
+
+        Assert.That(error.Message, Is.EqualTo("drive unit 9 is out of range (1..8)."));
+    }
+
+    /// <summary>
+    /// Verifies slot-ROM regeneration clamps the firmware generator's unit-count input.
+    /// </summary>
+    [Test]
+    public void AddUnit_CustomMaximumUnits_AboveFirmwareLimit_RegeneratesRom()
+    {
+        using Serilog.Core.Logger logger = new LoggerConfiguration().CreateLogger();
+        using DrivePortCard card = new(logger, maxUnits: 127)
+        {
+            SlotNumber = 7,
+        };
+
+        for (int unit = 1; unit <= 16; unit++)
+        {
+            card.AddUnit(Declaration(unit, VolumeKind.HardDisk), media: null, imagePath: null);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.HighestConfiguredUnit, Is.EqualTo(16));
+            Assert.That(card.ROMRegion, Is.Not.Null);
+        });
+    }
+
     private static void AssertCardNumbers(DrivePortCard card)
     {
         Assert.Multiple(() =>

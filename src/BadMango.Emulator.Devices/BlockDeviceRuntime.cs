@@ -31,6 +31,16 @@ public readonly record struct HardDiskDibIdentity(byte Type, string Id);
 /// </summary>
 public sealed class BlockDeviceRuntime
 {
+    /// <summary>
+    /// The default maximum unit count.
+    /// </summary>
+    public const int DefaultMaxUnits = 8;
+
+    /// <summary>
+    /// The largest supported maximum unit count.
+    /// </summary>
+    public const int MaximumMaxUnits = 127;
+
     private const int BlockSize = 512;
     private const byte ProdosCommandAddress = 0x42;
     private const byte ProdosUnitAddress = 0x43;
@@ -39,7 +49,6 @@ public sealed class BlockDeviceRuntime
     private const byte ProdosDriveMask = 0x80;
     private const byte ProdosLowNibbleMask = 0x0F;
     private const ushort StackPage = 0x0100;
-    private const int MaxUnits = 8;
     private const int DibIdLength = 16;
     private const int DibStandardIdLengthOffset = 4;
     private const int DibStandardIdStringOffset = 5;
@@ -81,7 +90,7 @@ public sealed class BlockDeviceRuntime
     private const byte DeviceStatusFormatAllowed = 0x08;
     private const byte DeviceStatusWriteProtected = 0x04;
 
-    private readonly UnitState?[] units = new UnitState[MaxUnits];
+    private readonly UnitState?[] units;
     private readonly byte[] transferBuffer = new byte[BlockSize];
     private readonly byte[] zeroBlock = new byte[BlockSize];
     private readonly BlockTimingOptions timing;
@@ -99,7 +108,29 @@ public sealed class BlockDeviceRuntime
     /// <param name="timing">The deterministic timing options.</param>
     /// <param name="logger">The logger.</param>
     public BlockDeviceRuntime(BlockTimingOptions timing, ILogger logger)
-        : this(timing, new HardDiskDibIdentity(DibTypeHardDisk, "SMARTPORT"), logger)
+        : this(timing, new HardDiskDibIdentity(DibTypeHardDisk, "SMARTPORT"), logger, DefaultMaxUnits)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
+    /// </summary>
+    /// <param name="timing">The deterministic timing options.</param>
+    /// <param name="logger">The logger.</param>
+    /// <param name="maxUnits">The maximum 1-based unit number.</param>
+    public BlockDeviceRuntime(BlockTimingOptions timing, ILogger logger, int maxUnits)
+        : this(timing, new HardDiskDibIdentity(DibTypeHardDisk, "SMARTPORT"), logger, maxUnits)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
+    /// </summary>
+    /// <param name="timing">The deterministic timing options.</param>
+    /// <param name="maxUnits">The maximum 1-based unit number.</param>
+    /// <param name="logger">The logger.</param>
+    public BlockDeviceRuntime(BlockTimingOptions timing, int maxUnits, ILogger logger)
+        : this(timing, new HardDiskDibIdentity(DibTypeHardDisk, "SMARTPORT"), logger, maxUnits)
     {
     }
 
@@ -110,14 +141,50 @@ public sealed class BlockDeviceRuntime
     /// <param name="hardDiskIdentity">The fallback hard-disk DIB identity.</param>
     /// <param name="logger">The logger.</param>
     public BlockDeviceRuntime(BlockTimingOptions timing, HardDiskDibIdentity hardDiskIdentity, ILogger logger)
+        : this(timing, hardDiskIdentity, logger, DefaultMaxUnits)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
+    /// </summary>
+    /// <param name="timing">The deterministic timing options.</param>
+    /// <param name="hardDiskIdentity">The fallback hard-disk DIB identity.</param>
+    /// <param name="logger">The logger.</param>
+    /// <param name="maxUnits">The maximum 1-based unit number.</param>
+    public BlockDeviceRuntime(
+        BlockTimingOptions timing,
+        HardDiskDibIdentity hardDiskIdentity,
+        ILogger logger,
+        int maxUnits)
     {
         ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxUnits, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxUnits, MaximumMaxUnits);
         ValidateHardDiskIdentity(hardDiskIdentity, nameof(hardDiskIdentity));
 
         this.timing = timing;
         this.hardDiskIdentity = hardDiskIdentity;
         this.logger = logger.ForContext<BlockDeviceRuntime>();
+        units = new UnitState?[maxUnits];
+        MaxUnits = maxUnits;
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
+    /// </summary>
+    /// <param name="timing">The deterministic timing options.</param>
+    /// <param name="hardDiskIdentity">The fallback hard-disk DIB identity.</param>
+    /// <param name="maxUnits">The maximum 1-based unit number.</param>
+    /// <param name="logger">The logger.</param>
+    public BlockDeviceRuntime(
+        BlockTimingOptions timing,
+        HardDiskDibIdentity hardDiskIdentity,
+        int maxUnits,
+        ILogger logger)
+        : this(timing, hardDiskIdentity, logger, maxUnits)
+    {
     }
 
     private enum CommandKind
@@ -129,6 +196,11 @@ public sealed class BlockDeviceRuntime
         Control,
         Init,
     }
+
+    /// <summary>
+    /// Gets the maximum 1-based unit number supported by this runtime.
+    /// </summary>
+    public int MaxUnits { get; }
 
     /// <summary>
     /// Gets or sets the hosting slot number used for ProDOS unit-byte slot validation.
@@ -278,7 +350,7 @@ public sealed class BlockDeviceRuntime
     public void AddUnit(DriveDeclaration declaration, IBlockMedia? media, string? imagePath)
     {
         ArgumentNullException.ThrowIfNull(declaration);
-        ValidateUnitRange(declaration.Unit);
+        ValidateUnitRange(declaration.Unit, MaxUnits);
         ValidateDeclarationKind(declaration.Kind);
         ValidateDeclarationBacking(declaration);
         ValidateRemovableFloppyDeclaration(declaration);
@@ -426,7 +498,7 @@ public sealed class BlockDeviceRuntime
     /// <returns><see langword="true"/> when the unit is configured.</returns>
     public bool TryGetUnit(int unit, out BlockUnitSnapshot snapshot)
     {
-        if (unit is >= 1 and <= MaxUnits && units[unit - 1] is not null)
+        if (unit >= 1 && unit <= MaxUnits && units[unit - 1] is not null)
         {
             snapshot = GetUnit(unit - 1);
             return true;
@@ -791,11 +863,11 @@ public sealed class BlockDeviceRuntime
             | ((uint)cpu.Read8((ushort)(address + 2)) << 16)
             | ((uint)cpu.Read8((ushort)(address + 3)) << 24);
 
-    private static void ValidateUnitRange(int unit)
+    private static void ValidateUnitRange(int unit, int maxUnits)
     {
-        if (unit is < 1 or > MaxUnits)
+        if (unit < 1 || unit > maxUnits)
         {
-            throw new ArgumentOutOfRangeException(nameof(unit), $"Unit must be in the range 1..{MaxUnits}.");
+            throw new ArgumentOutOfRangeException(nameof(unit), $"Unit must be in the range 1..{maxUnits}.");
         }
     }
 
@@ -1107,12 +1179,12 @@ public sealed class BlockDeviceRuntime
     }
 
     private UnitState? TryGetConfiguredUnit(int unitNumber)
-        => unitNumber is >= 1 and <= MaxUnits ? units[unitNumber - 1] : null;
+        => unitNumber >= 1 && unitNumber <= MaxUnits ? units[unitNumber - 1] : null;
 
     private bool TryGetSmartPortUnit(byte unitNumber, out UnitState? unitState)
     {
         unitState = null;
-        if (unitNumber is < 1 or > MaxUnits)
+        if (unitNumber < 1 || unitNumber > MaxUnits)
         {
             return false;
         }

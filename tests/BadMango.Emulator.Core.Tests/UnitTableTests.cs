@@ -242,6 +242,41 @@ public sealed class UnitTableTests
     }
 
     /// <summary>
+    /// Verifies custom profile-unit caps survive table updates.
+    /// </summary>
+    [Test]
+    public void Create_CustomMaximumProfileUnit_PreservesCap()
+    {
+        UnitTable table = UnitTable.Create(
+        [
+            Declaration(9, VolumeKind.HardDisk),
+            Declaration(127, VolumeKind.Ram),
+        ],
+        maximumProfileUnit: 127);
+
+        UnitTable updated = table.WithDeclaration(Declaration(64, VolumeKind.Floppy35));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(table.MaximumProfileUnit, Is.EqualTo(127));
+            Assert.That(table.TryGetByProfileUnit(9, out _), Is.True);
+            Assert.That(table.TryGetByProfileUnit(127, out _), Is.True);
+            Assert.That(updated.MaximumProfileUnit, Is.EqualTo(127));
+            Assert.That(updated.TryGetByProfileUnit(64, out _), Is.True);
+            Assert.That(
+                () => UnitTable.Create([Declaration(128, VolumeKind.HardDisk)], maximumProfileUnit: 127),
+                Throws.TypeOf<InvalidOperationException>()
+                    .With.Message.EqualTo("drive unit 128 is out of range (1..127)."));
+            Assert.That(
+                () => UnitTable.Create([], maximumProfileUnit: 0),
+                Throws.TypeOf<ArgumentOutOfRangeException>());
+            Assert.That(
+                () => UnitTable.Create([], maximumProfileUnit: 128),
+                Throws.TypeOf<ArgumentOutOfRangeException>());
+        });
+    }
+
+    /// <summary>
     /// Verifies lookups for ids that were not assigned return false.
     /// </summary>
     [Test]

@@ -1948,6 +1948,36 @@ public sealed class BlockDeviceRuntimeTests
     }
 
     /// <summary>
+    /// Verifies a custom unit cap supports high-unit reads and reports the highest configured unit.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_CustomMaximumUnits_SupportsUnitNine()
+    {
+        const ushort list = 0x3000;
+        const ushort buffer = 0x4000;
+        using Logger logger = new LoggerConfiguration().CreateLogger();
+        var runtime = new BlockDeviceRuntime(new BlockTimingOptions(), logger, maxUnits: 127);
+        for (int unit = 1; unit <= 9; unit++)
+        {
+            runtime.AddUnit(CreateDeclaration(unit), new FakeBlockMedia(blockCount: 4), $"/tmp/unit{unit}.po");
+        }
+
+        var readCpu = new FakeCpu();
+        PrepareSmartPortCall(readCpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(readCpu, list, unit: 9, buffer: 0x5000, block: 0);
+        runtime.HandleSmartPort(readCpu, CreateBus(), CreateContext());
+        AssertSuccess(readCpu);
+
+        var statusCpu = new FakeCpu();
+        PrepareSmartPortCall(statusCpu, SmartPortCommand.Status, list);
+        WriteStatusParameters(statusCpu, list, unit: 0, buffer, statusCode: 0x00);
+        runtime.HandleSmartPort(statusCpu, CreateBus(), CreateContext());
+
+        AssertSuccess(statusCpu);
+        Assert.That(statusCpu.Read8(buffer), Is.EqualTo(9));
+    }
+
+    /// <summary>
     /// Verifies READ of unit 0 and unit 9 returns bad unit.
     /// </summary>
     /// <param name="unit">The unit number passed in the parameter list.</param>
@@ -1965,6 +1995,40 @@ public sealed class BlockDeviceRuntimeTests
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
 
         AssertFailure(cpu, SmartPortError.BadUnit);
+    }
+
+    /// <summary>
+    /// Verifies constructor and configured-unit ranges use the per-instance cap.
+    /// </summary>
+    [Test]
+    public void AddUnit_CustomMaximumUnits_ValidatesAgainstInstanceCap()
+    {
+        using Logger logger = new LoggerConfiguration().CreateLogger();
+        var defaultRuntime = new BlockDeviceRuntime(new BlockTimingOptions(), logger);
+        var runtime = new BlockDeviceRuntime(new BlockTimingOptions(), logger, maxUnits: 127);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(defaultRuntime.MaxUnits, Is.EqualTo(8));
+            Assert.That(
+                () => defaultRuntime.AddUnit(CreateDeclaration(unit: 9), media: null, imagePath: null),
+                Throws.TypeOf<ArgumentOutOfRangeException>().With.Message.Contains("1..8"));
+            Assert.That(runtime.MaxUnits, Is.EqualTo(127));
+            Assert.DoesNotThrow(() => runtime.AddUnit(CreateDeclaration(unit: 9), media: null, imagePath: null));
+            Assert.DoesNotThrow(() => runtime.AddUnit(CreateDeclaration(unit: 127), media: null, imagePath: null));
+            Assert.That(
+                () => runtime.AddUnit(CreateDeclaration(unit: 0), media: null, imagePath: null),
+                Throws.TypeOf<ArgumentOutOfRangeException>().With.Message.Contains("1..127"));
+            Assert.That(
+                () => runtime.AddUnit(CreateDeclaration(unit: 128), media: null, imagePath: null),
+                Throws.TypeOf<ArgumentOutOfRangeException>().With.Message.Contains("1..127"));
+            Assert.That(
+                () => new BlockDeviceRuntime(new BlockTimingOptions(), logger, maxUnits: 0),
+                Throws.TypeOf<ArgumentOutOfRangeException>());
+            Assert.That(
+                () => new BlockDeviceRuntime(new BlockTimingOptions(), logger, maxUnits: 128),
+                Throws.TypeOf<ArgumentOutOfRangeException>());
+        });
     }
 
     /// <summary>
