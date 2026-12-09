@@ -2429,7 +2429,7 @@ public sealed class DrivePortCardTests
             ",",
             Enumerable.Range(1, unitCount).Select(
                 unit => $$"""{"unit":{{unit}},"kind":"ram","backing":"ram","blocks":2}"""));
-        return $$"""{"maxUnits":127,"drives":[{{drives}}]}""";
+        return $$"""{"maxUnits":{{unitCount}},"drives":[{{drives}}]}""";
     }
 
     private static void InvokeSmartPortCommand(
