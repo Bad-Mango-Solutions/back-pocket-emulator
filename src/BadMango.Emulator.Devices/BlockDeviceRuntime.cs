@@ -107,29 +107,8 @@ public sealed class BlockDeviceRuntime
     /// </summary>
     /// <param name="timing">The deterministic timing options.</param>
     /// <param name="logger">The logger.</param>
-    public BlockDeviceRuntime(BlockTimingOptions timing, ILogger logger)
-        : this(timing, new HardDiskDibIdentity(DibTypeHardDisk, "SMARTPORT"), logger, DefaultMaxUnits)
-    {
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
-    /// </summary>
-    /// <param name="timing">The deterministic timing options.</param>
-    /// <param name="logger">The logger.</param>
-    /// <param name="maxUnits">The maximum 1-based unit number.</param>
-    public BlockDeviceRuntime(BlockTimingOptions timing, ILogger logger, int maxUnits)
-        : this(timing, new HardDiskDibIdentity(DibTypeHardDisk, "SMARTPORT"), logger, maxUnits)
-    {
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
-    /// </summary>
-    /// <param name="timing">The deterministic timing options.</param>
-    /// <param name="maxUnits">The maximum 1-based unit number.</param>
-    /// <param name="logger">The logger.</param>
-    public BlockDeviceRuntime(BlockTimingOptions timing, int maxUnits, ILogger logger)
+    /// <param name="maxUnits">The maximum 1-based unit number (1..127). The default is 8.</param>
+    public BlockDeviceRuntime(BlockTimingOptions timing, ILogger logger, int maxUnits = DefaultMaxUnits)
         : this(timing, new HardDiskDibIdentity(DibTypeHardDisk, "SMARTPORT"), logger, maxUnits)
     {
     }
@@ -140,23 +119,15 @@ public sealed class BlockDeviceRuntime
     /// <param name="timing">The deterministic timing options.</param>
     /// <param name="hardDiskIdentity">The fallback hard-disk DIB identity.</param>
     /// <param name="logger">The logger.</param>
-    public BlockDeviceRuntime(BlockTimingOptions timing, HardDiskDibIdentity hardDiskIdentity, ILogger logger)
-        : this(timing, hardDiskIdentity, logger, DefaultMaxUnits)
-    {
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
-    /// </summary>
-    /// <param name="timing">The deterministic timing options.</param>
-    /// <param name="hardDiskIdentity">The fallback hard-disk DIB identity.</param>
-    /// <param name="logger">The logger.</param>
-    /// <param name="maxUnits">The maximum 1-based unit number.</param>
+    /// <param name="maxUnits">The maximum 1-based unit number (1..127). The default is 8.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="maxUnits"/> is outside 1..127.
+    /// </exception>
     public BlockDeviceRuntime(
         BlockTimingOptions timing,
         HardDiskDibIdentity hardDiskIdentity,
         ILogger logger,
-        int maxUnits)
+        int maxUnits = DefaultMaxUnits)
     {
         ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
@@ -169,22 +140,6 @@ public sealed class BlockDeviceRuntime
         this.logger = logger.ForContext<BlockDeviceRuntime>();
         units = new UnitState?[maxUnits];
         MaxUnits = maxUnits;
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="BlockDeviceRuntime"/> class.
-    /// </summary>
-    /// <param name="timing">The deterministic timing options.</param>
-    /// <param name="hardDiskIdentity">The fallback hard-disk DIB identity.</param>
-    /// <param name="maxUnits">The maximum 1-based unit number.</param>
-    /// <param name="logger">The logger.</param>
-    public BlockDeviceRuntime(
-        BlockTimingOptions timing,
-        HardDiskDibIdentity hardDiskIdentity,
-        int maxUnits,
-        ILogger logger)
-        : this(timing, hardDiskIdentity, logger, maxUnits)
-    {
     }
 
     private enum CommandKind

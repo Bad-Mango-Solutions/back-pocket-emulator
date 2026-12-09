@@ -96,27 +96,8 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// Initializes a new instance of the <see cref="DrivePortCard"/> class.
     /// </summary>
     /// <param name="logger">The logger.</param>
-    public DrivePortCard(ILogger logger)
-        : this(new BlockTimingOptions(), logger, BlockDeviceRuntime.DefaultMaxUnits)
-    {
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="DrivePortCard"/> class.
-    /// </summary>
-    /// <param name="logger">The logger.</param>
-    /// <param name="maxUnits">The maximum 1-based unit number.</param>
-    public DrivePortCard(ILogger logger, int maxUnits)
-        : this(new BlockTimingOptions(), logger, maxUnits)
-    {
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="DrivePortCard"/> class.
-    /// </summary>
-    /// <param name="maxUnits">The maximum 1-based unit number.</param>
-    /// <param name="logger">The logger.</param>
-    public DrivePortCard(int maxUnits, ILogger logger)
+    /// <param name="maxUnits">The maximum 1-based unit number (1..127). The default is 8.</param>
+    public DrivePortCard(ILogger logger, int maxUnits = BlockDeviceRuntime.DefaultMaxUnits)
         : this(new BlockTimingOptions(), logger, maxUnits)
     {
     }
@@ -126,18 +107,8 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// </summary>
     /// <param name="timing">The runtime timing options.</param>
     /// <param name="logger">The logger.</param>
-    public DrivePortCard(BlockTimingOptions timing, ILogger logger)
-        : this(timing, logger, BlockDeviceRuntime.DefaultMaxUnits)
-    {
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="DrivePortCard"/> class.
-    /// </summary>
-    /// <param name="timing">The runtime timing options.</param>
-    /// <param name="logger">The logger.</param>
-    /// <param name="maxUnits">The maximum 1-based unit number.</param>
-    public DrivePortCard(BlockTimingOptions timing, ILogger logger, int maxUnits)
+    /// <param name="maxUnits">The maximum 1-based unit number (1..127). The default is 8.</param>
+    public DrivePortCard(BlockTimingOptions timing, ILogger logger, int maxUnits = BlockDeviceRuntime.DefaultMaxUnits)
     {
         ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
@@ -151,17 +122,6 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         {
             floppyDrives[driveIndex] = new Drive525(driveIndex, this.logger, static _ => { }, static (_, _, _) => { });
         }
-    }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="DrivePortCard"/> class.
-    /// </summary>
-    /// <param name="timing">The runtime timing options.</param>
-    /// <param name="maxUnits">The maximum 1-based unit number.</param>
-    /// <param name="logger">The logger.</param>
-    public DrivePortCard(BlockTimingOptions timing, int maxUnits, ILogger logger)
-        : this(timing, logger, maxUnits)
-    {
     }
 
     /// <inheritdoc />
