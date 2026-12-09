@@ -9,6 +9,7 @@ using System.Text.Json;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
@@ -27,6 +28,26 @@ using Serilog.Core;
 [TestFixture]
 public sealed class HeadlessSyntheticBootSessionTests
 {
+    private const int GuestNibbleCount = 512;
+
+    /// <summary>An address in the interrupt-vector page that the guest nibble reader never executes.</summary>
+    private const uint NeverReachedAddress = 0xFFFF;
+
+    /// <summary>Length of a 5.25" GCR address field, prologue through epilogue.</summary>
+    private const int AddressFieldLength = 14;
+
+    /// <summary>Bytes compared from the start of a data field: the prologue plus encoded data.</summary>
+    private const int DataFieldSampleLength = 16;
+
+    private static readonly byte[] AddressFieldPrologue =
+        [GcrEncoder.AddressPrologue1, GcrEncoder.AddressPrologue2, GcrEncoder.AddressPrologue3];
+
+    private static readonly byte[] DataFieldPrologue =
+        [GcrEncoder.AddressPrologue1, GcrEncoder.AddressPrologue2, GcrEncoder.DataPrologue3];
+
+    private static readonly byte[] AddressFieldEpilogue =
+        [GcrEncoder.EpiloguePrologue1, GcrEncoder.EpiloguePrologue2, GcrEncoder.EpiloguePrologue3];
+
     private static readonly byte[] DiskIIReaderProgram =
     [
         0xA2, 0x60,       // LDX #$60
@@ -129,7 +150,7 @@ public sealed class HeadlessSyntheticBootSessionTests
         AssertBlockBoot(
             cardType: "smartport",
             slot: 4,
-            driveJson: $$"""{ "unit": 1, "kind": "floppy525", "image": "boot.po" }""",
+            driveJson: """{ "unit": 1, "kind": "floppy525", "image": "boot.po" }""",
             imageName: "boot.po",
             blockCount,
             kind: "floppy525",
@@ -171,17 +192,48 @@ public sealed class HeadlessSyntheticBootSessionTests
             session.WriteMemory(0x0020, [0x00, 0x04]);
             session.WriteMemory(0x0300, DiskIIReaderProgram);
             machine.Cpu.SetPC(0x0300);
-            session.Step(count: 100_000, maxCycles: 2_000_000);
+            RunResult reader = session.RunUntil(
+                new RunCondition(RunConditionKind.ProgramCounter, Address: NeverReachedAddress),
+                new RunBudget(MaxCycles: 2_000_000));
 
-            IReadOnlyList<byte> guestNibbles = session.ReadMemory(0x0400, 512).Data;
-            Assert.That(machine.Cpu.Halted, Is.True, "Guest nibble reader did not finish.");
+            IReadOnlyList<byte> guestNibbles = session.ReadMemory(0x0400, GuestNibbleCount).Data;
+            Assert.Multiple(() =>
+            {
+                Assert.That(reader.StopReason, Is.EqualTo(StopReason.Halted), "Guest nibble reader did not finish.");
+                Assert.That(reader.Message, Does.Contain(nameof(HaltState.Stp)), "Guest nibble reader did not stop on STP.");
+            });
 
+            // Search by prologue rather than by fixed track offsets, so the check does not depend
+            // on where the disk head starts or on the gap layout. Every sector holds the same fill,
+            // so every data field carries the same encoded bytes after its prologue.
             byte[] expectedTrack = EncodeTrack(dataByte);
-            Assert.That(ContainsSequence(guestNibbles, expectedTrack[48..62]), Is.True, "Guest did not see an address field.");
-            Assert.That(
-                ContainsSequence(guestNibbles, expectedTrack[67..83]),
-                Is.True,
-                "Guest did not see encoded data bytes after the data-field prologue.");
+            int expectedData = IndexOfCompleteSequence(expectedTrack, DataFieldPrologue, DataFieldSampleLength);
+            int guestAddress = IndexOfCompleteSequence(guestNibbles, AddressFieldPrologue, AddressFieldLength);
+            int guestData = IndexOfCompleteSequence(guestNibbles, DataFieldPrologue, DataFieldSampleLength);
+            Assert.Multiple(() =>
+            {
+                Assert.That(guestAddress, Is.GreaterThanOrEqualTo(0), "Guest did not see an address-field prologue (D5 AA 96).");
+                Assert.That(guestData, Is.GreaterThanOrEqualTo(0), "Guest did not see a data-field prologue (D5 AA AD).");
+            });
+
+            if (guestAddress < 0 || guestData < 0)
+            {
+                return;
+            }
+
+            // The address field's sector number depends on which sector the head reaches first, so
+            // check its prologue and epilogue rather than the whole field.
+            Assert.Multiple(() =>
+            {
+                Assert.That(
+                    Slice(guestNibbles, guestAddress + AddressFieldLength - AddressFieldEpilogue.Length, AddressFieldEpilogue.Length),
+                    Is.EqualTo(AddressFieldEpilogue),
+                    "Guest did not see a complete address field (missing DE AA EB epilogue).");
+                Assert.That(
+                    Slice(guestNibbles, guestData, DataFieldSampleLength),
+                    Is.EqualTo(expectedTrack[expectedData..(expectedData + DataFieldSampleLength)]),
+                    "Guest did not see the encoded data bytes after the data-field prologue.");
+            });
         }
         finally
         {
@@ -345,9 +397,9 @@ public sealed class HeadlessSyntheticBootSessionTests
         return nibbles;
     }
 
-    private static bool ContainsSequence(IReadOnlyList<byte> source, ReadOnlySpan<byte> sequence)
+    private static int IndexOfCompleteSequence(IReadOnlyList<byte> source, ReadOnlySpan<byte> sequence, int requiredLength)
     {
-        for (int start = 0; start <= source.Count - sequence.Length; start++)
+        for (int start = 0; start + requiredLength <= source.Count; start++)
         {
             bool matches = true;
             for (int offset = 0; offset < sequence.Length; offset++)
@@ -361,12 +413,15 @@ public sealed class HeadlessSyntheticBootSessionTests
 
             if (matches)
             {
-                return true;
+                return start;
             }
         }
 
-        return false;
+        return -1;
     }
+
+    private static byte[] Slice(IReadOnlyList<byte> source, int start, int length) =>
+        [.. source.Skip(start).Take(length)];
 
     private static void Power(IMachine machine)
     {

@@ -26,6 +26,15 @@ internal static class SyntheticBootSupport
 
     private const int MaxSteps = 4096;
 
+    /// <summary>The cycle budget for each session run in the session-driven boot check.</summary>
+    private const ulong RunCycleBudget = 1_000_000;
+
+    /// <summary>
+    /// An address in the interrupt-vector page that the synthetic boot program never executes,
+    /// so a run to it ends only when the CPU halts or the budget runs out.
+    /// </summary>
+    private const uint NeverReachedAddress = 0xFFFF;
+
     /// <summary>
     /// Writes a block image whose block 0, starting at offset 1, is <c>LDA #marker</c>, <c>STA $0240</c>, <c>STP</c>.
     /// </summary>
@@ -74,47 +83,41 @@ internal static class SyntheticBootSupport
 
     /// <summary>
     /// Runs a synthetic boot through <see cref="IDebugSession"/> and checks the register,
-    /// marker, and halt state through the session-visible contract.
+    /// marker, and halt state through the session.
     /// </summary>
     /// <param name="machine">The powered machine.</param>
     /// <param name="session">The debug session attached to the machine.</param>
     /// <param name="slot">The slot of the block card under test.</param>
     /// <param name="marker">The marker byte the synthetic block-0 program stores.</param>
+    /// <remarks>
+    /// <see cref="IDebugSession"/> has no API that sets the program counter, so the boot starts by
+    /// setting PC to the card's <c>$Cn00</c> on the machine CPU. Running, and every check of PC,
+    /// X, the marker, and the halt, go through the session.
+    /// </remarks>
     public static void AssertSyntheticBoot(IMachine machine, IDebugSession session, int slot, byte marker)
     {
         ArgumentNullException.ThrowIfNull(session);
         machine.Cpu.SetPC((ushort)(0xC000 | (slot << 8)));
-        for (int step = 0; step < MaxSteps; step++)
-        {
-            if (machine.Cpu.GetPC() == BootEntry)
-            {
-                break;
-            }
-
-            if (machine.Cpu.Halted)
-            {
-                break;
-            }
-
-            session.Step();
-        }
-
+        RunResult toEntry = session.RunUntil(
+            new RunCondition(RunConditionKind.ProgramCounter, Address: BootEntry),
+            new RunBudget(RunCycleBudget));
+        RegisterSnapshot atEntry = session.GetRegisters();
         Assert.Multiple(() =>
         {
-            Assert.That(machine.Cpu.GetPC(), Is.EqualTo((uint)BootEntry), "Boot did not reach $0801.");
-            Assert.That(session.GetRegisters().XRegister, Is.EqualTo((uint)(slot << 4)));
+            Assert.That(toEntry.StopReason, Is.EqualTo(StopReason.Breakpoint), "Boot did not reach $0801.");
+            Assert.That(atEntry.ProgramCounter, Is.EqualTo((ulong)BootEntry), "Boot did not reach $0801.");
+            Assert.That(atEntry.XRegister, Is.EqualTo((ulong)(slot << 4)));
         });
 
-        for (int step = 0; step < MaxSteps && !machine.Cpu.Halted; step++)
-        {
-            session.Step();
-        }
-
+        // No condition can match, so this run ends only when the CPU halts or the budget runs out.
+        RunResult halted = session.RunUntil(
+            new RunCondition(RunConditionKind.ProgramCounter, Address: NeverReachedAddress),
+            new RunBudget(RunCycleBudget));
         Assert.Multiple(() =>
         {
-            Assert.That(machine.Cpu.Halted, Is.True);
-            Assert.That(machine.Cpu.HaltReason, Is.EqualTo(HaltState.Stp));
-            Assert.That(session.GetRegisters().ProgramCounter, Is.EqualTo((uint)(BootEntry + 6)));
+            Assert.That(halted.StopReason, Is.EqualTo(StopReason.Halted), "Boot program did not stop the CPU.");
+            Assert.That(halted.Message, Does.Contain(nameof(HaltState.Stp)), "CPU did not stop on STP.");
+            Assert.That(session.GetRegisters().ProgramCounter, Is.EqualTo((ulong)(BootEntry + 6)));
             Assert.That(session.ReadMemory(BootMarkerAddress, 1).Data[0], Is.EqualTo(marker));
         });
     }
