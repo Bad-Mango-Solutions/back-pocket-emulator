@@ -2024,10 +2024,12 @@ public sealed class BlockDeviceRuntimeTests
                 Throws.TypeOf<ArgumentOutOfRangeException>().With.Message.Contains("1..127"));
             Assert.That(
                 () => new BlockDeviceRuntime(new BlockTimingOptions(), logger, maxUnits: 0),
-                Throws.TypeOf<ArgumentOutOfRangeException>());
+                Throws.TypeOf<ArgumentOutOfRangeException>()
+                    .With.Message.Contains("Maximum unit count must be in the range 1..127."));
             Assert.That(
                 () => new BlockDeviceRuntime(new BlockTimingOptions(), logger, maxUnits: 128),
-                Throws.TypeOf<ArgumentOutOfRangeException>());
+                Throws.TypeOf<ArgumentOutOfRangeException>()
+                    .With.Message.Contains("Maximum unit count must be in the range 1..127."));
         });
     }
 

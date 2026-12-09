@@ -131,8 +131,14 @@ public sealed class BlockDeviceRuntime
     {
         ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxUnits, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxUnits, MaximumMaxUnits);
+        if (maxUnits is < 1 or > MaximumMaxUnits)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxUnits),
+                maxUnits,
+                $"Maximum unit count must be in the range 1..{MaximumMaxUnits}.");
+        }
+
         ValidateHardDiskIdentity(hardDiskIdentity, nameof(hardDiskIdentity));
 
         this.timing = timing;

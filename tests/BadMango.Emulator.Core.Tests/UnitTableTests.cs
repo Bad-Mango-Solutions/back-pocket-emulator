@@ -267,10 +267,12 @@ public sealed class UnitTableTests
                     .With.Message.EqualTo("drive unit 128 is out of range (1..127)."));
             Assert.That(
                 () => UnitTable.Create([], maximumProfileUnit: 0),
-                Throws.TypeOf<ArgumentOutOfRangeException>());
+                Throws.TypeOf<ArgumentOutOfRangeException>()
+                    .With.Message.Contains("Maximum profile unit must be in the range 1..127."));
             Assert.That(
                 () => UnitTable.Create([], maximumProfileUnit: 128),
-                Throws.TypeOf<ArgumentOutOfRangeException>());
+                Throws.TypeOf<ArgumentOutOfRangeException>()
+                    .With.Message.Contains("Maximum profile unit must be in the range 1..127."));
         });
     }
 

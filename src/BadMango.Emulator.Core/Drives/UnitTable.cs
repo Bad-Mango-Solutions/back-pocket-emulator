@@ -63,8 +63,14 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
 
     private UnitTable(IReadOnlyList<DriveDeclaration> declarations, int maximumProfileUnit)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(maximumProfileUnit, MinimumProfileUnit);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumProfileUnit, MaximumSupportedProfileUnit);
+        if (maximumProfileUnit is < MinimumProfileUnit or > MaximumSupportedProfileUnit)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maximumProfileUnit),
+                maximumProfileUnit,
+                $"Maximum profile unit must be in the range {MinimumProfileUnit}..{MaximumSupportedProfileUnit}.");
+        }
+
         this.maximumProfileUnit = maximumProfileUnit;
         var built = new UnitDescriptor[declarations.Count];
         var byProfile = new Dictionary<int, int>(declarations.Count);
@@ -160,8 +166,14 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
         int maximumProfileUnit = MaximumProfileUnit)
     {
         ArgumentNullException.ThrowIfNull(declarations);
-        ArgumentOutOfRangeException.ThrowIfLessThan(maximumProfileUnit, MinimumProfileUnit);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumProfileUnit, MaximumSupportedProfileUnit);
+        if (maximumProfileUnit is < MinimumProfileUnit or > MaximumSupportedProfileUnit)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maximumProfileUnit),
+                maximumProfileUnit,
+                $"Maximum profile unit must be in the range {MinimumProfileUnit}..{MaximumSupportedProfileUnit}.");
+        }
+
         return declarations.Count == 0 && maximumProfileUnit == MaximumProfileUnit
             ? EmptyTable
             : new UnitTable(declarations, maximumProfileUnit);
