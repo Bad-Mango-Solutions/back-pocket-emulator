@@ -1436,7 +1436,7 @@ public sealed class DrivePortCardTests
         try
         {
             string diskPath = Path.Join(root, "boot.dsk");
-            WriteSyntheticBootDsk(diskPath, marker0: 0x33, marker1: 0x77);
+            SyntheticBootSupport.WriteSyntheticBootDsk(diskPath, marker0: 0x33, marker1: 0x77);
             using IMachine machine = Build(
                 root,
                 Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "boot.dsk" } ] }"""));
@@ -1476,7 +1476,7 @@ public sealed class DrivePortCardTests
         string root = CreateTempRoot();
         try
         {
-            WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77, slotPage: 0xC5);
+            SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77, slotPage: 0xC5);
             using IMachine machine = Build(
                 root,
                 Card(
@@ -1524,7 +1524,7 @@ public sealed class DrivePortCardTests
         try
         {
             string diskPath = Path.Join(root, "boot.dsk");
-            WriteSyntheticBootDsk(diskPath, marker0: 0x33, marker1: 0x77);
+            SyntheticBootSupport.WriteSyntheticBootDsk(diskPath, marker0: 0x33, marker1: 0x77);
             using IMachine machine = Build(
                 root,
                 Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "boot.dsk" } ] }"""));
@@ -1568,7 +1568,7 @@ public sealed class DrivePortCardTests
         try
         {
             WriteHdv(root, "disk.hdv", fill: 0x11, blocks: 2);
-            WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77);
+            SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77);
             using IMachine machine = Build(
                 root,
                 Card(
@@ -1620,7 +1620,7 @@ public sealed class DrivePortCardTests
         string root = CreateTempRoot();
         try
         {
-            WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77, slotPage: 0xC5);
+            SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77, slotPage: 0xC5);
             using IMachine machine = Build(
                 root,
                 Card(
@@ -1668,7 +1668,7 @@ public sealed class DrivePortCardTests
         try
         {
             WriteHdv(root, "unit1.hdv", fill: 0x11, blocks: 2);
-            WriteSyntheticBootDsk(Path.Join(root, "unit2.dsk"), marker0: 0x44, marker1: 0x55, slotPage: 0xC5);
+            SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "unit2.dsk"), marker0: 0x44, marker1: 0x55, slotPage: 0xC5);
             using IMachine machine = BuildWithBoot(
                 root,
                 new BootProfile { BootOrder = ["5:2"] },
@@ -1807,7 +1807,7 @@ public sealed class DrivePortCardTests
         try
         {
             WriteHdv(root, "disk.hdv", fill: 0x59, blocks: 2);
-            WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77);
+            SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77);
             using IMachine machine = Build(
                 root,
                 Card(
@@ -2062,7 +2062,7 @@ public sealed class DrivePortCardTests
         string root = CreateTempRoot();
         try
         {
-            WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77);
+            SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77);
             using IMachine machine = Build(
                 root,
                 Card(7, """
@@ -2104,7 +2104,7 @@ public sealed class DrivePortCardTests
         string root = CreateTempRoot();
         try
         {
-            WriteSyntheticBootDsk(Path.Join(root, "apple.dsk"), marker0: 0x33, marker1: 0x77);
+            SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "apple.dsk"), marker0: 0x33, marker1: 0x77);
             WriteHdv(root, "pc360.hdv", fill: 0x5A, blocks: 720);
 
             using IMachine nibbleMachine = Build(
@@ -2145,7 +2145,7 @@ public sealed class DrivePortCardTests
         string root = CreateTempRoot();
         try
         {
-            WriteSyntheticBootDsk(Path.Join(root, "apple.dsk"), marker0: 0x33, marker1: 0x77);
+            SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "apple.dsk"), marker0: 0x33, marker1: 0x77);
             WriteHdv(root, "pc360.hdv", fill: 0x5A, blocks: 720);
 
             using IMachine nibbleMachine = Build(
@@ -2342,23 +2342,6 @@ public sealed class DrivePortCardTests
         Assert.Fail("Machine did not halt within the step budget.");
     }
 
-    private static void WriteSyntheticBootDsk(string path, byte marker0, byte marker1, byte slotPage = 0xC7)
-    {
-        const int tracks = 35;
-        const int sectorsPerTrack = 16;
-        const int bytesPerSector = 256;
-        byte[] image = new byte[tracks * sectorsPerTrack * bytesPerSector];
-
-        byte[] sector0 = new byte[bytesPerSector];
-        FillBootSector(sector0, marker0, slotPage);
-        byte[] sector1 = new byte[bytesPerSector];
-        sector1[0x00] = marker1;
-
-        WritePhysicalSector(image, track: 0, sector: 0, sector0);
-        WritePhysicalSector(image, track: 0, sector: 1, sector1);
-        File.WriteAllBytes(path, image);
-    }
-
     private static void WriteCountedBootDsk(string path, byte sectorCount)
     {
         const int tracks = 35;
@@ -2372,74 +2355,20 @@ public sealed class DrivePortCardTests
         sector1[0x00] = 0xB1;
         byte[] sector2 = new byte[bytesPerSector];
         sector2[0x00] = 0xB2;
-        WritePhysicalSector(image, track: 0, sector: 0, sector0);
-        WritePhysicalSector(image, track: 0, sector: 1, sector1);
-        WritePhysicalSector(image, track: 0, sector: 2, sector2);
+        SyntheticBootSupport.WritePhysicalSector(image, track: 0, sector: 0, sector0);
+        SyntheticBootSupport.WritePhysicalSector(image, track: 0, sector: 1, sector1);
+        SyntheticBootSupport.WritePhysicalSector(image, track: 0, sector: 2, sector2);
         File.WriteAllBytes(path, image);
     }
 
     private static byte[] EncodeBootTrack(byte marker0, byte marker1)
     {
         byte[] sectors = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
-        FillBootSector(sectors.AsSpan(0, GcrEncoder.BytesPerSector), marker0);
+        SyntheticBootSupport.FillBootSector(sectors.AsSpan(0, GcrEncoder.BytesPerSector), marker0);
         sectors[GcrEncoder.BytesPerSector] = marker1;
         byte[] nibbles = new byte[GcrEncoder.StandardTrackLength];
         GcrEncoder.EncodeTrack(volume: 254, track: 0, sectors, nibbles);
         return nibbles;
-    }
-
-    private static void FillBootSector(Span<byte> sector, byte marker0, byte slotPage = 0xC7)
-    {
-        sector[0x00] = 0x01;
-        sector[0x01] = 0xA5; // LDA $3D
-        sector[0x02] = 0x3D;
-        sector[0x03] = 0xC9; // CMP #$01
-        sector[0x04] = 0x01;
-        sector[0x05] = 0xD0; // BNE done
-        sector[0x06] = 0x1D;
-        sector[0x07] = 0xA9; // LDA #marker0
-        sector[0x08] = marker0;
-        sector[0x09] = 0x8D; // STA $0240
-        sector[0x0A] = 0x40;
-        sector[0x0B] = 0x02;
-        sector[0x0C] = 0xA9; // LDA #$00
-        sector[0x0D] = 0x00;
-        sector[0x0E] = 0x85; // STA $26
-        sector[0x0F] = 0x26;
-        sector[0x10] = 0xA9; // LDA #$09
-        sector[0x11] = 0x09;
-        sector[0x12] = 0x85; // STA $27
-        sector[0x13] = 0x27;
-        sector[0x14] = 0xA9; // LDA #$01
-        sector[0x15] = 0x01;
-        sector[0x16] = 0x85; // STA $3D
-        sector[0x17] = 0x3D;
-        sector[0x18] = 0xA9; // LDA #$00
-        sector[0x19] = 0x00;
-        sector[0x1A] = 0x85; // STA $41
-        sector[0x1B] = 0x41;
-        sector[0x1C] = 0xA9; // LDA #$C7
-        sector[0x1D] = slotPage;
-        sector[0x1E] = 0x48; // PHA
-        sector[0x1F] = 0xA9; // LDA #$5B
-        sector[0x20] = 0x5B;
-        sector[0x21] = 0x48; // PHA
-        sector[0x22] = 0x60; // RTS -> $C75C
-        sector[0x23] = 0xEA; // padding
-        sector[0x24] = 0xAD; // done: LDA $0900
-        sector[0x25] = 0x00;
-        sector[0x26] = 0x09;
-        sector[0x27] = 0x8D; // STA $0241
-        sector[0x28] = 0x41;
-        sector[0x29] = 0x02;
-        sector[0x2A] = 0xDB; // STP
-    }
-
-    private static void WritePhysicalSector(byte[] destination, int track, int sector, byte[] source)
-    {
-        int logical = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, sector);
-        int offset = ((track * 16) + logical) * GcrEncoder.BytesPerSector;
-        source.CopyTo(destination, offset);
     }
 
     private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer, ushort block)
