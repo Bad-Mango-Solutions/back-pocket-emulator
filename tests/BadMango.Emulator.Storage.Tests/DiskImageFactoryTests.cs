@@ -182,7 +182,7 @@ public class DiskImageFactoryTests
     public void Open_DskWithDosOrderedPascalVolume_SniffsAsDos()
     {
         var fixture = PascalFixture.CreateBlank(280, "PASCAL");
-        var payload = CreateSectorImage(fixture.Image.Span, SectorOrder.Dos33);
+        var payload = SectorImageOrderConverter.ToSectorImage(fixture.Image.Span, SectorOrder.Dos33);
         var directoryPath = Directory.CreateTempSubdirectory("bms-pascal-").FullName;
         var path = Path.Join(directoryPath, "pascal.dsk");
         try
@@ -210,8 +210,8 @@ public class DiskImageFactoryTests
     public void Open_DskWithProDosOrderedPascalVolume_SniffsAsProDos()
     {
         var fixture = PascalFixture.CreateBlank(280, "PASCAL");
-        var payload = CreateSectorImage(fixture.Image.Span, SectorOrder.ProDos);
-        Assert.That(PascalLayout.IsVolumeHeader(ReadBlock(payload, SectorOrder.Dos33, PascalLayout.DirectoryStartBlock), fixture.BlockCount), Is.False);
+        var payload = SectorImageOrderConverter.ToSectorImage(fixture.Image.Span, SectorOrder.ProDos);
+        Assert.That(PascalLayout.IsVolumeHeader(SectorImageOrderConverter.ReadBlock(payload, SectorOrder.Dos33, PascalLayout.DirectoryStartBlock), fixture.BlockCount), Is.False);
         var directoryPath = Directory.CreateTempSubdirectory("bms-pascal-").FullName;
         var path = Path.Join(directoryPath, "pascal.dsk");
         try
@@ -240,8 +240,12 @@ public class DiskImageFactoryTests
     public void Open_DskWithDosVtocAndPascalHeader_PrefersDos()
     {
         var fixture = PascalFixture.CreateBlank(280, "PASCAL");
-        var payload = CreateSectorImage(fixture.Image.Span, SectorOrder.Dos33);
+        var payload = SectorImageOrderConverter.ToSectorImage(fixture.Image.Span, SectorOrder.Dos33);
         ImageFixtures.WriteDosVtoc(payload);
+        Assert.That(
+            PascalLayout.IsVolumeHeader(SectorImageOrderConverter.ReadBlock(payload, SectorOrder.Dos33, PascalLayout.DirectoryStartBlock), fixture.BlockCount),
+            Is.True,
+            "The fixture must still carry a valid Pascal volume header for the precedence check to mean anything.");
         var directoryPath = Directory.CreateTempSubdirectory("bms-pascal-").FullName;
         var path = Path.Join(directoryPath, "pascal.dsk");
         try
@@ -610,40 +614,6 @@ public class DiskImageFactoryTests
         BinaryPrimitives.WriteInt32LittleEndian(span.Slice(0x1C, 4), payload.Length);
         payload.CopyTo(image.AsSpan(64));
         return image;
-    }
-
-    private static byte[] CreateSectorImage(ReadOnlySpan<byte> blocks, SectorOrder order)
-    {
-        var payload = new byte[blocks.Length];
-        for (var block = 0; block < blocks.Length / PascalLayout.BlockSize; block++)
-        {
-            for (var half = 0; half < 2; half++)
-            {
-                var proDosLogical = ((block % 8) * 2) + half;
-                var physical = SectorSkew.LogicalToPhysical(SectorOrder.ProDos, proDosLogical);
-                var backingLogical = SectorSkew.PhysicalToLogical(order, physical);
-                var offset = (((block / 8) * 16) + backingLogical) * 256;
-                blocks.Slice((block * PascalLayout.BlockSize) + (half * 256), 256)
-                    .CopyTo(payload.AsSpan(offset, 256));
-            }
-        }
-
-        return payload;
-    }
-
-    private static byte[] ReadBlock(byte[] payload, SectorOrder order, int block)
-    {
-        var result = new byte[PascalLayout.BlockSize];
-        for (var half = 0; half < 2; half++)
-        {
-            var proDosLogical = ((block % 8) * 2) + half;
-            var physical = SectorSkew.LogicalToPhysical(SectorOrder.ProDos, proDosLogical);
-            var backingLogical = SectorSkew.PhysicalToLogical(order, physical);
-            var offset = (((block / 8) * 16) + backingLogical) * 256;
-            payload.AsSpan(offset, 256).CopyTo(result.AsSpan(half * 256, 256));
-        }
-
-        return result;
     }
 
     private string Temp(byte[] bytes, string extension)

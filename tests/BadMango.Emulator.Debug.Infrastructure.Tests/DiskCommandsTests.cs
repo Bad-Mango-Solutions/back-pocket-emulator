@@ -1205,7 +1205,7 @@ public sealed class DiskCommandsTests
     public void DiskInfo_OnPascalDsk_ReportsSniffedOrder(SectorOrder order, string expected)
     {
         var fixture = PascalFixture.CreateBlank(280, "PASCAL");
-        var payload = CreateSectorImage(fixture.Image.Span, order);
+        var payload = SectorImageOrderConverter.ToSectorImage(fixture.Image.Span, order);
         var path = Path.Join(this.tempRoot, $"pascal-{order}.dsk");
         try
         {
@@ -1872,25 +1872,6 @@ public sealed class DiskCommandsTests
     {
         var offset = ProdosLayout.Directory.FirstEntryOffset + ProdosLayout.VolumeHeader.CaseBitsOffset;
         return (ushort)(keyBlock[offset] | (keyBlock[offset + 1] << 8));
-    }
-
-    private static byte[] CreateSectorImage(ReadOnlySpan<byte> blocks, SectorOrder order)
-    {
-        var payload = new byte[blocks.Length];
-        for (var block = 0; block < blocks.Length / PascalLayout.BlockSize; block++)
-        {
-            for (var half = 0; half < 2; half++)
-            {
-                var proDosLogical = ((block % 8) * 2) + half;
-                var physical = SectorSkew.LogicalToPhysical(SectorOrder.ProDos, proDosLogical);
-                var backingLogical = SectorSkew.PhysicalToLogical(order, physical);
-                var offset = (((block / 8) * 16) + backingLogical) * 256;
-                blocks.Slice((block * PascalLayout.BlockSize) + (half * 256), 256)
-                    .CopyTo(payload.AsSpan(offset, 256));
-            }
-        }
-
-        return payload;
     }
 
     private static ushort ReadCreationTimeWord(byte[] keyBlock)

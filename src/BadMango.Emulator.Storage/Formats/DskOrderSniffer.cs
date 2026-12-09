@@ -20,7 +20,7 @@ using BadMango.Emulator.Storage.Media;
 /// <list type="number">
 /// <item><description>If interpreting track 17, sector 0 as DOS 3.3 yields a valid VTOC signature, choose <see cref="SectorOrder.Dos33"/>.</description></item>
 /// <item><description>Otherwise, if interpreting the image as ProDOS yields a root-directory signature at the ProDOS sniffing locations, choose <see cref="SectorOrder.ProDos"/>.</description></item>
-/// <item><description>Otherwise, choose the ordering under which block 2 is an Apple Pascal volume header.</description></item>
+/// <item><description>Otherwise, choose the ordering under which block 2 is an Apple Pascal volume header: DOS order is tried before ProDOS order.</description></item>
 /// <item><description>Otherwise, fall back to <see cref="SectorOrder.Dos33"/> with a negative sniff result.</description></item>
 /// </list>
 /// </remarks>
