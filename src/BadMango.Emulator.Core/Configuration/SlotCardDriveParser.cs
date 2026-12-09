@@ -431,7 +431,7 @@ public static class SlotCardDriveParser
             || maximumProfileUnit is < UnitTable.MinimumProfileUnit or > UnitTable.MaximumSupportedProfileUnit)
         {
             throw new InvalidOperationException(
-                $"Slot {card.Slot} ({card.Type}) config.maxUnits must be an integer in the range 1..127.");
+                $"Slot {card.Slot} ({card.Type}) config.maxUnits must be an integer in the range {UnitTable.MinimumProfileUnit}..{UnitTable.MaximumSupportedProfileUnit}.");
         }
 
         return maximumProfileUnit;

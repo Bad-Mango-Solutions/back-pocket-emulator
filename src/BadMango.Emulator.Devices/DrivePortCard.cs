@@ -1365,7 +1365,8 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             || !value.TryGetInt32(out int maximumUnits)
             || maximumUnits is < UnitTable.MinimumProfileUnit or > UnitTable.MaximumSupportedProfileUnit)
         {
-            throw new InvalidOperationException("config.maxUnits must be an integer in the range 1..127.");
+            throw new InvalidOperationException(
+                $"config.maxUnits must be an integer in the range {UnitTable.MinimumProfileUnit}..{UnitTable.MaximumSupportedProfileUnit}.");
         }
 
         return maximumUnits;

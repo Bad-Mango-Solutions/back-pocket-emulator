@@ -287,11 +287,6 @@ public sealed class SmartPortCard : ISlotCard, IBlockDeviceController, IFlushabl
             return new BlockTimingOptions();
         }
 
-        if (config.TryGetProperty("maxUnits", out _))
-        {
-            throw new InvalidOperationException("config.maxUnits is not a supported smartport key.");
-        }
-
         BlockTimingMode mode = BlockTimingMode.Instant;
         if (config.TryGetProperty("timing", out JsonElement timingValue))
         {
