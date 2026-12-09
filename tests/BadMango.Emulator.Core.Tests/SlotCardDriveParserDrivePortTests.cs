@@ -94,6 +94,22 @@ public sealed class SlotCardDriveParserDrivePortTests
     }
 
     /// <summary>
+    /// Verifies an Apple block card keeps the eight-unit parser cap.
+    /// </summary>
+    [Test]
+    public void Parse_SmartPort_UnitNine_IsStillRejected()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "smartport",
+            """{ "drives": [ { "unit": 9, "kind": "harddisk" } ] }""");
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("out of range (1..8)"));
+    }
+
+    /// <summary>
     /// Verifies floppy525 can appear first in a mixed driveport list.
     /// </summary>
     [Test]

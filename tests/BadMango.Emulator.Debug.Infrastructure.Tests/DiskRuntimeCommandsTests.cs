@@ -3205,6 +3205,37 @@ public sealed class DiskRuntimeCommandsTests
         });
     }
 
+    /// <summary>
+    /// DrivePort debugger flows list and mount a configured profile unit above 8.
+    /// </summary>
+    [Test]
+    public void MachineIoSession_DrivePortHighUnit_ListsAndInsertsByProfileUnit()
+    {
+        using var card = new DrivePortCard(this.logger, maxUnits: 127)
+        {
+            SlotNumber = 5,
+            ProfileId = "driveport",
+        };
+        card.AddUnit(
+            new DriveDeclaration(127, VolumeKind.Floppy35, VolumeBacking.Image, null, null, 1600, true, false),
+            media: null,
+            imagePath: null);
+        AttachRegistryBinding(this.slotManager, this.machine, card, slot: 5, alias: "driveport");
+
+        var session = new MachineDebugSession(this.debugContext, this.logger);
+        DiskDriveSnapshot listed = FindDrive(session.ListDisks(), slot: 5, drive: 127);
+        string path = this.WriteSizedImage(".dc42", 1600);
+        CommandResult insert = new DiskInsertCommand().Execute(this.debugContext, ["driveport:127", path]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(listed.Kind, Is.EqualTo("floppy35"));
+            Assert.That(listed.SmartPortUnit, Is.EqualTo(1));
+            Assert.That(insert.Success, Is.True, insert.Message);
+            Assert.That(FindDrive(session.ListDisks(), 5, 127).MountedImagePath, Is.EqualTo(path));
+        });
+    }
+
     private static void DirtyDrivePortTrack(DrivePortCard card)
     {
         IOPageDispatcher io = new();

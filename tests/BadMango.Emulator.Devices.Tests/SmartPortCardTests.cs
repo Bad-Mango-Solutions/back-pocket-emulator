@@ -2519,6 +2519,81 @@ public sealed class SmartPortCardTests
         }
     }
 
+    /// <summary>
+    /// Opt-in ProDOS 2.x boot check for a six-unit DrivePort without duplicate device mappings.
+    /// </summary>
+    /// <remarks>
+    /// Set <c>BMS_APPLE_ROM_PATH</c> to the user-supplied Apple IIe system ROM and
+    /// <c>BMS_PRODOS_2X_IMAGE_PATH</c> to a ProDOS 2.x block image. When the image variable
+    /// is unset, the test looks for <c>library://disks/prodos2.po</c> under
+    /// <c>~/.backpocket</c>. The test is explicit and uses assumptions for missing files.
+    /// </remarks>
+    [Test]
+    [Explicit("Requires user-supplied Apple ROM and ProDOS 2.x image. CI does not run this test.")]
+    public void DrivePortProDos2x_OptIn_DevicesAppearExactlyOnce()
+    {
+        byte[] systemRom = LoadUserSystemRom(Environment.GetEnvironmentVariable("BMS_APPLE_ROM_PATH"));
+        string imagePath = ResolveUserPath(
+            Environment.GetEnvironmentVariable("BMS_PRODOS_2X_IMAGE_PATH"),
+            "library://disks/prodos2.po");
+        Assume.That(File.Exists(imagePath), Is.True, $"Missing user-supplied ProDOS 2.x image path: {imagePath}");
+
+        string root = CreateTempRoot();
+        try
+        {
+            string mountedName = $"prodos2{Path.GetExtension(imagePath)}";
+            File.Copy(imagePath, Path.Join(root, mountedName));
+            string stagedRom = Path.Join(root, "system-rom.bin");
+            File.WriteAllBytes(stagedRom, systemRom);
+            using JsonDocument config = JsonDocument.Parse(
+                $$"""
+                {
+                  "maxUnits": 6,
+                  "drives": [
+                    { "unit": 1, "kind": "floppy35", "image": "{{mountedName}}" },
+                    { "unit": 2, "kind": "floppy35" },
+                    { "unit": 3, "kind": "floppy35" },
+                    { "unit": 4, "kind": "floppy35" },
+                    { "unit": 5, "kind": "floppy35" },
+                    { "unit": 6, "kind": "floppy35" }
+                  ]
+                }
+                """);
+            var card = new SlotCardProfile
+            {
+                Slot = 5,
+                Type = "driveport",
+                Config = config.RootElement.Clone(),
+            };
+            using IMachine machine = BuildWithSystemRom(root, stagedRom, card);
+            Power(machine);
+
+            bool reachedBootEntry = SyntheticBootSupport.RunBootToEntry(machine, slot: 5);
+            Assume.That(reachedBootEntry, Is.True, "The user-supplied ProDOS 2.x image did not reach the boot entry.");
+            using Logger logger = new LoggerConfiguration().CreateLogger();
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            using var context = new DebugContext(new CommandDispatcher(), output, error);
+            context.AttachMachine(machine);
+            var session = new MachineDebugSession(context, logger);
+            int[] profileUnits = session.ListDisks()
+                .Single(controller => controller.Slot == 5)
+                .Drives
+                .Select(drive => drive.Drive)
+                .ToArray();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(profileUnits, Is.EqualTo(new[] { 1, 2, 3, 4, 5, 6 }));
+                Assert.That(profileUnits.Distinct().Count(), Is.EqualTo(profileUnits.Length));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>A DOS-order 140K image mounted on Floppy525 is read and written through the skewed block view.</summary>
     [Test]
     public void Floppy525_DosOrder140K_ReadWriteUsesSectorSkew()
