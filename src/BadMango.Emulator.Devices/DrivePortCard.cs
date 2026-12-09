@@ -218,7 +218,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     public static DrivePortCard FromProfileConfig(JsonElement? cardConfig, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(logger);
-        return new DrivePortCard(ParseTimingOptions(cardConfig), logger);
+        return new DrivePortCard(ParseTimingOptions(cardConfig), logger, ParseMaximumUnits(cardConfig));
     }
 
     /// <summary>
@@ -1351,6 +1351,25 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         return new BlockTimingOptions(mode: mode, cyclesPerBlock: cyclesPerBlock);
+    }
+
+    private static int ParseMaximumUnits(JsonElement? cardConfig)
+    {
+        if (cardConfig is not { ValueKind: JsonValueKind.Object } config
+            || !config.TryGetProperty("maxUnits", out JsonElement value))
+        {
+            return BlockDeviceRuntime.DefaultMaxUnits;
+        }
+
+        if (value.ValueKind != JsonValueKind.Number
+            || !value.TryGetInt32(out int maximumUnits)
+            || maximumUnits is < UnitTable.MinimumProfileUnit or > UnitTable.MaximumSupportedProfileUnit)
+        {
+            throw new InvalidOperationException(
+                $"config.maxUnits must be an integer in the range {UnitTable.MinimumProfileUnit}..{UnitTable.MaximumSupportedProfileUnit}.");
+        }
+
+        return maximumUnits;
     }
 
     private void AddSmartPortUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, string? imagePath)

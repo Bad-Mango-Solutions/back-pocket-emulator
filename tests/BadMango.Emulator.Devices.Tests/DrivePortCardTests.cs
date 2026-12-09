@@ -1235,6 +1235,55 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Verifies a raised DrivePort cap still clamps the firmware's unit-count encoding at four.
+    /// </summary>
+    [Test]
+    public void FirmwareRom_HighUnitCount_AdvertisesPrdCountBits()
+    {
+        string config = HighUnitDrivePortConfig(unitCount: 127);
+        using IMachine machine = Build(null, Card(7, config));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(CardIn(machine, 7).UnitCount, Is.EqualTo(127));
+            Assert.That(machine.Cpu.Read8(0xC7FE) & 0x30, Is.EqualTo(0x30));
+        });
+    }
+
+    /// <summary>
+    /// Verifies every standard and extended SmartPort command supports high configured units.
+    /// </summary>
+    [Test]
+    public void SmartPortCommands_HighUnits_SupportStandardAndExtendedOperations()
+    {
+        using IMachine machine = Build(null, Card(7, HighUnitDrivePortConfig(unitCount: 127)));
+        Power(machine);
+        ICpu cpu = machine.Cpu;
+
+        foreach (byte unit in new byte[] { 9, 127 })
+        {
+            foreach (bool extended in new[] { false, true })
+            {
+                InvokeSmartPortCommand(machine, cpu, extended ? SmartPortCommand.ExtendedStatus : SmartPortCommand.Status, unit);
+                InvokeSmartPortCommand(machine, cpu, extended ? SmartPortCommand.ExtendedWrite : SmartPortCommand.Write, unit);
+                InvokeSmartPortCommand(machine, cpu, extended ? SmartPortCommand.ExtendedRead : SmartPortCommand.Read, unit);
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(unit));
+                InvokeSmartPortCommand(machine, cpu, extended ? SmartPortCommand.ExtendedFormat : SmartPortCommand.Format, unit);
+                InvokeSmartPortCommand(machine, cpu, extended ? SmartPortCommand.ExtendedControl : SmartPortCommand.Control, unit);
+                InvokeSmartPortCommand(machine, cpu, extended ? SmartPortCommand.ExtendedInit : SmartPortCommand.Init, unit);
+            }
+        }
+
+        PlantStandardStatus(cpu, unit: 0, buffer: BlockBuffer, statusCode: 0x00);
+        RunPlantedCall(machine);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+            Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(127));
+        });
+    }
+
+    /// <summary>
     /// Verifies a non-scan boot failure spoils the power-up byte and reboots through the reset vector.
     /// </summary>
     [Test]
@@ -2137,6 +2186,52 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Verifies Disk II nibble media and a high-unit DrivePort block 5.25" coexist.
+    /// </summary>
+    [Test]
+    public void DiskIiAndHighUnitDrivePort_CoexistOnNibbleAndBlockPaths()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "disk-ii.dsk"), marker0: 0x31, marker1: 0x42);
+            WriteHdv(root, "driveport.hdv", fill: 0x53, blocks: 280);
+            SlotCardProfile diskIi = StorageCard(
+                slot: 6,
+                type: "disk-ii-compatible",
+                """{ "drives": [ { "unit": 1, "kind": "floppy525", "image": "disk-ii.dsk" } ] }""");
+
+            using IMachine machine = Build(
+                root,
+                diskIi,
+                Card(
+                    5,
+                    """
+                    {
+                      "maxUnits": 127,
+                      "drives": [
+                        { "unit": 127, "kind": "floppy525", "mode": "block", "image": "driveport.hdv" }
+                      ]
+                    }
+                    """));
+
+            DiskIIController disk = (DiskIIController)machine.GetComponent<ISlotManager>()!.GetCard(6)!;
+            DrivePortCard drivePort = CardIn(machine, 5);
+            Assert.Multiple(() =>
+            {
+                Assert.That(disk.GetDriveSnapshot(0).HasMedia, Is.True);
+                Assert.That(drivePort.GetUnitSnapshot(127).ActiveMode, Is.EqualTo(Floppy525Mode.Block));
+                Assert.That(drivePort.GetFloppyMedia(0), Is.Null);
+                Assert.That(drivePort.GetMedia(0)?.BlockCount, Is.EqualTo(280));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies floppy525 snapshots publish reserved SmartPort numbers for block/auto profile modes.
     /// </summary>
     [Test]
@@ -2326,6 +2421,92 @@ public sealed class DrivePortCardTests
         machine.Cpu.SetPC(Program);
         machine.Step();
         machine.Step();
+    }
+
+    private static string HighUnitDrivePortConfig(int unitCount)
+    {
+        string drives = string.Join(
+            ",",
+            Enumerable.Range(1, unitCount).Select(
+                unit => $$"""{"unit":{{unit}},"kind":"ram","backing":"ram","blocks":2}"""));
+        return $$"""{"maxUnits":{{unitCount}},"drives":[{{drives}}]}""";
+    }
+
+    private static void InvokeSmartPortCommand(
+        IMachine machine,
+        ICpu cpu,
+        byte command,
+        byte unit)
+    {
+        bool extended = (command & SmartPortCommand.ExtendedBit) != 0;
+        PlantSmartPortInline(cpu, command, extended);
+        byte baseCommand = (byte)(command & ~SmartPortCommand.ExtendedBit);
+        switch (baseCommand)
+        {
+            case SmartPortCommand.Status:
+                cpu.Poke8(ParameterList, 3);
+                cpu.Poke8(ParameterList + 1, unit);
+                cpu.Poke8(ParameterList + 2, unchecked((byte)BlockBuffer));
+                cpu.Poke8(ParameterList + 3, (byte)(BlockBuffer >> 8));
+                cpu.Poke8(ParameterList + 4, 0);
+                cpu.Poke8(ParameterList + 5, 0);
+                cpu.Poke8((ushort)(ParameterList + (extended ? 6 : 4)), 0);
+                break;
+            case SmartPortCommand.Read:
+                WriteSmartPortReadWriteList(cpu, unit, extended, block: 0);
+                break;
+            case SmartPortCommand.Write:
+                FillGuest(cpu, BlockBuffer, 512, unit);
+                WriteSmartPortReadWriteList(cpu, unit, extended, block: 0);
+                break;
+            case SmartPortCommand.Format:
+            case SmartPortCommand.Init:
+                cpu.Poke8(ParameterList, 1);
+                cpu.Poke8(ParameterList + 1, unit);
+                break;
+            case SmartPortCommand.Control:
+                cpu.Poke8(ParameterList, 3);
+                cpu.Poke8(ParameterList + 1, unit);
+                cpu.Poke8((ushort)(ParameterList + (extended ? 6 : 4)), 0);
+                break;
+        }
+
+        RunPlantedCall(machine);
+        Assert.That(
+            cpu.Registers.A.GetByte(),
+            Is.EqualTo(SmartPortError.Ok),
+            $"SmartPort command ${command:X2} failed for unit {unit}.");
+    }
+
+    private static void PlantSmartPortInline(ICpu cpu, byte command, bool extended)
+    {
+        cpu.Poke8(Program, 0x20);
+        cpu.Poke8(Program + 1, 0x83);
+        cpu.Poke8(Program + 2, 0xC7);
+        cpu.Poke8(Program + 3, command);
+        cpu.Poke8(Program + 4, unchecked((byte)ParameterList));
+        cpu.Poke8(Program + 5, (byte)(ParameterList >> 8));
+        if (extended)
+        {
+            cpu.Poke8(Program + 6, 0);
+            cpu.Poke8(Program + 7, 0);
+        }
+    }
+
+    private static void WriteSmartPortReadWriteList(ICpu cpu, byte unit, bool extended, uint block)
+    {
+        cpu.Poke8(ParameterList, 3);
+        cpu.Poke8(ParameterList + 1, unit);
+        cpu.Poke8(ParameterList + 2, unchecked((byte)BlockBuffer));
+        cpu.Poke8(ParameterList + 3, (byte)(BlockBuffer >> 8));
+        int blockOffset = extended ? 6 : 4;
+        int blockBytes = extended ? 4 : 3;
+        cpu.Poke8(ParameterList + 4, 0);
+        cpu.Poke8(ParameterList + 5, 0);
+        for (int index = 0; index < blockBytes; index++)
+        {
+            cpu.Poke8((ushort)(ParameterList + blockOffset + index), (byte)(block >> (index * 8)));
+        }
     }
 
     private static void RunUntilHalt(IMachine machine, int maxSteps = 4096)
@@ -2761,12 +2942,15 @@ public sealed class DrivePortCardTests
         => directory is null ? null : new ProfilePathResolver(null, Path.Join(directory, "profile.json"));
 
     private static SlotCardProfile Card(int slot, string configJson)
+        => StorageCard(slot, "driveport", configJson);
+
+    private static SlotCardProfile StorageCard(int slot, string type, string configJson)
     {
         using JsonDocument document = JsonDocument.Parse(configJson);
         return new SlotCardProfile
         {
             Slot = slot,
-            Type = "driveport",
+            Type = type,
             Config = document.RootElement.Clone(),
         };
     }

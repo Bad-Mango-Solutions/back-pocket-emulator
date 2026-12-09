@@ -21,6 +21,66 @@ using Moq;
 public sealed class MachineBuilderDrivePortTests
 {
     /// <summary>
+    /// Verifies a configured high-unit DrivePort profile loads mixed storage kinds.
+    /// </summary>
+    [Test]
+    public void FromProfile_DrivePortWithConfiguredMaximum_BuildsMixedHighUnits()
+    {
+        string root = Path.Join(Path.GetTempPath(), "bms-driveport-high-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllBytes(Path.Join(root, "disk.hdv"), new byte[16 * 512]);
+            MachineProfile profile = CreateDrivePortProfileFromConfig(
+                """
+                {
+                  "maxUnits": 127,
+                  "drives": [
+                    { "unit": 9, "kind": "harddisk", "image": "disk.hdv", "blocks": 16 },
+                    { "unit": 10, "kind": "floppy35", "blocks": 1600 },
+                    { "unit": 127, "kind": "floppy525", "mode": "nibble" }
+                  ]
+                }
+                """);
+
+            using IMachine machine = BuildMachine(profile, new ProfilePathResolver(null, Path.Join(root, "profile.json")));
+            DrivePortCard card = (DrivePortCard)machine.GetComponent<ISlotManager>()!.GetCard(5)!;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.MaxUnits, Is.EqualTo(127));
+                Assert.That(card.GetProfileUnits(), Is.EqualTo(new[] { 9, 10, 127 }));
+                Assert.That(card.UnitTable.Select(unit => unit.Kind), Is.EqualTo(new[]
+                {
+                    VolumeKind.HardDisk,
+                    VolumeKind.Floppy35,
+                    VolumeKind.Floppy525,
+                }));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies factory construction reports invalid DrivePort maxima as profile errors.
+    /// </summary>
+    /// <param name="maximumUnits">The invalid maximum.</param>
+    [TestCase(0)]
+    [TestCase(128)]
+    public void FromProfile_DrivePortInvalidMaximum_IsRejected(int maximumUnits)
+    {
+        MachineProfile profile = CreateDrivePortProfileFromConfig(
+            $$"""{ "maxUnits": {{maximumUnits}}, "drives": [] }""");
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => Build(profile))!;
+
+        Assert.That(error!.Message, Does.Contain("config.maxUnits").And.Contain("1..127"));
+    }
+
+    /// <summary>
     /// Verifies driveport profiles parse and construct the shell card through registry factories.
     /// </summary>
     [Test]
@@ -115,18 +175,24 @@ public sealed class MachineBuilderDrivePortTests
 
     private static void Build(MachineProfile profile)
     {
+        using IMachine machine = BuildMachine(profile, pathResolver: null);
+    }
+
+    private static IMachine BuildMachine(MachineProfile profile, ProfilePathResolver? pathResolver)
+    {
         var cpu = new Mock<ICpu>();
         cpu.Setup(core => core.Halted).Returns(false);
         cpu.Setup(core => core.IsStopRequested).Returns(false);
         cpu.Setup(core => core.Step()).Returns(new CpuStepResult(CpuRunState.Running, 1));
 
-        using IMachine built = new MachineBuilder()
+        IMachine built = new MachineBuilder()
             .WithCpuFactory(_ => cpu.Object)
             .AddComponent(new SlotManager(new IOPageDispatcher()))
             .RegisterStandardDeviceFactories()
-            .FromProfile(profile)
+            .FromProfile(profile, pathResolver)
             .Build();
         Assert.That(built.Cpu, Is.Not.Null);
+        return built;
     }
 
     private static MachineProfile CreateDrivePortProfile()
@@ -141,6 +207,11 @@ public sealed class MachineBuilderDrivePortTests
     private static MachineProfile CreateDrivePortProfile(string? drivesJson)
     {
         string config = drivesJson is null ? "{}" : $$"""{ "drives": {{drivesJson}} }""";
+        return CreateDrivePortProfileFromConfig(config);
+    }
+
+    private static MachineProfile CreateDrivePortProfileFromConfig(string config)
+    {
         string json =
             $$"""
             {

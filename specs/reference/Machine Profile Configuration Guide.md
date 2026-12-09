@@ -480,7 +480,7 @@ Storage-card profiles use `config.drives[]` as the only drive list. The retired 
 | `smartport` | `drives`, `timing`, `cyclesPerBlock` |
 | `scsi` | `drives`, `timing`, `cyclesPerBlock` |
 | `workstation` | `drives`, `timing`, `cyclesPerBlock` |
-| `driveport` | `drives`, `rom`, `timing`, `cyclesPerBlock` |
+| `driveport` | `drives`, `rom`, `timing`, `cyclesPerBlock`, `maxUnits` |
 
 Every unit needs a numeric `unit`. Disk II accepts units 1 and 2. SmartPort, SCSI, and workstation accept units 1 through 8. Units must be unique and do not have to be dense. The schema checks shape, range, and values; parsing and machine build additionally enforce uniqueness and other cross-unit constraints.
 
@@ -572,7 +572,7 @@ For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePo
 
 The shared storage rules and examples are documented above. This section covers DrivePort-specific units, numbering, modes, and firmware. The floppy sizes below are the shared `MediaFormats` names.
 
-`config.drives[]` is the only drive list. `drive1` and `drive2` are rejected. Units are profile ids from 1 through 8 and must be unique. They do not have to be dense, and `floppy525` may sit anywhere in the list. Kinds are `floppy35`, `harddisk`, `ram`, and at most two `floppy525` units of any mode. `network` is rejected. An omitted kind is inferred: `backing` `ram` becomes `ram`, a removable unit becomes `floppy35`, and anything else becomes `harddisk`.
+`config.drives[]` is the only drive list. `drive1` and `drive2` are rejected. Units are profile ids from 1 through `config.maxUnits` and must be unique. `maxUnits` is an integer from 1 through 127 and defaults to 8. Omitting it therefore preserves the 1-through-8 DrivePort limit; setting it to 127 allows profile ids through 127. Units do not have to be dense, and `floppy525` may sit anywhere in the list. Kinds are `floppy35`, `harddisk`, `ram`, and at most two `floppy525` units of any mode. `network` is rejected. An omitted kind is inferred: `backing` `ram` becomes `ram`, a removable unit becomes `floppy35`, and anything else becomes `harddisk`.
 
 ```json
 {
@@ -580,6 +580,7 @@ The shared storage rules and examples are documented above. This section covers 
     "type": "driveport",
     "id": "driveport",
     "config": {
+        "maxUnits": 127,
         "timing": "instant",
         "drives": [
             { "unit": 4, "kind": "floppy525", "mode": "auto" },
@@ -604,6 +605,7 @@ The shared storage rules and examples are documented above. This section covers 
 | `writeProtect` | Opens the image read-only. Default false |
 | `timing` | `instant` (the default) or `approximate` |
 | `cyclesPerBlock` | Positive integer, default 4096, and only with `timing` `approximate` |
+| `maxUnits` | Highest accepted profile unit id, 1 through 127. Default 8. This key is supported only by DrivePort |
 | `rom` | Optional `memory.rom-images` name of a user-supplied 256-byte Disk II P5A image. Omitted or empty keeps the clean-room firmware |
 
 `floppy35` and block-mounted `floppy525` share the `MediaFormats` sizes with `SmartPortCard` (`BlockDriveMediaSizes`). Block size is 512 bytes.
@@ -627,6 +629,8 @@ Apple 160K is the 40-track, 16-sector, 6-and-2 disk: 40 tracks, 163,840 bytes, 3
 A profile `nibble` or `sector` unit does not reserve a SmartPort number. `disk mode` cannot create one: switching that unit to `block` fails and leaves the unit on the nibble-side path. `block` and `auto` reserve a SmartPort number for the life of the machine. Reset does not move it, and the profile kind cannot later change between `floppy525` and any other kind, or between `nibble`/`sector` and `block`/`auto`. `disk mode <slot|alias>:<unit> <nibble|sector|block|auto> [--force]` changes routing of the mounted image and keeps a number that was already reserved. `auto` at runtime resolves again from the mounted `MediaFormat` and geometry sector order. `disk-mode` and `diskmode` are the same command.
 
 `disk insert`, `disk eject`, and `disk mode` on a DrivePort `floppy525` unit take the smart-drive busy lock. A nibble unit is busy while the motor is on or the current track has unsaved writes. A block unit is busy while a SmartPort command is in flight or block writes are unflushed. The command is rejected and names the reason. `--force` flushes first and then continues. A failed flush rejects the command and leaves the image mounted. `disk force-eject` is the forced eject. `--force` does not make a hard disk removable.
+
+DrivePort's configured SmartPort units above 8 remain reachable through SmartPort calls. ProDOS 8 itself can place at most 14 devices in its device table; DrivePort units beyond that guest-visible table limit remain reachable through SmartPort.
 
 For the example above the SmartPort numbers, assigned once and then fixed, are:
 

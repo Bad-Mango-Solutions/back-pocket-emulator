@@ -8,6 +8,7 @@ using System.Collections.Frozen;
 using System.Linq;
 using System.Text.Json;
 
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Storage;
 
 /// <summary>
@@ -106,6 +107,7 @@ public static class SlotCardDriveParser
     private static IReadOnlyList<DriveDeclaration> ParseDiskIi(SlotCardProfile card)
     {
         JsonElement config = ReadConfigObject(card);
+        RejectDrivePortOnlyMaxUnits(config, card);
         RejectLegacyDriveKeys(config, card);
         if (!TryGetDrivesArray(config, card, out JsonElement drives))
         {
@@ -164,6 +166,7 @@ public static class SlotCardDriveParser
     private static IReadOnlyList<DriveDeclaration> ParseDrivePort(SlotCardProfile card)
     {
         JsonElement config = ReadConfigObject(card);
+        int maximumProfileUnit = ReadDrivePortMaximumUnits(config, card);
         bool p5aOverride = HasP5aOverride(config);
         RejectLegacyDriveKeys(config, card);
         if (!TryGetDrivesArray(config, card, out JsonElement drives))
@@ -176,7 +179,7 @@ public static class SlotCardDriveParser
         var floppy525Count = 0;
         foreach (JsonElement drive in drives.EnumerateArray().Select(entry => RequireDriveObject(entry, card)))
         {
-            int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: 8);
+            int unit = ReadRequiredUnit(drive, card, minUnit: 1, maxUnit: maximumProfileUnit);
             ValidateDriveKeys(drive, card, unit, DrivePortDriveKeys);
             EnsureUniqueUnit(units, unit, card);
 
@@ -306,6 +309,7 @@ public static class SlotCardDriveParser
     private static IReadOnlyList<DriveDeclaration> ParseBlock(SlotCardProfile card)
     {
         JsonElement config = ReadConfigObject(card);
+        RejectDrivePortOnlyMaxUnits(config, card);
         RejectLegacyDriveKeys(config, card);
         if (!TryGetDrivesArray(config, card, out JsonElement drives))
         {
@@ -411,6 +415,34 @@ public static class SlotCardDriveParser
         {
             throw new InvalidOperationException(
                 $"Slot {card.Slot} ({card.Type}) uses retired drive1/drive2 keys. Use config.drives instead.");
+        }
+    }
+
+    private static int ReadDrivePortMaximumUnits(JsonElement config, SlotCardProfile card)
+    {
+        if (config.ValueKind != JsonValueKind.Object
+            || !config.TryGetProperty("maxUnits", out JsonElement value))
+        {
+            return UnitTable.MaximumProfileUnit;
+        }
+
+        if (value.ValueKind != JsonValueKind.Number
+            || !value.TryGetInt32(out int maximumProfileUnit)
+            || maximumProfileUnit is < UnitTable.MinimumProfileUnit or > UnitTable.MaximumSupportedProfileUnit)
+        {
+            throw new InvalidOperationException(
+                $"Slot {card.Slot} ({card.Type}) config.maxUnits must be an integer in the range {UnitTable.MinimumProfileUnit}..{UnitTable.MaximumSupportedProfileUnit}.");
+        }
+
+        return maximumProfileUnit;
+    }
+
+    private static void RejectDrivePortOnlyMaxUnits(JsonElement config, SlotCardProfile card)
+    {
+        if (config.ValueKind == JsonValueKind.Object && config.TryGetProperty("maxUnits", out _))
+        {
+            throw new InvalidOperationException(
+                $"Slot {card.Slot} ({card.Type}) config has unknown key 'maxUnits'.");
         }
     }
 

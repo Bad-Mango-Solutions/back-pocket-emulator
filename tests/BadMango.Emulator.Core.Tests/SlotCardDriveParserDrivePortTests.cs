@@ -15,6 +15,117 @@ using BadMango.Emulator.Core.Configuration;
 public sealed class SlotCardDriveParserDrivePortTests
 {
     /// <summary>
+    /// Verifies a configured maximum permits high DrivePort profile units.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_ConfiguredMaximum_AllowsUnitsNineAnd127()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "maxUnits": 127,
+              "drives": [
+                { "unit": 9, "kind": "harddisk", "removable": false },
+                { "unit": 127, "kind": "floppy35", "blocks": 1600 }
+              ]
+            }
+            """);
+
+        IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
+
+        Assert.That(declarations.Select(declaration => declaration.Unit), Is.EqualTo(new[] { 9, 127 }));
+    }
+
+    /// <summary>
+    /// Verifies omitting <c>config.maxUnits</c> preserves the default range and message.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_DefaultMaximum_RejectsUnitNine()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """{ "drives": [ { "unit": 9, "kind": "harddisk" } ] }""");
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("out of range (1..8)"));
+    }
+
+    /// <summary>
+    /// Verifies invalid DrivePort maximum values name <c>config.maxUnits</c>.
+    /// </summary>
+    /// <param name="value">The invalid JSON value.</param>
+    [TestCase("0")]
+    [TestCase("128")]
+    [TestCase("\"127\"")]
+    [TestCase("127.5")]
+    public void Parse_DrivePort_InvalidMaximum_RejectsClearly(string value)
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            $$"""{ "maxUnits": {{value}}, "drives": [] }""");
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("config.maxUnits").And.Contain("1..127"));
+    }
+
+    /// <summary>
+    /// Verifies the DrivePort-only key is unknown on Apple block cards.
+    /// </summary>
+    /// <param name="cardType">The block card type.</param>
+    [TestCase("smartport")]
+    [TestCase("scsi")]
+    [TestCase("workstation")]
+    public void Parse_BlockCard_Maximum_IsUnknown(string cardType)
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            cardType,
+            """{ "maxUnits": 127, "drives": [] }""");
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("unknown key 'maxUnits'"));
+    }
+
+    /// <summary>
+    /// Verifies the DrivePort-only key is unknown on Disk II.
+    /// </summary>
+    [Test]
+    public void Parse_DiskIi_Maximum_IsUnknown()
+    {
+        SlotCardProfile card = CreateCard(
+            6,
+            "disk-ii-compatible",
+            """{ "maxUnits": 2, "drives": [] }""");
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("unknown key 'maxUnits'"));
+    }
+
+    /// <summary>
+    /// Verifies an Apple block card keeps the eight-unit parser cap.
+    /// </summary>
+    [Test]
+    public void Parse_SmartPort_UnitNine_IsStillRejected()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "smartport",
+            """{ "drives": [ { "unit": 9, "kind": "harddisk" } ] }""");
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("out of range (1..8)"));
+    }
+
+    /// <summary>
     /// Verifies floppy525 can appear first in a mixed driveport list.
     /// </summary>
     [Test]
@@ -123,6 +234,31 @@ public sealed class SlotCardDriveParserDrivePortTests
                 { "unit": 1, "kind": "floppy525" },
                 { "unit": 2, "kind": "floppy525" },
                 { "unit": 3, "kind": "floppy525" }
+              ]
+            }
+            """);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("more than two floppy525 units"));
+    }
+
+    /// <summary>
+    /// Verifies a raised unit cap does not raise the 5.25" mechanism limit.
+    /// </summary>
+    [Test]
+    public void Parse_DrivePort_ConfiguredMaximum_StillRejectsThirdFloppy525()
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            "driveport",
+            """
+            {
+              "maxUnits": 127,
+              "drives": [
+                { "unit": 9, "kind": "floppy525" },
+                { "unit": 10, "kind": "floppy525" },
+                { "unit": 127, "kind": "floppy525" }
               ]
             }
             """);
