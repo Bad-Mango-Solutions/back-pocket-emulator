@@ -107,6 +107,7 @@ public static class SlotCardDriveParser
     private static IReadOnlyList<DriveDeclaration> ParseDiskIi(SlotCardProfile card)
     {
         JsonElement config = ReadConfigObject(card);
+        RejectDrivePortOnlyMaxUnits(config, card);
         RejectLegacyDriveKeys(config, card);
         if (!TryGetDrivesArray(config, card, out JsonElement drives))
         {

@@ -94,6 +94,22 @@ public sealed class SlotCardDriveParserDrivePortTests
     }
 
     /// <summary>
+    /// Verifies the DrivePort-only key is unknown on Disk II.
+    /// </summary>
+    [Test]
+    public void Parse_DiskIi_Maximum_IsUnknown()
+    {
+        SlotCardProfile card = CreateCard(
+            6,
+            "disk-ii-compatible",
+            """{ "maxUnits": 2, "drives": [] }""");
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+
+        Assert.That(error.Message, Does.Contain("unknown key 'maxUnits'"));
+    }
+
+    /// <summary>
     /// Verifies an Apple block card keeps the eight-unit parser cap.
     /// </summary>
     [Test]
