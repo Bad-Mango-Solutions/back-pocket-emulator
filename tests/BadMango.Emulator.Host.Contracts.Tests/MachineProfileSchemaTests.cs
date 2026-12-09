@@ -336,9 +336,6 @@ public class MachineProfileSchemaTests
             StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "network" } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].kind");
         AssertInvalid(
-            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 9, "kind": "ram", "backing": "ram" } ] } }"""),
-            "$.devices.slots.cards[0].config.drives[0].unit");
-        AssertInvalid(
             StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "timing": "instant", "cyclesPerBlock": 4096 } }"""),
             "$.devices.slots.cards[0].config.timing");
         AssertInvalid(
@@ -347,6 +344,33 @@ public class MachineProfileSchemaTests
         AssertInvalid(
             StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drive2": "disk.dsk" } }"""),
             "$.devices.slots.cards[0].config.drive2");
+    }
+
+    /// <summary>
+    /// DrivePort permits its 127-unit profile shape while Apple block cards remain capped at 8.
+    /// </summary>
+    [Test]
+    public void DrivePortMaximumUnits_SchemaRangeAndDriveCardIsolation()
+    {
+        Assert.That(
+            () => MachineProfileSchema.Validate(
+                StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "maxUnits": 127, "drives": [ { "unit": 127, "kind": "floppy35", "blocks": 1600 } ] } }""")),
+            Throws.Nothing);
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "maxUnits": 128, "drives": [] } }"""),
+            "$.devices.slots.cards[0].config.maxUnits");
+
+        foreach (string cardType in new[] { "smartport", "scsi", "workstation" })
+        {
+            AssertInvalid(
+                StorageProfile(
+                    "{ \"slot\": 5, \"type\": \"" + cardType + "\", \"config\": { \"maxUnits\": 127, \"drives\": [] } }"),
+                "$.devices.slots.cards[0].config.maxUnits");
+            AssertInvalid(
+                StorageProfile(
+                    "{ \"slot\": 5, \"type\": \"" + cardType + "\", \"config\": { \"drives\": [ { \"unit\": 9, \"kind\": \"ram\", \"backing\": \"ram\" } ] } }"),
+                "$.devices.slots.cards[0].config.drives[0].unit");
+        }
     }
 
     /// <summary>
@@ -433,6 +457,7 @@ public class MachineProfileSchemaTests
                 "type": "driveport",
                 "id": "driveport",
                 "config": {
+                    "maxUnits": 127,
                     "timing": "instant",
                     "drives": [
                         { "unit": 4, "kind": "floppy525", "mode": "auto" },

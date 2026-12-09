@@ -217,14 +217,14 @@
         },
         "drivePortDriveDeclaration": {
             "type": "object",
-            "description": "One DrivePort unit. kind is floppy525, floppy35, harddisk, or ram. network is rejected. unit is the profile id used by disk insert and disk mode (1 through 8), not the SmartPort number. mode is only for floppy525: auto (the default), nibble, or block. floppy525 is always removable and image-backed, starts empty when image is omitted, and rejects a non-null blocks or saveImage. Profile parse rejects a third floppy525 unit, and rejects mode block when config.rom names a P5A image. This schema does not count units or cross-check rom and mode.",
+            "description": "One DrivePort unit. kind is floppy525, floppy35, harddisk, or ram. network is rejected. unit is the profile id used by disk insert and disk mode, not the SmartPort number. mode is only for floppy525: auto (the default), nibble, or block. floppy525 is always removable and image-backed, starts empty when image is omitted, and rejects a non-null blocks or saveImage. Profile parse enforces 1 through config.maxUnits (default 8), rejects a third floppy525 unit, and rejects mode block when config.rom names a P5A image. This schema does not cross-check unit against config.maxUnits or count units.",
             "required": ["unit"],
             "properties": {
                 "unit": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 8,
-                    "description": "Profile unit id, 1 through 8, unique on the card. This is the number in disk insert <slot|alias>:<unit>."
+                    "maximum": 127,
+                    "description": "Profile unit id, unique on the card. The parser enforces 1 through config.maxUnits (default 8). This is the number in disk insert <slot|alias>:<unit>."
                 },
                 "kind": {
                     "type": "string",
@@ -424,6 +424,13 @@
                                     "minimum": 1,
                                     "description": "Cycles to wait per block when timing is approximate. The built-in default is 4096. Rejected when timing is instant or omitted.",
                                     "default": 4096
+                                },
+                                "maxUnits": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 127,
+                                    "description": "Highest profile unit id accepted by the DrivePort parser. Defaults to 8.",
+                                    "default": 8
                                 }
                             },
                             "additionalProperties": false,
