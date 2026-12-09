@@ -1206,18 +1206,24 @@ public sealed class DiskCommandsTests
     {
         var fixture = PascalFixture.CreateBlank(280, "PASCAL");
         var payload = CreateSectorImage(fixture.Image.Span, order);
-        var path = this.TempPath(".dsk");
-        File.WriteAllBytes(path, payload);
-
-        var result = new DiskInfoCommand().Execute(this.debugContext, [path]);
-
-        Assert.That(result.Success, Is.True, result.Message);
-        var output = this.outputWriter.ToString();
-        Assert.Multiple(() =>
+        var path = Path.Join(this.tempRoot, $"pascal-{order}.dsk");
+        try
         {
-            Assert.That(output, Does.Contain($"Sector order:     {expected}"));
-            Assert.That(output, Does.Contain(".dsk sniffed:     yes"));
-        });
+            File.WriteAllBytes(path, payload);
+            var result = new DiskInfoCommand().Execute(this.debugContext, [path]);
+
+            Assert.That(result.Success, Is.True, result.Message);
+            var output = this.outputWriter.ToString();
+            Assert.Multiple(() =>
+            {
+                Assert.That(output, Does.Contain($"Sector order:     {expected}"));
+                Assert.That(output, Does.Contain(".dsk sniffed:     yes"));
+            });
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     /// <summary><c>disk-info</c> reports 2MG header metadata for a 2MG image.</summary>
