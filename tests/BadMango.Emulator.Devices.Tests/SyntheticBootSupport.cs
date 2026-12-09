@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Devices.Tests;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Storage;
 
 /// <summary>
@@ -68,6 +69,53 @@ internal static class SyntheticBootSupport
             Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
             Assert.That(cpu.GetPC(), Is.EqualTo((uint)(BootEntry + 6)));
             Assert.That(cpu.Read8(BootMarkerAddress), Is.EqualTo(marker));
+        });
+    }
+
+    /// <summary>
+    /// Runs a synthetic boot through <see cref="IDebugSession"/> and checks the register,
+    /// marker, and halt state through the session-visible contract.
+    /// </summary>
+    /// <param name="machine">The powered machine.</param>
+    /// <param name="session">The debug session attached to the machine.</param>
+    /// <param name="slot">The slot of the block card under test.</param>
+    /// <param name="marker">The marker byte the synthetic block-0 program stores.</param>
+    public static void AssertSyntheticBoot(IMachine machine, IDebugSession session, int slot, byte marker)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        machine.Cpu.SetPC((ushort)(0xC000 | (slot << 8)));
+        for (int step = 0; step < MaxSteps; step++)
+        {
+            if (machine.Cpu.GetPC() == BootEntry)
+            {
+                break;
+            }
+
+            if (machine.Cpu.Halted)
+            {
+                break;
+            }
+
+            session.Step();
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(machine.Cpu.GetPC(), Is.EqualTo((uint)BootEntry), "Boot did not reach $0801.");
+            Assert.That(session.GetRegisters().XRegister, Is.EqualTo((uint)(slot << 4)));
+        });
+
+        for (int step = 0; step < MaxSteps && !machine.Cpu.Halted; step++)
+        {
+            session.Step();
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(machine.Cpu.Halted, Is.True);
+            Assert.That(machine.Cpu.HaltReason, Is.EqualTo(HaltState.Stp));
+            Assert.That(session.GetRegisters().ProgramCounter, Is.EqualTo((uint)(BootEntry + 6)));
+            Assert.That(session.ReadMemory(BootMarkerAddress, 1).Data[0], Is.EqualTo(marker));
         });
     }
 

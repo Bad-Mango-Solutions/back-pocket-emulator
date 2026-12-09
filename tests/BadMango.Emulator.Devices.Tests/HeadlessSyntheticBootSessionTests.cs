@@ -1,0 +1,385 @@
+// <copyright file="HeadlessSyntheticBootSessionTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Devices.Tests;
+
+using System.Text.Json;
+
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core;
+using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Debug.Abstractions;
+using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Debug.Infrastructure.Commands;
+using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Storage;
+using BadMango.Emulator.Storage.Formats;
+using BadMango.Emulator.Storage.Gcr;
+using BadMango.Emulator.Storage.Media;
+
+using Serilog;
+using Serilog.Core;
+
+/// <summary>
+/// Headless regression coverage for synthetic disk boots driven through the debug session contracts.
+/// </summary>
+[TestFixture]
+public sealed class HeadlessSyntheticBootSessionTests
+{
+    private static readonly byte[] DiskIIReaderProgram =
+    [
+        0xA2, 0x60,       // LDX #$60
+        0xBD, 0x89, 0xC0, // LDA $C089,X (slot-6 motor on)
+        0xA0, 0x00,       // LDY #$00
+        0xBD, 0x8C, 0xC0, // LDA $C08C,X; wait for byte-ready
+        0x10, 0xFB,       // BPL $0307
+        0x91, 0x20,       // STA ($20),Y
+        0xC8,             // INY
+        0xD0, 0xF6,       // BNE $0307
+        0xE6, 0x21,       // INC $21
+        0xA5, 0x21,       // LDA $21
+        0xC9, 0x06,       // CMP #$06
+        0xD0, 0xEE,       // BNE $0307
+        0xDB,             // STP
+    ];
+
+    /// <summary>Boots a profile-mounted SmartPort hard disk through a headless session.</summary>
+    [Test]
+    public void SmartPortHardDisk_ProfileMount_BootsThroughSession()
+    {
+        AssertBlockBoot(
+            cardType: "smartport",
+            slot: 7,
+            driveJson: """{ "unit": 1, "kind": "harddisk", "image": "boot.hdv" }""",
+            imageName: "boot.hdv",
+            blockCount: 2,
+            kind: "hardDisk",
+            marker: 0x47);
+    }
+
+    /// <summary>Boots a profile-mounted SCSI hard disk through a headless session.</summary>
+    [Test]
+    public void ScsiHardDisk_ProfileMount_BootsThroughSession()
+    {
+        AssertBlockBoot(
+            cardType: "scsi",
+            slot: 5,
+            driveJson: """{ "unit": 1, "kind": "harddisk", "image": "boot.hdv" }""",
+            imageName: "boot.hdv",
+            blockCount: 2,
+            kind: "hardDisk",
+            marker: 0x58);
+    }
+
+    /// <summary>Boots a host-backed RAM volume on each block controller through a headless session.</summary>
+    /// <param name="cardType">The block-controller profile type.</param>
+    [TestCase("smartport")]
+    [TestCase("scsi")]
+    public void RamVolume_ProfileMount_BootsThroughSession(string cardType)
+    {
+        AssertBlockBoot(
+            cardType,
+            slot: 6,
+            driveJson: """{ "unit": 1, "kind": "ram", "backing": "ram", "image": "boot.po" }""",
+            imageName: "boot.po",
+            blockCount: 2,
+            kind: "ram",
+            marker: 0x69);
+    }
+
+    /// <summary>Mounts and boots every supported Floppy35 size through the session API.</summary>
+    /// <param name="blockCount">A supported Floppy35 block count.</param>
+    [TestCaseSource(nameof(Floppy35BlockCounts))]
+    public void Floppy35_SessionMount_BootsThroughSession(int blockCount)
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0x7A;
+            const int slot = 5;
+            string imagePath = SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "boot.hdv", blockCount, marker);
+            using Logger logger = new LoggerConfiguration().CreateLogger();
+            using DebugContext context = CreateDiskSession();
+            using IMachine machine = Build(
+                root,
+                Card(
+                    slot,
+                    "smartport",
+                    """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
+            context.AttachMachine(machine);
+            var session = new MachineDebugSession(context, logger);
+            session.MountDisk(slot, drive: 1, imagePath);
+            Power(machine);
+
+            AssertMounted(session, slot, "floppy35", blockCount);
+            SyntheticBootSupport.AssertSyntheticBoot(machine, session, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>Boots every supported block-mode Floppy525 size through a headless session.</summary>
+    /// <param name="blockCount">A supported block-mode Floppy525 block count.</param>
+    [TestCaseSource(nameof(Floppy525BlockCounts))]
+    public void Floppy525Block_ProfileMount_BootsThroughSession(int blockCount)
+    {
+        AssertBlockBoot(
+            cardType: "smartport",
+            slot: 4,
+            driveJson: $$"""{ "unit": 1, "kind": "floppy525", "image": "boot.po" }""",
+            imageName: "boot.po",
+            blockCount,
+            kind: "floppy525",
+            marker: 0x8B);
+    }
+
+    /// <summary>
+    /// Mounts a synthetic 35-track Disk II image, then verifies a guest nibble-read loop sees
+    /// the address field and encoded sector data.
+    /// </summary>
+    [Test]
+    public void DiskII_SessionMount_GuestSeesAddressAndDataBytes()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const int slot = 6;
+            const byte dataByte = 0xA5;
+            string imagePath = Write35TrackImage(root, "boot.dsk", dataByte);
+            using Logger logger = new LoggerConfiguration().CreateLogger();
+            using DebugContext context = CreateDiskSession();
+            using IMachine machine = Build(
+                root,
+                Card(slot, "disk-ii-compatible", null));
+            context.AttachMachine(machine);
+            var session = new MachineDebugSession(context, logger);
+            session.MountDisk(slot, drive: 1, imagePath);
+            Power(machine);
+
+            DiskDriveSnapshot mounted = FindDrive(session.ListDisks(), slot, drive: 1);
+            Assert.Multiple(() =>
+            {
+                Assert.That(mounted.Kind, Is.EqualTo("floppy525"));
+                Assert.That(mounted.HasMedia, Is.True);
+                Assert.That(mounted.BlockSize, Is.Null);
+                Assert.That(mounted.BlockCount, Is.Null);
+            });
+
+            session.WriteMemory(0x0020, [0x00, 0x04]);
+            session.WriteMemory(0x0300, DiskIIReaderProgram);
+            machine.Cpu.SetPC(0x0300);
+            session.Step(count: 100_000, maxCycles: 2_000_000);
+
+            IReadOnlyList<byte> guestNibbles = session.ReadMemory(0x0400, 512).Data;
+            Assert.That(machine.Cpu.Halted, Is.True, "Guest nibble reader did not finish.");
+
+            byte[] expectedTrack = EncodeTrack(dataByte);
+            Assert.That(ContainsSequence(guestNibbles, expectedTrack[48..62]), Is.True, "Guest did not see an address field.");
+            Assert.That(
+                ContainsSequence(guestNibbles, expectedTrack[67..83]),
+                Is.True,
+                "Guest did not see encoded data bytes after the data-field prologue.");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static int[] Floppy35BlockCounts() => BlockDriveMediaSizes.Floppy35.ToArray();
+
+    private static int[] Floppy525BlockCounts() => BlockDriveMediaSizes.Floppy525.ToArray();
+
+    private static void AssertBlockBoot(
+        string cardType,
+        int slot,
+        string driveJson,
+        string imageName,
+        int blockCount,
+        string kind,
+        byte marker)
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            SyntheticBootSupport.WriteSyntheticBootBlockImage(root, imageName, blockCount, marker);
+            using Logger logger = new LoggerConfiguration().CreateLogger();
+            using DebugContext context = CreateDiskSession();
+            string config = $$"""{ "drives": [ {{driveJson}} ] }""";
+            using IMachine machine = Build(root, Card(slot, cardType, config));
+            context.AttachMachine(machine);
+            var session = new MachineDebugSession(context, logger);
+            Power(machine);
+
+            AssertMounted(session, slot, kind, blockCount);
+            SyntheticBootSupport.AssertSyntheticBoot(machine, session, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void AssertMounted(MachineDebugSession session, int slot, string kind, int blockCount)
+    {
+        DiskDriveSnapshot mounted = FindDrive(session.ListDisks(), slot, drive: 1);
+        Assert.Multiple(() =>
+        {
+            Assert.That(mounted.Kind, Is.EqualTo(kind));
+            Assert.That(mounted.HasMedia, Is.True);
+            Assert.That(mounted.BlockSize, Is.EqualTo(BlockDriveMediaSizes.BlockSize));
+            Assert.That(mounted.BlockCount, Is.EqualTo(blockCount));
+        });
+    }
+
+    private static DiskDriveSnapshot FindDrive(
+        IReadOnlyList<DiskControllerSnapshot> controllers,
+        int slot,
+        int drive)
+        => controllers.Single(controller => controller.Slot == slot).Drives.Single(row => row.Drive == drive);
+
+    private static IMachine Build(string directory, SlotCardProfile card)
+        => new MachineBuilder()
+            .WithCpuFactory(context => new Cpu65C02(context))
+            .RegisterCompositeIOHandler()
+            .RegisterStandardDeviceFactories()
+            .FromProfile(Profile(card), new ProfilePathResolver(null, Path.Join(directory, "profile.json")))
+            .Build();
+
+    private static MachineProfile Profile(SlotCardProfile card)
+        => new()
+        {
+            Name = "synthetic-session",
+            DisplayName = "Synthetic session",
+            Cpu = new CpuProfileSection { Type = "65C02", ClockSpeed = 1_000_000 },
+            AddressSpace = 16,
+            Memory = new MemoryProfileSection
+            {
+                Physical =
+                [
+                    new PhysicalMemoryProfile { Name = "main-ram", Size = "0xC000", Fill = "0x00" },
+                    new PhysicalMemoryProfile { Name = "high-ram", Size = "0x3000", Fill = "0x00" },
+                ],
+                Regions =
+                [
+                    new MemoryRegionProfile
+                    {
+                        Name = "main-ram",
+                        Type = "ram",
+                        Start = "0x0000",
+                        Size = "0xC000",
+                        Permissions = "rwx",
+                        Source = "main-ram",
+                        SourceOffset = "0x0000",
+                    },
+                    new MemoryRegionProfile
+                    {
+                        Name = "io",
+                        Type = "composite",
+                        Start = "0xC000",
+                        Size = "0x1000",
+                        Permissions = "rwx",
+                        Handler = "composite-io",
+                    },
+                    new MemoryRegionProfile
+                    {
+                        Name = "high-ram",
+                        Type = "ram",
+                        Start = "0xD000",
+                        Size = "0x3000",
+                        Permissions = "rwx",
+                        Source = "high-ram",
+                        SourceOffset = "0x0000",
+                    },
+                ],
+            },
+            Devices = new DevicesProfile
+            {
+                Slots = new SlotSystemProfile { Enabled = true, Cards = [card] },
+            },
+        };
+
+    private static SlotCardProfile Card(int slot, string type, string? configJson)
+    {
+        JsonElement? config = null;
+        if (configJson is not null)
+        {
+            using JsonDocument document = JsonDocument.Parse(configJson);
+            config = document.RootElement.Clone();
+        }
+
+        return new SlotCardProfile
+        {
+            Slot = slot,
+            Type = type,
+            Config = config,
+        };
+    }
+
+    private static DebugContext CreateDiskSession()
+    {
+        var context = new DebugContext(new CommandDispatcher(), TextWriter.Null, TextWriter.Null);
+        context.AttachDiskImageFactory(new DiskImageFactory());
+        context.AttachPathResolver(new DebugPathResolver());
+        return context;
+    }
+
+    private static string Write35TrackImage(string root, string name, byte fill)
+    {
+        string path = Path.Join(root, name);
+        byte[] image = new byte[DiskGeometry.Standard525Dos.TotalBytes];
+        Array.Fill(image, fill);
+        File.WriteAllBytes(path, image);
+        return path;
+    }
+
+    private static byte[] EncodeTrack(byte fill)
+    {
+        byte[] sectors = new byte[16 * GcrEncoder.BytesPerSector];
+        Array.Fill(sectors, fill);
+        byte[] nibbles = new byte[GcrEncoder.StandardTrackLength];
+        GcrEncoder.EncodeTrack(volume: 254, track: 0, sectors, nibbles);
+        return nibbles;
+    }
+
+    private static bool ContainsSequence(IReadOnlyList<byte> source, ReadOnlySpan<byte> sequence)
+    {
+        for (int start = 0; start <= source.Count - sequence.Length; start++)
+        {
+            bool matches = true;
+            for (int offset = 0; offset < sequence.Length; offset++)
+            {
+                if (source[start + offset] != sequence[offset])
+                {
+                    matches = false;
+                    break;
+                }
+            }
+
+            if (matches)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void Power(IMachine machine)
+    {
+        if (machine.State == MachineState.Off)
+        {
+            machine.PowerOnAsync().GetAwaiter().GetResult();
+        }
+    }
+
+    private static string CreateTempRoot()
+    {
+        string root = Path.Join(Path.GetTempPath(), "bms-session-boot-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        return root;
+    }
+}
