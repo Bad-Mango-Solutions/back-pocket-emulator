@@ -470,11 +470,107 @@ When using named sets, set an entry's `type` to `null` to clear that slot in tha
 }
 ```
 
+#### Storage Cards
+
+Storage-card profiles use `config.drives[]` as the only drive list. The retired `drive1` and `drive2` keys are rejected. Card-level `config` is closed for the card types in this table; unrelated card types remain open.
+
+| Card type | Allowed `config` keys |
+|-----------|-----------------------|
+| `disk-ii-compatible` | `drives`, `rom` |
+| `smartport` | `drives`, `timing`, `cyclesPerBlock` |
+| `scsi` | `drives`, `timing`, `cyclesPerBlock` |
+| `workstation` | `drives`, `timing`, `cyclesPerBlock` |
+| `driveport` | `drives`, `rom`, `timing`, `cyclesPerBlock` |
+
+Every unit needs a numeric `unit`. Disk II accepts units 1 and 2. SmartPort, SCSI, and workstation accept units 1 through 8. Units must be unique and do not have to be dense. The schema checks shape, range, and values; parsing and machine build additionally enforce uniqueness and other cross-unit constraints.
+
+The supported block-card kind tokens are `floppy525`, `floppy35`, `harddisk`, `ram`, and `network`. `scsi` rejects `network`; SmartPort and the schema-only workstation shape accept it. `backing` is `image` or `ram`. With an omitted `kind`, `backing: "ram"` infers `ram`, `removable: true` infers `floppy35`, and all other cases infer `harddisk`. An omitted `backing` is inferred as `ram` for an explicit `kind: "ram"` and as `image` otherwise. `writeProtect` opens image-backed media read-only. `saveImage` is the optional save path for a RAM-backed unit.
+
+| Kind | Rules |
+|------|-------|
+| `floppy525` on a block card | Removable and image-backed. `removable: false` is rejected. Set `kind` explicitly for block-mode 5.25" media. When `blocks` is present it must be null or one of the 5.25" values in the `MediaFormats` table below |
+| `floppy35` | Removable and image-backed. `removable: false` is rejected. When `blocks` is present it must be null or one of the 3.5" values in the `MediaFormats` table below |
+| `harddisk` | Fixed by default and image-backed. `image` must be supplied by the end of machine build |
+| `ram` | RAM-backed. `saveImage` is optional, and `blocks` supplies the RAM volume size |
+| `network` | Fixed block storage. Workstation uses this kind; it is also accepted at schema level for SmartPort |
+
+`removable` defaults to true for `floppy35` and `floppy525`; it defaults to false for the other kinds. Removable media may be declared in the profile or mounted at runtime. A non-removable unit must be declared in the profile and must have media by the end of machine build.
+
+For SmartPort, SCSI, and workstation, `timing` is `instant` (the default) or `approximate`. `cyclesPerBlock` is a positive integer and is accepted only with `timing: "approximate"`.
+
+Disk II is the narrower shape. A drive's `kind`, when present, is `floppy525`; `backing`, when present, is `image`; and `removable`, when present, is true. Disk II drive items do not accept `blocks` or `saveImage`. The optional card-level `rom` names an entry in `memory.rom-images`.
+
+Disk II in slot 6:
+
+```json
+{
+    "slot": 6,
+    "type": "disk-ii-compatible",
+    "config": {
+        "rom": "a2-enh-diskii-s6-rom",
+        "drives": [
+            { "unit": 1, "kind": "floppy525", "image": "library://disks/game.dsk" },
+            { "unit": 2 }
+        ]
+    }
+}
+```
+
+SmartPort with a hard disk, RAM volume, empty 3.5" bay, and explicit block-mode 5.25" unit:
+
+```json
+{
+    "slot": 7,
+    "type": "smartport",
+    "config": {
+        "timing": "approximate",
+        "cyclesPerBlock": 4096,
+        "drives": [
+            { "unit": 1, "kind": "harddisk", "image": "library://disks/hd.po", "blocks": 65535 },
+            { "unit": 2, "kind": "ram", "blocks": 2048, "saveImage": "library://disks/ram.po" },
+            { "unit": 3, "kind": "floppy35" },
+            { "unit": 4, "kind": "floppy525", "blocks": 280 }
+        ]
+    }
+}
+```
+
+SCSI hard disk:
+
+```json
+{
+    "slot": 7,
+    "type": "scsi",
+    "config": {
+        "timing": "instant",
+        "drives": [
+            { "unit": 1, "kind": "harddisk", "image": "library://disks/scsi.po", "blocks": 8192 }
+        ]
+    }
+}
+```
+
+The `workstation` card is not implemented yet, but the profile shape reserves a block-storage network unit:
+
+```json
+{
+    "slot": 5,
+    "type": "workstation",
+    "config": {
+        "drives": [
+            { "unit": 1, "kind": "network", "image": "library://disks/server.po" }
+        ]
+    }
+}
+```
+
+For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePort subsection below. That table is shared by SmartPort, SCSI, workstation, and DrivePort.
+
 #### DrivePort
 
 `driveport` (no dash) is a slot-card type of its own. It does not replace `disk-ii-compatible` (`DiskIIController`), `smartport` (`SmartPortCard`), `scsi`, the workstation card, or the Back Pocket block cards. A machine may install DrivePort beside any of those.
 
-Issue #217 is the home for the shared `config.drives[]` text (`disk-ii-compatible`, `smartport`, `scsi`, and `workstation`: kind, removable, backing, timing, and these size names). That issue is still open, so this section is only DrivePort. The floppy sizes below are the `MediaFormats` names. When #217 lands it should point at those names rather than keeping a second list.
+The shared storage rules and examples are documented above. This section covers DrivePort-specific units, numbering, modes, and firmware. The floppy sizes below are the shared `MediaFormats` names.
 
 `config.drives[]` is the only drive list. `drive1` and `drive2` are rejected. Units are profile ids from 1 through 8 and must be unique. They do not have to be dense, and `floppy525` may sit anywhere in the list. Kinds are `floppy35`, `harddisk`, `ram`, and at most two `floppy525` units of any mode. `network` is rejected. An omitted kind is inferred: `backing` `ram` becomes `ram`, a removable unit becomes `floppy35`, and anything else becomes `harddisk`.
 

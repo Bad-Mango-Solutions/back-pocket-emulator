@@ -65,7 +65,7 @@ public class MachineProfileSchemaTests
                 Throws.Nothing);
             Assert.That(
                 () => MachineProfileSchema.Validate(SampleProfile().Replace(
-                    "\"timing\": \"instant\"",
+                    "\"drives\": []",
                     "\"drives\": [{\"unit\": 1}]",
                     StringComparison.Ordinal)),
                 Throws.Nothing);
@@ -86,7 +86,7 @@ public class MachineProfileSchemaTests
             "$.guestOs.extra");
         AssertInvalid(
             SampleProfile().Replace(
-                "\"timing\": \"instant\"",
+                "\"drives\": []",
                 "\"drives\": [{\"unit\": 1, \"type\": \"floppy35\"}]",
                 StringComparison.Ordinal),
             "$.devices.slots.cards[0].config.drives[0].type");
@@ -110,7 +110,7 @@ public class MachineProfileSchemaTests
             "$.boot.bootOrder[0]");
         AssertInvalid(
             SampleProfile().Replace(
-                "\"type\": \"disk-ii-compatible\", \"config\": { \"timing\": \"instant\" }",
+                "\"type\": \"disk-ii-compatible\", \"config\": { \"drives\": [] }",
                 "\"type\": \"smartport\", \"config\": { \"drives\": [{\"unit\": 1, \"type\": \"floppy35\"}] }",
                 StringComparison.Ordinal),
             "$.devices.slots.cards[0].config.drives[0].type");
@@ -126,10 +126,163 @@ public class MachineProfileSchemaTests
     {
         AssertInvalid(
             SampleProfile().Replace(
-                "\"timing\": \"instant\"",
+                "\"drives\": []",
                 "\"drives\": [{\"unit\": 1, \"blocks\": 280}]",
                 StringComparison.Ordinal),
             "$.devices.slots.cards[0].config.drives[0].blocks");
+    }
+
+    /// <summary>
+    /// The storage-card examples from the Machine Profile Configuration Guide parse.
+    /// </summary>
+    [Test]
+    public void StorageCardGuideExamples_AreValid()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => MachineProfileSchema.Validate(StorageProfile(DiskIiGuideCard())), Throws.Nothing);
+            Assert.That(() => MachineProfileSchema.Validate(StorageProfile(SmartPortGuideCard())), Throws.Nothing);
+            Assert.That(() => MachineProfileSchema.Validate(StorageProfile(ScsiGuideCard())), Throws.Nothing);
+            Assert.That(() => MachineProfileSchema.Validate(StorageProfile(WorkstationGuideCard())), Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(StorageProfile(SmartPortGuideCard(), inSet: true)),
+                Throws.Nothing);
+        });
+    }
+
+    /// <summary>
+    /// Storage-card configs reject legacy and unknown card-level keys.
+    /// </summary>
+    [Test]
+    public void StorageCardConfig_RejectsUnsupportedKeys()
+    {
+        Assert.That(
+            () => MachineProfileSchema.Validate(
+                StorageProfile("""{ "slot": 4, "type": "pocketwatch", "config": { "custom": true } }""")),
+            Throws.Nothing);
+        AssertInvalid(
+            StorageProfile("""{ "slot": 6, "type": "disk-ii-compatible", "config": { "drive1": "disk.dsk" } }"""),
+            "$.devices.slots.cards[0].config.drive1");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 6, "type": "disk-ii-compatible", "config": { "timing": "instant" } }"""),
+            "$.devices.slots.cards[0].config.timing");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "unknown": true } }"""),
+            "$.devices.slots.cards[0].config.unknown");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "scsi", "config": { "drive2": "disk.po" } }"""),
+            "$.devices.slots.cards[0].config.drive2");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "workstation", "config": { "rom": "future-rom" } }"""),
+            "$.devices.slots.cards[0].config.rom");
+    }
+
+    /// <summary>
+    /// Disk II declarations enforce the controller's floppy-only shape.
+    /// </summary>
+    [Test]
+    public void DiskIiDrive_RulesAreValidated()
+    {
+        AssertInvalid(
+            StorageProfile("""{ "slot": 6, "type": "disk-ii-compatible", "config": { "drives": [ { "unit": 1, "kind": "floppy35" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].kind");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 6, "type": "disk-ii-compatible", "config": { "drives": [ { "unit": 1, "backing": "ram" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].backing");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 6, "type": "disk-ii-compatible", "config": { "drives": [ { "unit": 1, "removable": false } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].removable");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 6, "type": "disk-ii-compatible", "config": { "drives": [ { "unit": 3 } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].unit");
+    }
+
+    /// <summary>
+    /// Block storage declarations enforce floppy removability and registered block counts.
+    /// </summary>
+    [Test]
+    public void BlockDrive_RulesAreValidated()
+    {
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "removable": false } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].removable");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "removable": false } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].removable");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "blocks": 280 } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].blocks");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "blocks": 1600 } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].blocks");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "backing": "ram" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].backing");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "ram", "backing": "image" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].backing");
+        Assert.That(
+            () => MachineProfileSchema.Validate(
+                StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "blocks": null }, { "unit": 2, "kind": "floppy525", "blocks": null } ] } }""")),
+            Throws.Nothing);
+    }
+
+    /// <summary>
+    /// A block drive with no <c>kind</c> and <c>removable</c> true infers <c>floppy35</c>, so its <c>blocks</c> must be a 3.5" size.
+    /// A <c>backing</c> of <c>ram</c> infers <c>ram</c> instead, which has no size list.
+    /// </summary>
+    [Test]
+    public void BlockDrive_OmittedKindInfersFloppy35SizeList()
+    {
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "removable": true, "blocks": 280 } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].blocks");
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "removable": true, "blocks": 800 } ] } }""")),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "removable": true, "blocks": null } ] } }""")),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "removable": true, "backing": "ram", "blocks": 280 } ] } }""")),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "blocks": 280 } ] } }""")),
+                Throws.Nothing);
+        });
+    }
+
+    /// <summary>
+    /// Block-card timing and SCSI kind restrictions match the card parsers.
+    /// </summary>
+    [Test]
+    public void BlockCardRules_AreValidated()
+    {
+        foreach (string cardType in new[] { "smartport", "scsi", "workstation" })
+        {
+            AssertInvalid(
+                StorageProfile(
+                    "{ \"slot\": 5, \"type\": \"" + cardType + "\", \"config\": { \"cyclesPerBlock\": 4096 } }"),
+                "$.devices.slots.cards[0].config.timing");
+            AssertInvalid(
+                StorageProfile(
+                    "{ \"slot\": 5, \"type\": \"" + cardType + "\", \"config\": { \"timing\": \"instant\", \"cyclesPerBlock\": 4096 } }"),
+                "$.devices.slots.cards[0].config.timing");
+        }
+
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "scsi", "config": { "drives": [ { "unit": 1, "kind": "network" } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].kind");
+        Assert.That(
+            () => MachineProfileSchema.Validate(
+                StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "network" } ] } }""")),
+            Throws.Nothing);
     }
 
     /// <summary>
@@ -140,10 +293,10 @@ public class MachineProfileSchemaTests
     {
         Assert.Multiple(() =>
         {
-            Assert.That(() => MachineProfileSchema.Validate(DrivePortProfile(DrivePortGuideCard())), Throws.Nothing);
-            Assert.That(() => MachineProfileSchema.Validate(DrivePortProfile(DrivePortGuideCard(), inSet: true)), Throws.Nothing);
+            Assert.That(() => MachineProfileSchema.Validate(StorageProfile(DrivePortGuideCard())), Throws.Nothing);
+            Assert.That(() => MachineProfileSchema.Validate(StorageProfile(DrivePortGuideCard(), inSet: true)), Throws.Nothing);
             Assert.That(
-                () => MachineProfileSchema.Validate(DrivePortProfile(
+                () => MachineProfileSchema.Validate(StorageProfile(
                     """{ "slot": 5, "type": "driveport", "id": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "blocks": null, "saveImage": null } ] } }""")),
                 Throws.Nothing);
         });
@@ -157,29 +310,81 @@ public class MachineProfileSchemaTests
     {
         Assert.That(
             () => MachineProfileSchema.Validate(
-                DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "mode": "sector" } ] } }""")),
+                StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "mode": "sector" } ] } }""")),
             Throws.Nothing);
         AssertInvalid(
-            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "blocks": 280 } ] } }"""),
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "blocks": 280 } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].blocks");
         AssertInvalid(
-            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "harddisk", "mode": "block" } ] } }"""),
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "harddisk", "mode": "block" } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].kind");
         AssertInvalid(
-            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "network" } ] } }"""),
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "network" } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].kind");
         AssertInvalid(
-            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 9, "kind": "ram", "backing": "ram" } ] } }"""),
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 9, "kind": "ram", "backing": "ram" } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].unit");
         AssertInvalid(
-            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "timing": "instant", "cyclesPerBlock": 4096 } }"""),
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "timing": "instant", "cyclesPerBlock": 4096 } }"""),
             "$.devices.slots.cards[0].config.timing");
         AssertInvalid(
-            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drive1": "disk.dsk", "drives": [ { "unit": 1, "kind": "floppy525" } ] } }"""),
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drive1": "disk.dsk", "drives": [ { "unit": 1, "kind": "floppy525" } ] } }"""),
             "$.devices.slots.cards[0].config.drive1");
         AssertInvalid(
-            DrivePortProfile("""{ "slot": 5, "type": "driveport", "config": { "drive2": "disk.dsk" } }"""),
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drive2": "disk.dsk" } }"""),
             "$.devices.slots.cards[0].config.drive2");
+    }
+
+    /// <summary>
+    /// A DrivePort <c>floppy35</c> unit, explicit or inferred from an omitted <c>kind</c> with <c>removable</c> true,
+    /// limits <c>blocks</c> to the 3.5" sizes or null. A <c>backing</c> of <c>ram</c> infers <c>ram</c>, which has no size list.
+    /// </summary>
+    [Test]
+    public void DrivePortFloppy35_SizeListIsValidated()
+    {
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "blocks": 280 } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].blocks");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "removable": true, "blocks": 280 } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].blocks");
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "blocks": 800 }, { "unit": 2, "kind": "floppy35", "blocks": null } ] } }""")),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "removable": true, "blocks": 2880 } ] } }""")),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "removable": true, "backing": "ram", "blocks": 280 } ] } }""")),
+                Throws.Nothing);
+            Assert.That(
+                () => MachineProfileSchema.Validate(
+                    StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "blocks": 280 }, { "unit": 2, "kind": "harddisk", "blocks": 8192 } ] } }""")),
+                Throws.Nothing);
+        });
+    }
+
+    /// <summary>
+    /// A DrivePort <c>floppy35</c> or <c>floppy525</c> unit rejects <c>removable</c> false, as profile parse does.
+    /// </summary>
+    [Test]
+    public void DrivePortFloppy_RemovableFalseIsRejected()
+    {
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "removable": false } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].removable");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "removable": false } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].removable");
+        Assert.That(
+            () => MachineProfileSchema.Validate(
+                StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "removable": true }, { "unit": 2, "kind": "floppy525", "removable": true } ] } }""")),
+            Throws.Nothing);
     }
 
     /// <summary>
@@ -189,7 +394,7 @@ public class MachineProfileSchemaTests
     public void BlockDrive_WithBlocks_IsValid()
     {
         string json = SampleProfile().Replace(
-            "\"type\": \"disk-ii-compatible\", \"config\": { \"timing\": \"instant\" }",
+            "\"type\": \"disk-ii-compatible\", \"config\": { \"drives\": [] }",
             "\"type\": \"smartport\", \"config\": { \"drives\": [{\"unit\": 1, \"blocks\": 8192}] }",
             StringComparison.Ordinal);
 
@@ -226,13 +431,73 @@ public class MachineProfileSchemaTests
             }
             """;
 
-    private static string DrivePortProfile(string card, bool inSet = false)
+    private static string DiskIiGuideCard()
+        => """
+            {
+                "slot": 6,
+                "type": "disk-ii-compatible",
+                "config": {
+                    "rom": "a2-enh-diskii-s6-rom",
+                    "drives": [
+                        { "unit": 1, "kind": "floppy525", "image": "library://disks/game.dsk" },
+                        { "unit": 2 }
+                    ]
+                }
+            }
+            """;
+
+    private static string SmartPortGuideCard()
+        => """
+            {
+                "slot": 7,
+                "type": "smartport",
+                "config": {
+                    "timing": "approximate",
+                    "cyclesPerBlock": 4096,
+                    "drives": [
+                        { "unit": 1, "kind": "harddisk", "image": "library://disks/hd.po", "blocks": 65535 },
+                        { "unit": 2, "kind": "ram", "blocks": 2048, "saveImage": "library://disks/ram.po" },
+                        { "unit": 3, "kind": "floppy35" },
+                        { "unit": 4, "kind": "floppy525", "blocks": 280 }
+                    ]
+                }
+            }
+            """;
+
+    private static string ScsiGuideCard()
+        => """
+            {
+                "slot": 7,
+                "type": "scsi",
+                "config": {
+                    "timing": "instant",
+                    "drives": [
+                        { "unit": 1, "kind": "harddisk", "image": "library://disks/scsi.po", "blocks": 8192 }
+                    ]
+                }
+            }
+            """;
+
+    private static string WorkstationGuideCard()
+        => """
+            {
+                "slot": 5,
+                "type": "workstation",
+                "config": {
+                    "drives": [
+                        { "unit": 1, "kind": "network", "image": "library://disks/server.po" }
+                    ]
+                }
+            }
+            """;
+
+    private static string StorageProfile(string card, bool inSet = false)
     {
         string slots = inSet
             ? "{ \"enabled\": true, \"cards\": [], \"sets\": { \"work\": { \"cards\": [ " + card + " ] } } }"
             : "{ \"enabled\": true, \"cards\": [ " + card + " ] }";
         return "{"
-            + "\"name\": \"schema-driveport\","
+            + "\"name\": \"schema-storage\","
             + "\"cpu\": { \"type\": \"65C02\" },"
             + "\"memory\": { \"regions\": [ { \"name\": \"ram\", \"type\": \"ram\", \"start\": \"0x0000\", \"size\": \"0x1000\", \"permissions\": \"rwx\" } ] },"
             + "\"devices\": { \"slots\": " + slots + " },"
@@ -255,7 +520,7 @@ public class MachineProfileSchemaTests
                 "devices": {
                     "slots": {
                         "enabled": true,
-                        "cards": [ { "slot": 6, "type": "disk-ii-compatible", "config": { "timing": "instant" } } ]
+                        "cards": [ { "slot": 6, "type": "disk-ii-compatible", "config": { "drives": [] } } ]
                     }
                 },
                 "boot": { "startupSlot": 6, "powerOnMemory": { "pattern": "zero", "seed": 1 } },
