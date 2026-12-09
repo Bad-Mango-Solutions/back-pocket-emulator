@@ -543,6 +543,10 @@ public class MachineProfileSchemaTests
             """;
     }
 
+    /// <summary>
+    /// Finds the repository root by walking up from the test output directory.
+    /// </summary>
+    /// <returns>The directory that contains <c>BackPocketEmulator.slnx</c> and <c>profiles/</c>.</returns>
     private static string LocateRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
