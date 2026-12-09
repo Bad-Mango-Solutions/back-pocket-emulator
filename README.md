@@ -121,9 +121,17 @@ How these projects reference each other is described in [CONTRIBUTING.md](CONTRI
    - `DeviceRegistry` - Peripheral device registration
 4. **Devices** (`BadMango.Emulator.Devices`) - Peripheral implementations
    - Keyboard, Speaker, Video Mode controllers
-   - Disk II controller stubs
+   - Disk II, SmartPort, SCSI, and DrivePort storage controllers
    - Thunderclock and PocketWatch cards
 5. **UI** (`BadMango.Emulator.UI`) - Avalonia-based graphical interface
+
+#### Storage Profile Examples
+
+The `profiles/` directory includes `pocket2e-a2-enh-disk.json` for a Disk II
+configuration, `pocket2e-a2-enh-hd.json` for a SmartPort hard disk, RAM volume,
+and empty 3.5-inch bay, and `pocket2e-a2-enh-scsi.json` for a SCSI hard disk.
+Their `library://disks/` image paths are placeholders; supply local synthetic or
+user-owned media without committing images to the repository.
 
 ## Logging
 
@@ -134,7 +142,6 @@ Logs are written to:
 ## Future Enhancements
 
 - [ ] 65816 extended processor mode
-- [ ] Disk image support
 
 ## Contributing
 

@@ -1,0 +1,77 @@
+{
+    "$schema": "https://bad-mango-solutions.github.io/schemas/machine-profile.schema.json",
+    "name": "pocket2e-a2-enh-scsi",
+    "displayName": "Pocket2e A2 Enhanced SCSI Hard Disk Example",
+    "description": "Storage example with a SCSI hard disk. The disk image path is a library placeholder for use with synthesized or user-provided media.",
+    "cpu": {
+        "type": "65C02",
+        "clockSpeed": 1020484
+    },
+    "addressSpace": 16,
+    "memory": {
+        "physical": [
+            {
+                "name": "main-ram",
+                "size": "0xC000",
+                "fill": "0x00"
+            },
+            {
+                "name": "high-ram",
+                "size": "0x3000",
+                "fill": "0x00"
+            }
+        ],
+        "regions": [
+            {
+                "name": "main-ram",
+                "type": "ram",
+                "start": "0x0000",
+                "size": "0xC000",
+                "permissions": "rwx",
+                "source": "main-ram",
+                "source-offset": "0x0000"
+            },
+            {
+                "name": "io-region",
+                "type": "composite",
+                "start": "0xC000",
+                "size": "0x1000",
+                "handler": "composite-io"
+            },
+            {
+                "name": "high-ram",
+                "type": "ram",
+                "start": "0xD000",
+                "size": "0x3000",
+                "permissions": "rwx",
+                "source": "high-ram",
+                "source-offset": "0x0000"
+            }
+        ]
+    },
+    "devices": {
+        "slots": {
+            "enabled": true,
+            "cards": [
+                {
+                    "slot": 7,
+                    "type": "scsi",
+                    "config": {
+                        "timing": "instant",
+                        "drives": [
+                            {
+                                "unit": 1,
+                                "kind": "harddisk",
+                                "image": "library://disks/example-scsi.hdv",
+                                "blocks": 8192
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    },
+    "boot": {
+        "autoStart": false
+    }
+}
