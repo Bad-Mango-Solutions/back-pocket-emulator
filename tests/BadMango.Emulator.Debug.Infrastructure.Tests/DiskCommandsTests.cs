@@ -9,6 +9,7 @@ using BadMango.Emulator.Storage.FileSystems;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
+using BadMango.Emulator.Storage.Tests.FileSystems;
 
 /// <summary>
 /// Unit tests for <see cref="DiskCommand"/>, <see cref="DiskCreateCommand"/>, and
@@ -1194,6 +1195,35 @@ public sealed class DiskCommandsTests
             Assert.That(output, Does.Contain(".dsk sniffed:     yes"));
             Assert.That(output, Does.Contain("Write-protected:  no"));
         });
+    }
+
+    /// <summary><c>disk-info</c> reports the sniffed order of Apple Pascal <c>.dsk</c> images.</summary>
+    /// <param name="order">Sector ordering used to author the image.</param>
+    /// <param name="expected">Expected display value.</param>
+    [TestCase(SectorOrder.Dos33, "Dos33")]
+    [TestCase(SectorOrder.ProDos, "ProDos")]
+    public void DiskInfo_OnPascalDsk_ReportsSniffedOrder(SectorOrder order, string expected)
+    {
+        var fixture = PascalFixture.CreateBlank(280, "PASCAL");
+        var payload = SectorImageOrderConverter.ToSectorImage(fixture.Image.Span, order);
+        var path = Path.Join(this.tempRoot, $"pascal-{order}.dsk");
+        try
+        {
+            File.WriteAllBytes(path, payload);
+            var result = new DiskInfoCommand().Execute(this.debugContext, [path]);
+
+            Assert.That(result.Success, Is.True, result.Message);
+            var output = this.outputWriter.ToString();
+            Assert.Multiple(() =>
+            {
+                Assert.That(output, Does.Contain($"Sector order:     {expected}"));
+                Assert.That(output, Does.Contain(".dsk sniffed:     yes"));
+            });
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     /// <summary><c>disk-info</c> reports 2MG header metadata for a 2MG image.</summary>

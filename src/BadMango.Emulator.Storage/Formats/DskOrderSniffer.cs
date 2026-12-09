@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Storage.Formats;
 
+using BadMango.Emulator.Storage.FileSystems;
 using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
 
@@ -13,13 +14,14 @@ using BadMango.Emulator.Storage.Media;
 /// <remarks>
 /// <para>
 /// Checks the DOS 3.3 VTOC location at track 17, sector 0 and also checks the ProDOS
-/// root-directory key block at block 2 (file offset 1024 in a ProDOS-ordered image),
-/// inspecting those inputs as appropriate for each ordering:
+/// and Apple Pascal directory signatures at block 2, inspecting those inputs under each
+/// ordering:
 /// </para>
 /// <list type="number">
 /// <item><description>If interpreting track 17, sector 0 as DOS 3.3 yields a valid VTOC signature, choose <see cref="SectorOrder.Dos33"/>.</description></item>
 /// <item><description>Otherwise, if interpreting the image as ProDOS yields a root-directory signature at the ProDOS sniffing locations, choose <see cref="SectorOrder.ProDos"/>.</description></item>
-/// <item><description>Otherwise fall back to <see cref="SectorOrder.Dos33"/>.</description></item>
+/// <item><description>Otherwise, choose the ordering under which block 2 is an Apple Pascal volume header: DOS order is tried before ProDOS order.</description></item>
+/// <item><description>Otherwise, fall back to <see cref="SectorOrder.Dos33"/> with a negative sniff result.</description></item>
 /// </list>
 /// </remarks>
 public static class DskOrderSniffer
@@ -69,8 +71,37 @@ public static class DskOrderSniffer
             return SectorOrder.ProDos;
         }
 
+        var blockCount = payload.Length / PascalLayout.BlockSize;
+        Span<byte> block = stackalloc byte[PascalLayout.BlockSize];
+        ReadBlock2(payload, SectorOrder.Dos33, block);
+        if (PascalLayout.IsVolumeHeader(block, blockCount))
+        {
+            sniffed = true;
+            return SectorOrder.Dos33;
+        }
+
+        ReadBlock2(payload, SectorOrder.ProDos, block);
+        if (PascalLayout.IsVolumeHeader(block, blockCount))
+        {
+            sniffed = true;
+            return SectorOrder.ProDos;
+        }
+
         sniffed = false;
         return SectorOrder.Dos33;
+    }
+
+    private static void ReadBlock2(ReadOnlySpan<byte> payload, SectorOrder order, Span<byte> destination)
+    {
+        for (var half = 0; half < 2; half++)
+        {
+            var proDosLogical = (PascalLayout.DirectoryStartBlock * 2) + half;
+            var physical = SectorSkew.LogicalToPhysical(SectorOrder.ProDos, proDosLogical);
+            var backingLogical = SectorSkew.PhysicalToLogical(order, physical);
+            var offset = backingLogical * GcrEncoder.BytesPerSector;
+            payload.Slice(offset, GcrEncoder.BytesPerSector)
+                .CopyTo(destination.Slice(half * GcrEncoder.BytesPerSector, GcrEncoder.BytesPerSector));
+        }
     }
 
     private static bool LooksLikeDosVtoc(ReadOnlySpan<byte> sector)

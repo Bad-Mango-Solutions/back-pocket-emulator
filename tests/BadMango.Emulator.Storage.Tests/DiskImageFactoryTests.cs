@@ -6,6 +6,8 @@ namespace BadMango.Emulator.Storage.Tests;
 
 using System.Buffers.Binary;
 
+using BadMango.Emulator.Storage.Tests.FileSystems;
+
 using Moq;
 
 /// <summary>
@@ -173,6 +175,94 @@ public class DiskImageFactoryTests
         var result = (Image525AndBlockResult)factory.Open(path);
         Assert.That(result.SectorOrder, Is.EqualTo(SectorOrder.Dos33));
         Assert.That(result.WasOrderSniffed, Is.False);
+    }
+
+    /// <summary>A DOS-ordered Apple Pascal volume in a <c>.dsk</c> is positively sniffed.</summary>
+    [Test]
+    public void Open_DskWithDosOrderedPascalVolume_SniffsAsDos()
+    {
+        var fixture = PascalFixture.CreateBlank(280, "PASCAL");
+        var payload = SectorImageOrderConverter.ToSectorImage(fixture.Image.Span, SectorOrder.Dos33);
+        var directoryPath = Directory.CreateTempSubdirectory("bms-pascal-").FullName;
+        var path = Path.Join(directoryPath, "pascal.dsk");
+        try
+        {
+            File.WriteAllBytes(path, payload);
+            using var result = (Image525AndBlockResult)new DiskImageFactory().Open(path);
+            var directory = new byte[PascalLayout.BlockSize];
+            result.BlockMedia.ReadBlock(PascalLayout.DirectoryStartBlock, directory);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.SectorOrder, Is.EqualTo(SectorOrder.Dos33));
+                Assert.That(result.WasOrderSniffed, Is.True);
+                Assert.That(PascalLayout.IsVolumeHeader(directory, result.BlockMedia.BlockCount), Is.True);
+            });
+        }
+        finally
+        {
+            Directory.Delete(directoryPath, recursive: true);
+        }
+    }
+
+    /// <summary>A ProDOS-ordered Apple Pascal volume in a <c>.dsk</c> is positively sniffed.</summary>
+    [Test]
+    public void Open_DskWithProDosOrderedPascalVolume_SniffsAsProDos()
+    {
+        var fixture = PascalFixture.CreateBlank(280, "PASCAL");
+        var payload = SectorImageOrderConverter.ToSectorImage(fixture.Image.Span, SectorOrder.ProDos);
+        Assert.That(PascalLayout.IsVolumeHeader(SectorImageOrderConverter.ReadBlock(payload, SectorOrder.Dos33, PascalLayout.DirectoryStartBlock), fixture.BlockCount), Is.False);
+        var directoryPath = Directory.CreateTempSubdirectory("bms-pascal-").FullName;
+        var path = Path.Join(directoryPath, "pascal.dsk");
+        try
+        {
+            File.WriteAllBytes(path, payload);
+            using var result = (Image525AndBlockResult)new DiskImageFactory().Open(path);
+            var directory = new byte[PascalLayout.BlockSize];
+            result.BlockMedia.ReadBlock(PascalLayout.DirectoryStartBlock, directory);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.SectorOrder, Is.EqualTo(SectorOrder.ProDos));
+                Assert.That(result.WasOrderSniffed, Is.True);
+                Assert.That(result.Format, Is.EqualTo(DiskImageFormat.ProDosSectorImage));
+                Assert.That(PascalLayout.IsVolumeHeader(directory, result.BlockMedia.BlockCount), Is.True);
+            });
+        }
+        finally
+        {
+            Directory.Delete(directoryPath, recursive: true);
+        }
+    }
+
+    /// <summary>DOS VTOC precedence is retained when a DOS-ordered Pascal header is also present.</summary>
+    [Test]
+    public void Open_DskWithDosVtocAndPascalHeader_PrefersDos()
+    {
+        var fixture = PascalFixture.CreateBlank(280, "PASCAL");
+        var payload = SectorImageOrderConverter.ToSectorImage(fixture.Image.Span, SectorOrder.Dos33);
+        ImageFixtures.WriteDosVtoc(payload);
+        Assert.That(
+            PascalLayout.IsVolumeHeader(SectorImageOrderConverter.ReadBlock(payload, SectorOrder.Dos33, PascalLayout.DirectoryStartBlock), fixture.BlockCount),
+            Is.True,
+            "The fixture must still carry a valid Pascal volume header for the precedence check to mean anything.");
+        var directoryPath = Directory.CreateTempSubdirectory("bms-pascal-").FullName;
+        var path = Path.Join(directoryPath, "pascal.dsk");
+        try
+        {
+            File.WriteAllBytes(path, payload);
+            using var result = (Image525AndBlockResult)new DiskImageFactory().Open(path);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.SectorOrder, Is.EqualTo(SectorOrder.Dos33));
+                Assert.That(result.WasOrderSniffed, Is.True);
+            });
+        }
+        finally
+        {
+            Directory.Delete(directoryPath, recursive: true);
+        }
     }
 
     /// <summary>
