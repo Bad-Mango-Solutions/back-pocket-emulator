@@ -11,6 +11,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Storage;
@@ -35,11 +36,6 @@ public sealed class BlockDeviceRuntime
     /// The default maximum unit count.
     /// </summary>
     public const int DefaultMaxUnits = 8;
-
-    /// <summary>
-    /// The largest supported maximum unit count.
-    /// </summary>
-    public const int MaximumMaxUnits = 127;
 
     private const int BlockSize = 512;
     private const byte ProdosCommandAddress = 0x42;
@@ -131,12 +127,12 @@ public sealed class BlockDeviceRuntime
     {
         ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
-        if (maxUnits is < 1 or > MaximumMaxUnits)
+        if (maxUnits is < 1 or > UnitTable.MaximumSupportedProfileUnit)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(maxUnits),
                 maxUnits,
-                $"Maximum unit count must be in the range 1..{MaximumMaxUnits}.");
+                $"Maximum unit count must be in the range 1..{UnitTable.MaximumSupportedProfileUnit}.");
         }
 
         ValidateHardDiskIdentity(hardDiskIdentity, nameof(hardDiskIdentity));

@@ -2955,7 +2955,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             return;
         }
 
-        int romUnits = Math.Min(Math.Max(1, runtime.HighestConfiguredUnit), 15);
+        int romUnits = Math.Min(Math.Max(1, runtime.HighestConfiguredUnit), BlockFirmwareImage.MaxUnitCount);
         romRegion = new FirmwareRom(BlockFirmwareImage.Create(slotNumber, romUnits, runtime.AnyRemovableConfiguredUnit));
     }
 
