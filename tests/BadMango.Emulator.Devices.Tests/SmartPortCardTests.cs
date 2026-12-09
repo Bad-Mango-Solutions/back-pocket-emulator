@@ -38,9 +38,6 @@ public sealed class SmartPortCardTests
     private const ushort Program = 0x0300;
     private const ushort BlockBuffer = 0x2000;
     private const ushort ParameterList = 0x0400;
-    private const ushort BootEntry = 0x0801;
-    private const ushort BootMarkerAddress = 0x0240;
-    private const byte StpOpcode = 0xDB;
 
     /// <summary>Motherboard window at <c>$D000-$FFFF</c>.</summary>
     private const int SystemRomLength = 0x3000;
@@ -61,6 +58,7 @@ public sealed class SmartPortCardTests
     private const string ProfileMonitorRomUri = "library://roms/a2-enh-monitor.rom";
     private const string SingleSystemRomUri = "library://roms/apple2e.rom";
     private const string ProdosImageUri = "library://disks/prodos-800k.po";
+    private const string ProdosHardDiskImageUri = "library://disks/prodos.hdv";
     private static readonly int[] Floppy35BootBlockCounts = BlockDriveMediaSizes.Floppy35.ToArray();
 
     /// <summary>
@@ -115,14 +113,14 @@ public sealed class SmartPortCardTests
                 Assert.That(cpu.Read8(0xC50A), Is.EqualTo(0xC5));
                 Assert.That(cpu.Read8(0xC52B), Is.EqualTo(0xA6));
                 Assert.That(cpu.Read8(0xC52C), Is.EqualTo(0x43));
-                Assert.That(cpu.Read8(0xC580), Is.EqualTo(StpOpcode));
-                Assert.That(cpu.Read8(0xC583), Is.EqualTo(StpOpcode));
+                Assert.That(cpu.Read8(0xC580), Is.EqualTo(SyntheticBootSupport.StpOpcode));
+                Assert.That(cpu.Read8(0xC583), Is.EqualTo(SyntheticBootSupport.StpOpcode));
                 Assert.That(cpu.Read8(0xC5FB), Is.EqualTo(0x80));
                 Assert.That(cpu.Read8(0xC70A), Is.EqualTo(0xC7));
                 Assert.That(cpu.Read8(0xC72B), Is.EqualTo(0xA6));
                 Assert.That(cpu.Read8(0xC72C), Is.EqualTo(0x43));
-                Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
-                Assert.That(cpu.Read8(0xC783), Is.EqualTo(StpOpcode));
+                Assert.That(cpu.Read8(0xC780), Is.EqualTo(SyntheticBootSupport.StpOpcode));
+                Assert.That(cpu.Read8(0xC783), Is.EqualTo(SyntheticBootSupport.StpOpcode));
                 Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
                 Assert.That(registry.HasTrap(0xC580), Is.True);
                 Assert.That(registry.HasTrap(0xC583), Is.True);
@@ -2062,6 +2060,80 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
+    /// Boots a synthetic non-removable hard-disk image from the slot-7 clean-room firmware.
+    /// </summary>
+    [Test]
+    public void SyntheticBoot_HardDiskSlot7_Enters0801WithSlotXAndStops()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0xC7;
+            const int slot = 7;
+            SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "hard.hdv", blockCount: 2, marker);
+            using IMachine machine = Build(root, Card(slot, """{ "drives": [ { "unit": 1, "kind": "harddisk", "image": "hard.hdv" } ] }"""));
+            Power(machine);
+
+            SyntheticBootSupport.AssertSyntheticBoot(machine, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Boots a synthetic host-backed RAM volume from the clean-room firmware.
+    /// </summary>
+    [Test]
+    public void SyntheticBoot_RamVolume_Enters0801WithSlotXAndStops()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0x62;
+            const int slot = 6;
+            SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "ram.po", blockCount: 2, marker);
+            using IMachine machine = Build(
+                root,
+                Card(slot, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.po" } ] }"""));
+            Power(machine);
+
+            SyntheticBootSupport.AssertSyntheticBoot(machine, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Boots the block view of a synthetic listed-size Floppy525 image from the clean-room firmware.
+    /// </summary>
+    [Test]
+    public void SyntheticBoot_Floppy525_Enters0801WithSlotXAndStops()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0x45;
+            const int slot = 4;
+            int blockCount = BlockDriveMediaSizes.Floppy525[0];
+            SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "floppy525.po", blockCount, marker);
+            using IMachine machine = Build(
+                root,
+                Card(slot, """{ "drives": [ { "unit": 1, "kind": "floppy525", "image": "floppy525.po" } ] }"""));
+            Power(machine);
+
+            SyntheticBootSupport.AssertSyntheticBoot(machine, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Boots the clean-room slot firmware from <c>$C500</c> on a removable Floppy35 unit whose media is present at build time.
     /// </summary>
     /// <param name="blockCount">Floppy35 block count from <see cref="BlockDriveMediaSizes.Floppy35"/>.</param>
@@ -2073,23 +2145,10 @@ public sealed class SmartPortCardTests
         {
             const byte marker = 0xA6;
             const int slot = 5;
-            WriteSyntheticBootBlockImage(root, "floppy.hdv", blockCount, marker);
+            SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "floppy.hdv", blockCount, marker);
             using IMachine machine = Build(root, Card(slot, """{ "drives": [ { "unit": 1, "kind": "floppy35", "image": "floppy.hdv" } ] }"""));
             Power(machine);
-            ICpu cpu = machine.Cpu;
-
-            bool reachedBootEntry = RunBootToEntry(machine, slot);
-            Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
-            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
-
-            RunUntilHalt(machine);
-            Assert.Multiple(() =>
-            {
-                Assert.That(cpu.Halted, Is.True);
-                Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
-                Assert.That(cpu.GetPC(), Is.EqualTo((uint)(BootEntry + 6)));
-                Assert.That(cpu.Read8(BootMarkerAddress), Is.EqualTo(marker));
-            });
+            SyntheticBootSupport.AssertSyntheticBoot(machine, slot, marker);
         }
         finally
         {
@@ -2109,7 +2168,7 @@ public sealed class SmartPortCardTests
         {
             const byte marker = 0xB4;
             const int slot = 5;
-            string imagePath = WriteSyntheticBootBlockImage(root, "floppy.hdv", blockCount, marker);
+            string imagePath = SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "floppy.hdv", blockCount, marker);
 
             // The context owns the image handle. Declare it first so the machine disposes while the file is still open.
             using DebugContext context = CreateDiskSession();
@@ -2126,20 +2185,7 @@ public sealed class SmartPortCardTests
             });
 
             Power(machine);
-            ICpu cpu = machine.Cpu;
-
-            bool reachedBootEntry = RunBootToEntry(machine, slot);
-            Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
-            Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
-
-            RunUntilHalt(machine);
-            Assert.Multiple(() =>
-            {
-                Assert.That(cpu.Halted, Is.True);
-                Assert.That(cpu.HaltReason, Is.EqualTo(HaltState.Stp));
-                Assert.That(cpu.GetPC(), Is.EqualTo((uint)(BootEntry + 6)));
-                Assert.That(cpu.Read8(BootMarkerAddress), Is.EqualTo(marker));
-            });
+            SyntheticBootSupport.AssertSyntheticBoot(machine, slot, marker);
         }
         finally
         {
@@ -2166,7 +2212,7 @@ public sealed class SmartPortCardTests
             CardIn(machine, slot).SetPendingBootUnit(3);
             ICpu cpu = machine.Cpu;
 
-            bool reachedBootEntry = RunBootToEntry(machine, slot);
+            bool reachedBootEntry = SyntheticBootSupport.RunBootToEntry(machine, slot);
             Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
             Assert.Multiple(() =>
             {
@@ -2209,7 +2255,7 @@ public sealed class SmartPortCardTests
             Power(machine);
             ICpu cpu = machine.Cpu;
 
-            bool reachedBootEntry = RunBootToEntry(machine, slot);
+            bool reachedBootEntry = SyntheticBootSupport.RunBootToEntry(machine, slot);
             Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
             Assert.That(cpu.Read8(0x0800), Is.EqualTo(0x11));
         }
@@ -2245,7 +2291,7 @@ public sealed class SmartPortCardTests
             Power(machine);
             ICpu cpu = machine.Cpu;
 
-            bool reachedBootEntry = RunBootToEntry(machine, slot);
+            bool reachedBootEntry = SyntheticBootSupport.RunBootToEntry(machine, slot);
             Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
             Assert.Multiple(() =>
             {
@@ -2280,7 +2326,7 @@ public sealed class SmartPortCardTests
             ICpu cpu = machine.Cpu;
 
             card.SetPendingBootUnit(3);
-            Assert.That(RunBootToEntry(machine, slot), Is.True, "Boot did not reach $0801.");
+            Assert.That(SyntheticBootSupport.RunBootToEntry(machine, slot), Is.True, "Boot did not reach $0801.");
             Assert.That(cpu.Read8(0x0800), Is.EqualTo(0x33));
 
             machine.Reset();
@@ -2416,13 +2462,55 @@ public sealed class SmartPortCardTests
             ICpu cpu = machine.Cpu;
             AssertBusBytes(cpu, 0xD000, systemRom);
 
-            bool reachedBootEntry = RunBootToEntry(machine, slot);
+            bool reachedBootEntry = SyntheticBootSupport.RunBootToEntry(machine, slot);
             Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
             Assert.Multiple(() =>
             {
-                Assert.That(cpu.GetPC(), Is.EqualTo((uint)BootEntry));
+                Assert.That(cpu.GetPC(), Is.EqualTo((uint)SyntheticBootSupport.BootEntry));
                 Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
-                AssertBusBytes(cpu, BootEntry - 1, block);
+                AssertBusBytes(cpu, SyntheticBootSupport.BootEntry - 1, block);
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Opt-in boot of a user-supplied ProDOS hard-disk image and system ROM.
+    /// </summary>
+    [Test]
+    [Explicit("Requires a user-supplied system ROM and ProDOS hard-disk image. CI does not run this test.")]
+    public void HardDiskSyntheticBoot_OptIn_UserSuppliedProDosImage()
+    {
+        const int slot = 7;
+        byte[] systemRom = LoadUserSystemRom(Environment.GetEnvironmentVariable("BMS_APPLE_ROM_PATH"));
+        string imagePath = ResolveUserPath(Environment.GetEnvironmentVariable("BMS_PRODOS_HD_IMAGE_PATH"), ProdosHardDiskImageUri);
+        Assume.That(File.Exists(imagePath), $"Missing user-supplied ProDOS hard-disk image path: {imagePath}");
+        byte[] block = ReadFirstBlock(imagePath);
+
+        string root = CreateTempRoot();
+        try
+        {
+            string mountedName = $"prodos{Path.GetExtension(imagePath)}";
+            string mountedPath = Path.Join(root, mountedName);
+            File.Copy(imagePath, mountedPath);
+            string stagedRom = Path.Join(root, "system-rom.bin");
+            File.WriteAllBytes(stagedRom, systemRom);
+            using IMachine machine = BuildWithSystemRom(
+                root,
+                stagedRom,
+                Card(slot, $$"""{ "drives": [ { "unit": 1, "kind": "harddisk", "image": "{{mountedName}}" } ] }"""));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+
+            bool reachedBootEntry = SyntheticBootSupport.RunBootToEntry(machine, slot);
+            Assert.That(reachedBootEntry, Is.True, "Boot did not reach $0801.");
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo((byte)(slot << 4)));
+                AssertBusBytes(cpu, SyntheticBootSupport.BootEntry - 1, block);
             });
         }
         finally
@@ -2516,8 +2604,8 @@ public sealed class SmartPortCardTests
             Assert.That(cpu.Read8(0xC7FD), Is.EqualTo(0x00));
             Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
             Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(status));
-            Assert.That(cpu.Read8(0xC780), Is.EqualTo(StpOpcode));
-            Assert.That(cpu.Read8(0xC783), Is.EqualTo(StpOpcode));
+            Assert.That(cpu.Read8(0xC780), Is.EqualTo(SyntheticBootSupport.StpOpcode));
+            Assert.That(cpu.Read8(0xC783), Is.EqualTo(SyntheticBootSupport.StpOpcode));
             Assert.That(cpu.Read8(0xC72B), Is.EqualTo(0xA6));
             Assert.That(cpu.Read8(0xC72C), Is.EqualTo(0x43));
             Assert.That(cpu.Read8(0xC72D), Is.EqualTo(0x4C));
@@ -2559,42 +2647,8 @@ public sealed class SmartPortCardTests
         return machine.Step();
     }
 
-    private static bool RunBootToEntry(IMachine machine, int slot)
-    {
-        ICpu cpu = machine.Cpu;
-        cpu.SetPC((ushort)(0xC000 | (slot << 8)));
-        for (int step = 0; step < 4096; step++)
-        {
-            if (cpu.GetPC() == BootEntry)
-            {
-                return true;
-            }
-
-            if (cpu.Halted)
-            {
-                return false;
-            }
-
-            machine.Step();
-        }
-
-        Assert.Fail("Boot did not reach $0801 or halt within 4096 steps.");
-        return false;
-    }
-
     private static IMachine EmptySmartPort(ILogger? logger = null)
         => Build(null, logger, Card(5, """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
-
-    private static void RunUntilHalt(IMachine machine)
-    {
-        ICpu cpu = machine.Cpu;
-        for (int step = 0; step < 4096 && !cpu.Halted; step++)
-        {
-            machine.Step();
-        }
-
-        Assert.That(cpu.Halted, Is.True, "Expected CPU to halt.");
-    }
 
     private static void PlantProdosRead(ICpu cpu, int slot, ushort buffer, ushort block = 0)
     {
@@ -3311,23 +3365,9 @@ public sealed class SmartPortCardTests
         image[1] = 0xA9;
         image[2] = marker;
         image[3] = 0x8D;
-        image[4] = (byte)(BootMarkerAddress & 0xFF);
-        image[5] = (byte)(BootMarkerAddress >> 8);
-        image[6] = StpOpcode;
-        string path = Path.Join(root, name);
-        File.WriteAllBytes(path, image);
-        return path;
-    }
-
-    private static string WriteSyntheticBootBlockImage(string root, string name, int blockCount, byte marker)
-    {
-        var image = new byte[blockCount * 512];
-        image[1] = 0xA9;
-        image[2] = marker;
-        image[3] = 0x8D;
-        image[4] = (byte)(BootMarkerAddress & 0xFF);
-        image[5] = (byte)(BootMarkerAddress >> 8);
-        image[6] = StpOpcode;
+        image[4] = (byte)(SyntheticBootSupport.BootMarkerAddress & 0xFF);
+        image[5] = (byte)(SyntheticBootSupport.BootMarkerAddress >> 8);
+        image[6] = SyntheticBootSupport.StpOpcode;
         string path = Path.Join(root, name);
         File.WriteAllBytes(path, image);
         return path;

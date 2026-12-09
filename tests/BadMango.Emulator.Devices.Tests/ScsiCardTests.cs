@@ -353,6 +353,54 @@ public sealed class ScsiCardTests
     }
 
     /// <summary>
+    /// Boots a synthetic SCSI hard-disk unit from the clean-room slot firmware.
+    /// </summary>
+    [Test]
+    public void SyntheticBoot_HardDisk_Enters0801WithSlotXAndStops()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0x5C;
+            const int slot = 5;
+            SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "disk.hdv", blockCount: 2, marker);
+            using IMachine machine = Build(root, Card(slot, """{ "drives": [ { "unit": 1, "kind": "harddisk", "image": "disk.hdv" } ] }"""));
+            Power(machine);
+
+            SyntheticBootSupport.AssertSyntheticBoot(machine, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Boots a synthetic host-backed RAM unit through the SCSI clean-room slot firmware.
+    /// </summary>
+    [Test]
+    public void SyntheticBoot_RamVolume_Enters0801WithSlotXAndStops()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0x76;
+            const int slot = 6;
+            SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "ram.po", blockCount: 2, marker);
+            using IMachine machine = Build(
+                root,
+                Card(slot, """{ "drives": [ { "unit": 1, "kind": "ram", "backing": "ram", "image": "ram.po" } ] }"""));
+            Power(machine);
+
+            SyntheticBootSupport.AssertSyntheticBoot(machine, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies firmware-only I/O page behavior and one-shot logging.
     /// </summary>
     [Test]
