@@ -9,6 +9,7 @@ using BadMango.Emulator.Storage.FileSystems;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Gcr;
 using BadMango.Emulator.Storage.Media;
+using BadMango.Emulator.Storage.Tests.FileSystems;
 
 /// <summary>
 /// Unit tests for <see cref="DiskCommand"/>, <see cref="DiskCreateCommand"/>, and
@@ -1196,6 +1197,29 @@ public sealed class DiskCommandsTests
         });
     }
 
+    /// <summary><c>disk-info</c> reports the sniffed order of Apple Pascal <c>.dsk</c> images.</summary>
+    /// <param name="order">Sector ordering used to author the image.</param>
+    /// <param name="expected">Expected display value.</param>
+    [TestCase(SectorOrder.Dos33, "Dos33")]
+    [TestCase(SectorOrder.ProDos, "ProDos")]
+    public void DiskInfo_OnPascalDsk_ReportsSniffedOrder(SectorOrder order, string expected)
+    {
+        var fixture = PascalFixture.CreateBlank(280, "PASCAL");
+        var payload = CreateSectorImage(fixture.Image.Span, order);
+        var path = this.TempPath(".dsk");
+        File.WriteAllBytes(path, payload);
+
+        var result = new DiskInfoCommand().Execute(this.debugContext, [path]);
+
+        Assert.That(result.Success, Is.True, result.Message);
+        var output = this.outputWriter.ToString();
+        Assert.Multiple(() =>
+        {
+            Assert.That(output, Does.Contain($"Sector order:     {expected}"));
+            Assert.That(output, Does.Contain(".dsk sniffed:     yes"));
+        });
+    }
+
     /// <summary><c>disk-info</c> reports 2MG header metadata for a 2MG image.</summary>
     [Test]
     public void DiskInfo_OnTwoImg_ReportsHeaderMetadata()
@@ -1842,6 +1866,25 @@ public sealed class DiskCommandsTests
     {
         var offset = ProdosLayout.Directory.FirstEntryOffset + ProdosLayout.VolumeHeader.CaseBitsOffset;
         return (ushort)(keyBlock[offset] | (keyBlock[offset + 1] << 8));
+    }
+
+    private static byte[] CreateSectorImage(ReadOnlySpan<byte> blocks, SectorOrder order)
+    {
+        var payload = new byte[blocks.Length];
+        for (var block = 0; block < blocks.Length / PascalLayout.BlockSize; block++)
+        {
+            for (var half = 0; half < 2; half++)
+            {
+                var proDosLogical = ((block % 8) * 2) + half;
+                var physical = SectorSkew.LogicalToPhysical(SectorOrder.ProDos, proDosLogical);
+                var backingLogical = SectorSkew.PhysicalToLogical(order, physical);
+                var offset = (((block / 8) * 16) + backingLogical) * 256;
+                blocks.Slice((block * PascalLayout.BlockSize) + (half * 256), 256)
+                    .CopyTo(payload.AsSpan(offset, 256));
+            }
+        }
+
+        return payload;
     }
 
     private static ushort ReadCreationTimeWord(byte[] keyBlock)

@@ -6,6 +6,8 @@ namespace BadMango.Emulator.Storage.Tests;
 
 using System.Buffers.Binary;
 
+using BadMango.Emulator.Storage.Tests.FileSystems;
+
 using Moq;
 
 /// <summary>
@@ -173,6 +175,66 @@ public class DiskImageFactoryTests
         var result = (Image525AndBlockResult)factory.Open(path);
         Assert.That(result.SectorOrder, Is.EqualTo(SectorOrder.Dos33));
         Assert.That(result.WasOrderSniffed, Is.False);
+    }
+
+    /// <summary>A DOS-ordered Apple Pascal volume in a <c>.dsk</c> is positively sniffed.</summary>
+    [Test]
+    public void Open_DskWithDosOrderedPascalVolume_SniffsAsDos()
+    {
+        var fixture = PascalFixture.CreateBlank(280, "PASCAL");
+        var payload = CreateSectorImage(fixture.Image.Span, SectorOrder.Dos33);
+        var path = this.Temp(payload, ".dsk");
+
+        var result = (Image525AndBlockResult)new DiskImageFactory().Open(path);
+        var directory = new byte[PascalLayout.BlockSize];
+        result.BlockMedia.ReadBlock(PascalLayout.DirectoryStartBlock, directory);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.SectorOrder, Is.EqualTo(SectorOrder.Dos33));
+            Assert.That(result.WasOrderSniffed, Is.True);
+            Assert.That(PascalLayout.IsVolumeHeader(directory, result.BlockMedia.BlockCount), Is.True);
+        });
+    }
+
+    /// <summary>A ProDOS-ordered Apple Pascal volume in a <c>.dsk</c> is positively sniffed.</summary>
+    [Test]
+    public void Open_DskWithProDosOrderedPascalVolume_SniffsAsProDos()
+    {
+        var fixture = PascalFixture.CreateBlank(280, "PASCAL");
+        var payload = CreateSectorImage(fixture.Image.Span, SectorOrder.ProDos);
+        Assert.That(PascalLayout.IsVolumeHeader(ReadBlock(payload, SectorOrder.Dos33, PascalLayout.DirectoryStartBlock), fixture.BlockCount), Is.False);
+        var path = this.Temp(payload, ".dsk");
+
+        var result = (Image525AndBlockResult)new DiskImageFactory().Open(path);
+        var directory = new byte[PascalLayout.BlockSize];
+        result.BlockMedia.ReadBlock(PascalLayout.DirectoryStartBlock, directory);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.SectorOrder, Is.EqualTo(SectorOrder.ProDos));
+            Assert.That(result.WasOrderSniffed, Is.True);
+            Assert.That(result.Format, Is.EqualTo(DiskImageFormat.ProDosSectorImage));
+            Assert.That(PascalLayout.IsVolumeHeader(directory, result.BlockMedia.BlockCount), Is.True);
+        });
+    }
+
+    /// <summary>DOS VTOC precedence is retained when a DOS-ordered Pascal header is also present.</summary>
+    [Test]
+    public void Open_DskWithDosVtocAndPascalHeader_PrefersDos()
+    {
+        var fixture = PascalFixture.CreateBlank(280, "PASCAL");
+        var payload = CreateSectorImage(fixture.Image.Span, SectorOrder.Dos33);
+        ImageFixtures.WriteDosVtoc(payload);
+        var path = this.Temp(payload, ".dsk");
+
+        var result = (Image525AndBlockResult)new DiskImageFactory().Open(path);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.SectorOrder, Is.EqualTo(SectorOrder.Dos33));
+            Assert.That(result.WasOrderSniffed, Is.True);
+        });
     }
 
     /// <summary>
@@ -524,6 +586,40 @@ public class DiskImageFactoryTests
         BinaryPrimitives.WriteInt32LittleEndian(span.Slice(0x1C, 4), payload.Length);
         payload.CopyTo(image.AsSpan(64));
         return image;
+    }
+
+    private static byte[] CreateSectorImage(ReadOnlySpan<byte> blocks, SectorOrder order)
+    {
+        var payload = new byte[blocks.Length];
+        for (var block = 0; block < blocks.Length / PascalLayout.BlockSize; block++)
+        {
+            for (var half = 0; half < 2; half++)
+            {
+                var proDosLogical = ((block % 8) * 2) + half;
+                var physical = SectorSkew.LogicalToPhysical(SectorOrder.ProDos, proDosLogical);
+                var backingLogical = SectorSkew.PhysicalToLogical(order, physical);
+                var offset = (((block / 8) * 16) + backingLogical) * 256;
+                blocks.Slice((block * PascalLayout.BlockSize) + (half * 256), 256)
+                    .CopyTo(payload.AsSpan(offset, 256));
+            }
+        }
+
+        return payload;
+    }
+
+    private static byte[] ReadBlock(byte[] payload, SectorOrder order, int block)
+    {
+        var result = new byte[PascalLayout.BlockSize];
+        for (var half = 0; half < 2; half++)
+        {
+            var proDosLogical = ((block % 8) * 2) + half;
+            var physical = SectorSkew.LogicalToPhysical(SectorOrder.ProDos, proDosLogical);
+            var backingLogical = SectorSkew.PhysicalToLogical(order, physical);
+            var offset = (((block / 8) * 16) + backingLogical) * 256;
+            payload.AsSpan(offset, 256).CopyTo(result.AsSpan(half * 256, 256));
+        }
+
+        return result;
     }
 
     private string Temp(byte[] bytes, string extension)
