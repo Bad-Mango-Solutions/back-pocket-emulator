@@ -38,6 +38,15 @@ public static class BlockFirmwareImage
     /// </summary>
     public const int NoBootMessageLength = 22;
 
+    /// <summary>
+    /// The largest unit count the firmware generator accepts.
+    /// </summary>
+    /// <remarks>
+    /// The count only feeds the two-bit <c>$CnFE</c> volume count, which is <c>min(unitCount, 4) - 1</c>,
+    /// so callers with a higher configured unit pass <see cref="MaxUnitCount"/> instead.
+    /// </remarks>
+    public const int MaxUnitCount = 15;
+
     private const string NoBootMessage = "NO BOOT VOLUME FOUND";
 
     private const byte StpOpcode = 0xDB;
@@ -55,7 +64,7 @@ public static class BlockFirmwareImage
         ArgumentOutOfRangeException.ThrowIfLessThan(slot, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, 7);
         ArgumentOutOfRangeException.ThrowIfLessThan(unitCount, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(unitCount, 15);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(unitCount, MaxUnitCount);
 
         byte[] image = new byte[256];
 

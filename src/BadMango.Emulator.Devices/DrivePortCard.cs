@@ -68,7 +68,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private readonly Drive525[] floppyDrives = new Drive525[MaxFloppyUnits];
     private readonly Dictionary<int, FloppyRuntimeState> floppyRuntimeStates = [];
     private readonly BlockPrFailureGuard prFailureGuard = new();
-    private UnitTable unitTable = UnitTable.Empty;
+    private UnitTable unitTable;
     private byte[] nibbleTrack = [];
     private DiskIIBootRom? bootRom;
     private IEventContext? eventContext;
@@ -96,8 +96,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// Initializes a new instance of the <see cref="DrivePortCard"/> class.
     /// </summary>
     /// <param name="logger">The logger.</param>
-    public DrivePortCard(ILogger logger)
-        : this(new BlockTimingOptions(), logger)
+    /// <param name="maxUnits">The maximum 1-based unit number (1..127). The default is 8.</param>
+    public DrivePortCard(ILogger logger, int maxUnits = BlockDeviceRuntime.DefaultMaxUnits)
+        : this(new BlockTimingOptions(), logger, maxUnits)
     {
     }
 
@@ -106,13 +107,15 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     /// </summary>
     /// <param name="timing">The runtime timing options.</param>
     /// <param name="logger">The logger.</param>
-    public DrivePortCard(BlockTimingOptions timing, ILogger logger)
+    /// <param name="maxUnits">The maximum 1-based unit number (1..127). The default is 8.</param>
+    public DrivePortCard(BlockTimingOptions timing, ILogger logger, int maxUnits = BlockDeviceRuntime.DefaultMaxUnits)
     {
         ArgumentNullException.ThrowIfNull(timing);
         ArgumentNullException.ThrowIfNull(logger);
         this.logger = logger.ForContext<DrivePortCard>();
         this.timing = timing;
-        runtime = new BlockDeviceRuntime(timing, this.logger);
+        runtime = new BlockDeviceRuntime(timing, this.logger, maxUnits);
+        unitTable = UnitTable.Create([], maxUnits);
         iwm = new IwmRegisterBlock(this.logger);
         iwm.AttachToIoPage(handlers);
         for (int driveIndex = 0; driveIndex < MaxFloppyUnits; driveIndex++)
@@ -166,6 +169,11 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
     /// <inheritdoc />
     public int UnitCount => runtime.UnitCount;
+
+    /// <summary>
+    /// Gets the maximum 1-based unit number supported by this card.
+    /// </summary>
+    public int MaxUnits => runtime.MaxUnits;
 
     /// <inheritdoc />
     public int HighestConfiguredUnit => runtime.HighestConfiguredUnit;
@@ -841,7 +849,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     public void Mount(int profileUnit, DiskImageOpenResult openResult, string resolvedPath, StorageMountOptions options)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(profileUnit, UnitTable.MinimumProfileUnit);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(profileUnit, UnitTable.MaximumProfileUnit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(profileUnit, MaxUnits);
         ArgumentNullException.ThrowIfNull(openResult);
         ArgumentException.ThrowIfNullOrWhiteSpace(resolvedPath);
         if (!unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor))
@@ -910,7 +918,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     public StorageEjectReceipt Eject(int profileUnit, StorageEjectOptions options)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(profileUnit, UnitTable.MinimumProfileUnit);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(profileUnit, UnitTable.MaximumProfileUnit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(profileUnit, MaxUnits);
         if (!unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor))
         {
             throw new ArgumentOutOfRangeException(nameof(profileUnit), profileUnit, $"Drive {profileUnit} is not configured.");
@@ -2947,7 +2955,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             return;
         }
 
-        int romUnits = Math.Max(1, runtime.HighestConfiguredUnit);
+        int romUnits = Math.Min(Math.Max(1, runtime.HighestConfiguredUnit), BlockFirmwareImage.MaxUnitCount);
         romRegion = new FirmwareRom(BlockFirmwareImage.Create(slotNumber, romUnits, runtime.AnyRemovableConfiguredUnit));
     }
 

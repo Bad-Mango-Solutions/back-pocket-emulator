@@ -24,8 +24,8 @@ using BadMango.Emulator.Core.Configuration;
 /// unit's backing does not move them.
 /// </para>
 /// <para>
-/// A profile unit outside 1..8 or a duplicate profile unit throws
-/// <see cref="InvalidOperationException"/> using the parser's "out of range (1..8)" and
+/// A profile unit outside the configured range or a duplicate profile unit throws
+/// <see cref="InvalidOperationException"/> using the parser's "out of range" and
 /// "duplicate unit" wording. The table has no slot, so that message has no slot prefix.
 /// A third 5.25" unit throws <see cref="ArgumentException"/> with the DrivePort message
 /// "at most two floppy525 units."
@@ -39,24 +39,39 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
     public const int MinimumProfileUnit = 1;
 
     /// <summary>
-    /// The highest legal profile unit id.
+    /// The default highest legal profile unit id.
     /// </summary>
     public const int MaximumProfileUnit = 8;
+
+    /// <summary>
+    /// The largest supported highest profile unit id.
+    /// </summary>
+    public const int MaximumSupportedProfileUnit = 127;
 
     /// <summary>
     /// The Disk II drive-select limit.
     /// </summary>
     public const int MaximumFloppyDrives = 2;
 
-    private static readonly UnitTable EmptyTable = new([]);
+    private static readonly UnitTable EmptyTable = new([], MaximumProfileUnit);
 
     private readonly UnitDescriptor[] units;
     private readonly Dictionary<int, int> profileOrderByUnit;
     private readonly Dictionary<int, int> orderBySmartPortNumber;
     private readonly Dictionary<int, int> orderByFloppyDriveIndex;
+    private readonly int maximumProfileUnit;
 
-    private UnitTable(IReadOnlyList<DriveDeclaration> declarations)
+    private UnitTable(IReadOnlyList<DriveDeclaration> declarations, int maximumProfileUnit)
     {
+        if (maximumProfileUnit is < MinimumProfileUnit or > MaximumSupportedProfileUnit)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maximumProfileUnit),
+                maximumProfileUnit,
+                $"Maximum profile unit must be in the range {MinimumProfileUnit}..{MaximumSupportedProfileUnit}.");
+        }
+
+        this.maximumProfileUnit = maximumProfileUnit;
         var built = new UnitDescriptor[declarations.Count];
         var byProfile = new Dictionary<int, int>(declarations.Count);
         var bySmartPort = new Dictionary<int, int>();
@@ -68,10 +83,10 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
         {
             DriveDeclaration declaration = declarations[index];
             ArgumentNullException.ThrowIfNull(declaration);
-            if (declaration.Unit is < MinimumProfileUnit or > MaximumProfileUnit)
+            if (declaration.Unit < MinimumProfileUnit || declaration.Unit > this.maximumProfileUnit)
             {
                 throw new InvalidOperationException(
-                    $"drive unit {declaration.Unit} is out of range ({MinimumProfileUnit}..{MaximumProfileUnit}).");
+                    $"drive unit {declaration.Unit} is out of range ({MinimumProfileUnit}..{this.maximumProfileUnit}).");
             }
 
             if (!byProfile.TryAdd(declaration.Unit, index))
@@ -140,14 +155,28 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
     /// Builds a table from declarations in profile order.
     /// </summary>
     /// <param name="declarations">The declarations in profile order.</param>
+    /// <param name="maximumProfileUnit">The highest legal profile unit id.</param>
     /// <returns>The unit table.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="declarations"/> or an entry is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when a profile unit is duplicated or outside 1..8.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maximumProfileUnit"/> is outside 1..127.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when a profile unit is duplicated or outside the configured range.</exception>
     /// <exception cref="ArgumentException">Thrown when more than two <see cref="VolumeKind.Floppy525"/> units are present.</exception>
-    public static UnitTable Create(IReadOnlyList<DriveDeclaration> declarations)
+    public static UnitTable Create(
+        IReadOnlyList<DriveDeclaration> declarations,
+        int maximumProfileUnit = MaximumProfileUnit)
     {
         ArgumentNullException.ThrowIfNull(declarations);
-        return declarations.Count == 0 ? EmptyTable : new UnitTable(declarations);
+        if (maximumProfileUnit is < MinimumProfileUnit or > MaximumSupportedProfileUnit)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maximumProfileUnit),
+                maximumProfileUnit,
+                $"Maximum profile unit must be in the range {MinimumProfileUnit}..{MaximumSupportedProfileUnit}.");
+        }
+
+        return declarations.Count == 0 && maximumProfileUnit == MaximumProfileUnit
+            ? EmptyTable
+            : new UnitTable(declarations, maximumProfileUnit);
     }
 
     /// <summary>
@@ -164,7 +193,7 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
     /// <exception cref="ArgumentException">
     /// Thrown when the unit is already configured as a different kind category, or when the result would contain more than two 5.25" units.
     /// </exception>
-    /// <exception cref="InvalidOperationException">Thrown when the profile unit is outside 1..8.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the profile unit is outside the configured range.</exception>
     public UnitTable WithDeclaration(DriveDeclaration declaration)
     {
         ArgumentNullException.ThrowIfNull(declaration);
@@ -202,7 +231,7 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
             next.Add(declaration);
         }
 
-        return Create(next);
+        return Create(next, maximumProfileUnit);
     }
 
     /// <summary>
