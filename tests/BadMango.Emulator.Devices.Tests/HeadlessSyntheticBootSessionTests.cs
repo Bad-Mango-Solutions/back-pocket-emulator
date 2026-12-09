@@ -157,6 +157,107 @@ public sealed class HeadlessSyntheticBootSessionTests
             marker: 0x8B);
     }
 
+    /// <summary>Boots a profile-mounted DrivePort hard disk through a headless session.</summary>
+    [Test]
+    public void DrivePortHardDisk_ProfileMount_BootsThroughSession()
+    {
+        AssertBlockBoot(
+            cardType: "driveport",
+            slot: 5,
+            driveJson: """{ "unit": 1, "kind": "harddisk", "image": "boot.hdv" }""",
+            imageName: "boot.hdv",
+            blockCount: 2,
+            kind: "hardDisk",
+            marker: 0x5C);
+    }
+
+    /// <summary>Mounts and boots every supported Floppy35 size on DrivePort through the session API.</summary>
+    /// <param name="blockCount">A supported Floppy35 block count.</param>
+    [TestCaseSource(nameof(Floppy35BlockCounts))]
+    public void DrivePortFloppy35_SessionMount_BootsThroughSession(int blockCount)
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const byte marker = 0x6D;
+            const int slot = 5;
+            string imagePath = SyntheticBootSupport.WriteSyntheticBootBlockImage(root, "boot.po", blockCount, marker);
+            using Logger logger = new LoggerConfiguration().CreateLogger();
+            using DebugContext context = CreateDiskSession();
+            using IMachine machine = Build(
+                root,
+                Card(
+                    slot,
+                    "driveport",
+                    """{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }"""));
+            context.AttachMachine(machine);
+            var session = new MachineDebugSession(context, logger);
+            session.MountDisk(slot, drive: 1, imagePath);
+            Power(machine);
+
+            AssertMounted(session, slot, "floppy35", blockCount);
+            SyntheticBootSupport.AssertSyntheticBoot(machine, session, slot, marker);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>Boots a 5.25" nibble disk on DrivePort through a headless session.</summary>
+    [Test]
+    public void DrivePortFloppy525Nibble_ProfileMount_BootsThroughSession()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const int slot = 5;
+            const byte marker0 = 0x33;
+            const byte marker1 = 0x77;
+            SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0, marker1, slotPage: (byte)(0xC0 | slot));
+            using Logger logger = new LoggerConfiguration().CreateLogger();
+            using DebugContext context = CreateDiskSession();
+            using IMachine machine = Build(
+                root,
+                Card(
+                    slot,
+                    "driveport",
+                    """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "boot.dsk" } ] }"""));
+            context.AttachMachine(machine);
+            var session = new MachineDebugSession(context, logger);
+            Power(machine);
+
+            DiskDriveSnapshot mounted = FindDrive(session.ListDisks(), slot, drive: 1);
+            machine.Cpu.SetPC(0xC500);
+            RunResult toEntry = session.RunUntil(
+                new RunCondition(RunConditionKind.ProgramCounter, Address: SyntheticBootSupport.BootEntry),
+                new RunBudget(MaxCycles: 1_000_000));
+            RegisterSnapshot atEntry = session.GetRegisters();
+            RunResult halted = session.RunUntil(
+                new RunCondition(RunConditionKind.ProgramCounter, Address: NeverReachedAddress),
+                new RunBudget(MaxCycles: 1_000_000));
+            IReadOnlyList<byte> markers = session.ReadMemory(0x0240, 2).Data;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(mounted.Kind, Is.EqualTo("floppy525"));
+                Assert.That(mounted.HasMedia, Is.True);
+                Assert.That(mounted.ActiveMode, Is.EqualTo(Floppy525Mode.Nibble));
+                Assert.That(toEntry.StopReason, Is.EqualTo(StopReason.Breakpoint), "Nibble boot did not reach $0801.");
+                Assert.That(atEntry.ProgramCounter, Is.EqualTo((ulong)SyntheticBootSupport.BootEntry));
+                Assert.That(atEntry.XRegister, Is.EqualTo((ulong)(slot << 4)));
+                Assert.That(halted.StopReason, Is.EqualTo(StopReason.Halted), "Nibble boot program did not stop the CPU.");
+                Assert.That(halted.Message, Does.Contain(nameof(HaltState.Stp)), "Nibble boot program did not stop on STP.");
+                Assert.That(markers[0], Is.EqualTo(marker0));
+                Assert.That(markers[1], Is.EqualTo(marker1));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>
     /// Mounts a synthetic 35-track Disk II image, then verifies a guest nibble-read loop sees
     /// the address field and encoded sector data.

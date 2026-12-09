@@ -9,6 +9,8 @@ using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Storage;
+using BadMango.Emulator.Storage.Gcr;
+using BadMango.Emulator.Storage.Media;
 
 /// <summary>
 /// Builds synthetic block-0 boot programs and asserts a clean-room slot-ROM boot reaches <c>$0801</c> and stops on <c>STP</c>.
@@ -149,6 +151,95 @@ internal static class SyntheticBootSupport
 
         Assert.Fail($"Boot did not reach $0801 or halt within {MaxSteps} steps.");
         return false;
+    }
+
+    /// <summary>
+    /// Writes a synthetic 35-track DOS-order <c>.dsk</c> whose track-0 sector 0 is a boot sector that stores
+    /// <paramref name="marker0"/> at <c>$0240</c>, calls the slot's <c>$Cn5C</c> reader, then stores the first byte of
+    /// track-0 sector 1 (<paramref name="marker1"/>) at <c>$0241</c> and stops on <c>STP</c>.
+    /// </summary>
+    /// <param name="path">The image path to write.</param>
+    /// <param name="marker0">The marker byte stored at <c>$0240</c>.</param>
+    /// <param name="marker1">The first byte of track-0 sector 1, stored at <c>$0241</c> after the <c>$Cn5C</c> read.</param>
+    /// <param name="slotPage">The slot page (<c>$C0 | slot</c>) the boot sector calls back into.</param>
+    public static void WriteSyntheticBootDsk(string path, byte marker0, byte marker1, byte slotPage = 0xC7)
+    {
+        const int tracks = 35;
+        const int sectorsPerTrack = 16;
+        const int bytesPerSector = 256;
+        byte[] image = new byte[tracks * sectorsPerTrack * bytesPerSector];
+
+        byte[] sector0 = new byte[bytesPerSector];
+        FillBootSector(sector0, marker0, slotPage);
+        byte[] sector1 = new byte[bytesPerSector];
+        sector1[0x00] = marker1;
+
+        WritePhysicalSector(image, track: 0, sector: 0, sector0);
+        WritePhysicalSector(image, track: 0, sector: 1, sector1);
+        File.WriteAllBytes(path, image);
+    }
+
+    /// <summary>Fills a 256-byte track-0 sector 0 with the synthetic DOS 3.3 boot program.</summary>
+    /// <param name="sector">The sector buffer.</param>
+    /// <param name="marker0">The marker byte stored at <c>$0240</c>.</param>
+    /// <param name="slotPage">The slot page (<c>$C0 | slot</c>) the boot sector calls back into.</param>
+    internal static void FillBootSector(Span<byte> sector, byte marker0, byte slotPage = 0xC7)
+    {
+        sector[0x00] = 0x01;
+        sector[0x01] = 0xA5; // LDA $3D
+        sector[0x02] = 0x3D;
+        sector[0x03] = 0xC9; // CMP #$01
+        sector[0x04] = 0x01;
+        sector[0x05] = 0xD0; // BNE done
+        sector[0x06] = 0x1D;
+        sector[0x07] = 0xA9; // LDA #marker0
+        sector[0x08] = marker0;
+        sector[0x09] = 0x8D; // STA $0240
+        sector[0x0A] = 0x40;
+        sector[0x0B] = 0x02;
+        sector[0x0C] = 0xA9; // LDA #$00
+        sector[0x0D] = 0x00;
+        sector[0x0E] = 0x85; // STA $26
+        sector[0x0F] = 0x26;
+        sector[0x10] = 0xA9; // LDA #$09
+        sector[0x11] = 0x09;
+        sector[0x12] = 0x85; // STA $27
+        sector[0x13] = 0x27;
+        sector[0x14] = 0xA9; // LDA #$01
+        sector[0x15] = 0x01;
+        sector[0x16] = 0x85; // STA $3D
+        sector[0x17] = 0x3D;
+        sector[0x18] = 0xA9; // LDA #$00
+        sector[0x19] = 0x00;
+        sector[0x1A] = 0x85; // STA $41
+        sector[0x1B] = 0x41;
+        sector[0x1C] = 0xA9; // LDA #$C7
+        sector[0x1D] = slotPage;
+        sector[0x1E] = 0x48; // PHA
+        sector[0x1F] = 0xA9; // LDA #$5B
+        sector[0x20] = 0x5B;
+        sector[0x21] = 0x48; // PHA
+        sector[0x22] = 0x60; // RTS -> $C75C
+        sector[0x23] = 0xEA; // padding
+        sector[0x24] = 0xAD; // done: LDA $0900
+        sector[0x25] = 0x00;
+        sector[0x26] = 0x09;
+        sector[0x27] = 0x8D; // STA $0241
+        sector[0x28] = 0x41;
+        sector[0x29] = 0x02;
+        sector[0x2A] = 0xDB; // STP
+    }
+
+    /// <summary>Copies a 256-byte sector into a DOS-order 5.25" image at the given physical track and sector.</summary>
+    /// <param name="destination">The image bytes.</param>
+    /// <param name="track">The track number.</param>
+    /// <param name="sector">The physical sector number.</param>
+    /// <param name="source">The sector data.</param>
+    internal static void WritePhysicalSector(byte[] destination, int track, int sector, byte[] source)
+    {
+        int logical = SectorSkew.PhysicalToLogical(SectorOrder.Dos33, sector);
+        int offset = ((track * 16) + logical) * GcrEncoder.BytesPerSector;
+        source.CopyTo(destination, offset);
     }
 
     private static void RunUntilHalt(IMachine machine)
