@@ -258,10 +258,8 @@ public sealed class UnitTableTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(table.MaximumProfileUnit, Is.EqualTo(127));
             Assert.That(table.TryGetByProfileUnit(9, out _), Is.True);
             Assert.That(table.TryGetByProfileUnit(127, out _), Is.True);
-            Assert.That(updated.MaximumProfileUnit, Is.EqualTo(127));
             Assert.That(updated.TryGetByProfileUnit(64, out _), Is.True);
             Assert.That(
                 () => UnitTable.Create([Declaration(128, VolumeKind.HardDisk)], maximumProfileUnit: 127),

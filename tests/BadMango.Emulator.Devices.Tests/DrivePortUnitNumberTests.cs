@@ -85,7 +85,6 @@ public sealed class DrivePortUnitNumberTests
         Assert.Multiple(() =>
         {
             Assert.That(card.MaxUnits, Is.EqualTo(127));
-            Assert.That(card.UnitTable.MaximumProfileUnit, Is.EqualTo(127));
             Assert.That(card.UnitTable.TryGetByProfileUnit(9, out _), Is.True);
             Assert.That(card.UnitTable.TryGetByProfileUnit(127, out _), Is.True);
             Assert.That(card.TryGetBlockUnitForProfileUnit(9, out int unit9, out _), Is.True);

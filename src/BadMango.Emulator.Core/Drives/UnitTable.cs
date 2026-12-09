@@ -41,7 +41,7 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
     /// <summary>
     /// The default highest legal profile unit id.
     /// </summary>
-    public const int DefaultMaximumProfileUnit = 8;
+    public const int MaximumProfileUnit = 8;
 
     /// <summary>
     /// The largest supported highest profile unit id.
@@ -53,18 +53,19 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
     /// </summary>
     public const int MaximumFloppyDrives = 2;
 
-    private static readonly UnitTable EmptyTable = new([], DefaultMaximumProfileUnit);
+    private static readonly UnitTable EmptyTable = new([], MaximumProfileUnit);
 
     private readonly UnitDescriptor[] units;
     private readonly Dictionary<int, int> profileOrderByUnit;
     private readonly Dictionary<int, int> orderBySmartPortNumber;
     private readonly Dictionary<int, int> orderByFloppyDriveIndex;
+    private readonly int maximumProfileUnit;
 
     private UnitTable(IReadOnlyList<DriveDeclaration> declarations, int maximumProfileUnit)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumProfileUnit, MinimumProfileUnit);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumProfileUnit, MaximumSupportedProfileUnit);
-        MaximumProfileUnit = maximumProfileUnit;
+        this.maximumProfileUnit = maximumProfileUnit;
         var built = new UnitDescriptor[declarations.Count];
         var byProfile = new Dictionary<int, int>(declarations.Count);
         var bySmartPort = new Dictionary<int, int>();
@@ -76,10 +77,10 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
         {
             DriveDeclaration declaration = declarations[index];
             ArgumentNullException.ThrowIfNull(declaration);
-            if (declaration.Unit < MinimumProfileUnit || declaration.Unit > MaximumProfileUnit)
+            if (declaration.Unit < MinimumProfileUnit || declaration.Unit > this.maximumProfileUnit)
             {
                 throw new InvalidOperationException(
-                    $"drive unit {declaration.Unit} is out of range ({MinimumProfileUnit}..{MaximumProfileUnit}).");
+                    $"drive unit {declaration.Unit} is out of range ({MinimumProfileUnit}..{this.maximumProfileUnit}).");
             }
 
             if (!byProfile.TryAdd(declaration.Unit, index))
@@ -130,11 +131,6 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
     /// </summary>
     public static UnitTable Empty => EmptyTable;
 
-    /// <summary>
-    /// Gets the highest legal profile unit id for this table.
-    /// </summary>
-    public int MaximumProfileUnit { get; }
-
     /// <inheritdoc />
     public int Count => units.Length;
 
@@ -161,12 +157,12 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
     /// <exception cref="ArgumentException">Thrown when more than two <see cref="VolumeKind.Floppy525"/> units are present.</exception>
     public static UnitTable Create(
         IReadOnlyList<DriveDeclaration> declarations,
-        int maximumProfileUnit = DefaultMaximumProfileUnit)
+        int maximumProfileUnit = MaximumProfileUnit)
     {
         ArgumentNullException.ThrowIfNull(declarations);
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumProfileUnit, MinimumProfileUnit);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumProfileUnit, MaximumSupportedProfileUnit);
-        return declarations.Count == 0 && maximumProfileUnit == DefaultMaximumProfileUnit
+        return declarations.Count == 0 && maximumProfileUnit == MaximumProfileUnit
             ? EmptyTable
             : new UnitTable(declarations, maximumProfileUnit);
     }
@@ -223,7 +219,7 @@ public sealed class UnitTable : IReadOnlyList<UnitDescriptor>
             next.Add(declaration);
         }
 
-        return Create(next, MaximumProfileUnit);
+        return Create(next, maximumProfileUnit);
     }
 
     /// <summary>

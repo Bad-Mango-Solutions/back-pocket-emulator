@@ -889,7 +889,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     public void Mount(int profileUnit, DiskImageOpenResult openResult, string resolvedPath, StorageMountOptions options)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(profileUnit, UnitTable.MinimumProfileUnit);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(profileUnit, unitTable.MaximumProfileUnit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(profileUnit, MaxUnits);
         ArgumentNullException.ThrowIfNull(openResult);
         ArgumentException.ThrowIfNullOrWhiteSpace(resolvedPath);
         if (!unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor))
@@ -958,7 +958,7 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     public StorageEjectReceipt Eject(int profileUnit, StorageEjectOptions options)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(profileUnit, UnitTable.MinimumProfileUnit);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(profileUnit, unitTable.MaximumProfileUnit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(profileUnit, MaxUnits);
         if (!unitTable.TryGetByProfileUnit(profileUnit, out UnitDescriptor? descriptor))
         {
             throw new ArgumentOutOfRangeException(nameof(profileUnit), profileUnit, $"Drive {profileUnit} is not configured.");
