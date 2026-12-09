@@ -35,6 +35,7 @@ internal static class SyntheticBootSupport
     /// <returns>The path of the written image.</returns>
     public static string WriteSyntheticBootBlockImage(string root, string name, int blockCount, byte marker)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(blockCount, 1);
         var image = new byte[blockCount * BlockDriveMediaSizes.BlockSize];
         image[1] = 0xA9;
         image[2] = marker;
