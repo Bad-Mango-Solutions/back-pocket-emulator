@@ -151,6 +151,20 @@ public class MachineProfileSchemaTests
     }
 
     /// <summary>
+    /// Every checked-in storage example validates against the embedded machine profile schema.
+    /// </summary>
+    /// <param name="profileFileName">The example profile file name.</param>
+    [TestCase("pocket2e-a2-enh-disk.json")]
+    [TestCase("pocket2e-a2-enh-hd.json")]
+    [TestCase("pocket2e-a2-enh-scsi.json")]
+    public void StorageExampleProfile_IsValid(string profileFileName)
+    {
+        string profilePath = Path.Join(LocateRepositoryRoot(), "profiles", profileFileName);
+
+        Assert.That(() => MachineProfileSchema.Validate(File.ReadAllText(profilePath)), Throws.Nothing);
+    }
+
+    /// <summary>
     /// Storage-card configs reject legacy and unknown card-level keys.
     /// </summary>
     [Test]
@@ -527,5 +541,27 @@ public class MachineProfileSchemaTests
                 "guestOs": { "detect": false, "callLog": "off" }
             }
             """;
+    }
+
+    /// <summary>
+    /// Finds the repository root by walking up from the test output directory.
+    /// </summary>
+    /// <returns>The directory that contains <c>BackPocketEmulator.slnx</c> and <c>profiles/</c>.</returns>
+    private static string LocateRepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Join(directory.FullName, "BackPocketEmulator.slnx"))
+                && Directory.Exists(Path.Join(directory.FullName, "profiles")))
+            {
+                return directory.FullName;
+            }
+
+            directory = directory.Parent;
+        }
+
+        throw new DirectoryNotFoundException(
+            $"Could not locate the repository root from {AppContext.BaseDirectory}.");
     }
 }

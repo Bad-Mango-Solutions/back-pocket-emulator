@@ -7,6 +7,8 @@ namespace BadMango.Emulator.Tests;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Devices;
+using BadMango.Emulator.Storage.Media;
 
 /// <summary>
 /// Loads every shipped profile through <see cref="MachineFactory.CreateMachine"/>.
@@ -14,6 +16,10 @@ using BadMango.Emulator.Debug.Infrastructure;
 [TestFixture]
 public sealed class ShippedProfileLoadTests
 {
+    private const int BlockSize = 512;
+    private const int DefaultRamUnitBlocks = 2048;
+    private const long DiskIiSectorImageSize = 35L * 16 * 256;
+
     /// <summary>
     /// Verifies that each file under <c>profiles/</c> builds a machine.
     /// </summary>
@@ -32,6 +38,7 @@ public sealed class ShippedProfileLoadTests
             MachineProfile profile = loader.LoadProfileFromFile(profilePath);
             var resolver = new ProfilePathResolver(libraryRoot, profilePath);
             WriteBlankLibraryRoms(profile, resolver, libraryRoot);
+            WriteSyntheticLibraryImages(profile, resolver, libraryRoot);
 
             using IMachine machine = MachineFactory.CreateMachine(profile, resolver);
 
@@ -75,6 +82,70 @@ public sealed class ShippedProfileLoadTests
                         $"{fileName} slot {card.Slot} ({card.Type})");
                 }
             }
+        });
+    }
+
+    /// <summary>
+    /// Verifies that the Disk II storage example profile mounts a synthetic image on the controller.
+    /// </summary>
+    [Test]
+    public void DiskIiStorageExampleProfile_MountsSyntheticImage()
+    {
+        WithStorageExampleMachine("pocket2e-a2-enh-disk.json", (machine, libraryRoot) =>
+        {
+            ISlotManager slotManager = machine.GetComponent<ISlotManager>()!;
+            var controller = (DiskIIController)slotManager.GetCard(6)!;
+            DriveSnapshot snapshot = controller.GetDriveSnapshot(0);
+            Assert.Multiple(() =>
+            {
+                Assert.That(snapshot.HasMedia, Is.True);
+                Assert.That(snapshot.MountedImagePath, Is.EqualTo(Path.Join(libraryRoot, "disks", "example.dsk")));
+            });
+        });
+    }
+
+    /// <summary>
+    /// Verifies that the SmartPort storage example profile mounts a synthetic hard-disk image
+    /// and keeps its empty 3.5-inch unit removable.
+    /// </summary>
+    [Test]
+    public void SmartPortStorageExampleProfile_MountsSyntheticImage()
+    {
+        WithStorageExampleMachine("pocket2e-a2-enh-hd.json", (machine, libraryRoot) =>
+        {
+            ISlotManager slotManager = machine.GetComponent<ISlotManager>()!;
+            var controller = (SmartPortCard)slotManager.GetCard(7)!;
+            BlockUnitSnapshot hardDisk = controller.GetUnit(0);
+            BlockUnitSnapshot emptyFloppy35 = controller.GetUnit(2);
+            Assert.Multiple(() =>
+            {
+                Assert.That(hardDisk.HasMedia, Is.True);
+                Assert.That(hardDisk.BlockCount, Is.EqualTo(8192));
+                Assert.That(hardDisk.ImagePath, Is.EqualTo(Path.Join(libraryRoot, "disks", "example.hdv")));
+                Assert.That(emptyFloppy35.HasMedia, Is.False);
+                Assert.That(emptyFloppy35.Removable, Is.True);
+                Assert.That(emptyFloppy35.Kind, Is.EqualTo(VolumeKind.Floppy35));
+            });
+        });
+    }
+
+    /// <summary>
+    /// Verifies that the SCSI storage example profile mounts a synthetic hard-disk image.
+    /// </summary>
+    [Test]
+    public void ScsiStorageExampleProfile_MountsSyntheticImage()
+    {
+        WithStorageExampleMachine("pocket2e-a2-enh-scsi.json", (machine, libraryRoot) =>
+        {
+            ISlotManager slotManager = machine.GetComponent<ISlotManager>()!;
+            var controller = (ScsiCard)slotManager.GetCard(7)!;
+            BlockUnitSnapshot hardDisk = controller.GetUnit(0);
+            Assert.Multiple(() =>
+            {
+                Assert.That(hardDisk.HasMedia, Is.True);
+                Assert.That(hardDisk.BlockCount, Is.EqualTo(8192));
+                Assert.That(hardDisk.ImagePath, Is.EqualTo(Path.Join(libraryRoot, "disks", "example-scsi.hdv")));
+            });
         });
     }
 
@@ -190,6 +261,36 @@ public sealed class ShippedProfileLoadTests
         };
     }
 
+    /// <summary>
+    /// Builds a machine from a storage example profile with synthetic <c>library://</c> images
+    /// in a temporary library, runs <paramref name="assertMounted"/>, and deletes the library.
+    /// </summary>
+    /// <param name="profileFileName">The example profile file name.</param>
+    /// <param name="assertMounted">Assertions to run against the built machine and temporary library root.</param>
+    private static void WithStorageExampleMachine(string profileFileName, Action<IMachine, string> assertMounted)
+    {
+        string profilesDirectory = Path.Join(LocateRepositoryRoot(), "profiles");
+        string profilePath = Path.Join(profilesDirectory, profileFileName);
+        string libraryRoot = Path.Join(Path.GetTempPath(), "bpe-profile-mount-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(libraryRoot);
+
+        try
+        {
+            var loader = new MachineProfileLoader(profilesDirectory);
+            MachineProfile profile = loader.LoadProfileFromFile(profilePath);
+            var resolver = new ProfilePathResolver(libraryRoot, profilePath);
+            WriteBlankLibraryRoms(profile, resolver, libraryRoot);
+            WriteSyntheticLibraryImages(profile, resolver, libraryRoot);
+
+            using IMachine machine = MachineFactory.CreateMachine(profile, resolver);
+            assertMounted(machine, libraryRoot);
+        }
+        finally
+        {
+            Directory.Delete(libraryRoot, recursive: true);
+        }
+    }
+
     private static void WriteBlankLibraryRoms(
         MachineProfile profile,
         ProfilePathResolver resolver,
@@ -223,13 +324,7 @@ public sealed class ShippedProfileLoadTests
         }
 
         string resolvedPath = Path.GetFullPath(resolver.Resolve(romImage.Source));
-        string libraryPrefix = Path.GetFullPath(libraryRoot).TrimEnd(Path.DirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
-        if (!resolvedPath.StartsWith(libraryPrefix, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"ROM '{romImage.Name}' resolved outside the temporary library.");
-        }
+        AssertLibraryPath(libraryRoot, resolvedPath, $"ROM '{romImage.Name}'");
 
         string? directory = Path.GetDirectoryName(resolvedPath);
         if (!string.IsNullOrEmpty(directory))
@@ -240,6 +335,49 @@ public sealed class ShippedProfileLoadTests
         uint size = HexParser.ParseUInt32(romImage.Size);
         using var stream = new FileStream(resolvedPath, FileMode.Create, FileAccess.Write, FileShare.None);
         stream.SetLength(size);
+    }
+
+    private static void WriteSyntheticLibraryImages(
+        MachineProfile profile,
+        ProfilePathResolver resolver,
+        string libraryRoot)
+    {
+        foreach (SlotCardProfile card in profile.Devices?.Slots?.Cards ?? [])
+        {
+            foreach (DriveDeclaration drive in SlotCardDriveParser.Parse(card))
+            {
+                if (string.IsNullOrWhiteSpace(drive.Image)
+                    || !drive.Image.StartsWith("library://", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string resolvedPath = Path.GetFullPath(resolver.Resolve(drive.Image));
+                AssertLibraryPath(libraryRoot, resolvedPath, $"Image '{drive.Image}'");
+                string? directory = Path.GetDirectoryName(resolvedPath);
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                long length = card.Type.Equals("disk-ii-compatible", StringComparison.OrdinalIgnoreCase)
+                    ? DiskIiSectorImageSize
+                    : BlockSize * (long)(drive.Blocks ?? DefaultRamUnitBlocks);
+                using var stream = new FileStream(resolvedPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                stream.SetLength(length);
+            }
+        }
+    }
+
+    private static void AssertLibraryPath(string libraryRoot, string resolvedPath, string description)
+    {
+        string libraryPrefix = Path.GetFullPath(libraryRoot).TrimEnd(Path.DirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        if (!resolvedPath.StartsWith(libraryPrefix, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"{description} resolved to '{resolvedPath}', outside the temporary library.");
+        }
     }
 
     private static IEnumerable<string> ShippedProfileFileNames()

@@ -18,7 +18,7 @@
                 "source": "library://roms/a2-enh-expansion.rom",
                 "size": "0xf00",
                 "required": true,
-                "on-verification-fail": "stop"
+                "on_verification_fail": "stop"
             },
             {
                 "name": "a2-monitor-rom",
