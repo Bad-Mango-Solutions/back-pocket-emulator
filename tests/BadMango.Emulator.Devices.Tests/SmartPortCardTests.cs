@@ -62,7 +62,9 @@ public sealed class SmartPortCardTests
     private const byte ProdosMaximumKernelVersion = 0x24;
     private const ushort ProdosUnreachableProgramCounter = 0xFFFF;
     private const int ProdosDeviceListCapacity = 14;
-    private const int ProdosMirroredUnitCount = 4;
+    private const ushort ProdosDeviceDriverTable = 0xBF10;
+    private const byte ProdosSlotDriveMask = 0xF0;
+    private const byte ProdosRamDiskSlotDrive = 0xB0;
     private const int ProdosBootStableSamples = 3;
     private const ulong ProdosBootRunCycles = 1_000_000;
     private const int ProdosBootRunLimit = 20;
@@ -2536,15 +2538,34 @@ public sealed class SmartPortCardTests
     /// Opt-in ProDOS 2.x boot check for a six-unit DrivePort without duplicate device mappings.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Set <c>BMS_APPLE_ROM_PATH</c> to the user-supplied Apple IIe system ROM and
     /// <c>BMS_PRODOS_2X_IMAGE_PATH</c> to a bootable ProDOS 8 2.x image (KVERSION
-    /// <c>$21</c>-<c>$24</c>, including ProDOS 2.4.x). The image is mounted on a
-    /// <c>floppy35</c> unit, so it must be an 800K (1600-block) image such as a
-    /// <c>.po</c> or <c>.2mg</c> file; a 140K 5.25" image is rejected when the machine is built. When the image variable
-    /// is unset, the test looks for <c>library://disks/prodos2.po</c> under
-    /// <c>~/.backpocket</c>. The test is explicit and uses assumptions for missing files.
-    /// It expects ProDOS to finish building the global-page device list before checking
-    /// the slot-5/slot-2 DrivePort mappings and SmartPort-numbered high units.
+    /// <c>$21</c>-<c>$24</c>, including ProDOS 2.4.x). When the image variable is unset, the test
+    /// looks for <c>library://disks/prodos2.po</c> under <c>~/.backpocket</c>. The test is explicit
+    /// and uses assumptions for missing files and for an image whose KVERSION is outside that range.
+    /// </para>
+    /// <para>
+    /// Unit 1 is <c>floppy35</c> when the opened image is a 3.5&quot; size of at most 800K
+    /// (<see cref="MediaFormats.Apple800K"/>, 1600 blocks), so an 800K <c>.po</c> or <c>.2mg</c>
+    /// still mounts as a 3.5&quot; disk. A larger volume is <c>harddisk</c>. That includes a 1,440K
+    /// (2,880-block) ProDOS 2.4.3 <c>.2mg</c>, which does not fit the 800K bay the previous test required.
+    /// Units 2-6 stay empty <c>floppy35</c> disks. <c>.hdv</c> and <c>.po</c> images use the same rule.
+    /// </para>
+    /// <para>
+    /// The machine is the enhanced IIe motherboard used by the headless ProDOS boots: keyboard, video,
+    /// game I/O, language card, and extended 80-column card, plus the system ROM at <c>$D000</c>.
+    /// Power-on resets into that ROM and the autostart scan boots slot 5. Jumping straight to
+    /// <c>$Cn00</c> skipped monitor setup, and the old profile had no language card, so ProDOS could
+    /// not install its kernel. Power-on memory then left KVERSION (<c>$BFFF</c>) at 0 and DEVCNT
+    /// (<c>$BF31</c>) at <c>$FF</c> for the whole cycle budget.
+    /// </para>
+    /// <para>
+    /// ProDOS 8 Technical Notes #20 and #21: mask <c>DEVLST</c> with <c>$F0</c> before using it.
+    /// That nibble is DSSS (drive and slot). The low nibble is not the SmartPort unit number.
+    /// ProDOS 2.4.x remaps SmartPort units 3 and up into vacant slots through RAM drivers in
+    /// <c>DEVADR</c> (<c>$BF10</c>-<c>$BF2F</c>), so this test does not expect the ProDOS 1.x slot-2 mirror.
+    /// </para>
     /// </remarks>
     [Test]
     [Explicit("Requires user-supplied Apple ROM and ProDOS 2.x image. CI does not run this test.")]
@@ -2556,6 +2577,8 @@ public sealed class SmartPortCardTests
             Environment.GetEnvironmentVariable("BMS_PRODOS_2X_IMAGE_PATH"),
             "library://disks/prodos2.po");
         Assume.That(File.Exists(imagePath), Is.True, $"Missing user-supplied ProDOS 2.x image path: {imagePath}");
+        int blockCount = ReadUserImageBlockCount(imagePath);
+        string bootKind = ProdosDrivePortBootKind(blockCount);
 
         string root = CreateTempRoot();
         try
@@ -2569,7 +2592,7 @@ public sealed class SmartPortCardTests
                 {
                   "maxUnits": {{configuredUnitCount}},
                   "drives": [
-                    { "unit": 1, "kind": "floppy35", "image": "{{mountedName}}" },
+                    { "unit": 1, "kind": "{{bootKind}}", "image": "{{mountedName}}" },
                     { "unit": 2, "kind": "floppy35" },
                     { "unit": 3, "kind": "floppy35" },
                     { "unit": 4, "kind": "floppy35" },
@@ -2584,35 +2607,108 @@ public sealed class SmartPortCardTests
                 Type = "driveport",
                 Config = config.RootElement.Clone(),
             };
-            using IMachine machine = BuildWithSystemRom(root, stagedRom, card);
+            using IMachine machine = BuildWithSystemRom(root, stagedRom, ProdosBootMotherboard(), card);
             Power(machine);
-
-            bool reachedBootEntry = SyntheticBootSupport.RunBootToEntry(machine, slot: 5);
-            Assume.That(reachedBootEntry, Is.True, "The user-supplied ProDOS 2.x image did not reach the boot entry.");
             using Logger logger = new LoggerConfiguration().CreateLogger();
             using var output = new StringWriter();
             using var error = new StringWriter();
             using var context = new DebugContext(new CommandDispatcher(), output, error);
             context.AttachMachine(machine);
             var session = new MachineDebugSession(context, logger);
-            byte[] devices = RunUntilProdosDeviceListIsStable(session);
-            int[] drivePortUnits = Enumerable.Range(UnitTable.MinimumProfileUnit, configuredUnitCount).ToArray();
+            byte[]? devices = RunUntilProdosDeviceListIsStable(session, out byte kernelVersion, out byte deviceCountMinusOne);
+            string kernelVersionMessage =
+                $"KVERSION is ${kernelVersion:X2} and DEVCNT is ${deviceCountMinusOne:X2}. "
+                + $"ProDOS 2.x installs KVERSION ${ProdosMinimumKernelVersion:X2}-{ProdosMaximumKernelVersion:X2}.";
+            Assume.That(
+                kernelVersion is >= ProdosMinimumKernelVersion and <= ProdosMaximumKernelVersion,
+                kernelVersionMessage);
+            Assert.That(
+                devices,
+                Is.Not.Null,
+                "ProDOS 2.x did not produce a stable DEVCNT/DEVLST table within the explicit-test cycle budget.");
+            if (devices is null)
+            {
+                return;
+            }
+
+            int deviceCount = deviceCountMinusOne + 1;
+            byte[] deviceList = devices;
+            bool ramDisk = deviceList.Any(static entry => (entry & ProdosSlotDriveMask) == ProdosRamDiskSlotDrive);
+            int expectedCount = configuredUnitCount + (ramDisk ? 1 : 0);
+            byte[] drivePortEntries = deviceList
+                .Where(static entry => (entry & ProdosSlotDriveMask) != ProdosRamDiskSlotDrive)
+                .ToArray();
+            string listed = string.Join(", ", deviceList.Select(static entry => $"${entry:X2}"));
 
             Assert.Multiple(() =>
             {
-                Assert.That(devices.Length, Is.EqualTo(devices.Distinct().Count()), "DEVLST contains a duplicate device entry.");
-                foreach (int profileUnit in drivePortUnits)
+                Assert.That(deviceCount, Is.EqualTo(expectedCount), $"DEVCNT + 1 is {deviceCount}; DEVLST is {listed}.");
+                Assert.That(deviceList, Has.Length.EqualTo(deviceCount));
+                Assert.That(
+                    deviceList.Select(static entry => (byte)(entry & ProdosSlotDriveMask)).ToArray(),
+                    Is.Unique,
+                    $"DEVLST DSSS values are not unique: {listed}.");
+                Assert.That(drivePortEntries, Has.Length.EqualTo(configuredUnitCount), $"DrivePort DEVLST entries are {listed}.");
+                foreach (byte entry in drivePortEntries)
                 {
-                    byte slotAndDrive = ProdosSlotAndDrive(profileUnit);
-                    int? smartPortNumber = profileUnit > ProdosMirroredUnitCount ? profileUnit : null;
-                    int matches = devices.Count(device =>
-                        (device & 0xF0) == slotAndDrive
-                        && (smartPortNumber is null || (device & 0x0F) == smartPortNumber));
+                    ushort driver = ReadProdosDriverAddress(session, entry);
                     Assert.That(
-                        matches,
-                        Is.EqualTo(1),
-                        $"DrivePort profile unit {profileUnit} is not present exactly once in ProDOS DEVLST.");
+                        driver,
+                        Is.Not.EqualTo((ushort)0),
+                        $"DEVADR for DEVLST ${entry:X2} is zero.");
                 }
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies unit 1 stays a 3.5&quot; disk through 800K and becomes a hard disk above that.
+    /// </summary>
+    [Test]
+    public void ProdosDrivePortBootKind_SelectsFloppy35OnlyThrough800K()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(ProdosDrivePortBootKind(MediaFormats.Apple400K.BlockCount), Is.EqualTo("floppy35"));
+            Assert.That(ProdosDrivePortBootKind(MediaFormats.Pc720K.BlockCount), Is.EqualTo("floppy35"));
+            Assert.That(ProdosDrivePortBootKind(MediaFormats.Apple800K.BlockCount), Is.EqualTo("floppy35"));
+            Assert.That(ProdosDrivePortBootKind(MediaFormats.Apple800K.BlockCount + 1), Is.EqualTo("harddisk"));
+            Assert.That(ProdosDrivePortBootKind(MediaFormats.Pc1440K.BlockCount), Is.EqualTo("harddisk"));
+        });
+    }
+
+    /// <summary>
+    /// Verifies the ProDOS 2.x opt-in machine builds the motherboard that boot needs.
+    /// </summary>
+    [Test]
+    public void ProdosBootMotherboard_BuildsLanguageCardAndAuxMemory()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string stagedRom = Path.Join(root, "system-rom.bin");
+            File.WriteAllBytes(stagedRom, new byte[SystemRomLength]);
+            using JsonDocument config = JsonDocument.Parse("""{ "drives": [ { "unit": 1, "kind": "floppy35" } ] }""");
+            var card = new SlotCardProfile
+            {
+                Slot = 5,
+                Type = "driveport",
+                Config = config.RootElement.Clone(),
+            };
+            using IMachine machine = BuildWithSystemRom(root, stagedRom, ProdosBootMotherboard(), card);
+            Power(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(machine.GetComponent<LanguageCardDevice>(), Is.Not.Null);
+                Assert.That(machine.GetComponent<Extended80ColumnDevice>(), Is.Not.Null);
+                Assert.That(machine.GetComponent<AppleIIeKeyboard>(), Is.Not.Null);
+                Assert.That(machine.GetComponent<VideoDevice>(), Is.Not.Null);
+                Assert.That(machine.GetComponent<GameIOController>(), Is.Not.Null);
             });
         }
         finally
@@ -3258,26 +3354,21 @@ public sealed class SmartPortCardTests
     private static string UserLibraryRoot()
         => Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".backpocket");
 
-    private static byte ProdosSlotAndDrive(int profileUnit) => profileUnit switch
-    {
-        1 => 0x50,
-        2 => 0xD0,
-        3 => 0x20,
-        4 => 0xA0,
-        _ when (profileUnit & 1) != 0 => 0x50,
-        _ => 0xD0,
-    };
-
-    private static byte[] RunUntilProdosDeviceListIsStable(MachineDebugSession session)
+    private static byte[]? RunUntilProdosDeviceListIsStable(
+        MachineDebugSession session,
+        out byte kernelVersion,
+        out byte deviceCountMinusOne)
     {
         byte[] previous = [];
         int stableSamples = 0;
+        kernelVersion = 0;
+        deviceCountMinusOne = 0;
         for (int run = 0; run < ProdosBootRunLimit; run++)
         {
-            byte deviceCountMinusOne = session.ReadMemory(ProdosDeviceCountAddress, 1).Data[0];
+            deviceCountMinusOne = session.ReadMemory(ProdosDeviceCountAddress, 1).Data[0];
             IReadOnlyList<byte> deviceList = session.ReadMemory(ProdosDeviceListAddress, ProdosDeviceListCapacity).Data;
-            byte kVersion = session.ReadMemory(ProdosKernelVersionAddress, 1).Data[0];
-            bool isProDos2X = kVersion is >= ProdosMinimumKernelVersion and <= ProdosMaximumKernelVersion;
+            kernelVersion = session.ReadMemory(ProdosKernelVersionAddress, 1).Data[0];
+            bool isProDos2X = kernelVersion is >= ProdosMinimumKernelVersion and <= ProdosMaximumKernelVersion;
             bool hasValidCount = deviceCountMinusOne < ProdosDeviceListCapacity;
             int deviceCount = deviceCountMinusOne + 1;
             byte[] current = hasValidCount
@@ -3305,8 +3396,42 @@ public sealed class SmartPortCardTests
             Assert.That(result.StopReason, Is.Not.EqualTo(StopReason.Error), result.Message);
         }
 
-        Assert.Fail("ProDOS did not produce a stable DEVCNT/DEVLST table within the explicit-test cycle budget.");
-        return [];
+        return null;
+    }
+
+    private static ushort ReadProdosDriverAddress(MachineDebugSession session, byte deviceEntry)
+    {
+        int index = (deviceEntry & ProdosSlotDriveMask) >> 4;
+        IReadOnlyList<byte> vector = session.ReadMemory((uint)(ProdosDeviceDriverTable + (index * 2)), 2).Data;
+        return (ushort)(vector[0] | (vector[1] << 8));
+    }
+
+    private static string ProdosDrivePortBootKind(int blockCount)
+        => blockCount <= MediaFormats.Apple800K.BlockCount && BlockDriveMediaSizes.IsAllowed("floppy35", blockCount)
+            ? "floppy35"
+            : "harddisk";
+
+    private static List<MotherboardDeviceEntry> ProdosBootMotherboard()
+        =>
+        [
+            new() { Type = "keyboard", Name = "Keyboard" },
+            new() { Type = "video", Name = "Video" },
+            new() { Type = "gameio", Name = "Game I/O" },
+            new() { Type = "languagecard", Name = "Language Card" },
+            new() { Type = "extended80column", Name = "Extended 80-Column Card" },
+        ];
+
+    private static int ReadUserImageBlockCount(string path)
+    {
+        using DiskImageOpenResult opened = new DiskImageFactory().Open(path, forceReadOnly: true);
+        IBlockMedia? media = opened switch
+        {
+            Image525AndBlockResult both => both.BlockMedia,
+            ImageBlockResult blocks => blocks.Media,
+            _ => null,
+        };
+        Assume.That(media, Is.Not.Null, $"User-supplied ProDOS image has no block view: {path}");
+        return media!.BlockCount;
     }
 
     private static string ResolveUserPath(string? overridePath, string libraryUri)
@@ -3428,9 +3553,23 @@ public sealed class SmartPortCardTests
     }
 
     private static IMachine BuildWithSystemRom(string directory, string systemRomPath, params SlotCardProfile[] cards)
+        => BuildWithSystemRom(directory, systemRomPath, motherboard: null, cards);
+
+    private static IMachine BuildWithSystemRom(
+        string directory,
+        string systemRomPath,
+        IReadOnlyList<MotherboardDeviceEntry>? motherboard,
+        params SlotCardProfile[] cards)
     {
         string romSize = $"0x{SystemRomLength:X}";
         MachineProfile profile = Profile(cards);
+        DevicesProfile devices = profile.Devices
+            ?? throw new InvalidOperationException("The system-ROM profile has no devices section.");
+        if (motherboard is not null)
+        {
+            devices.Motherboard = [.. motherboard];
+        }
+
         profile.Memory.RomImages =
         [
             new RomImageProfile
