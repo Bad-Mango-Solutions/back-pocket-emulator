@@ -497,7 +497,7 @@ Block size is 512. Block count MUST be in 1..65535 at mount. Mount outside that 
 | Command | Behavior |
 |---|---|
 | Status, unit 0 | Status code `$00` writes an 8-byte host status list: byte 0 = highest configured unit number (including empty removable bays; equals the configured count when units are dense), byte 1 = `$40` (no device interrupting), bytes 2–3 = `$0000` vendor ID, bytes 4–5 = `$1000` interface version (1.00), bytes 6–7 = `$0000` reserved. Standard and extended STATUS return this same 8-byte payload. |
-| Status, unit 1–8, code `$00` | Four-byte device status from the SmartPort spec's status byte, then the block count. Standard status uses 24-bit count; extended status uses 32-bit count. Offline (no media) returns `$2F` and does not write the buffer. |
+| Status, unit 1–8, code `$00` | Four-byte device status from the SmartPort spec's status byte, then the block count. Standard status uses 24-bit count; extended status uses 32-bit count. An empty removable unit returns success with online bit clear and zero block count. An empty non-removable unit returns `$2F` and does not write the buffer. |
 | Status code `$03` | Device information block. Type and subtype come from §14.0. ID string is an ASCII name we choose (`SMARTPORT`, `SCSI`, `RAM`, `UNIDISK`, `WORKSTATION`), space-padded to 16, length set honestly. Firmware version is `$0100`. On an empty removable bay this status still returns DIB data (not `$2F`). |
 | Status code `$01` or `$02` | Bad command. We have no vendor DCB and no character device. |
 | Read | Copies block `n` into the guest buffer via `BusBlockCopy.Write`. |
@@ -589,7 +589,7 @@ Our cards implement extended calls and return `$2E` on a media change, so bits 7
 ### 14.3a Block-mode 5.25"
 
 - **FR-525A** A block-mode 5.25" drive is a `smartport` unit with explicit `kind: "floppy525"`. It is not a Disk II controller and not a second card type. Omitted `kind` with `removable: true` still infers `floppy35` (§15.1). DIB type `$0A`, subtype `$C0`, ID string `FLOPPY525`, firmware version `$0100`.
-- **FR-525B** The unit is always removable. Omitted `removable` defaults to true. `removable: false` fails the build and names the contradiction. The unit MAY omit `image` and start empty. STATUS `$00` on an empty bay is offline. STATUS `$03` still returns the DIB.
+- **FR-525B** The unit is always removable. Omitted `removable` defaults to true. `removable: false` fails the build and names the contradiction. The unit MAY omit `image` and start empty. STATUS `$00` on an empty bay succeeds with the online bit clear. STATUS `$03` still returns the DIB.
 - **FR-525C** The block count MUST be one of 280, 288, 320, 360, 640, 720, 1440, or 2400 (Apple 140K, Apple 36-track 147K, PC 160K, 180K, 320K, 360K, 720K, and 1.2MB). A miss names the kind and those sizes. 720K is legal on both Floppy35 and Floppy525. An 800K image in Floppy525, or a 140K image in Floppy35, fails.
 - **FR-525D** A 140K or 147K `.po` / `.do` / `.dsk`, and a format-0 or format-1 2IMG with a 5.25" payload, mounts the block view from `SectorImageMedia.AsBlockMedia()`. That view is ProDOS-order 512-byte blocks. DOS-order images are translated by the existing `SectorSkew` path. PC-sized images are headerless 512-byte blocks and are not skewed. The nibble / `I525Media` view is not mounted on the SmartPort unit.
 - **FR-525E** Eject, the busy flag, CONTROL `$04`, and the disk-switched latch use the Floppy35 policy (FR-35C through FR-35E). There is no second eject path. Disk II in slot 6 is unchanged and does not share this controller.
