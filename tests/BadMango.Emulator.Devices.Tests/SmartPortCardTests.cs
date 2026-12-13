@@ -76,7 +76,6 @@ public sealed class SmartPortCardTests
     private const int ProdosBootRunLimit = 20;
     private const int ProdosDrivePortSlot = 5;
     private const int ProdosDrivePortUnitCount = 6;
-    private const int ProdosCompanionUnitBlocks = 64;
     private const int ProdosBlockBytes = 512;
     private const int ProdosVolumeHeaderStorageTypeOffset = (2 * ProdosBlockBytes) + 4;
     private const byte ProdosVolumeHeaderStorageType = 0xF0;
@@ -286,7 +285,7 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
-    /// Verifies STATUS code $03 reports Floppy35 DIB identity for empty and mounted media, and STATUS $00 on empty remains offline.
+    /// Verifies an empty Floppy35 unit reports STATUS $00 offline bytes and STATUS $03 DIB identity.
     /// </summary>
     [Test]
     public void SmartPortJsr_Floppy35Status03_ReportsUnidiskForEmptyAndMounted()
@@ -304,8 +303,12 @@ public sealed class SmartPortCardTests
             RunPlantedCall(machine);
             Assert.Multiple(() =>
             {
-                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Offline));
-                Assert.That(ReadGuest(cpu, BlockBuffer, 8), Is.All.EqualTo(0xEE));
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0xE8));
+                Assert.That(cpu.Read8(BlockBuffer + 1), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(BlockBuffer + 2), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(BlockBuffer + 3), Is.EqualTo(0x00));
+                Assert.That(ReadGuest(cpu, (ushort)(BlockBuffer + 4), 4), Is.All.EqualTo(0xEE));
             });
 
             PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x03);
@@ -337,7 +340,7 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
-    /// Verifies guest CONTROL $04 soft-ejects an idle 1600-block Floppy35 unit and STATUS $00 then reports offline.
+    /// Verifies guest CONTROL $04 soft-ejects an idle 1600-block Floppy35 unit and STATUS $00 then reports no-media bytes.
     /// </summary>
     [Test]
     public void SmartPortJsrExtended_Floppy35Control04_EjectsAndStatusTurnsOffline()
@@ -360,8 +363,11 @@ public sealed class SmartPortCardTests
             RunPlantedCall(machine);
             Assert.Multiple(() =>
             {
-                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Offline));
-                Assert.That(ReadGuest(cpu, BlockBuffer, 4), Is.All.EqualTo(0xCC));
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0xE8));
+                Assert.That(cpu.Read8(BlockBuffer + 1), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(BlockBuffer + 2), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(BlockBuffer + 3), Is.EqualTo(0x00));
             });
         }
         finally
@@ -824,8 +830,16 @@ public sealed class SmartPortCardTests
                 PlantExtendedInline(cpu, SmartPortCommand.ExtendedStatus);
                 WriteExtendedStatusList(cpu, unit: 2, buffer: BlockBuffer, statusCode: 0x00);
                 RunPlantedCall(machine);
-                AssertExtendedResult(cpu, SmartPortError.Offline);
-                Assert.That(ReadGuest(cpu, BlockBuffer, 8), Is.All.EqualTo(0x5A));
+                AssertExtendedResult(cpu, SmartPortError.Ok);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0xE8));
+                    Assert.That(cpu.Read8(BlockBuffer + 1), Is.EqualTo(0x00));
+                    Assert.That(cpu.Read8(BlockBuffer + 2), Is.EqualTo(0x00));
+                    Assert.That(cpu.Read8(BlockBuffer + 3), Is.EqualTo(0x00));
+                    Assert.That(cpu.Read8(BlockBuffer + 4), Is.EqualTo(0x00));
+                    Assert.That(ReadGuest(cpu, (ushort)(BlockBuffer + 5), 3), Is.All.EqualTo(0x5A));
+                });
 
                 card.Mount(1, new RamBlockMedia(blockCount: 2, fill: 0x31), Path.Join(root, "mounted.hdv"), removable: true);
                 PlantExtendedInline(cpu, SmartPortCommand.ExtendedRead);
@@ -2017,7 +2031,7 @@ public sealed class SmartPortCardTests
         }
     }
 
-    /// <summary>A one-unit Floppy525 card sets <c>$CnFE</c> bit 7 and returns the FLOPPY525 DIB, including when the bay is empty.</summary>
+    /// <summary>A one-unit Floppy525 card sets <c>$CnFE</c> bit 7, returns STATUS $00 no-media bytes, and returns the FLOPPY525 DIB.</summary>
     [Test]
     public void Floppy525_EmptyBay_ReportsRemovableIdentity()
     {
@@ -2032,7 +2046,15 @@ public sealed class SmartPortCardTests
             FillGuest(cpu, BlockBuffer, 8, 0xEE);
             PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x00);
             RunPlantedCall(machine);
-            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Offline));
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0xE8));
+                Assert.That(cpu.Read8(BlockBuffer + 1), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(BlockBuffer + 2), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(BlockBuffer + 3), Is.EqualTo(0x00));
+                Assert.That(ReadGuest(cpu, (ushort)(BlockBuffer + 4), 4), Is.All.EqualTo(0xEE));
+            });
 
             PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x03);
             RunPlantedCall(machine);
@@ -2575,10 +2597,10 @@ public sealed class SmartPortCardTests
     /// still mounts as a 3.5&quot; disk. A larger volume is <c>harddisk</c>. That includes a 140K
     /// ProDOS-order <c>.po</c> such as <c>prodos243-master.po</c>, which is staged as <c>.hdv</c> because only
     /// <c>floppy525</c> units take track media. A DOS-order <c>.do</c> or <c>.dsk</c> is skipped, since a hard disk
-    /// unit reads it without the sector skew. Units 2-6 are mounted, blank <c>harddisk</c> volumes, declared after the boot unit so they never
-    /// rank ahead of it. They must have media: this card answers STATUS code 0 on an empty removable
-    /// unit with <c>$2F</c> (offline), and ProDOS 2.x reads that status to decide whether units 3 and up
-    /// are block devices. Empty <c>floppy35</c> units 3-6 are therefore never listed.
+    /// unit reads it without the sector skew. Units 2-6 are declared as empty <c>floppy35</c> companions
+    /// after the boot unit so they never rank ahead of it. Empty removable units now answer STATUS code 0 with success and the online bit
+    /// cleared, which allows ProDOS 2.x to include units 3 and up while still treating reads and writes
+    /// on empty bays as offline.
     /// </para>
     /// <para>
     /// The machine is the enhanced IIe motherboard used by the headless ProDOS boots: enhanced keyboard
@@ -2630,7 +2652,7 @@ public sealed class SmartPortCardTests
                   "maxUnits": {{ProdosDrivePortUnitCount}},
                   "drives": [
                     { "unit": 1, "kind": "{{bootKind}}", "image": "{{mountedName}}" },
-                    {{StageProdosCompanionUnits(root, firstUnit: 2, lastUnit: ProdosDrivePortUnitCount)}}
+                    {{StageProdosCompanionUnits(firstUnit: 2, lastUnit: ProdosDrivePortUnitCount)}}
                   ]
                 }
                 """);
@@ -2816,7 +2838,7 @@ public sealed class SmartPortCardTests
         }
     }
 
-    /// <summary>Guest CONTROL <c>$04</c> soft-ejects an idle Floppy525 unit.</summary>
+    /// <summary>Guest CONTROL <c>$04</c> soft-ejects an idle Floppy525 unit and STATUS $00 reports no-media bytes.</summary>
     [Test]
     public void Floppy525_Control04_SoftEjects()
     {
@@ -2833,7 +2855,14 @@ public sealed class SmartPortCardTests
             AssertExtendedResult(cpu, SmartPortError.Ok);
             PlantStandardStatus(cpu, unit: 1, buffer: BlockBuffer, statusCode: 0x00);
             RunPlantedCall(machine);
-            Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Offline));
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer), Is.EqualTo(0xE8));
+                Assert.That(cpu.Read8(BlockBuffer + 1), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(BlockBuffer + 2), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(BlockBuffer + 3), Is.EqualTo(0x00));
+            });
         }
         finally
         {
@@ -3453,14 +3482,12 @@ public sealed class SmartPortCardTests
         return null;
     }
 
-    private static string StageProdosCompanionUnits(string root, int firstUnit, int lastUnit)
+    private static string StageProdosCompanionUnits(int firstUnit, int lastUnit)
     {
         var drives = new List<string>();
         for (int unit = firstUnit; unit <= lastUnit; unit++)
         {
-            string name = $"companion{unit}.hdv";
-            File.WriteAllBytes(Path.Join(root, name), new byte[ProdosCompanionUnitBlocks * ProdosBlockBytes]);
-            drives.Add($$"""{ "unit": {{unit}}, "kind": "harddisk", "image": "{{name}}" }""");
+            drives.Add($$"""{ "unit": {{unit}}, "kind": "floppy35" }""");
         }
 
         return string.Join(",", drives);

@@ -497,7 +497,7 @@ Block size is 512. Block count MUST be in 1..65535 at mount. Mount outside that 
 | Command | Behavior |
 |---|---|
 | Status, unit 0 | Status code `$00` writes an 8-byte host status list: byte 0 = highest configured unit number (including empty removable bays; equals the configured count when units are dense), byte 1 = `$40` (no device interrupting), bytes 2–3 = `$0000` vendor ID, bytes 4–5 = `$1000` interface version (1.00), bytes 6–7 = `$0000` reserved. Standard and extended STATUS return this same 8-byte payload. |
-| Status, unit 1–8, code `$00` | Four-byte device status from the SmartPort spec's status byte, then the block count. Standard status uses 24-bit count; extended status uses 32-bit count. Offline (no media) returns `$2F` and does not write the buffer. |
+| Status, unit 1–8, code `$00` | Four-byte device status from the SmartPort spec's status byte, then the block count. Standard status uses 24-bit count; extended status uses 32-bit count. An empty removable unit returns success with online bit clear and zero block count. An empty non-removable unit returns `$2F` and does not write the buffer. |
 | Status code `$03` | Device information block. Type and subtype come from §14.0. ID string is an ASCII name we choose (`SMARTPORT`, `SCSI`, `RAM`, `UNIDISK`, `WORKSTATION`), space-padded to 16, length set honestly. Firmware version is `$0100`. On an empty removable bay this status still returns DIB data (not `$2F`). |
 | Status code `$01` or `$02` | Bad command. We have no vendor DCB and no character device. |
 | Read | Copies block `n` into the guest buffer via `BusBlockCopy.Write`. |

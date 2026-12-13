@@ -1514,13 +1514,8 @@ public sealed class BlockDeviceRuntime
         }
 
         IBlockMedia? media = unit.Media;
-        if (media is null)
+        if (media is null && !unit.Declaration.Removable)
         {
-            if (unit.Declaration.Removable && statusCode == SmartPortStatusCodeDib)
-            {
-                return WriteDibStatus(unit, cpu, bufferAddress, media: null, extendedLayout);
-            }
-
             return SmartPortError.Offline;
         }
 
@@ -1532,11 +1527,11 @@ public sealed class BlockDeviceRuntime
         };
     }
 
-    private byte WriteDeviceStatus(UnitState unit, ICpu cpu, ushort bufferAddress, IBlockMedia media, bool extendedLayout)
+    private byte WriteDeviceStatus(UnitState unit, ICpu cpu, ushort bufferAddress, IBlockMedia? media, bool extendedLayout)
     {
-        uint blockCount = (uint)media.BlockCount;
-        bool isWriteProtected = IsWriteProtected(unit, media);
-        byte statusByte = BuildDeviceStatusByte(isOnline: true, isWriteProtected);
+        uint blockCount = (uint)(media?.BlockCount ?? 0);
+        bool isWriteProtected = media is null ? unit.Declaration.WriteProtect : IsWriteProtected(unit, media);
+        byte statusByte = BuildDeviceStatusByte(isOnline: media is not null, isWriteProtected);
 
         cpu.Write8(bufferAddress, statusByte);
         WriteBlockCount(cpu, (ushort)(bufferAddress + 1), blockCount, extendedLayout);

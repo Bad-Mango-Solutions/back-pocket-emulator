@@ -1610,10 +1610,19 @@ public sealed class BlockDeviceRuntimeTests
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
         AssertSuccess(cpu);
 
+        const ushort statusBuffer = 0x4000;
+        cpu.FillMain(statusBuffer, 4, 0x5A);
         PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
-        WriteStatusParameters(cpu, list, unit: 2, buffer: 0x4000, statusCode: 0x00);
+        WriteStatusParameters(cpu, list, unit: 2, buffer: statusBuffer, statusCode: 0x00);
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
-        AssertFailure(cpu, SmartPortError.Offline);
+        AssertSuccess(cpu);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Read8(statusBuffer), Is.EqualTo(0xE8));
+            Assert.That(cpu.Read8((ushort)(statusBuffer + 1)), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8((ushort)(statusBuffer + 2)), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8((ushort)(statusBuffer + 3)), Is.EqualTo(0x00));
+        });
 
         PrepareSmartPortCall(cpu, SmartPortCommand.Control, list);
         WriteControlParameters(cpu, list, unit: 1, controlCode: 0x01);
@@ -1633,7 +1642,7 @@ public sealed class BlockDeviceRuntimeTests
     }
 
     /// <summary>
-    /// Verifies STATUS unit 0, the code $00 layout, codes $01 and $02, and an empty bay.
+    /// Verifies STATUS unit 0, the code $00 layout, codes $01 and $02, and an empty removable bay.
     /// </summary>
     [Test]
     public void HandleSmartPort_Status_ReportsCountLayoutAndUnsupportedCodes()
@@ -1688,8 +1697,44 @@ public sealed class BlockDeviceRuntimeTests
         PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
         WriteStatusParameters(cpu, list, unit: 2, buffer, statusCode: 0x00);
         runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Read8(buffer), Is.EqualTo(0xE8));
+            Assert.That(cpu.Read8((ushort)(buffer + 1)), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8((ushort)(buffer + 2)), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8((ushort)(buffer + 3)), Is.EqualTo(0x00));
+        });
+    }
+
+    /// <summary>
+    /// Verifies an empty removable unit returns STATUS $00 offline bytes and still rejects READ with offline.
+    /// </summary>
+    [Test]
+    public void HandleSmartPort_EmptyRemovableUnit_Status00SucceedsAndReadReturnsOffline()
+    {
+        const ushort list = 0x3000;
+        const ushort statusBuffer = 0x4200;
+        var cpu = new FakeCpu();
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, kind: VolumeKind.Floppy35, removable: true), media: null, imagePath: null);
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Status, list);
+        WriteStatusParameters(cpu, list, unit: 1, buffer: statusBuffer, statusCode: 0x00);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
+        AssertSuccess(cpu);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cpu.Read8(statusBuffer), Is.EqualTo(0xE8));
+            Assert.That(cpu.Read8((ushort)(statusBuffer + 1)), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8((ushort)(statusBuffer + 2)), Is.EqualTo(0x00));
+            Assert.That(cpu.Read8((ushort)(statusBuffer + 3)), Is.EqualTo(0x00));
+        });
+
+        PrepareSmartPortCall(cpu, SmartPortCommand.Read, list);
+        WriteReadWriteParameters(cpu, list, unit: 1, buffer: 0x0800, block: 0);
+        runtime.HandleSmartPort(cpu, CreateBus(), CreateContext());
         AssertFailure(cpu, SmartPortError.Offline);
-        Assert.That(cpu.GetMainSlice(buffer, 4), Is.All.EqualTo(0x5A));
     }
 
     /// <summary>
