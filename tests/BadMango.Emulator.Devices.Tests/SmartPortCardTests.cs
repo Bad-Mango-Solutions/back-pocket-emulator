@@ -13,6 +13,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Core.Drives;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Core.Interfaces.Signaling;
 using BadMango.Emulator.Debug.Abstractions;
@@ -53,6 +54,14 @@ public sealed class SmartPortCardTests
 
     /// <summary>Monitor half of the profile system ROM, <c>$F800-$FFFF</c>.</summary>
     private const int ProfileMonitorRomLength = 0x0800;
+
+    private const ushort ProdosDeviceCountAddress = 0xBF31;
+    private const ushort ProdosDeviceListAddress = 0xBF32;
+    private const int ProdosDeviceListCapacity = 14;
+    private const int ProdosMirroredUnitCount = 4;
+    private const int ProdosBootStableSamples = 3;
+    private const ulong ProdosBootRunCycles = 1_000_000;
+    private const int ProdosBootRunLimit = 20;
 
     private const string ProfileSystemRomUri = "library://roms/a2-enh-system.rom";
     private const string ProfileMonitorRomUri = "library://roms/a2-enh-monitor.rom";
@@ -2524,14 +2533,18 @@ public sealed class SmartPortCardTests
     /// </summary>
     /// <remarks>
     /// Set <c>BMS_APPLE_ROM_PATH</c> to the user-supplied Apple IIe system ROM and
-    /// <c>BMS_PRODOS_2X_IMAGE_PATH</c> to a ProDOS 2.x block image. When the image variable
+    /// <c>BMS_PRODOS_2X_IMAGE_PATH</c> to a ProDOS 8 2.x block image (KVERSION
+    /// <c>$21</c>-<c>$24</c>, including ProDOS 2.4.x). When the image variable
     /// is unset, the test looks for <c>library://disks/prodos2.po</c> under
     /// <c>~/.backpocket</c>. The test is explicit and uses assumptions for missing files.
+    /// It expects ProDOS to finish building the global-page device list before checking
+    /// the slot-5/slot-2 DrivePort mappings and SmartPort-numbered high units.
     /// </remarks>
     [Test]
     [Explicit("Requires user-supplied Apple ROM and ProDOS 2.x image. CI does not run this test.")]
     public void DrivePortProDos2x_OptIn_DevicesAppearExactlyOnce()
     {
+        const int configuredUnitCount = 6;
         byte[] systemRom = LoadUserSystemRom(Environment.GetEnvironmentVariable("BMS_APPLE_ROM_PATH"));
         string imagePath = ResolveUserPath(
             Environment.GetEnvironmentVariable("BMS_PRODOS_2X_IMAGE_PATH"),
@@ -2548,7 +2561,7 @@ public sealed class SmartPortCardTests
             using JsonDocument config = JsonDocument.Parse(
                 $$"""
                 {
-                  "maxUnits": 6,
+                  "maxUnits": {{configuredUnitCount}},
                   "drives": [
                     { "unit": 1, "kind": "floppy35", "image": "{{mountedName}}" },
                     { "unit": 2, "kind": "floppy35" },
@@ -2576,16 +2589,24 @@ public sealed class SmartPortCardTests
             using var context = new DebugContext(new CommandDispatcher(), output, error);
             context.AttachMachine(machine);
             var session = new MachineDebugSession(context, logger);
-            int[] profileUnits = session.ListDisks()
-                .Single(controller => controller.Slot == 5)
-                .Drives
-                .Select(drive => drive.Drive)
-                .ToArray();
+            byte[] devices = RunUntilProdosDeviceListIsStable(session);
+            int[] drivePortUnits = Enumerable.Range(UnitTable.MinimumProfileUnit, configuredUnitCount).ToArray();
 
             Assert.Multiple(() =>
             {
-                Assert.That(profileUnits, Is.EqualTo(new[] { 1, 2, 3, 4, 5, 6 }));
-                Assert.That(profileUnits.Distinct().Count(), Is.EqualTo(profileUnits.Length));
+                Assert.That(devices.Length, Is.EqualTo(devices.Distinct().Count()), "DEVLST contains a duplicate device entry.");
+                foreach (int profileUnit in drivePortUnits)
+                {
+                    byte slotAndDrive = ProdosSlotAndDrive(profileUnit);
+                    int? smartPortNumber = profileUnit > ProdosMirroredUnitCount ? profileUnit : null;
+                    int matches = devices.Count(device =>
+                        (device & 0xF0) == slotAndDrive
+                        && (smartPortNumber is null || (device & 0x0F) == smartPortNumber));
+                    Assert.That(
+                        matches,
+                        Is.EqualTo(1),
+                        $"DrivePort profile unit {profileUnit} is not present exactly once in ProDOS DEVLST.");
+                }
             });
         }
         finally
@@ -3230,6 +3251,57 @@ public sealed class SmartPortCardTests
 
     private static string UserLibraryRoot()
         => Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".backpocket");
+
+    private static byte ProdosSlotAndDrive(int profileUnit) => profileUnit switch
+    {
+        1 => 0x50,
+        2 => 0xD0,
+        3 => 0x20,
+        4 => 0xA0,
+        _ when (profileUnit & 1) != 0 => 0x50,
+        _ => 0xD0,
+    };
+
+    private static byte[] RunUntilProdosDeviceListIsStable(MachineDebugSession session)
+    {
+        byte[] previous = [];
+        int stableSamples = 0;
+        for (int run = 0; run < ProdosBootRunLimit; run++)
+        {
+            byte deviceCountMinusOne = session.ReadMemory(ProdosDeviceCountAddress, 1).Data[0];
+            IReadOnlyList<byte> deviceList = session.ReadMemory(ProdosDeviceListAddress, ProdosDeviceListCapacity).Data;
+            byte kVersion = session.ReadMemory(0xBFFF, 1).Data[0];
+            bool isProDos2X = kVersion is >= 0x21 and <= 0x24;
+            bool hasValidCount = deviceCountMinusOne < ProdosDeviceListCapacity;
+            int deviceCount = deviceCountMinusOne + 1;
+            byte[] current = hasValidCount
+                ? [deviceCountMinusOne, .. deviceList.Take(deviceCount)]
+                : [deviceCountMinusOne];
+            if (isProDos2X && hasValidCount && current.SequenceEqual(previous))
+            {
+                stableSamples++;
+                if (stableSamples >= ProdosBootStableSamples)
+                {
+                    return current.Skip(1).ToArray();
+                }
+            }
+            else
+            {
+                stableSamples = 0;
+            }
+
+            previous = current;
+            RunResult result = session.RunUntil(
+                new RunCondition(RunConditionKind.ProgramCounter, Address: 0xFFFF),
+                new RunBudget(ProdosBootRunCycles, TimeSpan.FromSeconds(5)));
+            Assert.That(result.StopReason, Is.Not.EqualTo(StopReason.Fault), result.Message);
+            Assert.That(result.StopReason, Is.Not.EqualTo(StopReason.Halted), result.Message);
+            Assert.That(result.StopReason, Is.Not.EqualTo(StopReason.Error), result.Message);
+        }
+
+        Assert.Fail("ProDOS did not produce a stable DEVCNT/DEVLST table within the explicit-test cycle budget.");
+        return [];
+    }
 
     private static string ResolveUserPath(string? overridePath, string libraryUri)
     {
