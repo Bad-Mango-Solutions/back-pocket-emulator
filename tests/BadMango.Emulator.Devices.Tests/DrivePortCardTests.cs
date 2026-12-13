@@ -1661,6 +1661,71 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Verifies boot candidates when unit 1 is <c>floppy525</c> and units 2-6 are <c>floppy35</c>.
+    /// </summary>
+    /// <param name="blockMode">
+    /// <see langword="true"/> mounts a block image on unit 1. <see langword="false"/> leaves an auto unit empty.
+    /// </param>
+    /// <remarks>
+    /// Non-5.25&quot; units take the first SmartPort numbers. A block or auto 5.25&quot; unit is numbered
+    /// after them, so unit 1's block index becomes 5 once units 2-6 exist. The runtime slot has to move
+    /// with that number. Otherwise <see cref="DrivePortCard.GetBootCandidates"/> asks
+    /// <see cref="BlockDeviceRuntime.GetUnit"/> for an index that was never configured.
+    /// </remarks>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void GetBootCandidates_MixedFloppy525AndFloppy35_MapsEveryBlockUnit(bool blockMode)
+    {
+        const int unitCount = 6;
+        string root = CreateTempRoot();
+        try
+        {
+            if (blockMode)
+            {
+                SyntheticBootSupport.WriteSyntheticBootDsk(Path.Join(root, "boot.dsk"), marker0: 0x33, marker1: 0x77);
+            }
+
+            using IMachine machine = Build(blockMode ? root : null, Card(7, MixedFloppyConfig(unitCount, blockMode)));
+            DrivePortCard card = CardIn(machine, 7);
+            IReadOnlyList<BootableUnit> candidates = ((IBootableStorageSurface)card).GetBootCandidates();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(candidates, Has.Count.EqualTo(unitCount));
+                Assert.That(card.TryGetBlockUnitForProfileUnit(1, out int floppySmartPort, out BlockUnitSnapshot floppy), Is.True);
+                Assert.That(floppySmartPort, Is.EqualTo(unitCount));
+                Assert.That(candidates[0].Unit, Is.EqualTo(1));
+                Assert.That(candidates[0].Kind, Is.EqualTo(VolumeKind.Floppy525));
+                Assert.That(candidates[0].HasMedia, Is.EqualTo(blockMode));
+                Assert.That(
+                    candidates[0].Access,
+                    Is.EqualTo(blockMode ? BootAccessPath.Block : BootAccessPath.Nibble));
+                Assert.That(floppy.HasMedia, Is.EqualTo(blockMode));
+                if (blockMode)
+                {
+                    Assert.That(floppy.BlockCount, Is.EqualTo(35 * 8));
+                    Assert.That(floppy.ImagePath, Does.EndWith("boot.dsk"));
+                }
+
+                for (int profileUnit = 2; profileUnit <= unitCount; profileUnit++)
+                {
+                    Assert.That(card.TryGetBlockUnitForProfileUnit(profileUnit, out int smartPort, out BlockUnitSnapshot snapshot), Is.True);
+                    Assert.That(smartPort, Is.EqualTo(profileUnit - 1));
+                    Assert.That(snapshot.HasMedia, Is.False);
+                    Assert.That(candidates[profileUnit - 1].Unit, Is.EqualTo(profileUnit));
+                    Assert.That(candidates[profileUnit - 1].Kind, Is.EqualTo(VolumeKind.Floppy35));
+                    Assert.That(candidates[profileUnit - 1].Access, Is.EqualTo(BootAccessPath.Block));
+                    Assert.That(candidates[profileUnit - 1].HasMedia, Is.False);
+                }
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies direct entry skips an empty leading unit and uses the same card order as scan boot.
     /// </summary>
     [Test]
@@ -2940,6 +3005,20 @@ public sealed class DrivePortCardTests
 
     private static ProfilePathResolver? Resolver(string? directory)
         => directory is null ? null : new ProfilePathResolver(null, Path.Join(directory, "profile.json"));
+
+    private static string MixedFloppyConfig(int unitCount, bool blockMode)
+    {
+        var drives = new string[unitCount];
+        drives[0] = blockMode
+            ? """{ "unit": 1, "kind": "floppy525", "mode": "block", "image": "boot.dsk" }"""
+            : """{ "unit": 1, "kind": "floppy525", "mode": "auto" }""";
+        for (int profileUnit = 2; profileUnit <= unitCount; profileUnit++)
+        {
+            drives[profileUnit - 1] = $$"""{ "unit": {{profileUnit}}, "kind": "floppy35" }""";
+        }
+
+        return $$"""{ "maxUnits": {{unitCount}}, "drives": [ {{string.Join(", ", drives)}} ] }""";
+    }
 
     private static SlotCardProfile Card(int slot, string configJson)
         => StorageCard(slot, "driveport", configJson);

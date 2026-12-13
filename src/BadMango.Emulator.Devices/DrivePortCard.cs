@@ -1379,7 +1379,12 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             throw new ArgumentException("floppy525 units cannot be routed through SmartPort.", nameof(declaration));
         }
 
+        // Block and auto floppy525 units are numbered after every non-5.25" unit.
+        // Remember() therefore increases their SmartPort numbers. Move the runtime
+        // slots before the new unit occupies the index those floppies used to hold.
+        Dictionary<int, int> previousFloppySmartPorts = CaptureFloppyBlockSmartPorts();
         UnitDescriptor descriptor = Remember(declaration);
+        RelocateShiftedFloppyBlockUnits(previousFloppySmartPorts);
         if (descriptor.SmartPortNumber is not int smartPortUnit)
         {
             throw new InvalidOperationException($"Profile unit {declaration.Unit} has no SmartPort number.");
@@ -1387,6 +1392,39 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
         runtime.AddUnit(declaration with { Unit = smartPortUnit }, blockMedia, imagePath);
         RegenerateFirmwareRomIfMachineOff();
+    }
+
+    private Dictionary<int, int> CaptureFloppyBlockSmartPorts()
+    {
+        var smartPorts = new Dictionary<int, int>();
+        foreach (UnitDescriptor descriptor in unitTable)
+        {
+            if (descriptor.Kind == VolumeKind.Floppy525 && descriptor.SmartPortNumber is int smartPort)
+            {
+                smartPorts.Add(descriptor.ProfileUnit, smartPort);
+            }
+        }
+
+        return smartPorts;
+    }
+
+    private void RelocateShiftedFloppyBlockUnits(Dictionary<int, int> previousSmartPorts)
+    {
+        var moves = new List<(int From, int To)>();
+        foreach ((int profileUnit, int previousSmartPort) in previousSmartPorts)
+        {
+            if (TryGetSmartPortUnitForProfileUnit(profileUnit, out int currentSmartPort)
+                && currentSmartPort != previousSmartPort)
+            {
+                moves.Add((previousSmartPort, currentSmartPort));
+            }
+        }
+
+        moves.Sort(static (left, right) => right.From.CompareTo(left.From));
+        foreach ((int from, int to) in moves)
+        {
+            runtime.MoveConfiguredUnit(from, to);
+        }
     }
 
     private void AddFloppyUnit(DriveDeclaration declaration, IBlockMedia? blockMedia, I525Media? trackMedia, MediaFormat? mediaFormat, string? imagePath)

@@ -328,6 +328,47 @@ public sealed class BlockDeviceRuntime
     }
 
     /// <summary>
+    /// Moves one configured unit to a different 1-based unit number.
+    /// </summary>
+    /// <param name="fromUnit">The current 1-based unit number.</param>
+    /// <param name="toUnit">The destination 1-based unit number.</param>
+    /// <remarks>
+    /// DrivePort assigns SmartPort numbers to non-5.25&quot; units first, then to block and auto
+    /// 5.25&quot; units. Adding a non-5.25&quot; unit increases those later numbers, so the runtime
+    /// slot has to move with the number. The same unit state keeps its media, pending write, and
+    /// disk-switched flag.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="fromUnit"/> or <paramref name="toUnit"/> is outside 1..<see cref="MaxUnits"/>,
+    /// <paramref name="fromUnit"/> is not configured, or <paramref name="toUnit"/> is already configured.
+    /// </exception>
+    public void MoveConfiguredUnit(int fromUnit, int toUnit)
+    {
+        ValidateUnitRange(fromUnit, MaxUnits);
+        ValidateUnitRange(toUnit, MaxUnits);
+        if (fromUnit == toUnit)
+        {
+            return;
+        }
+
+        int fromIndex = fromUnit - 1;
+        int toIndex = toUnit - 1;
+        if (units[fromIndex] is not UnitState source)
+        {
+            throw new ArgumentOutOfRangeException(nameof(fromUnit), $"Unit index {fromIndex} is not configured.");
+        }
+
+        if (units[toIndex] is not null)
+        {
+            throw new ArgumentOutOfRangeException(nameof(toUnit), $"Unit index {toIndex} is already configured.");
+        }
+
+        source.Declaration = source.Declaration with { Unit = toUnit };
+        units[toIndex] = source;
+        units[fromIndex] = null;
+    }
+
+    /// <summary>
     /// Mounts block media in one configured unit.
     /// </summary>
     /// <param name="unitIndex">The zero-based unit index.</param>
