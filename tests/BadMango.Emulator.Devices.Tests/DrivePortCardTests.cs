@@ -1564,6 +1564,69 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Verifies a DrivePort block-routed 5.25" boot retains the ProDOS unit state needed by the boot block's follow-up read.
+    /// </summary>
+    /// <param name="mode">The configured floppy525 routing mode.</param>
+    [TestCase("auto")]
+    [TestCase("block")]
+    public void DirectFloppy525BlockBoot_FollowUpProdosReadUsesBootUnit(string mode)
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            const int slot = 5;
+            const byte marker = 0xA6;
+            byte[] image =
+            [
+                0x00,
+                0xA9, 0x01, 0x85, 0x42,
+                0xA9, 0x00, 0x85, 0x44,
+                0xA9, 0x09, 0x85, 0x45,
+                0xA9, 0x01, 0x85, 0x46,
+                0xA9, 0x00, 0x85, 0x47,
+                0x20, 0x80, 0xC5,
+                0xB0, 0x08,
+                0xAD, 0x00, 0x09,
+                0x8D, 0x40, 0x02,
+                0xDB,
+                0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA,
+                0xDB,
+            ];
+            Array.Resize(ref image, 35 * 16 * 256);
+            image[512] = marker;
+            File.WriteAllBytes(Path.Join(root, "boot.po"), image);
+            using IMachine machine = Build(
+                root,
+                Card(
+                    slot,
+                    $$"""
+                    {
+                      "drives": [
+                        { "unit": 1, "kind": "floppy525", "mode": "{{mode}}", "image": "boot.po" }
+                      ]
+                    }
+                    """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            cpu.SetPC(0xC500);
+
+            RunUntilPc(machine, 0x0801);
+            Assert.That(cpu.Read8(0x0043), Is.EqualTo(0x50));
+            RunUntilHalt(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Halted, Is.True);
+                Assert.That(cpu.Read8(SyntheticBootSupport.BootMarkerAddress), Is.EqualTo(marker));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies a scan boot reads the drive cache, including nibbles that have not been flushed.
     /// </summary>
     [Test]

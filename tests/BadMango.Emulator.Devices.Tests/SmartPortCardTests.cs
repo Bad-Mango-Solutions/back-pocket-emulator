@@ -2717,6 +2717,88 @@ public sealed class SmartPortCardTests
     }
 
     /// <summary>
+    /// Opt-in ProDOS 2.x boot check for a 140K ProDOS-order image mounted as DrivePort Floppy525 unit 1.
+    /// </summary>
+    /// <param name="mode">The DrivePort floppy525 mode under test.</param>
+    /// <remarks>
+    /// Set <c>BMS_APPLE_ROM_PATH</c> to the user-supplied Apple IIe system ROM and
+    /// <c>BMS_PRODOS_2X_IMAGE_PATH</c> to a bootable 140K ProDOS-order <c>.po</c>. Missing
+    /// files are assumptions; a stalled boot or missing device table fails the test.
+    /// </remarks>
+    [TestCase("auto")]
+    [TestCase("block")]
+    [TestCase("nibble")]
+    [TestCase("sector")]
+    [Explicit("Requires a user-supplied Apple ROM and 140K ProDOS-order image. CI does not run this test.")]
+    public void DrivePortFloppy525ProDos2x_OptIn_Boots(string mode)
+    {
+        string? romOverride = Environment.GetEnvironmentVariable("BMS_APPLE_ROM_PATH");
+        byte[] systemRom = LoadUserSystemRom(romOverride);
+        byte[] expansionRom = LoadUserExpansionRom(romOverride);
+        string imagePath = ResolveUserPath(
+            Environment.GetEnvironmentVariable("BMS_PRODOS_2X_IMAGE_PATH"),
+            "library://disks/prodos2.po");
+        Assume.That(File.Exists(imagePath), Is.True, $"Missing user-supplied ProDOS 2.x image path: {imagePath}");
+        Assume.That(
+            Path.GetExtension(imagePath).Equals(".po", StringComparison.OrdinalIgnoreCase),
+            $"Expected a ProDOS-order .po image: {imagePath}");
+        Assume.That(
+            new FileInfo(imagePath).Length,
+            Is.EqualTo(MediaFormats.Apple140K.TotalBytes),
+            $"Expected a 140K ProDOS-order image: {imagePath}");
+
+        string root = CreateTempRoot();
+        try
+        {
+            File.Copy(imagePath, Path.Join(root, "prodos2.po"));
+            string stagedRom = Path.Join(root, "system-rom.bin");
+            File.WriteAllBytes(stagedRom, systemRom);
+            string stagedExpansionRom = Path.Join(root, "expansion-rom.bin");
+            File.WriteAllBytes(stagedExpansionRom, expansionRom);
+            using JsonDocument config = JsonDocument.Parse(
+                $$"""
+                {
+                  "drives": [
+                    { "unit": 1, "kind": "floppy525", "mode": "{{mode}}", "image": "prodos2.po" }
+                  ]
+                }
+                """);
+            var card = new SlotCardProfile
+            {
+                Slot = ProdosDrivePortSlot,
+                Type = "driveport",
+                Config = config.RootElement.Clone(),
+            };
+            using IMachine machine = BuildWithSystemRom(root, stagedRom, ProdosBootMotherboard(), stagedExpansionRom, card);
+            Power(machine);
+            using Logger logger = new LoggerConfiguration().CreateLogger();
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            using var context = new DebugContext(new CommandDispatcher(), output, error);
+            context.AttachMachine(machine);
+            var session = new MachineDebugSession(context, logger);
+            byte[]? devices = RunUntilProdosDeviceListIsStable(session, out byte kernelVersion, out byte deviceCountMinusOne);
+            string bootState = $"KVERSION is ${kernelVersion:X2} and DEVCNT is ${deviceCountMinusOne:X2}.";
+            if (kernelVersion == 0 || deviceCountMinusOne == 0xFF)
+            {
+                Assert.Fail($"ProDOS did not boot in mode '{mode}'. {bootState} CPU: {session.GetRegisters()}");
+            }
+
+            Assume.That(
+                kernelVersion is >= ProdosMinimumKernelVersion and <= ProdosMaximumKernelVersion,
+                $"{bootState} Expected ProDOS 2.x KVERSION ${ProdosMinimumKernelVersion:X2}-{ProdosMaximumKernelVersion:X2}.");
+            Assert.That(
+                devices,
+                Is.Not.Null.And.Not.Empty,
+                $"ProDOS 2.x did not produce a stable DEVCNT/DEVLST table in mode '{mode}'. {bootState}");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies unit 1 stays a 3.5&quot; disk through 800K and becomes a hard disk above that, including 140K.
     /// </summary>
     [Test]

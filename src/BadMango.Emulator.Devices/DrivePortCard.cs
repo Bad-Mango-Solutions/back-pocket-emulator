@@ -49,7 +49,6 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private const Addr BootEntryAddress = 0x0801;
     private const Addr ScanGiveUpAddress = 0xFABA;
     private const int BootPageSize = 256;
-    private const int BootBlockSize = 512;
     private const int MaxFloppyUnits = UnitTable.MaximumFloppyDrives;
     private static readonly byte[] RwtsEnterWts =
     [
@@ -63,7 +62,6 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private readonly BlockDeviceRuntime runtime;
     private readonly IwmRegisterBlock iwm;
     private readonly byte[] decodedTrack = new byte[SectorSkew.SectorsPerTrack * GcrEncoder.BytesPerSector];
-    private readonly byte[] blockTransfer = new byte[BootBlockSize];
     private readonly byte[] sectorTransfer = new byte[GcrEncoder.BytesPerSector];
     private readonly Drive525[] floppyDrives = new Drive525[MaxFloppyUnits];
     private readonly Dictionary<int, FloppyRuntimeState> floppyRuntimeStates = [];
@@ -2968,16 +2966,11 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
 
     private bool TryBootBlockUnit(ICpu cpu, int slotToken, int blockUnit)
     {
-        IBlockMedia? mounted = runtime.GetMedia(blockUnit - 1);
-        if (mounted is null)
+        if (!runtime.TryBootUnit(cpu, blockUnit, slotToken))
         {
             return false;
         }
 
-        mounted.ReadBlock(0, blockTransfer);
-        BusBlockCopy.Write(cpu, (ushort)BootBlockAddress, blockTransfer);
-        cpu.Registers.X.SetByte((byte)slotToken);
-        cpu.Poke8(SlotIndexAddress, (byte)slotToken);
         activeFloppyScanBootProfileUnit = null;
         return true;
     }
