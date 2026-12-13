@@ -57,6 +57,10 @@ public sealed class SmartPortCardTests
 
     private const ushort ProdosDeviceCountAddress = 0xBF31;
     private const ushort ProdosDeviceListAddress = 0xBF32;
+    private const ushort ProdosKernelVersionAddress = 0xBFFF;
+    private const byte ProdosMinimumKernelVersion = 0x21;
+    private const byte ProdosMaximumKernelVersion = 0x24;
+    private const ushort ProdosUnreachableProgramCounter = 0xFFFF;
     private const int ProdosDeviceListCapacity = 14;
     private const int ProdosMirroredUnitCount = 4;
     private const int ProdosBootStableSamples = 3;
@@ -2533,8 +2537,10 @@ public sealed class SmartPortCardTests
     /// </summary>
     /// <remarks>
     /// Set <c>BMS_APPLE_ROM_PATH</c> to the user-supplied Apple IIe system ROM and
-    /// <c>BMS_PRODOS_2X_IMAGE_PATH</c> to a ProDOS 8 2.x block image (KVERSION
-    /// <c>$21</c>-<c>$24</c>, including ProDOS 2.4.x). When the image variable
+    /// <c>BMS_PRODOS_2X_IMAGE_PATH</c> to a bootable ProDOS 8 2.x image (KVERSION
+    /// <c>$21</c>-<c>$24</c>, including ProDOS 2.4.x). The image is mounted on a
+    /// <c>floppy35</c> unit, so it must be an 800K (1600-block) image such as a
+    /// <c>.po</c> or <c>.2mg</c> file; a 140K 5.25" image is rejected when the machine is built. When the image variable
     /// is unset, the test looks for <c>library://disks/prodos2.po</c> under
     /// <c>~/.backpocket</c>. The test is explicit and uses assumptions for missing files.
     /// It expects ProDOS to finish building the global-page device list before checking
@@ -3270,8 +3276,8 @@ public sealed class SmartPortCardTests
         {
             byte deviceCountMinusOne = session.ReadMemory(ProdosDeviceCountAddress, 1).Data[0];
             IReadOnlyList<byte> deviceList = session.ReadMemory(ProdosDeviceListAddress, ProdosDeviceListCapacity).Data;
-            byte kVersion = session.ReadMemory(0xBFFF, 1).Data[0];
-            bool isProDos2X = kVersion is >= 0x21 and <= 0x24;
+            byte kVersion = session.ReadMemory(ProdosKernelVersionAddress, 1).Data[0];
+            bool isProDos2X = kVersion is >= ProdosMinimumKernelVersion and <= ProdosMaximumKernelVersion;
             bool hasValidCount = deviceCountMinusOne < ProdosDeviceListCapacity;
             int deviceCount = deviceCountMinusOne + 1;
             byte[] current = hasValidCount
@@ -3292,7 +3298,7 @@ public sealed class SmartPortCardTests
 
             previous = current;
             RunResult result = session.RunUntil(
-                new RunCondition(RunConditionKind.ProgramCounter, Address: 0xFFFF),
+                new RunCondition(RunConditionKind.ProgramCounter, Address: ProdosUnreachableProgramCounter),
                 new RunBudget(ProdosBootRunCycles, TimeSpan.FromSeconds(5)));
             Assert.That(result.StopReason, Is.Not.EqualTo(StopReason.Fault), result.Message);
             Assert.That(result.StopReason, Is.Not.EqualTo(StopReason.Halted), result.Message);
