@@ -2598,9 +2598,9 @@ public sealed class SmartPortCardTests
     /// ProDOS-order <c>.po</c> such as <c>prodos243-master.po</c>, which is staged as <c>.hdv</c> because only
     /// <c>floppy525</c> units take track media. A DOS-order <c>.do</c> or <c>.dsk</c> is skipped, since a hard disk
     /// unit reads it without the sector skew. Units 2-6 are declared as empty <c>floppy35</c> companions
-    /// after the boot unit so they never rank ahead of it. Empty removable units now answer STATUS code 0 with success and the online bit
-    /// cleared, which allows ProDOS 2.x to include units 3 and up while still treating reads and writes
-    /// on empty bays as offline.
+    /// after the boot unit so they never rank ahead of it. Empty removable units answer STATUS code 0
+    /// with success and the online bit cleared, which lets ProDOS 2.x include units 3 and up, while
+    /// reads and writes on empty bays still return offline.
     /// </para>
     /// <para>
     /// The machine is the enhanced IIe motherboard used by the headless ProDOS boots: enhanced keyboard
@@ -2613,10 +2613,10 @@ public sealed class SmartPortCardTests
     /// ProDOS 2.x keeps units 1 and 2 on the card's own slot, with the firmware entry in
     /// <c>DEVADR</c> (<c>$BF10</c>-<c>$BF2F</c>), and remaps units 3 and up into vacant slots through a
     /// RAM driver in the language card. A real ProDOS 2.4.3 boot of this machine lists
-    /// <c>$C3 $43 $A3 $23 $D3 $53 $BF</c> in DEVLST (DEVCNT <c>$06</c>, KVERSION <c>$24</c>). Slot 5
-    /// drives 1 and 2 (<c>$53</c>, <c>$D3</c>) and the slot-2 mirror of units 3 and 4 (<c>$23</c>,
-    /// <c>$A3</c>) all point at the card firmware entry <c>$C580</c>. Units 5 and 6 (<c>$43</c>,
-    /// <c>$C3</c>) use the RAM driver at <c>$FCE6</c>. <c>$BF</c> is <c>/RAM</c>. ProDOS lists at most
+    /// <c>$CB $4B $AB $2B $DB $5B $BF</c> in DEVLST (DEVCNT <c>$06</c>, KVERSION <c>$24</c>). Slot 5
+    /// drives 1 and 2 (<c>$5B</c>, <c>$DB</c>) and the slot-2 mirror of units 3 and 4 (<c>$2B</c>,
+    /// <c>$AB</c>) all point at the card firmware entry <c>$C580</c>. Units 5 and 6 (<c>$4B</c>,
+    /// <c>$CB</c>) use the RAM driver at <c>$FCE6</c>. <c>$BF</c> is <c>/RAM</c>. ProDOS lists at most
     /// 14 devices, so a card with more than 13 units cannot appear completely.
     /// </para>
     /// </remarks>
