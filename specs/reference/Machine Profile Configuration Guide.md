@@ -630,7 +630,7 @@ A profile `nibble` or `sector` unit does not reserve a SmartPort number. `disk m
 
 `disk insert`, `disk eject`, and `disk mode` on a DrivePort `floppy525` unit take the smart-drive busy lock. A nibble unit is busy while the motor is on or the current track has unsaved writes. A block unit is busy while a SmartPort command is in flight or block writes are unflushed. The command is rejected and names the reason. `--force` flushes first and then continues. A failed flush rejects the command and leaves the image mounted. `disk force-eject` is the forced eject. `--force` does not make a hard disk removable.
 
-DrivePort's configured SmartPort units above 8 remain reachable through SmartPort calls. ProDOS 8 itself can place at most 14 devices in its device table; DrivePort units beyond that guest-visible table limit remain reachable through SmartPort.
+DrivePort's configured SmartPort units above 8 remain reachable through SmartPort calls. ProDOS 8 `DEVLST` can hold at most 14 total devices. On a machine with `/RAM` (the normal 128K case), `/RAM` takes one entry, so ProDOS lists at most 13 DrivePort units. A machine without `/RAM` (for example, less than 128K) can list one additional DrivePort unit. Any remaining DrivePort units stay reachable through SmartPort.
 
 For the example above the SmartPort numbers, assigned once and then fixed, are:
 
