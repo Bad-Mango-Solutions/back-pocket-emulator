@@ -1397,12 +1397,9 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
     private Dictionary<int, int> CaptureFloppyBlockSmartPorts()
     {
         var smartPorts = new Dictionary<int, int>();
-        foreach (UnitDescriptor descriptor in unitTable)
+        foreach (UnitDescriptor descriptor in unitTable.Where(static candidate => candidate.Kind == VolumeKind.Floppy525 && candidate.SmartPortNumber.HasValue))
         {
-            if (descriptor.Kind == VolumeKind.Floppy525 && descriptor.SmartPortNumber is int smartPort)
-            {
-                smartPorts.Add(descriptor.ProfileUnit, smartPort);
-            }
+            smartPorts.Add(descriptor.ProfileUnit, descriptor.SmartPortNumber.GetValueOrDefault());
         }
 
         return smartPorts;
