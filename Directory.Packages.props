@@ -9,7 +9,7 @@
   </PropertyGroup>
   <!-- Analyzers applied to every project (GlobalPackageReference implies PrivateAssets="all"). -->
   <ItemGroup>
-    <GlobalPackageReference Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="11.0.100" />
+    <GlobalPackageReference Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="11.0.101" />
     <GlobalPackageReference Include="StyleCop.Analyzers" Version="1.3.180" />
   </ItemGroup>
   <ItemGroup>
