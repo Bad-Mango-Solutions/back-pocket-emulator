@@ -510,6 +510,115 @@ public sealed class SlotCardDriveParserDrivePortTests
         Assert.That(error.Message, Does.Contain("kind 'ram' requires backing 'ram'"));
     }
 
+    /// <summary>
+    /// Verifies PocketDrive parses on block-card paths with a removable empty image bay by default.
+    /// </summary>
+    /// <param name="cardType">The card type.</param>
+    [TestCase("smartport")]
+    [TestCase("scsi")]
+    [TestCase("driveport")]
+    public void Parse_BlockCard_PocketDrive_DefaultsToRemovableImageAndEmptyBay(string cardType)
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            cardType,
+            """{ "drives": [ { "unit": 1, "kind": "pocketdrive" } ] }""");
+
+        IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(declarations, Has.Count.EqualTo(1));
+            Assert.That(declarations[0].Kind, Is.EqualTo(VolumeKind.PocketDrive));
+            Assert.That(declarations[0].Backing, Is.EqualTo(VolumeBacking.Image));
+            Assert.That(declarations[0].Removable, Is.True);
+            Assert.That(declarations[0].Image, Is.Null);
+        });
+    }
+
+    /// <summary>
+    /// Verifies PocketDrive kind parsing is case-insensitive.
+    /// </summary>
+    /// <param name="cardType">The card type.</param>
+    [TestCase("smartport")]
+    [TestCase("scsi")]
+    [TestCase("driveport")]
+    public void Parse_BlockCard_PocketDrive_MixedCaseAccepted(string cardType)
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            cardType,
+            """{ "drives": [ { "unit": 1, "kind": "pocketDrive" } ] }""");
+
+        IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
+        Assert.That(declarations[0].Kind, Is.EqualTo(VolumeKind.PocketDrive));
+    }
+
+    /// <summary>
+    /// Verifies PocketDrive rejects removable=false in every block-card parser path.
+    /// </summary>
+    /// <param name="cardType">The card type.</param>
+    [TestCase("smartport")]
+    [TestCase("scsi")]
+    [TestCase("driveport")]
+    public void Parse_BlockCard_PocketDrive_RejectsRemovableFalse(string cardType)
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            cardType,
+            """{ "drives": [ { "unit": 1, "kind": "pocketdrive", "removable": false } ] }""");
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+        Assert.That(error.Message, Does.Contain("pocketdrive").And.Contain("removable"));
+    }
+
+    /// <summary>
+    /// Verifies PocketDrive keeps image backing and cannot be RAM-backed.
+    /// </summary>
+    /// <param name="cardType">The card type.</param>
+    [TestCase("smartport")]
+    [TestCase("scsi")]
+    [TestCase("driveport")]
+    public void Parse_BlockCard_PocketDrive_RejectsRamBacking(string cardType)
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            cardType,
+            """{ "drives": [ { "unit": 1, "kind": "pocketdrive", "backing": "ram" } ] }""");
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => SlotCardDriveParser.Parse(card))!;
+        Assert.That(error.Message, Does.Contain("backing 'ram' requires kind 'ram'"));
+    }
+
+    /// <summary>
+    /// Verifies PocketDrive accepts hard-disk-class block counts.
+    /// </summary>
+    /// <param name="cardType">The card type.</param>
+    [TestCase("smartport")]
+    [TestCase("scsi")]
+    [TestCase("driveport")]
+    public void Parse_BlockCard_PocketDrive_AcceptsHardDiskSizeBlocks(string cardType)
+    {
+        SlotCardProfile card = CreateCard(
+            5,
+            cardType,
+            """
+            {
+              "drives": [
+                { "unit": 1, "kind": "pocketdrive", "blocks": 2048 },
+                { "unit": 2, "kind": "pocketdrive", "blocks": 65535 }
+              ]
+            }
+            """);
+
+        IReadOnlyList<DriveDeclaration> declarations = SlotCardDriveParser.Parse(card);
+        Assert.Multiple(() =>
+        {
+            Assert.That(declarations[0].Blocks, Is.EqualTo(2048));
+            Assert.That(declarations[1].Blocks, Is.EqualTo(65535));
+        });
+    }
+
     private static SlotCardProfile CreateCard(int slot, string type, string config)
     {
         using JsonDocument document = JsonDocument.Parse(config);

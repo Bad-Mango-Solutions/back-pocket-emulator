@@ -484,17 +484,18 @@ Storage-card profiles use `config.drives[]` as the only drive list. The retired 
 
 Every unit needs a numeric `unit`. Disk II accepts units 1 and 2. SmartPort, SCSI, and workstation accept units 1 through 8. Units must be unique and do not have to be dense. The schema checks shape, range, and values; parsing and machine build additionally enforce uniqueness and other cross-unit constraints.
 
-The supported block-card kind tokens are `floppy525`, `floppy35`, `harddisk`, `ram`, and `network`. `scsi` rejects `network`; SmartPort and the schema-only workstation shape accept it. `backing` is `image` or `ram`. With an omitted `kind`, `backing: "ram"` infers `ram`, `removable: true` infers `floppy35`, and all other cases infer `harddisk`. An omitted `backing` is inferred as `ram` for an explicit `kind: "ram"` and as `image` otherwise. `writeProtect` opens image-backed media read-only. `saveImage` is the optional save path for a RAM-backed unit.
+The supported block-card kind tokens are `floppy525`, `floppy35`, `harddisk`, `pocketdrive`, `ram`, and `network`. `scsi` rejects `network`; SmartPort and the schema-only workstation shape accept it. `backing` is `image` or `ram`. With an omitted `kind`, `backing: "ram"` infers `ram`, `removable: true` infers `floppy35`, and all other cases infer `harddisk`. An omitted `backing` is inferred as `ram` for an explicit `kind: "ram"` and as `image` otherwise. `writeProtect` opens image-backed media read-only. `saveImage` is the optional save path for a RAM-backed unit.
 
 | Kind | Rules |
 |------|-------|
 | `floppy525` on a block card | Removable and image-backed. `removable: false` is rejected. Set `kind` explicitly for block-mode 5.25" media. When `blocks` is present it must be null or one of the 5.25" values in the `MediaFormats` table below |
 | `floppy35` | Removable and image-backed. `removable: false` is rejected. When `blocks` is present it must be null or one of the 3.5" values in the `MediaFormats` table below |
 | `harddisk` | Fixed by default and image-backed. `image` must be supplied by the end of machine build |
+| `pocketdrive` | Removable hard-disk-style unit. `removable: false` is rejected. It is image-backed and uses the hard-disk size range (1 through 65535 blocks) |
 | `ram` | RAM-backed. `saveImage` is optional, and `blocks` supplies the RAM volume size |
 | `network` | Fixed block storage. Workstation uses this kind; it is also accepted at schema level for SmartPort |
 
-`removable` defaults to true for `floppy35` and `floppy525`; it defaults to false for the other kinds. Removable media may be declared in the profile or mounted at runtime. A non-removable unit must be declared in the profile and must have media by the end of machine build.
+`removable` defaults to true for `floppy35`, `floppy525`, and `pocketdrive`; it defaults to false for the other kinds. Removable media may be declared in the profile or mounted at runtime. A non-removable unit must be declared in the profile and must have media by the end of machine build.
 
 For SmartPort, SCSI, and workstation, `timing` is `instant` (the default) or `approximate`. `cyclesPerBlock` is a positive integer and is accepted only with `timing: "approximate"`.
 
@@ -572,7 +573,7 @@ For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePo
 
 The shared storage rules and examples are documented above. This section covers DrivePort-specific units, numbering, modes, and firmware. The floppy sizes below are the shared `MediaFormats` names.
 
-`config.drives[]` is the only drive list. `drive1` and `drive2` are rejected. Units are profile ids from 1 through `config.maxUnits` and must be unique. `maxUnits` is an integer from 1 through 127 and defaults to 8. Omitting it therefore preserves the 1-through-8 DrivePort limit; setting it to 127 allows profile ids through 127. Units do not have to be dense, and `floppy525` may sit anywhere in the list. Kinds are `floppy35`, `harddisk`, `ram`, and at most two `floppy525` units of any mode. `network` is rejected. An omitted kind is inferred: `backing` `ram` becomes `ram`, a removable unit becomes `floppy35`, and anything else becomes `harddisk`.
+`config.drives[]` is the only drive list. `drive1` and `drive2` are rejected. Units are profile ids from 1 through `config.maxUnits` and must be unique. `maxUnits` is an integer from 1 through 127 and defaults to 8. Omitting it therefore preserves the 1-through-8 DrivePort limit; setting it to 127 allows profile ids through 127. Units do not have to be dense, and `floppy525` may sit anywhere in the list. Kinds are `floppy35`, `harddisk`, `pocketdrive`, `ram`, and at most two `floppy525` units of any mode. `network` is rejected. An omitted kind is inferred: `backing` `ram` becomes `ram`, a removable unit becomes `floppy35`, and anything else becomes `harddisk`.
 
 ```json
 {
@@ -600,6 +601,7 @@ The shared storage rules and examples are documented above. This section covers 
 | `floppy525` | Always removable and `backing` `image`. `image` omitted or null leaves the bay empty. `removable` false, `backing` `ram`, a `saveImage` path, and a non-null `blocks` are rejected |
 | `floppy35` | Removable SmartPort block device. Not 800K-only. `blocks`, when set, must be a 3.5" size from the list below. An omitted image leaves the bay empty |
 | `harddisk` | Fixed by default. An image is required. Block count is 1 through 65535 and is not on the floppy lists |
+| `pocketdrive` | Removable hard-disk-style unit. `removable` false is rejected. `image` omitted or null leaves the bay empty. Block count is 1 through 65535 and is not on the floppy lists |
 | `ram` | Requires `backing` `ram` and is not removable. Block count is 1 through 65535. `saveImage` is the optional save path |
 | `mode` | `floppy525` only. `auto` (the default), `nibble`, `sector`, or `block`. Any other kind that sets `mode` is rejected |
 | `writeProtect` | Opens the image read-only. Default false |
@@ -609,6 +611,8 @@ The shared storage rules and examples are documented above. This section covers 
 | `rom` | Optional `memory.rom-images` name of a user-supplied 256-byte Disk II P5A image. Omitted or empty keeps the clean-room firmware |
 
 `floppy35` and block-mounted `floppy525` share the `MediaFormats` sizes with `SmartPortCard` (`BlockDriveMediaSizes`). Block size is 512 bytes.
+
+For `pocketdrive`, create a ProDOS block image with `disk create` and mount it with `disk insert`. Use either `--size 1M..32M` or an explicit block count in `1..65535`; no `--kind pocketdrive` option is required.
 
 | Kind | Allowed sizes |
 |------|----------------|

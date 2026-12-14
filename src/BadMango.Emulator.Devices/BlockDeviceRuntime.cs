@@ -871,7 +871,7 @@ public sealed class BlockDeviceRuntime
 
     private static void ValidateDeclarationKind(VolumeKind kind)
     {
-        if (kind is VolumeKind.Floppy35 or VolumeKind.Floppy525 or VolumeKind.HardDisk or VolumeKind.Ram or VolumeKind.Network)
+        if (kind is VolumeKind.Floppy35 or VolumeKind.Floppy525 or VolumeKind.HardDisk or VolumeKind.PocketDrive or VolumeKind.Ram or VolumeKind.Network)
         {
             return;
         }
@@ -1079,6 +1079,7 @@ public sealed class BlockDeviceRuntime
             VolumeKind.Floppy35 => (DibTypeFloppy35, "UNIDISK"),
             VolumeKind.Floppy525 => (DibTypeFloppy525, "FLOPPY525"),
             VolumeKind.Network => (DibTypeHardDisk, "WORKSTATION"),
+            VolumeKind.HardDisk or VolumeKind.PocketDrive => (hardDiskIdentity.Type, hardDiskIdentity.Id),
             _ => (hardDiskIdentity.Type, hardDiskIdentity.Id),
         };
     }

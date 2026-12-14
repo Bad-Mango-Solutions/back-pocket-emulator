@@ -1913,6 +1913,7 @@ public sealed class BlockDeviceRuntimeTests
         [
             (VolumeKind.Ram, false, 32, 0x00, 0xE0, "RAM"),
             (VolumeKind.Network, false, 32, 0x02, 0xE0, "WORKSTATION"),
+            (VolumeKind.PocketDrive, true, 2048, 0x02, 0xC0, "SMARTPORT"),
             (VolumeKind.Floppy35, true, 1600, 0x01, 0xC0, "UNIDISK"),
             (VolumeKind.Floppy525, true, 280, 0x0A, 0xC0, "FLOPPY525"),
         ];
@@ -2535,6 +2536,23 @@ public sealed class BlockDeviceRuntimeTests
             Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 512, blockCount: 65536), null, true));
             Assert.Throws<ArgumentException>(() => runtime.Mount(1, new StubBlockMedia(blockSize: 512, blockCount: 2048), null, true));
             Assert.DoesNotThrow(() => runtime.Mount(1, new StubBlockMedia(blockSize: 512, blockCount: 800), null, true));
+        });
+    }
+
+    /// <summary>
+    /// Verifies PocketDrive mount size limits use the hard-disk 1..65535 range.
+    /// </summary>
+    [Test]
+    public void Mount_PocketDrive_SizeLimits_MatchHardDisk()
+    {
+        var runtime = CreateRuntime();
+        runtime.AddUnit(CreateDeclaration(unit: 1, kind: VolumeKind.PocketDrive, removable: true), media: null, imagePath: null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 512, blockCount: 0), null, true));
+            Assert.Throws<ArgumentException>(() => runtime.Mount(0, new StubBlockMedia(blockSize: 512, blockCount: 65536), null, true));
+            Assert.DoesNotThrow(() => runtime.Mount(0, new StubBlockMedia(blockSize: 512, blockCount: 2048), null, true));
         });
     }
 

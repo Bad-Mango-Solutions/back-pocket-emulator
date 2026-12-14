@@ -25,6 +25,11 @@ public enum VolumeKind
     HardDisk,
 
     /// <summary>
+    /// A removable block hard-disk style unit.
+    /// </summary>
+    PocketDrive,
+
+    /// <summary>
     /// A RAM-backed unit.
     /// </summary>
     Ram,

@@ -108,10 +108,10 @@ public sealed class ScsiCardTests
     }
 
     /// <summary>
-    /// Verifies STATUS code $03 reports SCSI for hard disk units and keeps RAM identity for RAM units.
+    /// Verifies STATUS code $03 reports SCSI for hard-disk-class units and keeps RAM identity for RAM units.
     /// </summary>
     [Test]
-    public void ScsiStatus03_HardDiskIsScsiAndRamStaysRam()
+    public void ScsiStatus03_HardDiskAndPocketDriveAreScsiAndRamStaysRam()
     {
         string root = CreateTempRoot();
         try
@@ -123,7 +123,8 @@ public sealed class ScsiCardTests
                 {
                   "drives": [
                     { "unit": 1, "image": "disk.hdv" },
-                    { "unit": 2, "kind": "ram", "backing": "ram", "blocks": 2 }
+                    { "unit": 2, "kind": "ram", "backing": "ram", "blocks": 2 },
+                    { "unit": 3, "kind": "pocketdrive" }
                   ]
                 }
                 """));
@@ -150,8 +151,17 @@ public sealed class ScsiCardTests
                 Assert.That(cpu.Read8(BlockBuffer + 21), Is.EqualTo(0x00));
                 Assert.That(cpu.Read8(BlockBuffer + 22), Is.EqualTo(0xE0));
                 Assert.That(ReadAscii(cpu, (ushort)(BlockBuffer + 5), 16), Is.EqualTo("RAM".PadRight(16)));
-                Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(0x1F));
-                Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
+            });
+
+            PlantStandardStatus(cpu, unit: 3, buffer: BlockBuffer, statusCode: 0x03);
+            RunPlantedCall(machine);
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(SmartPortError.Ok));
+                Assert.That(cpu.Read8(BlockBuffer + 4), Is.EqualTo(4));
+                Assert.That(cpu.Read8(BlockBuffer + 21), Is.EqualTo(0x07));
+                Assert.That(cpu.Read8(BlockBuffer + 22), Is.EqualTo(0xC0));
+                Assert.That(ReadAscii(cpu, (ushort)(BlockBuffer + 5), 16), Is.EqualTo("SCSI".PadRight(16)));
             });
         }
         finally

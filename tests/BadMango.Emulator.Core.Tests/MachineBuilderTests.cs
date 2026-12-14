@@ -1733,6 +1733,99 @@ public class MachineBuilderTests
     }
 
     /// <summary>
+    /// Verifies PocketDrive accepts hard-disk-class sizes that are not on the floppy compatibility lists.
+    /// </summary>
+    [Test]
+    public void FromProfile_SmartPortPocketDrive_AcceptsNonFloppySizes()
+    {
+        string root = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(root);
+        File.WriteAllBytes(Path.Join(root, "size-2048.hdv"), new byte[2048 * 512]);
+
+        try
+        {
+            var mockCpu = CreateMockCpu();
+            var profile = CreateProfileWithSlotCard(
+                7,
+                "smartport",
+                """
+                {
+                  "drives": [
+                    { "unit": 1, "kind": "pocketdrive", "image": "size-2048.hdv" },
+                    { "unit": 2, "kind": "pocketdrive", "blocks": 65535 }
+                  ]
+                }
+                """);
+            var logger = new Moq.Mock<Serilog.ILogger>(Moq.MockBehavior.Loose);
+            logger.Setup(log => log.ForContext<SmartPortCard>()).Returns(logger.Object);
+            logger.Setup(log => log.ForContext<BlockDeviceRuntime>()).Returns(logger.Object);
+
+            using IMachine machine = new MachineBuilder()
+                .WithCpuFactory(_ => mockCpu.Object)
+                .AddComponent(new SlotManager(new IOPageDispatcher()))
+                .RegisterSlotCardFactory("smartport", (_, _) => new SmartPortCard(logger.Object))
+                .FromProfile(profile, new ProfilePathResolver(null, Path.Join(root, "profile.json")))
+                .Build();
+
+            var card = (SmartPortCard)machine.GetComponent<ISlotManager>()!.GetCard(7)!;
+            Assert.Multiple(() =>
+            {
+                Assert.That(card.GetUnit(0).Kind, Is.EqualTo(VolumeKind.PocketDrive));
+                Assert.That(card.GetUnit(0).BlockCount, Is.EqualTo(2048));
+                Assert.That(card.GetUnit(1).Kind, Is.EqualTo(VolumeKind.PocketDrive));
+                Assert.That(card.GetUnit(1).HasMedia, Is.False);
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies PocketDrive rejects out-of-range block counts.
+    /// </summary>
+    /// <param name="blocks">The rejected block count.</param>
+    [TestCase(65536)]
+    public void FromProfile_SmartPortPocketDrive_OutOfRangeBlocks_Throws(int blocks)
+    {
+        string root = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(root);
+        File.WriteAllBytes(Path.Join(root, "bad-size.hdv"), new byte[blocks == 0 ? 0 : blocks * 512]);
+
+        var mockCpu = CreateMockCpu();
+        var profile = CreateProfileWithSlotCard(
+            7,
+            "smartport",
+            $$"""
+            {
+              "drives": [
+                { "unit": 1, "kind": "pocketdrive", "image": "bad-size.hdv" }
+              ]
+            }
+            """);
+        var logger = new Moq.Mock<Serilog.ILogger>(Moq.MockBehavior.Loose);
+        logger.Setup(log => log.ForContext<SmartPortCard>()).Returns(logger.Object);
+        logger.Setup(log => log.ForContext<BlockDeviceRuntime>()).Returns(logger.Object);
+
+        var builder = new MachineBuilder()
+            .WithCpuFactory(_ => mockCpu.Object)
+            .AddComponent(new SlotManager(new IOPageDispatcher()))
+            .RegisterSlotCardFactory("smartport", (_, _) => new SmartPortCard(logger.Object))
+            .FromProfile(profile, new ProfilePathResolver(null, Path.Join(root, "profile.json")));
+
+        try
+        {
+            InvalidOperationException? ex = Assert.Throws<InvalidOperationException>(() => builder.Build());
+            Assert.That(ex!.Message, Does.Contain("block count").And.Contain("1..65535"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies Floppy35 image-backed declarations reject non-1600-block media during build.
     /// </summary>
     [Test]

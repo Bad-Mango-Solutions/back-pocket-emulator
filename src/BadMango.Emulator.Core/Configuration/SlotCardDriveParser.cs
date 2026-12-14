@@ -21,6 +21,7 @@ public static class SlotCardDriveParser
         "floppy525",
         "floppy35",
         "harddisk",
+        "pocketdrive",
         "ram",
     }.ToFrozenSet(StringComparer.Ordinal);
 
@@ -61,6 +62,7 @@ public static class SlotCardDriveParser
         "floppy525",
         "floppy35",
         "harddisk",
+        "pocketdrive",
         "ram",
         "network",
     }.ToFrozenSet(StringComparer.Ordinal);
@@ -249,7 +251,7 @@ public static class SlotCardDriveParser
             bool removableBlock = ReadOptionalBoolean(
                 drive,
                 "removable",
-                defaultValue: explicitKind == VolumeKind.Floppy35,
+                defaultValue: explicitKind is VolumeKind.Floppy35 or VolumeKind.PocketDrive,
                 card,
                 unit);
             VolumeBacking backingBlock = ReadOptionalBackingOrInfer(
@@ -266,10 +268,11 @@ public static class SlotCardDriveParser
             }
 
             int? blocks = ReadOptionalInt(drive, "blocks", card, unit);
-            if (kind == VolumeKind.Floppy35 && !removableBlock)
+            if (kind is VolumeKind.Floppy35 or VolumeKind.PocketDrive && !removableBlock)
             {
+                string kindName = kind == VolumeKind.Floppy35 ? "floppy35" : "pocketdrive";
                 throw new InvalidOperationException(
-                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind 'floppy35' cannot set removable false. floppy35 units are removable.");
+                    $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind '{kindName}' cannot set removable false. {kindName} units are removable.");
             }
 
             if (blocks.HasValue
@@ -329,16 +332,22 @@ public static class SlotCardDriveParser
             bool removable = ReadOptionalBoolean(
                 drive,
                 "removable",
-                defaultValue: explicitKind is VolumeKind.Floppy35 or VolumeKind.Floppy525,
+                defaultValue: explicitKind is VolumeKind.Floppy35 or VolumeKind.Floppy525 or VolumeKind.PocketDrive,
                 card,
                 unit);
             VolumeBacking backing = ReadOptionalBackingOrInfer(drive, defaultValue: VolumeBacking.Image, explicitKind, card, unit);
             VolumeKind kind = explicitKind ?? InferKind(backing, removable);
             int? blocks = ReadOptionalInt(drive, "blocks", card, unit);
 
-            if (kind is VolumeKind.Floppy35 or VolumeKind.Floppy525 && !removable)
+            if (kind is VolumeKind.Floppy35 or VolumeKind.Floppy525 or VolumeKind.PocketDrive && !removable)
             {
-                string kindName = kind == VolumeKind.Floppy525 ? "floppy525" : "floppy35";
+                string kindName = kind switch
+                {
+                    VolumeKind.Floppy525 => "floppy525",
+                    VolumeKind.Floppy35 => "floppy35",
+                    VolumeKind.PocketDrive => "pocketdrive",
+                    _ => kind.ToString().ToLowerInvariant(),
+                };
                 throw new InvalidOperationException(
                     $"Slot {card.Slot} ({card.Type}) drive unit {unit}: kind '{kindName}' cannot set removable false. {kindName} units are removable.");
             }
@@ -592,6 +601,7 @@ public static class SlotCardDriveParser
             "floppy525" => VolumeKind.Floppy525,
             "floppy35" => VolumeKind.Floppy35,
             "harddisk" => VolumeKind.HardDisk,
+            "pocketdrive" => VolumeKind.PocketDrive,
             "ram" => VolumeKind.Ram,
             "network" => VolumeKind.Network,
             _ => null,
@@ -614,6 +624,7 @@ public static class SlotCardDriveParser
             VolumeKind.Floppy525 => "floppy525",
             VolumeKind.Floppy35 => "floppy35",
             VolumeKind.HardDisk => "harddisk",
+            VolumeKind.PocketDrive => "pocketdrive",
             VolumeKind.Ram => "ram",
             VolumeKind.Network => "network",
             _ => kind.ToString().ToLowerInvariant(),

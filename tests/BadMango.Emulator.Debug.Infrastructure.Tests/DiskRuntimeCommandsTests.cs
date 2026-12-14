@@ -2478,6 +2478,44 @@ public sealed class DiskRuntimeCommandsTests
         });
     }
 
+    /// <summary>
+    /// <c>disk insert</c>, <c>disk flush</c>, <c>disk eject</c>, and <c>disk force-eject</c> work for PocketDrive.
+    /// Non-removable hard disks still reject removable-media commands.
+    /// </summary>
+    [Test]
+    public void DiskRuntimeCommands_PocketDrive_RemovableLifecycle()
+    {
+        using var card = new SmartPortCard(this.logger);
+        card.AddUnit(new DriveDeclaration(1, VolumeKind.PocketDrive, VolumeBacking.Image, null, null, null, true, false), null, null);
+        card.AddUnit(new DriveDeclaration(2, VolumeKind.HardDisk, VolumeBacking.Image, null, null, null, false, false), null, null);
+        this.slotManager.Setup(m => m.GetCard(5)).Returns(card);
+
+        string pocketDriveImage = this.WriteSizedImage(".hdv", 2048);
+        CommandResult firstInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:1", pocketDriveImage]);
+        CommandResult flush = new DiskFlushCommand().Execute(this.debugContext, ["5:1"]);
+        CommandResult eject = new DiskEjectCommand().Execute(this.debugContext, ["5:1"]);
+        CommandResult secondInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:1", pocketDriveImage]);
+        CommandResult forceEject = new DiskForceEjectCommand().Execute(this.debugContext, ["5:1"]);
+        CommandResult fixedInsert = new DiskInsertCommand().Execute(this.debugContext, ["5:2", pocketDriveImage]);
+        CommandResult fixedEject = new DiskEjectCommand().Execute(this.debugContext, ["5:2"]);
+        CommandResult fixedForceEject = new DiskForceEjectCommand().Execute(this.debugContext, ["5:2"]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(firstInsert.Success, Is.True, firstInsert.Message);
+            Assert.That(flush.Success, Is.True, flush.Message);
+            Assert.That(eject.Success, Is.True, eject.Message);
+            Assert.That(secondInsert.Success, Is.True, secondInsert.Message);
+            Assert.That(forceEject.Success, Is.True, forceEject.Message);
+            Assert.That(fixedInsert.Success, Is.False);
+            Assert.That(fixedInsert.Message, Does.Contain("not removable").And.Contain("HardDisk"));
+            Assert.That(fixedEject.Success, Is.False);
+            Assert.That(fixedEject.Message, Does.Contain("not removable").And.Contain("HardDisk"));
+            Assert.That(fixedForceEject.Success, Is.False);
+            Assert.That(fixedForceEject.Message, Does.Contain("not removable").And.Contain("HardDisk"));
+        });
+    }
+
     /// <summary><c>disk eject</c> and <c>disk force-eject</c> work for a block-mode Floppy525 unit.</summary>
     [Test]
     public void DiskEject_Floppy525_SoftAndForce()

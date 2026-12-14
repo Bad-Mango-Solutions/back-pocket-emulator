@@ -95,7 +95,7 @@
                 },
                 "kind": {
                     "type": "string",
-                    "enum": ["floppy525", "floppy35", "harddisk", "ram", "network"]
+                    "enum": ["floppy525", "floppy35", "harddisk", "pocketdrive", "ram", "network"]
                 },
                 "backing": {
                     "type": "string",
@@ -175,10 +175,18 @@
                 },
                 "else": {
                     "if": {
-                        "required": ["kind"]
+                        "required": ["kind"],
+                        "properties": {
+                            "kind": {
+                                "enum": ["pocketdrive"]
+                            }
+                        }
                     },
                     "then": {
                         "properties": {
+                            "removable": {
+                                "enum": [true]
+                            },
                             "backing": {
                                 "enum": ["image"]
                             }
@@ -186,27 +194,39 @@
                     },
                     "else": {
                         "if": {
-                            "required": ["removable"],
+                            "required": ["kind"]
+                        },
+                        "then": {
                             "properties": {
-                                "removable": {
-                                    "enum": [true]
+                                "backing": {
+                                    "enum": ["image"]
                                 }
                             }
                         },
-                        "then": {
+                        "else": {
                             "if": {
-                                "required": ["backing"],
+                                "required": ["removable"],
                                 "properties": {
-                                    "backing": {
-                                        "enum": ["ram"]
+                                    "removable": {
+                                        "enum": [true]
                                     }
                                 }
                             },
-                            "else": {
-                                "description": "An omitted kind with removable true and backing image or omitted infers floppy35.",
-                                "properties": {
-                                    "blocks": {
-                                        "enum": [800, 1440, 1600, 2880, null]
+                            "then": {
+                                "if": {
+                                    "required": ["backing"],
+                                    "properties": {
+                                        "backing": {
+                                            "enum": ["ram"]
+                                        }
+                                    }
+                                },
+                                "else": {
+                                    "description": "An omitted kind with removable true and backing image or omitted infers floppy35.",
+                                    "properties": {
+                                        "blocks": {
+                                            "enum": [800, 1440, 1600, 2880, null]
+                                        }
                                     }
                                 }
                             }
@@ -217,7 +237,7 @@
         },
         "drivePortDriveDeclaration": {
             "type": "object",
-            "description": "One DrivePort unit. kind is floppy525, floppy35, harddisk, or ram. network is rejected. unit is the profile id used by disk insert and disk mode, not the SmartPort number. mode is only for floppy525: auto (the default), nibble, or block. floppy525 is always removable and image-backed, starts empty when image is omitted, and rejects a non-null blocks or saveImage. Profile parse enforces 1 through config.maxUnits (default 8), rejects a third floppy525 unit, and rejects mode block when config.rom names a P5A image. This schema does not cross-check unit against config.maxUnits or count units.",
+            "description": "One DrivePort unit. kind is floppy525, floppy35, harddisk, pocketdrive, or ram. network is rejected. unit is the profile id used by disk insert and disk mode, not the SmartPort number. mode is only for floppy525: auto (the default), nibble, or block. floppy525 is always removable and image-backed, starts empty when image is omitted, and rejects a non-null blocks or saveImage. Profile parse enforces 1 through config.maxUnits (default 8), rejects a third floppy525 unit, and rejects mode block when config.rom names a P5A image. This schema does not cross-check unit against config.maxUnits or count units.",
             "required": ["unit"],
             "properties": {
                 "unit": {
@@ -228,8 +248,8 @@
                 },
                 "kind": {
                     "type": "string",
-                    "enum": ["floppy525", "floppy35", "harddisk", "ram"],
-                    "description": "floppy525, floppy35, harddisk, or ram. When omitted, ram backing infers ram, a removable unit infers floppy35, and anything else infers harddisk."
+                    "enum": ["floppy525", "floppy35", "harddisk", "pocketdrive", "ram"],
+                    "description": "floppy525, floppy35, harddisk, pocketdrive, or ram. When omitted, ram backing infers ram, a removable unit infers floppy35, and anything else infers harddisk."
                 },
                 "backing": {
                     "type": "string",
@@ -246,11 +266,11 @@
                 },
                 "blocks": {
                     "type": ["integer", "null"],
-                    "description": "Block count for floppy35, harddisk, or ram. floppy35 must be a MediaFormats size: 800 (400K), 1440 (720K), 1600 (800K), or 2880 (1.44MB). harddisk and ram are 1 through 65535. floppy525 accepts only null; 5.25 inch sizes, including 40-track 160K, are checked when a block image is mounted."
+                    "description": "Block count for floppy35, harddisk, pocketdrive, or ram. floppy35 must be a MediaFormats size: 800 (400K), 1440 (720K), 1600 (800K), or 2880 (1.44MB). harddisk, pocketdrive, and ram are 1 through 65535. floppy525 accepts only null; 5.25 inch sizes, including 40-track 160K, are checked when a block image is mounted."
                 },
                 "removable": {
                     "type": "boolean",
-                    "description": "floppy525 and floppy35 must be removable and default to true. harddisk defaults to false. ram is not removable."
+                    "description": "floppy525, floppy35, and pocketdrive must be removable and default to true. harddisk defaults to false. ram is not removable."
                 },
                 "writeProtect": {
                     "type": "boolean",
@@ -325,31 +345,59 @@
                     },
                     "else": {
                         "if": {
-                            "required": ["kind"]
+                            "required": ["kind"],
+                            "properties": {
+                                "kind": {
+                                    "enum": ["pocketdrive"]
+                                }
+                            }
+                        },
+                        "then": {
+                            "description": "pocketdrive is removable and image-backed, and uses hard-disk size rules.",
+                            "properties": {
+                                "removable": {
+                                    "enum": [true]
+                                },
+                                "backing": {
+                                    "enum": ["image"]
+                                }
+                            }
                         },
                         "else": {
                             "if": {
-                                "required": ["removable"],
+                                "required": ["kind"]
+                            },
+                            "then": {
                                 "properties": {
-                                    "removable": {
-                                        "enum": [true]
+                                    "backing": {
+                                        "enum": ["image"]
                                     }
                                 }
                             },
-                            "then": {
+                            "else": {
                                 "if": {
-                                    "required": ["backing"],
+                                    "required": ["removable"],
                                     "properties": {
-                                        "backing": {
-                                            "enum": ["ram"]
+                                        "removable": {
+                                            "enum": [true]
                                         }
                                     }
                                 },
-                                "else": {
-                                    "description": "An omitted kind with removable true and backing image or omitted infers floppy35.",
-                                    "properties": {
-                                        "blocks": {
-                                            "enum": [800, 1440, 1600, 2880, null]
+                                "then": {
+                                    "if": {
+                                        "required": ["backing"],
+                                        "properties": {
+                                            "backing": {
+                                                "enum": ["ram"]
+                                            }
+                                        }
+                                    },
+                                    "else": {
+                                        "description": "An omitted kind with removable true and backing image or omitted infers floppy35.",
+                                        "properties": {
+                                            "blocks": {
+                                                "enum": [800, 1440, 1600, 2880, null]
+                                            }
                                         }
                                     }
                                 }
@@ -404,7 +452,7 @@
                             "properties": {
                                 "drives": {
                                     "type": "array",
-                                    "description": "DrivePort units in profile order. Mixed floppy35, harddisk, ram, and floppy525. floppy525 may appear anywhere in the list. Profile parse allows at most two floppy525 units; this schema does not count them.",
+                                    "description": "DrivePort units in profile order. Mixed floppy35, harddisk, pocketdrive, ram, and floppy525. floppy525 may appear anywhere in the list. Profile parse allows at most two floppy525 units; this schema does not count them.",
                                     "items": {
                                         "$ref": "#/$defs/drivePortDriveDeclaration"
                                     }
@@ -513,7 +561,7 @@
                                             "items": {
                                                 "properties": {
                                                     "kind": {
-                                                        "enum": ["floppy525", "floppy35", "harddisk", "ram"]
+                                                        "enum": ["floppy525", "floppy35", "harddisk", "pocketdrive", "ram"]
                                                     }
                                                 }
                                             }
