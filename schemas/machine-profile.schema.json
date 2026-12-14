@@ -365,38 +365,55 @@
                         },
                         "else": {
                             "if": {
-                                "required": ["kind"]
+                                "required": ["kind"],
+                                "properties": {
+                                    "kind": {
+                                        "enum": ["ram"]
+                                    }
+                                }
                             },
                             "then": {
                                 "properties": {
                                     "backing": {
-                                        "enum": ["image"]
+                                        "enum": ["ram"]
                                     }
                                 }
                             },
                             "else": {
                                 "if": {
-                                    "required": ["removable"],
+                                    "required": ["kind"]
+                                },
+                                "then": {
                                     "properties": {
-                                        "removable": {
-                                            "enum": [true]
+                                        "backing": {
+                                            "enum": ["image"]
                                         }
                                     }
                                 },
-                                "then": {
+                                "else": {
                                     "if": {
-                                        "required": ["backing"],
+                                        "required": ["removable"],
                                         "properties": {
-                                            "backing": {
-                                                "enum": ["ram"]
+                                            "removable": {
+                                                "enum": [true]
                                             }
                                         }
                                     },
-                                    "else": {
-                                        "description": "An omitted kind with removable true and backing image or omitted infers floppy35.",
-                                        "properties": {
-                                            "blocks": {
-                                                "enum": [800, 1440, 1600, 2880, null]
+                                    "then": {
+                                        "if": {
+                                            "required": ["backing"],
+                                            "properties": {
+                                                "backing": {
+                                                    "enum": ["ram"]
+                                                }
+                                            }
+                                        },
+                                        "else": {
+                                            "description": "An omitted kind with removable true and backing image or omitted infers floppy35.",
+                                            "properties": {
+                                                "blocks": {
+                                                    "enum": [800, 1440, 1600, 2880, null]
+                                                }
                                             }
                                         }
                                     }
