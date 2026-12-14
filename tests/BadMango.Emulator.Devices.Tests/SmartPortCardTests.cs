@@ -652,7 +652,7 @@ public sealed class SmartPortCardTests
                 Card(7, """
                 { "drives": [
                     { "unit": 1, "kind": "harddisk", "image": "disk.hdv" },
-                    { "unit": 2, "kind": "harddisk", "removable": true }
+                    { "unit": 2, "kind": "pocketdrive" }
                 ] }
                 """));
             Power(machine);

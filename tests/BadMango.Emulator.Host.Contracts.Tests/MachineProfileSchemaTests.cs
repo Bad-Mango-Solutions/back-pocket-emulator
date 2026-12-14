@@ -224,6 +224,9 @@ public class MachineProfileSchemaTests
             StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "removable": false } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].removable");
         AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "pocketdrive", "removable": false } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].removable");
+        AssertInvalid(
             StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "blocks": 280 } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].blocks");
         AssertInvalid(
@@ -238,6 +241,10 @@ public class MachineProfileSchemaTests
         Assert.That(
             () => MachineProfileSchema.Validate(
                 StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "blocks": null }, { "unit": 2, "kind": "floppy525", "blocks": null } ] } }""")),
+            Throws.Nothing);
+        Assert.That(
+            () => MachineProfileSchema.Validate(
+                StorageProfile("""{ "slot": 5, "type": "smartport", "config": { "drives": [ { "unit": 1, "kind": "pocketdrive", "blocks": 2048 }, { "unit": 2, "kind": "pocketdrive", "blocks": 65535 } ] } }""")),
             Throws.Nothing);
     }
 
@@ -332,6 +339,10 @@ public class MachineProfileSchemaTests
         AssertInvalid(
             StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "harddisk", "mode": "block" } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].kind");
+        Assert.That(
+            () => MachineProfileSchema.Validate(
+                StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "pocketdrive" } ] } }""")),
+            Throws.Nothing);
         AssertInvalid(
             StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "network" } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].kind");
@@ -419,9 +430,12 @@ public class MachineProfileSchemaTests
         AssertInvalid(
             StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy525", "removable": false } ] } }"""),
             "$.devices.slots.cards[0].config.drives[0].removable");
+        AssertInvalid(
+            StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "pocketdrive", "removable": false } ] } }"""),
+            "$.devices.slots.cards[0].config.drives[0].removable");
         Assert.That(
             () => MachineProfileSchema.Validate(
-                StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "removable": true }, { "unit": 2, "kind": "floppy525", "removable": true } ] } }""")),
+                StorageProfile("""{ "slot": 5, "type": "driveport", "config": { "drives": [ { "unit": 1, "kind": "floppy35", "removable": true }, { "unit": 2, "kind": "floppy525", "removable": true }, { "unit": 3, "kind": "pocketdrive", "removable": true } ] } }""")),
             Throws.Nothing);
     }
 

@@ -2191,6 +2191,18 @@ public sealed class DrivePortCardTests
         """,
         new[] { 2, 5 },
         new[] { 0x02, 0x01 })]
+    [TestCase(
+        """
+        {
+          "drives": [
+            { "unit": 2, "kind": "pocketdrive" },
+            { "unit": 5, "kind": "floppy35" },
+            { "unit": 8, "kind": "floppy525", "mode": "nibble" }
+          ]
+        }
+        """,
+        new[] { 2, 5 },
+        new[] { 0x02, 0x01 })]
     public void SmartPortStatusAndDib_OmitFloppy525Units(string config, int[] expectedProfileUnits, int[] expectedDeviceTypes)
     {
         string root = CreateTempRoot();

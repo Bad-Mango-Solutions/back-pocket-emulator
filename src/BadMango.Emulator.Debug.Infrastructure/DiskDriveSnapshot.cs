@@ -13,7 +13,7 @@ using BadMango.Emulator.Core.Configuration;
 /// </summary>
 /// <param name="Drive">1-based drive number.</param>
 /// <param name="Kind">
-/// <c>floppy525</c>, <c>floppy35</c>, <c>hardDisk</c>, <c>ram</c>, or <c>network</c>.
+/// <c>floppy525</c>, <c>floppy35</c>, <c>hardDisk</c>, <c>pocketDrive</c>, <c>ram</c>, or <c>network</c>.
 /// Disk II rows use <c>floppy525</c>.
 /// </param>
 /// <param name="Removable">Whether the drive accepts insert and eject.</param>
