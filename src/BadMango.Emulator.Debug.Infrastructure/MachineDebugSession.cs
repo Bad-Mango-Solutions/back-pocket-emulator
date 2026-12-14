@@ -1915,7 +1915,7 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             VolumeKind.Floppy525 => "floppy525",
             VolumeKind.Floppy35 => "floppy35",
             VolumeKind.HardDisk => "hardDisk",
-            VolumeKind.PocketDrive => "pocketdrive",
+            VolumeKind.PocketDrive => "pocketDrive",
             VolumeKind.Ram => "ram",
             VolumeKind.Network => "network",
             _ => kind.ToString(),

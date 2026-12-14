@@ -1790,8 +1790,6 @@ public class MachineBuilderTests
     public void FromProfile_SmartPortPocketDrive_OutOfRangeBlocks_Throws(int blocks)
     {
         string root = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
-        Directory.CreateDirectory(root);
-        File.WriteAllBytes(Path.Join(root, "bad-size.hdv"), new byte[blocks == 0 ? 0 : blocks * 512]);
 
         var mockCpu = CreateMockCpu();
         var profile = CreateProfileWithSlotCard(
@@ -1816,6 +1814,9 @@ public class MachineBuilderTests
 
         try
         {
+            Directory.CreateDirectory(root);
+            File.WriteAllBytes(Path.Join(root, "bad-size.hdv"), new byte[blocks * 512]);
+
             InvalidOperationException? ex = Assert.Throws<InvalidOperationException>(() => builder.Build());
             Assert.That(ex!.Message, Does.Contain("block count").And.Contain("1..65535"));
         }
