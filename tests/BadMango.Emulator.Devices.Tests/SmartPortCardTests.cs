@@ -2724,11 +2724,13 @@ public sealed class SmartPortCardTests
     /// Set <c>BMS_APPLE_ROM_PATH</c> to the user-supplied Apple IIe system ROM and
     /// <c>BMS_PRODOS_2X_IMAGE_PATH</c> to a bootable 140K ProDOS-order <c>.po</c>. Missing
     /// files are assumptions; a stalled boot or missing device table fails the test.
+    /// Only the block-routed modes are covered. ProDOS reaches a block-routed unit through
+    /// the firmware block driver, so no track/sector translation or nibble stream is involved.
+    /// <c>nibble</c> and <c>sector</c> boots use ProDOS's built-in Disk II driver over the
+    /// nibble path and are tracked separately.
     /// </remarks>
     [TestCase("auto")]
     [TestCase("block")]
-    [TestCase("nibble")]
-    [TestCase("sector")]
     [Explicit("Requires a user-supplied Apple ROM and 140K ProDOS-order image. CI does not run this test.")]
     public void DrivePortFloppy525ProDos2x_OptIn_Boots(string mode)
     {
