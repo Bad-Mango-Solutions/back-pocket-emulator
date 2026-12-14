@@ -1592,8 +1592,8 @@ public sealed class DrivePortCardTests
                 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA,
                 0xDB,
             ];
-            Array.Resize(ref image, 35 * 16 * 256);
-            image[512] = marker;
+            Array.Resize(ref image, checked((int)MediaFormats.Apple140K.TotalBytes));
+            image[MediaFormat.LogicalBlockSize] = marker;
             File.WriteAllBytes(Path.Join(root, "boot.po"), image);
             using IMachine machine = Build(
                 root,
