@@ -705,7 +705,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     {
         for (byte i = 0; i < annunciators.Length; i++)
         {
-            if (annunciators[i] == false)
+            if (!annunciators[i])
             {
                 continue;
             }
