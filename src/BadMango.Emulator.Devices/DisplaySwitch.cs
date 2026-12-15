@@ -33,12 +33,12 @@ public enum DisplaySwitch : byte
     HiRes,
 
     /// <summary>
-    /// 80COL. Owned by the video device.
+    /// 80COL. Owned by the extended 80-column device.
     /// </summary>
     Col80,
 
     /// <summary>
-    /// 80STORE. Owned by the video device.
+    /// 80STORE. Owned by the extended 80-column device.
     /// </summary>
     Store80,
 

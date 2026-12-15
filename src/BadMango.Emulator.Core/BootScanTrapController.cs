@@ -215,7 +215,7 @@ public sealed class BootScanTrapController : IMachineBuiltCallback, IResetReceiv
 
         this.trapRegistry = machine.GetComponent<ITrapRegistry>();
         this.slots = machine.GetComponent<ISlotManager>();
-        this.logger = machine.GetComponent<ILogger>();
+        this.logger = machine.GetComponent<MachineLogger>()?.Logger;
 
         ProfileBootScanOptions? options = machine.GetComponent<ProfileBootScanOptions>();
         this.skipEmptyDrives = options?.SkipEmptyDrives ?? true;

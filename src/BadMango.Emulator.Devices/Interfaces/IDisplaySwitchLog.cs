@@ -10,8 +10,8 @@ using BadMango.Emulator.Devices;
 /// Emulator-thread log of display-switch changes during a frame.
 /// </summary>
 /// <remarks>
-/// Declaration only. The implementation, and the devices that call it, arrive with the
-/// hot-side capture work. Nothing in v1 of this step installs a log.
+/// The hot-side implementation is owned by <see cref="VideoDevice"/> and is shared by
+/// switch-owning devices through the machine's component bucket.
 /// </remarks>
 public interface IDisplaySwitchLog
 {

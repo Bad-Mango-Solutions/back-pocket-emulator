@@ -8,6 +8,7 @@ using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 
 using Interfaces;
+using Serilog;
 
 /// <summary>
 /// Video device handling video mode soft switches ($C050-$C057), annunciators ($C058-$C05F),
@@ -51,7 +52,7 @@ using Interfaces;
 /// </para>
 /// </remarks>
 [DeviceType("video")]
-public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetReceiver
+public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetReceiver, ICycleStampedDisplaySwitchLog
 {
     /// <summary>
     /// Cycles per video frame for NTSC timing (~60 Hz).
@@ -67,10 +68,26 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     /// </summary>
     public const ulong VBlankDurationCycles = 4550;
 
+    /// <summary>
+    /// Capacity of each frame slot's switch-log event array.
+    /// </summary>
+    internal const int SwitchLogCapacity = 4096;
+
     private const byte StatusBitSet = 0x80;
     private const byte StatusBitClear = 0x00;
+    private const long SwitchLogOverflowLogIntervalMilliseconds = 5000;
 
+    private readonly DisplaySwitchLogSlot[] switchLogSlots =
+    [
+        new(SwitchLogCapacity),
+        new(SwitchLogCapacity),
+        new(SwitchLogCapacity),
+    ];
+
+    private readonly int backSwitchLogSlotIndex = 0;
     private readonly bool[] annunciators = new bool[4];
+    private readonly Func<long> overflowClock;
+    private ILogger logger = Serilog.Core.Logger.None;
     private IScheduler? scheduler;
     private IExtended80ColumnDevice? extended80ColumnDevice;
     private EventHandle vblankEventHandle;
@@ -86,6 +103,31 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     private bool col80Mode;
     private bool doubleHiResMode;
     private bool verticalBlanking;
+    private long switchLogOverflows;
+    private long switchEvents;
+    private long nextOverflowSummaryAt = long.MinValue;
+    private long suppressedOverflowsSinceSummary;
+    private ulong frameStartCycle;
+    private DisplaySwitchState currentSwitches = DisplaySwitchState.Default;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="VideoDevice"/> class.
+    /// </summary>
+    public VideoDevice()
+        : this(static () => Environment.TickCount64)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="VideoDevice"/> class.
+    /// </summary>
+    /// <param name="clock">Millisecond clock used to rate-limit switch-log overflow reports.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="clock"/> is <see langword="null"/>.</exception>
+    internal VideoDevice(Func<long> clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        overflowClock = clock;
+    }
 
     /// <inheritdoc />
     public event Action<VideoMode>? ModeChanged;
@@ -150,6 +192,10 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         ArgumentNullException.ThrowIfNull(context);
 
         scheduler = context.Scheduler;
+        ILogger providedLogger = context.GetComponent<MachineLogger>()?.Logger ?? Serilog.Core.Logger.None;
+        logger = providedLogger.ForContext<VideoDevice>();
+        frameStartCycle = scheduler is null ? 0ul : (ulong)scheduler.Now;
+        GetBackSwitchLogSlot().Reset(currentSwitches);
 
         // Get the Extended 80-Column Device if present, to synchronize PAGE2/HIRES state
         extended80ColumnDevice = context.GetComponent<IExtended80ColumnDevice>();
@@ -206,14 +252,16 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         // Cancel any pending VBlank events
         CancelVBlankEvents();
 
-        textMode = true;
-        mixedMode = false;
-        page2 = false;
-        hiresMode = false;
+        ulong cycle = scheduler is null ? 0ul : (ulong)scheduler.Now;
+
+        SetDisplaySwitchState(ref textMode, true, DisplaySwitch.Text, cycle);
+        SetDisplaySwitchState(ref mixedMode, false, DisplaySwitch.Mixed, cycle);
+        SetDisplaySwitchState(ref page2, false, DisplaySwitch.Page2, cycle);
+        SetDisplaySwitchState(ref hiresMode, false, DisplaySwitch.HiRes, cycle);
         col80Mode = false;
         doubleHiResMode = false;
         verticalBlanking = false;
-        Array.Clear(annunciators);
+        SetAnnunciatorResetState(cycle);
 
         // Reschedule VBlank events
         ScheduleNextVBlank();
@@ -258,10 +306,11 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             }
         }
 
-        page2 = false;
-        hiresMode = false;
+        ulong resetCycle = (ulong)cycle;
+        SetDisplaySwitchState(ref page2, false, DisplaySwitch.Page2, resetCycle);
+        SetDisplaySwitchState(ref hiresMode, false, DisplaySwitch.HiRes, resetCycle);
         col80Mode = false;
-        Array.Clear(annunciators);
+        SetAnnunciatorResetState(resetCycle);
 
         OnModeChanged();
     }
@@ -343,6 +392,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         if (page2 != selected)
         {
             page2 = selected;
+            Record(DisplaySwitch.Page2, selected);
 
             // Notify Extended 80-Column Device for memory banking
             extended80ColumnDevice?.SetPage2(selected);
@@ -357,12 +407,101 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         if (hiresMode != enabled)
         {
             hiresMode = enabled;
+            Record(DisplaySwitch.HiRes, enabled);
 
             // Notify Extended 80-Column Device for memory banking
             extended80ColumnDevice?.SetHiRes(enabled);
 
             OnModeChanged();
         }
+    }
+
+    /// <inheritdoc />
+    public void Record(DisplaySwitch which, bool value)
+    {
+        ulong cycle = scheduler is null ? 0ul : (ulong)scheduler.Now;
+        RecordAt(which, value, cycle);
+    }
+
+    /// <inheritdoc />
+    public void RecordAt(DisplaySwitch which, bool value, ulong cycle)
+    {
+        currentSwitches = currentSwitches.With(which, value);
+
+        DisplaySwitchLogSlot slot = GetBackSwitchLogSlot();
+        if (slot.Count < slot.Events.Length)
+        {
+            slot.Events[slot.Count] = new DisplaySwitchEvent(GetCycleInFrame(cycle), which, value);
+            slot.Count++;
+            Volatile.Write(ref switchEvents, switchEvents + 1);
+            return;
+        }
+
+        if (slot.LogOverflowed)
+        {
+            return;
+        }
+
+        slot.LogOverflowed = true;
+        NoteSwitchLogOverflow(GetCycleInFrame(cycle));
+    }
+
+    /// <summary>
+    /// Gets the back slot the emulator thread writes switch events into.
+    /// </summary>
+    /// <returns>The mutable back slot for this machine's switch log.</returns>
+    internal DisplaySwitchLogSlot GetBackSwitchLogSlot() => switchLogSlots[backSwitchLogSlotIndex];
+
+    /// <summary>
+    /// Gets the frame window start cycle used for <see cref="DisplaySwitchEvent.CycleInFrame"/>.
+    /// </summary>
+    /// <returns>The current frame window start cycle.</returns>
+    internal ulong GetFrameStartCycle() => frameStartCycle;
+
+    /// <summary>
+    /// Gets the number of frame-window switch-log overflows.
+    /// </summary>
+    /// <returns>The count of overflowed frame logs.</returns>
+    internal long GetSwitchLogOverflows() => Volatile.Read(ref switchLogOverflows);
+
+    /// <summary>
+    /// Gets the number of switch events appended to the log.
+    /// </summary>
+    /// <returns>The number of successfully appended switch events.</returns>
+    internal long GetSwitchEvents() => Volatile.Read(ref switchEvents);
+
+    /// <summary>
+    /// Counts one frame-window overflow and logs it at most once every five seconds.
+    /// The first report includes the cycle and slot. Later reports are a count summary.
+    /// </summary>
+    /// <param name="cycleInFrame">The cycle within the frame window where the log filled.</param>
+    private void NoteSwitchLogOverflow(uint cycleInFrame)
+    {
+        long total = Interlocked.Increment(ref switchLogOverflows);
+        long now = overflowClock();
+        if (nextOverflowSummaryAt == long.MinValue)
+        {
+            nextOverflowSummaryAt = now + SwitchLogOverflowLogIntervalMilliseconds;
+            logger.Error(
+                "Display switch log overflowed at cycle {CycleInFrame} in slot {SlotIndex} ({SwitchLogOverflows} total).",
+                cycleInFrame,
+                backSwitchLogSlotIndex,
+                total);
+            return;
+        }
+
+        suppressedOverflowsSinceSummary++;
+        if (now < nextOverflowSummaryAt)
+        {
+            return;
+        }
+
+        logger.Error(
+            "Display switch log overflowed {SuppressedCount} more times since the last report ({SwitchLogOverflows} total).",
+            suppressedOverflowsSinceSummary,
+            total);
+        suppressedOverflowsSinceSummary = 0;
+        nextOverflowSummaryAt = now + SwitchLogOverflowLogIntervalMilliseconds;
     }
 
     private byte SetGraphicsRead(byte offset, in BusAccess context)
@@ -513,7 +652,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     {
         if (!context.IsSideEffectFree)
         {
-            annunciators[annIndex] = setValue;
+            SetAnnunciator(annIndex, setValue);
         }
 
         return 0xFF;
@@ -523,7 +662,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     {
         if (!context.IsSideEffectFree)
         {
-            annunciators[annIndex] = setValue;
+            SetAnnunciator(annIndex, setValue);
         }
     }
 
@@ -586,6 +725,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         if (textMode != enabled)
         {
             textMode = enabled;
+            Record(DisplaySwitch.Text, enabled);
             OnModeChanged();
         }
     }
@@ -595,8 +735,56 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         if (mixedMode != enabled)
         {
             mixedMode = enabled;
+            Record(DisplaySwitch.Mixed, enabled);
             OnModeChanged();
         }
+    }
+
+    private void SetAnnunciator(byte annIndex, bool setValue)
+    {
+        if (annunciators[annIndex] == setValue)
+        {
+            return;
+        }
+
+        annunciators[annIndex] = setValue;
+        if (annIndex == 3)
+        {
+            Record(DisplaySwitch.DoubleHiRes, !setValue);
+        }
+    }
+
+    private void SetAnnunciatorResetState(ulong cycle)
+    {
+        for (byte i = 0; i < annunciators.Length; i++)
+        {
+            if (!annunciators[i])
+            {
+                continue;
+            }
+
+            annunciators[i] = false;
+            if (i == 3)
+            {
+                RecordAt(DisplaySwitch.DoubleHiRes, true, cycle);
+            }
+        }
+    }
+
+    private void SetDisplaySwitchState(ref bool field, bool value, DisplaySwitch which, ulong cycle)
+    {
+        if (field == value)
+        {
+            return;
+        }
+
+        field = value;
+        RecordAt(which, value, cycle);
+    }
+
+    private uint GetCycleInFrame(ulong cycle)
+    {
+        return (uint)(cycle - frameStartCycle);
     }
 
     private void OnModeChanged()
@@ -705,6 +893,8 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     private void OnVBlankStart(IEventContext context)
     {
         vblankStartScheduled = false;
+        frameStartCycle = (ulong)context.Now;
+        GetBackSwitchLogSlot().Reset(currentSwitches);
 
         // Assert vertical blanking status
         verticalBlanking = true;

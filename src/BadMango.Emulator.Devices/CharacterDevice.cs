@@ -92,6 +92,9 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
     private readonly PhysicalMemory glyphRam;
 
     private PhysicalMemory? characterRom;
+    private IScheduler? scheduler;
+    private IDisplaySwitchLog? displaySwitchLog;
+    private ICycleStampedDisplaySwitchLog? cycleStampedDisplaySwitchLog;
 
     private bool altCharSet;
     private bool altGlyph1Enabled;
@@ -192,7 +195,11 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
     /// <inheritdoc />
     public void Initialize(IEventContext context)
     {
-        // No scheduled events needed for character device
+        ArgumentNullException.ThrowIfNull(context);
+
+        scheduler = context.Scheduler;
+        displaySwitchLog = context.GetComponent<IDisplaySwitchLog>();
+        cycleStampedDisplaySwitchLog = displaySwitchLog as ICycleStampedDisplaySwitchLog;
     }
 
     /// <inheritdoc />
@@ -232,11 +239,12 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
     public void Reset()
     {
         bool hadAltGlyphOverlay = altGlyph1Enabled || altGlyph2Enabled;
-        altCharSet = false;
-        altGlyph1Enabled = false;
-        altGlyph2Enabled = false;
-        noFlash1Enabled = false;
-        noFlash2Enabled = true; // Bank 2 defaults to NOFLASH
+        ulong cycle = scheduler is null ? 0ul : (ulong)scheduler.Now;
+        SetDisplaySwitchState(ref altCharSet, false, DisplaySwitch.AltCharSet, cycle);
+        SetDisplaySwitchState(ref altGlyph1Enabled, false, DisplaySwitch.AltGlyph1, cycle);
+        SetDisplaySwitchState(ref altGlyph2Enabled, false, DisplaySwitch.AltGlyph2, cycle);
+        SetDisplaySwitchState(ref noFlash1Enabled, false, DisplaySwitch.NoFlash1, cycle);
+        SetDisplaySwitchState(ref noFlash2Enabled, true, DisplaySwitch.NoFlash2, cycle); // Bank 2 defaults to NOFLASH
         glyphReadEnabled = false;
         glyphWriteEnabled = false;
         characterRomChangePending = false;
@@ -255,7 +263,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
     /// </remarks>
     public void OnResetAsserted(Core.Cycle cycle)
     {
-        altCharSet = false;
+        SetDisplaySwitchState(ref altCharSet, false, DisplaySwitch.AltCharSet, (ulong)cycle);
     }
 
     /// <inheritdoc />
@@ -589,6 +597,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         if (!context.IsSideEffectFree && altCharSet)
         {
             altCharSet = false;
+            displaySwitchLog?.Record(DisplaySwitch.AltCharSet, false);
             characterRomChangePending = true;
         }
     }
@@ -598,6 +607,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         if (!context.IsSideEffectFree && !altCharSet)
         {
             altCharSet = true;
+            displaySwitchLog?.Record(DisplaySwitch.AltCharSet, true);
             characterRomChangePending = true;
         }
     }
@@ -638,33 +648,37 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
     // Soft switch handlers for flash control (write-only)
     private void HandleClrNoFlash1(byte offset, byte value, in BusAccess context)
     {
-        if (!context.IsSideEffectFree)
+        if (!context.IsSideEffectFree && noFlash1Enabled)
         {
             noFlash1Enabled = false;
+            displaySwitchLog?.Record(DisplaySwitch.NoFlash1, false);
         }
     }
 
     private void HandleSetNoFlash1(byte offset, byte value, in BusAccess context)
     {
-        if (!context.IsSideEffectFree)
+        if (!context.IsSideEffectFree && !noFlash1Enabled)
         {
             noFlash1Enabled = true;
+            displaySwitchLog?.Record(DisplaySwitch.NoFlash1, true);
         }
     }
 
     private void HandleClrNoFlash2(byte offset, byte value, in BusAccess context)
     {
-        if (!context.IsSideEffectFree)
+        if (!context.IsSideEffectFree && noFlash2Enabled)
         {
             noFlash2Enabled = false;
+            displaySwitchLog?.Record(DisplaySwitch.NoFlash2, false);
         }
     }
 
     private void HandleSetNoFlash2(byte offset, byte value, in BusAccess context)
     {
-        if (!context.IsSideEffectFree)
+        if (!context.IsSideEffectFree && !noFlash2Enabled)
         {
             noFlash2Enabled = true;
+            displaySwitchLog?.Record(DisplaySwitch.NoFlash2, true);
         }
     }
 
@@ -674,6 +688,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         if (!context.IsSideEffectFree && altGlyph1Enabled)
         {
             altGlyph1Enabled = false;
+            displaySwitchLog?.Record(DisplaySwitch.AltGlyph1, false);
             characterRomChangePending = true;
             _ = Interlocked.Increment(ref glyphVersion);
         }
@@ -684,6 +699,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         if (!context.IsSideEffectFree && !altGlyph1Enabled)
         {
             altGlyph1Enabled = true;
+            displaySwitchLog?.Record(DisplaySwitch.AltGlyph1, true);
             characterRomChangePending = true;
             _ = Interlocked.Increment(ref glyphVersion);
         }
@@ -694,6 +710,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         if (!context.IsSideEffectFree && altGlyph2Enabled)
         {
             altGlyph2Enabled = false;
+            displaySwitchLog?.Record(DisplaySwitch.AltGlyph2, false);
             characterRomChangePending = true;
             _ = Interlocked.Increment(ref glyphVersion);
         }
@@ -704,9 +721,27 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         if (!context.IsSideEffectFree && !altGlyph2Enabled)
         {
             altGlyph2Enabled = true;
+            displaySwitchLog?.Record(DisplaySwitch.AltGlyph2, true);
             characterRomChangePending = true;
             _ = Interlocked.Increment(ref glyphVersion);
         }
+    }
+
+    private void SetDisplaySwitchState(ref bool field, bool value, DisplaySwitch which, ulong cycle)
+    {
+        if (field == value)
+        {
+            return;
+        }
+
+        field = value;
+        if (cycleStampedDisplaySwitchLog is not null)
+        {
+            cycleStampedDisplaySwitchLog.RecordAt(which, value, cycle);
+            return;
+        }
+
+        displaySwitchLog?.Record(which, value);
     }
 
     // Status read handlers
