@@ -531,7 +531,10 @@ Per slot: about 51 KB of state plus 32 KB of switch log, so about 250 KB per mac
 
   ```csharp
   /// Incremented whenever the effective glyph table changes: LoadCharacterRom,
-  /// any glyph RAM write (bus or WriteGlyphRam), or an ALTGLYPH1/ALTGLYPH2 toggle.
+  /// any glyph RAM write (WriteGlyphRam, or HotLoadGlyphData/HotLoadCharacter with
+  /// target GlyphRam), a glyph ROM hot load (HotLoadGlyphData/HotLoadCharacter with
+  /// target GlyphRom), an ALTGLYPH1/ALTGLYPH2 toggle, or Reset() clearing an enabled
+  /// ALTGLYPH overlay.
   long GlyphVersion { get; }
 
   /// Copies the 4 KB effective glyph table: bank 1 ($000-$7FF) from glyph RAM when
