@@ -976,6 +976,11 @@ public sealed partial class MachineBuilder
             machine.AddComponent(component);
         }
 
+        if (machine.GetComponent<Serilog.ILogger>() is null)
+        {
+            machine.AddComponent<Serilog.ILogger>(logger ?? Serilog.Core.Logger.None);
+        }
+
         // Register the bus fault ring as a machine component so debug
         // commands (fault, buslog) can resolve it via GetComponent.
         machine.AddComponent(faultRing);

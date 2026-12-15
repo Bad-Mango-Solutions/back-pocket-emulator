@@ -96,7 +96,10 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
     private readonly RomTarget expansionRomC8Target; // Target for $C800-$CFFF region only
 
     private IMemoryBus? bus;
+    private IScheduler? scheduler;
     private IVideoDevice? videoDevice;
+    private IDisplaySwitchLog? displaySwitchLog;
+    private ICycleStampedDisplaySwitchLog? cycleStampedDisplaySwitchLog;
     private IAuxiliaryLanguageCard? auxiliaryLanguageCard;
     private IInternalRomHandler? internalRomHandler;
     private Extended80ColumnPage0Target? page0Target; // Reference to the page 0 composite target
@@ -279,6 +282,7 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
         ArgumentNullException.ThrowIfNull(context);
 
         bus = context.Bus;
+        scheduler = context.Scheduler;
 
         // Save the current page table entries for $1000-$BFFF as base mappings.
         // This must be done during Initialize (not ConfigureMemory) because RAM
@@ -298,6 +302,8 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
 
         // Get the video device from the machine context
         videoDevice = context.GetComponent<IVideoDevice>();
+        displaySwitchLog = context.GetComponent<IDisplaySwitchLog>();
+        cycleStampedDisplaySwitchLog = displaySwitchLog as ICycleStampedDisplaySwitchLog;
         auxiliaryLanguageCard = context.GetComponent<IAuxiliaryLanguageCard>();
 
         // Get the internal ROM handler (CompositeIOTarget) to register our expansion ROM
@@ -382,13 +388,14 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
     /// <inheritdoc />
     public void Reset()
     {
-        store80 = false;
+        ulong cycle = scheduler is null ? 0ul : (ulong)scheduler.Now;
+        SetDisplaySwitchState(ref store80, false, DisplaySwitch.Store80, cycle);
         ramrd = false;
         ramwrt = false;
         intcxrom = powerOnIntCxRom;
         altzp = false;
         slotc3rom = powerOnSlotC3Rom;
-        col80 = false;
+        SetDisplaySwitchState(ref col80, false, DisplaySwitch.Col80, cycle);
         page2 = false;
         hires = false;
 
@@ -419,7 +426,7 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
     /// </remarks>
     public void OnResetAsserted(Cycle cycle)
     {
-        col80 = false;
+        SetDisplaySwitchState(ref col80, false, DisplaySwitch.Col80, (ulong)cycle);
     }
 
     /// <inheritdoc />
@@ -429,7 +436,7 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
     /// </remarks>
     public void OnResetReleased(Cycle cycle)
     {
-        store80 = false;
+        SetDisplaySwitchState(ref store80, false, DisplaySwitch.Store80, (ulong)cycle);
         ramrd = false;
         ramwrt = false;
         intcxrom = powerOnIntCxRom;
@@ -689,7 +696,7 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
             return;
         }
 
-        store80 = false;
+        SetDisplaySwitchState(ref store80, false, DisplaySwitch.Store80);
         ApplyState();
     }
 
@@ -700,7 +707,7 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
             return;
         }
 
-        store80 = true;
+        SetDisplaySwitchState(ref store80, true, DisplaySwitch.Store80);
         ApplyState();
     }
 
@@ -821,7 +828,7 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
             return;
         }
 
-        col80 = false;
+        SetDisplaySwitchState(ref col80, false, DisplaySwitch.Col80);
 
         // Notify video device of mode change
         videoDevice?.Set80ColumnMode(false);
@@ -836,7 +843,7 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
             return;
         }
 
-        col80 = true;
+        SetDisplaySwitchState(ref col80, true, DisplaySwitch.Col80);
 
         // Notify video device of mode change
         videoDevice?.Set80ColumnMode(true);
@@ -873,6 +880,34 @@ public sealed class Extended80ColumnDevice : IMotherboardDevice, ISoftSwitchProv
     private byte Read80StoreStatus(byte offset, in BusAccess context)
     {
         return store80 ? (byte)0x80 : (byte)0x00;
+    }
+
+    private void SetDisplaySwitchState(ref bool field, bool value, DisplaySwitch which)
+    {
+        if (field == value)
+        {
+            return;
+        }
+
+        field = value;
+        displaySwitchLog?.Record(which, value);
+    }
+
+    private void SetDisplaySwitchState(ref bool field, bool value, DisplaySwitch which, ulong cycle)
+    {
+        if (field == value)
+        {
+            return;
+        }
+
+        field = value;
+        if (cycleStampedDisplaySwitchLog is not null)
+        {
+            cycleStampedDisplaySwitchLog.RecordAt(which, value, cycle);
+            return;
+        }
+
+        displaySwitchLog?.Record(which, value);
     }
 
     /// <summary>

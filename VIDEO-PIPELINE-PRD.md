@@ -205,7 +205,7 @@ public interface IDisplaySwitchLog
 }
 ```
 
-- **Who logs.** Every device that owns a display-affecting switch records changes through the machine's `IDisplaySwitchLog`: `VideoDevice` for TEXT, MIXED, PAGE2, HIRES, 80COL, 80STORE, and AN3/DHIRES; `CharacterDevice` for ALTCHAR, NOFLASH, and ALTGLYPH; the RGB card for its own mode switches.
+- **Who logs.** Every device that owns a display-affecting switch records changes through the machine's `IDisplaySwitchLog`: `VideoDevice` for TEXT, MIXED, PAGE2, HIRES, and AN3/DHIRES; `Extended80ColumnDevice` for 80COL and 80STORE; `CharacterDevice` for ALTCHAR, NOFLASH1/NOFLASH2, and ALTGLYPH1/ALTGLYPH2; the RGB card for its own mode switches.
 - **When.** Only actual changes are recorded; writing the same value again is not logged. `CycleInFrame` is `scheduler.Now − frameStartCycle`.
 - **Cost.** One bounds check and one 8-byte store into the back slot's preallocated array. The budget is ≤ 5 ns per change, with no allocation (§13).
 - **Capacity.** Each slot holds 4,096 events (32 KB). On overflow, further events in that frame are dropped, the slot is flagged `LogOverflowed`, and `SwitchLogOverflows` is counted and logged. The scanner then replays what was logged and applies the frame's end state from the first dropped event onward. Software that toggles more than 4,096 times in a frame is not a v1 target.
