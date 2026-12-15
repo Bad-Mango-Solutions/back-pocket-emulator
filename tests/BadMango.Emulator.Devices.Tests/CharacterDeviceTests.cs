@@ -108,6 +108,84 @@ public class CharacterDeviceTests
     }
 
     /// <summary>
+    /// Verifies that loading character ROM increments the glyph version.
+    /// </summary>
+    [Test]
+    public void LoadCharacterRom_IncrementsGlyphVersion()
+    {
+        long version = device.GlyphVersion;
+
+        device.LoadCharacterRom(new byte[CharacterDevice.CharacterRomSize]);
+
+        Assert.That(device.GlyphVersion, Is.EqualTo(version + 1));
+    }
+
+    /// <summary>
+    /// Verifies that writing glyph RAM increments the glyph version.
+    /// </summary>
+    [Test]
+    public void WriteGlyphRam_IncrementsGlyphVersion()
+    {
+        long version = device.GlyphVersion;
+
+        device.WriteGlyphRam(0, [0x01]);
+
+        Assert.That(device.GlyphVersion, Is.EqualTo(version + 1));
+    }
+
+    /// <summary>
+    /// Verifies that hot-loading glyph RAM increments the glyph version.
+    /// </summary>
+    [Test]
+    public void HotLoadGlyphData_GlyphRam_IncrementsGlyphVersion()
+    {
+        long version = device.GlyphVersion;
+
+        device.HotLoadGlyphData(new byte[CharacterDevice.CharacterRomSize], GlyphLoadTarget.GlyphRam);
+
+        Assert.That(device.GlyphVersion, Is.EqualTo(version + 1));
+    }
+
+    /// <summary>
+    /// Verifies that hot-loading a character into glyph RAM increments the glyph version.
+    /// </summary>
+    [Test]
+    public void HotLoadCharacter_GlyphRam_IncrementsGlyphVersion()
+    {
+        long version = device.GlyphVersion;
+
+        device.HotLoadCharacter(0, new byte[8], false, GlyphLoadTarget.GlyphRam);
+
+        Assert.That(device.GlyphVersion, Is.EqualTo(version + 1));
+    }
+
+    /// <summary>
+    /// Verifies that hot-loading glyph ROM increments the glyph version.
+    /// </summary>
+    [Test]
+    public void HotLoadGlyphData_GlyphRom_IncrementsGlyphVersion()
+    {
+        long version = device.GlyphVersion;
+
+        device.HotLoadGlyphData(new byte[CharacterDevice.CharacterRomSize], GlyphLoadTarget.GlyphRom);
+
+        Assert.That(device.GlyphVersion, Is.EqualTo(version + 1));
+    }
+
+    /// <summary>
+    /// Verifies that hot-loading a character into glyph ROM increments the glyph version.
+    /// </summary>
+    [Test]
+    public void HotLoadCharacter_GlyphRom_IncrementsGlyphVersion()
+    {
+        long version = device.GlyphVersion;
+
+        device.HotLoadCharacter(0, new byte[8], false, GlyphLoadTarget.GlyphRom);
+
+        Assert.That(device.GlyphVersion, Is.EqualTo(version + 1));
+    }
+
+    /// <summary>
     /// Verifies that GetCharacterScanline returns correct data from primary set.
     /// </summary>
     [Test]
@@ -340,6 +418,26 @@ public class CharacterDeviceTests
     }
 
     /// <summary>
+    /// Verifies that enabling and disabling AltGlyph1 increment the glyph version.
+    /// </summary>
+    [Test]
+    public void AltGlyph1_ChangesIncrementGlyphVersion()
+    {
+        var context = CreateTestContext();
+        long version = device.GlyphVersion;
+
+        dispatcher.Write(0x4B, 0x00, in context);
+        long enabledVersion = device.GlyphVersion;
+        dispatcher.Write(0x4A, 0x00, in context);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(enabledVersion, Is.EqualTo(version + 1));
+            Assert.That(device.GlyphVersion, Is.EqualTo(version + 2));
+        });
+    }
+
+    /// <summary>
     /// Verifies that writing $C04D (SETALTGLYPH2) enables AltGlyph2.
     /// </summary>
     [Test]
@@ -367,6 +465,53 @@ public class CharacterDeviceTests
         // Then disable
         dispatcher.Write(0x4C, 0x00, in context);
         Assert.That(device.IsAltGlyph2Enabled, Is.False);
+    }
+
+    /// <summary>
+    /// Verifies that enabling and disabling AltGlyph2 increment the glyph version.
+    /// </summary>
+    [Test]
+    public void AltGlyph2_ChangesIncrementGlyphVersion()
+    {
+        var context = CreateTestContext();
+        long version = device.GlyphVersion;
+
+        dispatcher.Write(0x4D, 0x00, in context);
+        long enabledVersion = device.GlyphVersion;
+        dispatcher.Write(0x4C, 0x00, in context);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(enabledVersion, Is.EqualTo(version + 1));
+            Assert.That(device.GlyphVersion, Is.EqualTo(version + 2));
+        });
+    }
+
+    /// <summary>
+    /// Verifies that repeated AltGlyph switch writes do not increment the glyph version.
+    /// </summary>
+    [Test]
+    public void AltGlyph_RepeatedWritesDoNotIncrementGlyphVersion()
+    {
+        var context = CreateTestContext();
+
+        dispatcher.Write(0x4A, 0x00, in context);
+        dispatcher.Write(0x4C, 0x00, in context);
+        long disabledVersion = device.GlyphVersion;
+        dispatcher.Write(0x4A, 0x00, in context);
+        dispatcher.Write(0x4C, 0x00, in context);
+        long repeatedDisabledVersion = device.GlyphVersion;
+        dispatcher.Write(0x4B, 0x00, in context);
+        dispatcher.Write(0x4D, 0x00, in context);
+        long enabledVersion = device.GlyphVersion;
+        dispatcher.Write(0x4B, 0x00, in context);
+        dispatcher.Write(0x4D, 0x00, in context);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(repeatedDisabledVersion, Is.EqualTo(disabledVersion));
+            Assert.That(device.GlyphVersion, Is.EqualTo(enabledVersion));
+        });
     }
 
     /// <summary>
@@ -611,6 +756,34 @@ public class CharacterDeviceTests
     }
 
     /// <summary>
+    /// Verifies that Reset increments the glyph version when clearing an overlay.
+    /// </summary>
+    [Test]
+    public void Reset_WithAltGlyphOverlay_IncrementsGlyphVersion()
+    {
+        var context = CreateTestContext();
+        dispatcher.Write(0x4B, 0x00, in context);
+        long version = device.GlyphVersion;
+
+        device.Reset();
+
+        Assert.That(device.GlyphVersion, Is.EqualTo(version + 1));
+    }
+
+    /// <summary>
+    /// Verifies that Reset does not increment the glyph version without an overlay.
+    /// </summary>
+    [Test]
+    public void Reset_WithoutAltGlyphOverlay_DoesNotIncrementGlyphVersion()
+    {
+        long version = device.GlyphVersion;
+
+        device.Reset();
+
+        Assert.That(device.GlyphVersion, Is.EqualTo(version));
+    }
+
+    /// <summary>
     /// Verifies that side-effect-free writes don't change state.
     /// </summary>
     [Test]
@@ -635,6 +808,141 @@ public class CharacterDeviceTests
         _ = dispatcher.Read(0x4B, in context); // Read SETALTGLYPH1 address
 
         Assert.That(device.IsAltGlyph1Enabled, Is.False); // Should remain false
+    }
+
+    /// <summary>
+    /// Verifies that reads do not increment the glyph version.
+    /// </summary>
+    [Test]
+    public void Reads_DoNotIncrementGlyphVersion()
+    {
+        var context = CreateTestContext();
+        long version = device.GlyphVersion;
+
+        _ = dispatcher.Read(0x38, in context);
+        _ = dispatcher.Read(0x39, in context);
+        _ = device.GetGlyphRamData();
+        _ = device.GetCharacterRomData();
+
+        Assert.That(device.GlyphVersion, Is.EqualTo(version));
+    }
+
+    /// <summary>
+    /// Verifies effective glyph copying selects each ROM and RAM bank independently.
+    /// </summary>
+    [Test]
+    public void CopyEffectiveGlyphs_SelectsEnabledBanks()
+    {
+        var rom = new byte[CharacterDevice.CharacterRomSize];
+        rom[0] = 0x11;
+        rom[CharacterDevice.CharacterSetSize] = 0x22;
+        var ram = new byte[CharacterDevice.CharacterRomSize];
+        ram[0] = 0x33;
+        ram[CharacterDevice.CharacterSetSize] = 0x44;
+        device.LoadCharacterRom(rom);
+        device.HotLoadGlyphData(ram, GlyphLoadTarget.GlyphRam);
+        var output = new byte[CharacterDevice.CharacterRomSize];
+        var context = CreateTestContext();
+
+        device.CopyEffectiveGlyphs(output);
+        Assert.Multiple(() =>
+        {
+            Assert.That(output[0], Is.EqualTo(0x11));
+            Assert.That(output[CharacterDevice.CharacterSetSize], Is.EqualTo(0x22));
+        });
+
+        dispatcher.Write(0x4B, 0x00, in context);
+        device.CopyEffectiveGlyphs(output);
+        Assert.Multiple(() =>
+        {
+            Assert.That(output[0], Is.EqualTo(0x33));
+            Assert.That(output[CharacterDevice.CharacterSetSize], Is.EqualTo(0x22));
+        });
+
+        dispatcher.Write(0x4D, 0x00, in context);
+        device.CopyEffectiveGlyphs(output);
+        Assert.Multiple(() =>
+        {
+            Assert.That(output[0], Is.EqualTo(0x33));
+            Assert.That(output[CharacterDevice.CharacterSetSize], Is.EqualTo(0x44));
+        });
+
+        dispatcher.Write(0x4A, 0x00, in context);
+        device.CopyEffectiveGlyphs(output);
+        Assert.Multiple(() =>
+        {
+            Assert.That(output[0], Is.EqualTo(0x11));
+            Assert.That(output[CharacterDevice.CharacterSetSize], Is.EqualTo(0x44));
+        });
+    }
+
+    /// <summary>
+    /// Verifies effective glyph copying returns zeros for unloaded ROM banks.
+    /// </summary>
+    [Test]
+    public void CopyEffectiveGlyphs_UnloadedRom_ReturnsZeros()
+    {
+        var output = new byte[CharacterDevice.CharacterRomSize];
+        output.AsSpan().Fill(0xFF);
+
+        device.CopyEffectiveGlyphs(output);
+
+        Assert.That(output, Has.All.EqualTo(0));
+    }
+
+    /// <summary>
+    /// Verifies effective glyph copying requires a 4 KB destination.
+    /// </summary>
+    [Test]
+    public void CopyEffectiveGlyphs_ShortDestination_ThrowsArgumentException()
+    {
+        var output = new byte[CharacterDevice.CharacterRomSize - 1];
+
+        Assert.Throws<ArgumentException>(() => device.CopyEffectiveGlyphs(output));
+    }
+
+    /// <summary>
+    /// Verifies effective glyph copying allocates no memory.
+    /// </summary>
+    [Test]
+    public void CopyEffectiveGlyphs_RepeatedCallsAllocateNothing()
+    {
+        var output = new byte[CharacterDevice.CharacterRomSize];
+        device.CopyEffectiveGlyphs(output);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++)
+        {
+            device.CopyEffectiveGlyphs(output);
+        }
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.That(allocated, Is.Zero);
+    }
+
+    /// <summary>
+    /// Verifies the effective table reflects ROM and active glyph RAM mutations.
+    /// </summary>
+    [Test]
+    public void CopyEffectiveGlyphs_ReflectsEffectiveGlyphMutations()
+    {
+        var rom = new byte[CharacterDevice.CharacterRomSize];
+        rom[0] = 0x11;
+        device.LoadCharacterRom(rom);
+        var output = new byte[CharacterDevice.CharacterRomSize];
+
+        device.CopyEffectiveGlyphs(output);
+        Assert.That(output[0], Is.EqualTo(0x11));
+
+        var context = CreateTestContext();
+        dispatcher.Write(0x4B, 0x00, in context);
+        device.HotLoadCharacter(0, [0x22, 0, 0, 0, 0, 0, 0, 0], false, GlyphLoadTarget.GlyphRam);
+        device.CopyEffectiveGlyphs(output);
+        Assert.That(output[0], Is.EqualTo(0x22));
+
+        device.WriteGlyphRam(0, [0x33]);
+        device.CopyEffectiveGlyphs(output);
+        Assert.That(output[0], Is.EqualTo(0x33));
     }
 
     /// <summary>

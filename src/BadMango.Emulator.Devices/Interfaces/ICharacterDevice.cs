@@ -112,6 +112,34 @@ public interface ICharacterDevice : IMotherboardDevice, ICharacterRomProvider
     bool IsGlyphWriteEnabled { get; }
 
     /// <summary>
+    /// Gets the version of the effective glyph table.
+    /// </summary>
+    /// <remarks>
+    /// Incremented whenever the effective glyph table changes: LoadCharacterRom,
+    /// any glyph RAM write (WriteGlyphRam, or HotLoadGlyphData/HotLoadCharacter with
+    /// target GlyphRam), a glyph ROM hot load (HotLoadGlyphData/HotLoadCharacter with
+    /// target GlyphRom), an ALTGLYPH1/ALTGLYPH2 toggle, or Reset() clearing an enabled
+    /// ALTGLYPH overlay.
+    /// </remarks>
+    long GlyphVersion { get; }
+
+    /// <summary>
+    /// Copies the effective glyph table into the specified destination.
+    /// </summary>
+    /// <param name="destination">
+    /// The destination for the 4 KB effective glyph table.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// Thrown when <paramref name="destination"/> is shorter than 4096 bytes.
+    /// </exception>
+    /// <remarks>
+    /// Bank 1 ($000-$7FF) comes from glyph RAM when ALTGLYPH1 is on, otherwise
+    /// from character ROM. Bank 2 ($800-$FFF) follows ALTGLYPH2. An unloaded
+    /// ROM bank is copied as zeros. This method allocates nothing.
+    /// </remarks>
+    void CopyEffectiveGlyphs(Span<byte> destination);
+
+    /// <summary>
     /// Loads character ROM data into the character device.
     /// </summary>
     /// <param name="romData">

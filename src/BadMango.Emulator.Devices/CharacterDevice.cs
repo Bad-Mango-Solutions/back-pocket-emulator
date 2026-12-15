@@ -101,6 +101,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
     private bool glyphReadEnabled;
     private bool glyphWriteEnabled;
     private bool characterRomChangePending;
+    private long glyphVersion;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CharacterDevice"/> class.
@@ -154,6 +155,41 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
     public bool IsGlyphWriteEnabled => glyphWriteEnabled;
 
     /// <inheritdoc />
+    public long GlyphVersion => Interlocked.Read(ref glyphVersion);
+
+    /// <inheritdoc />
+    public void CopyEffectiveGlyphs(Span<byte> destination)
+    {
+        if (destination.Length < CharacterRomSize)
+        {
+            throw new ArgumentException(
+                $"Destination must be at least {CharacterRomSize} bytes.",
+                nameof(destination));
+        }
+
+        Span<byte> glyphs = destination[..CharacterRomSize];
+        glyphs.Clear();
+
+        if (altGlyph1Enabled)
+        {
+            glyphRam.AsReadOnlySpan()[..CharacterSetSize].CopyTo(glyphs);
+        }
+        else
+        {
+            characterRom?.AsReadOnlySpan()[..CharacterSetSize].CopyTo(glyphs);
+        }
+
+        if (altGlyph2Enabled)
+        {
+            glyphRam.AsReadOnlySpan()[CharacterSetSize..].CopyTo(glyphs[CharacterSetSize..]);
+        }
+        else
+        {
+            characterRom?.AsReadOnlySpan()[CharacterSetSize..].CopyTo(glyphs[CharacterSetSize..]);
+        }
+    }
+
+    /// <inheritdoc />
     public void Initialize(IEventContext context)
     {
         // No scheduled events needed for character device
@@ -195,6 +231,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
     /// <inheritdoc />
     public void Reset()
     {
+        bool hadAltGlyphOverlay = altGlyph1Enabled || altGlyph2Enabled;
         altCharSet = false;
         altGlyph1Enabled = false;
         altGlyph2Enabled = false;
@@ -203,6 +240,11 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         glyphReadEnabled = false;
         glyphWriteEnabled = false;
         characterRomChangePending = false;
+
+        if (hadAltGlyphOverlay)
+        {
+            _ = Interlocked.Increment(ref glyphVersion);
+        }
     }
 
     /// <inheritdoc />
@@ -237,6 +279,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         byte[] copy = new byte[CharacterRomSize];
         romData.CopyTo(copy, 0);
         characterRom = new PhysicalMemory(copy, "CharacterROM");
+        _ = Interlocked.Increment(ref glyphVersion);
     }
 
     /// <inheritdoc />
@@ -408,6 +451,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
     public void WriteGlyphRam(int offset, ReadOnlySpan<byte> data)
     {
         data.CopyTo(glyphRam.AsSpan().Slice(offset, data.Length));
+        _ = Interlocked.Increment(ref glyphVersion);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -439,6 +483,8 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
                 glyphData.CopyTo(glyphRam.AsSpan());
                 break;
         }
+
+        _ = Interlocked.Increment(ref glyphVersion);
 
         OnGlyphDataChanged(new GlyphDataChangedEventArgs
         {
@@ -479,6 +525,8 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
                 scanlines[..8].CopyTo(glyphRam.AsSpan()[offset..]);
                 break;
         }
+
+        _ = Interlocked.Increment(ref glyphVersion);
 
         OnGlyphDataChanged(new GlyphDataChangedEventArgs
         {
@@ -627,6 +675,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         {
             altGlyph1Enabled = false;
             characterRomChangePending = true;
+            _ = Interlocked.Increment(ref glyphVersion);
         }
     }
 
@@ -636,6 +685,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         {
             altGlyph1Enabled = true;
             characterRomChangePending = true;
+            _ = Interlocked.Increment(ref glyphVersion);
         }
     }
 
@@ -645,6 +695,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         {
             altGlyph2Enabled = false;
             characterRomChangePending = true;
+            _ = Interlocked.Increment(ref glyphVersion);
         }
     }
 
@@ -654,6 +705,7 @@ public sealed class CharacterDevice : ICharacterDevice, ISoftSwitchProvider, IGl
         {
             altGlyph2Enabled = true;
             characterRomChangePending = true;
+            _ = Interlocked.Increment(ref glyphVersion);
         }
     }
 
