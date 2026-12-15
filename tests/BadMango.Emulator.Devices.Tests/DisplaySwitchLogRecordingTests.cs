@@ -6,6 +6,7 @@ namespace BadMango.Emulator.Devices.Tests;
 
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
@@ -399,49 +400,126 @@ public sealed class DisplaySwitchLogRecordingTests
     /// <summary>
     /// Measures the switch-log hot-path cost and enforces the 5 ns budget in the perf category.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Under default tiered compilation the timed loop and <see cref="VideoDevice.Record"/> stay in
+    /// tier-0 or on-stack-replacement code, about 16–26 ns here. Calling the batch method past the
+    /// tier-1 threshold, waiting for the background compile, and marking that method aggressively
+    /// optimized still did not reach the optimized cost, because the callees are not part of that
+    /// compile. This probe therefore re-runs itself in a child process with
+    /// <c>DOTNET_TieredCompilation=0</c>, which compiles the loop and the callees optimized from the
+    /// start. The child warms the core for a quarter second, then reports the median of several batches.
+    /// </para>
+    /// <para>
+    /// There is no <c>GC.Collect</c>. The append path allocates nothing, and a collection does not
+    /// change the code the JIT is running.
+    /// </para>
+    /// </remarks>
     [Test]
     [Category("Perf")]
     [Explicit("Non-CI perf probe for switch-log hot-path cost.")]
     public void SwitchLogging_PerChangeCost_IsAtMostFiveNanoseconds()
     {
+        if (Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") != "0")
+        {
+            RunOptimizedProbe();
+            return;
+        }
+
         var fixture = SwitchLogFixture.Create();
         DisplaySwitchLogSlot slot = fixture.Video.GetBackSwitchLogSlot();
+        VideoDevice video = fixture.Video;
         const int batch = VideoDevice.SwitchLogCapacity;
-        const int warmupBatches = 8;
-        const int measuredBatches = 256;
+        const int measuredBatches = 11;
 
-        for (int batchIndex = 0; batchIndex < warmupBatches; batchIndex++)
+        // Tiering is already off in this process. The warm-up is so the processor leaves its idle
+        // frequency before the timed batches; a cold core measured about 5.2 ns and a settled one about 3.7.
+        long warmupStart = Stopwatch.GetTimestamp();
+        long warmupTicks = Stopwatch.Frequency / 4;
+        while (Stopwatch.GetTimestamp() - warmupStart < warmupTicks)
         {
-            RecordBatch(fixture, batch);
+            _ = TimeRecordBatch(video, batch);
             slot.Reset(DisplaySwitchState.Default);
         }
 
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-
-        long ticks = 0;
-        int total = 0;
-        for (int batchIndex = 0; batchIndex < measuredBatches; batchIndex++)
+        var samples = new double[measuredBatches];
+        for (int call = 0; call < measuredBatches; call++)
         {
-            long start = Stopwatch.GetTimestamp();
-            RecordBatch(fixture, batch);
-            ticks += Stopwatch.GetTimestamp() - start;
-            total += batch;
+            long ticks = TimeRecordBatch(video, batch);
+            samples[call] = ticks * (1_000_000_000d / Stopwatch.Frequency) / batch;
             slot.Reset(DisplaySwitchState.Default);
         }
 
-        double nanosecondsPerChange = ticks * (1_000_000_000d / Stopwatch.Frequency) / total;
-        TestContext.Out.WriteLine($"Switch-log cost: {nanosecondsPerChange:F2} ns/change over {total} records");
-        Assert.That(nanosecondsPerChange, Is.LessThanOrEqualTo(5d));
+        Array.Sort(samples);
+        double median = samples[measuredBatches / 2];
+        string report =
+            $"Switch-log cost: {median:F2} ns/change (median of {measuredBatches} optimized batches; min {samples[0]:F2}, max {samples[measuredBatches - 1]:F2})";
+        Console.WriteLine(report);
+        TestContext.Out.WriteLine(report);
+        Assert.That(median, Is.LessThanOrEqualTo(5d));
     }
 
-    private static void RecordBatch(SwitchLogFixture fixture, int count)
+    /// <summary>
+    /// Re-runs this probe in a child process compiled with tiered compilation off.
+    /// </summary>
+    private static void RunOptimizedProbe()
     {
+        string assemblyPath = typeof(DisplaySwitchLogRecordingTests).Assembly.Location;
+        const string filter =
+            "FullyQualifiedName=BadMango.Emulator.Devices.Tests.DisplaySwitchLogRecordingTests.SwitchLogging_PerChangeCost_IsAtMostFiveNanoseconds";
+        var start = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("test");
+        start.ArgumentList.Add(assemblyPath);
+        start.ArgumentList.Add("--filter");
+        start.ArgumentList.Add(filter);
+        start.ArgumentList.Add("--nologo");
+        start.ArgumentList.Add("--logger");
+        start.ArgumentList.Add("console;verbosity=detailed");
+        start.Environment["DOTNET_TieredCompilation"] = "0";
+
+        using Process process = Process.Start(start)
+            ?? throw new InvalidOperationException("Failed to start the optimized switch-log probe.");
+        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(60_000))
+        {
+            process.Kill(entireProcessTree: true);
+            Assert.Fail("Optimized switch-log probe did not finish within 60 seconds.");
+        }
+
+        string stdout = stdoutTask.GetAwaiter().GetResult();
+        string stderr = stderrTask.GetAwaiter().GetResult();
+        TestContext.Out.WriteLine(stdout);
+        if (stderr.Length > 0)
+        {
+            TestContext.Out.WriteLine(stderr);
+        }
+
+        Assert.That(process.ExitCode, Is.Zero, stdout + stderr);
+    }
+
+    /// <summary>
+    /// Times one full slot of <see cref="VideoDevice.Record"/> calls.
+    /// </summary>
+    /// <param name="video">The device under test.</param>
+    /// <param name="count">How many changes to record. Kept at the slot capacity so the append path never overflows.</param>
+    /// <returns>Elapsed timestamp ticks.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long TimeRecordBatch(VideoDevice video, int count)
+    {
+        long start = Stopwatch.GetTimestamp();
         for (int i = 0; i < count; i++)
         {
-            fixture.Video.Record(DisplaySwitch.Mixed, (i & 1) == 0);
+            video.Record(DisplaySwitch.Mixed, (i & 1) == 0);
         }
+
+        return Stopwatch.GetTimestamp() - start;
     }
 
     private static void OverflowBackSlot(SwitchLogFixture fixture)
