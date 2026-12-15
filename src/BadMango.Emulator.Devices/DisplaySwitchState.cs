@@ -9,7 +9,12 @@ namespace BadMango.Emulator.Devices;
 /// </summary>
 public readonly record struct DisplaySwitchState
 {
-    private const ushort DefaultBits = (ushort)((1 << (int)DisplaySwitch.Text) | (1 << (int)DisplaySwitch.NoFlash2));
+    // TEXT and NOFLASH2 are on at power-up. DoubleHiRes is on because AN3 starts off ($C05E).
+    private const ushort DefaultBits =
+        (ushort)((1 << (int)DisplaySwitch.Text)
+            | (1 << (int)DisplaySwitch.NoFlash2)
+            | (1 << (int)DisplaySwitch.DoubleHiRes));
+
     private readonly ushort bits;
 
     /// <summary>
@@ -22,7 +27,8 @@ public readonly record struct DisplaySwitchState
     }
 
     /// <summary>
-    /// Gets the default power-on switch state.
+    /// Gets the power-on switch state: TEXT, NOFLASH2, and <see cref="DisplaySwitch.DoubleHiRes"/>
+    /// (AN3 off, <c>$C05E</c>).
     /// </summary>
     public static DisplaySwitchState Default => new(DefaultBits);
 

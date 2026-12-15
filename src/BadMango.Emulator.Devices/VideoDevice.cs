@@ -75,6 +75,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
 
     private const byte StatusBitSet = 0x80;
     private const byte StatusBitClear = 0x00;
+    private const long SwitchLogOverflowLogIntervalMilliseconds = 5000;
 
     private readonly DisplaySwitchLogSlot[] switchLogSlots =
     [
@@ -85,6 +86,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
 
     private readonly int backSwitchLogSlotIndex = 0;
     private readonly bool[] annunciators = new bool[4];
+    private readonly Func<long> overflowClock;
     private ILogger logger = Serilog.Core.Logger.None;
     private IScheduler? scheduler;
     private IExtended80ColumnDevice? extended80ColumnDevice;
@@ -103,8 +105,29 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     private bool verticalBlanking;
     private long switchLogOverflows;
     private long switchEvents;
+    private long nextOverflowSummaryAt = long.MinValue;
+    private long suppressedOverflowsSinceSummary;
     private ulong frameStartCycle;
     private DisplaySwitchState currentSwitches = DisplaySwitchState.Default;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="VideoDevice"/> class.
+    /// </summary>
+    public VideoDevice()
+        : this(static () => Environment.TickCount64)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="VideoDevice"/> class.
+    /// </summary>
+    /// <param name="clock">Millisecond clock used to rate-limit switch-log overflow reports.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="clock"/> is <see langword="null"/>.</exception>
+    internal VideoDevice(Func<long> clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        overflowClock = clock;
+    }
 
     /// <inheritdoc />
     public event Action<VideoMode>? ModeChanged;
@@ -169,7 +192,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         ArgumentNullException.ThrowIfNull(context);
 
         scheduler = context.Scheduler;
-        ILogger providedLogger = context.GetComponent<ILogger>() ?? Serilog.Core.Logger.None;
+        ILogger providedLogger = context.GetComponent<MachineLogger>()?.Logger ?? Serilog.Core.Logger.None;
         logger = providedLogger.ForContext<VideoDevice>();
         frameStartCycle = scheduler is null ? 0ul : (ulong)scheduler.Now;
         GetBackSwitchLogSlot().Reset(currentSwitches);
@@ -410,7 +433,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         {
             slot.Events[slot.Count] = new DisplaySwitchEvent(GetCycleInFrame(cycle), which, value);
             slot.Count++;
-            _ = Interlocked.Increment(ref switchEvents);
+            Volatile.Write(ref switchEvents, switchEvents + 1);
             return;
         }
 
@@ -420,11 +443,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         }
 
         slot.LogOverflowed = true;
-        _ = Interlocked.Increment(ref switchLogOverflows);
-        logger.Error(
-            "Display switch log overflowed at cycle {CycleInFrame} in slot {SlotIndex}.",
-            GetCycleInFrame(cycle),
-            backSwitchLogSlotIndex);
+        NoteSwitchLogOverflow(GetCycleInFrame(cycle));
     }
 
     /// <summary>
@@ -450,6 +469,40 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     /// </summary>
     /// <returns>The number of successfully appended switch events.</returns>
     internal long GetSwitchEvents() => Volatile.Read(ref switchEvents);
+
+    /// <summary>
+    /// Counts one frame-window overflow and logs it at most once every five seconds.
+    /// The first report includes the cycle and slot. Later reports are a count summary.
+    /// </summary>
+    /// <param name="cycleInFrame">The cycle within the frame window where the log filled.</param>
+    private void NoteSwitchLogOverflow(uint cycleInFrame)
+    {
+        long total = Interlocked.Increment(ref switchLogOverflows);
+        long now = overflowClock();
+        if (nextOverflowSummaryAt == long.MinValue)
+        {
+            nextOverflowSummaryAt = now + SwitchLogOverflowLogIntervalMilliseconds;
+            logger.Error(
+                "Display switch log overflowed at cycle {CycleInFrame} in slot {SlotIndex} ({SwitchLogOverflows} total).",
+                cycleInFrame,
+                backSwitchLogSlotIndex,
+                total);
+            return;
+        }
+
+        suppressedOverflowsSinceSummary++;
+        if (now < nextOverflowSummaryAt)
+        {
+            return;
+        }
+
+        logger.Error(
+            "Display switch log overflowed {SuppressedCount} more times since the last report ({SwitchLogOverflows} total).",
+            suppressedOverflowsSinceSummary,
+            total);
+        suppressedOverflowsSinceSummary = 0;
+        nextOverflowSummaryAt = now + SwitchLogOverflowLogIntervalMilliseconds;
+    }
 
     private byte SetGraphicsRead(byte offset, in BusAccess context)
     {

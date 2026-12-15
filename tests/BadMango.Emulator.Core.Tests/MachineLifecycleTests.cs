@@ -100,6 +100,68 @@ public class MachineLifecycleTests
     }
 
     /// <summary>
+    /// <see cref="MachineBuilder.WithLogger"/> registers a <see cref="MachineLogger"/> holder.
+    /// Disposing the machine does not dispose that logger or a disposable sink attached to it.
+    /// </summary>
+    [Test]
+    public void WithLogger_RegistersLoggerHolder_AndDisposeLeavesTheSinkOpen()
+    {
+        var sink = new DisposableSink();
+        ILogger logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        IMachine machine = new MachineBuilder()
+            .WithLogger(logger)
+            .WithCpuFactory(_ => CreateCpu().Object)
+            .Build();
+
+        MachineLogger? holder = machine.GetComponent<MachineLogger>();
+        Assert.Multiple(() =>
+        {
+            Assert.That(holder, Is.Not.Null);
+            Assert.That(holder!.Logger, Is.SameAs(logger));
+            Assert.That(machine.GetComponent<ILogger>(), Is.Null);
+        });
+
+        machine.Dispose();
+        machine.Dispose();
+
+        int writtenBefore = sink.Events.Count;
+        logger.Error("machine dispose left the logger open");
+        Assert.Multiple(() =>
+        {
+            Assert.That(sink.DisposeCount, Is.Zero);
+            Assert.That(sink.Events, Has.Count.EqualTo(writtenBefore + 1));
+        });
+
+        ((IDisposable)logger).Dispose();
+        Assert.That(sink.DisposeCount, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// A builder with no <see cref="MachineBuilder.WithLogger"/> call still exposes
+    /// <see cref="Logger.None"/> through <see cref="MachineLogger"/>, and disposing the machine
+    /// does not dispose that shared logger.
+    /// </summary>
+    [Test]
+    public void Build_WithoutLogger_RegistersLoggerNone()
+    {
+        IMachine machine = new MachineBuilder()
+            .WithCpuFactory(_ => CreateCpu().Object)
+            .Build();
+
+        MachineLogger? holder = machine.GetComponent<MachineLogger>();
+        Assert.Multiple(() =>
+        {
+            Assert.That(holder, Is.Not.Null);
+            Assert.That(holder!.Logger, Is.SameAs(Logger.None));
+            Assert.That(machine.GetComponent<ILogger>(), Is.Null);
+        });
+
+        machine.Dispose();
+        Assert.That(Logger.None.IsEnabled(LogEventLevel.Fatal), Is.False);
+        Assert.That(() => Logger.None.Write(LogEventLevel.Fatal, "still shared"), Throws.Nothing);
+    }
+
+    /// <summary>
     /// <see cref="MachineBuilder.AddComponentFactory{T}"/> runs after device initialization, receives the
     /// built machine, and the result is retrievable as a component.
     /// </summary>
@@ -857,6 +919,24 @@ public class MachineLifecycleTests
         {
             ArgumentNullException.ThrowIfNull(logEvent);
             Events.Add(logEvent);
+        }
+    }
+
+    private sealed class DisposableSink : ILogEventSink, IDisposable
+    {
+        public int DisposeCount { get; private set; }
+
+        public List<LogEvent> Events { get; } = [];
+
+        public void Emit(LogEvent logEvent)
+        {
+            ArgumentNullException.ThrowIfNull(logEvent);
+            Events.Add(logEvent);
+        }
+
+        public void Dispose()
+        {
+            DisposeCount++;
         }
     }
 

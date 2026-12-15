@@ -218,7 +218,7 @@ public sealed class DisplaySwitchLogRecordingTests
     }
 
     /// <summary>
-    /// Verifies overflow behavior flags the slot, increments the counter, and logs once.
+    /// Verifies overflow behavior flags the slot, increments the counter, and logs the first overflow.
     /// </summary>
     [Test]
     public void Overflow_SetsFlag_IncrementsCounter_AndLogsOnce()
@@ -241,6 +241,135 @@ public sealed class DisplaySwitchLogRecordingTests
             Assert.That(fixture.Video.GetBackSwitchLogSlot().LogOverflowed, Is.True);
             Assert.That(fixture.Video.GetSwitchLogOverflows(), Is.EqualTo(1));
             Assert.That(sink.ErrorCount, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// Repeated frame overflows inside five seconds log only the first one. The next report waits
+    /// until the interval elapses, and the counter still increments for each suppressed overflow.
+    /// </summary>
+    [Test]
+    public void Overflow_WithinFiveSeconds_LogsOnce_ThenSummarizes()
+    {
+        long now = 1_000;
+        var sink = new ListSink();
+        using Logger logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+        var fixture = SwitchLogFixture.Create(logger, () => now);
+
+        OverflowBackSlot(fixture);
+        OverflowBackSlot(fixture);
+        Assert.That(sink.ErrorCount, Is.EqualTo(1));
+
+        now += 4_999;
+        OverflowBackSlot(fixture);
+        Assert.Multiple(() =>
+        {
+            Assert.That(sink.ErrorCount, Is.EqualTo(1));
+            Assert.That(fixture.Video.GetSwitchLogOverflows(), Is.EqualTo(3));
+        });
+
+        now += 1;
+        OverflowBackSlot(fixture);
+        Assert.Multiple(() =>
+        {
+            Assert.That(sink.ErrorCount, Is.EqualTo(2));
+            Assert.That(fixture.Video.GetSwitchLogOverflows(), Is.EqualTo(4));
+        });
+    }
+
+    /// <summary>
+    /// Power-on <see cref="DisplaySwitchLogSlot.StartSwitches"/> matches AN3 off: DoubleHiRes is set,
+    /// along with TEXT and NOFLASH2.
+    /// </summary>
+    [Test]
+    public void PowerOn_StartSwitches_IncludeDoubleHiRes()
+    {
+        var fixture = SwitchLogFixture.Create();
+        const ushort expected =
+            (ushort)((1 << (int)DisplaySwitch.Text)
+                | (1 << (int)DisplaySwitch.NoFlash2)
+                | (1 << (int)DisplaySwitch.DoubleHiRes));
+        DisplaySwitchState start = fixture.Video.GetBackSwitchLogSlot().StartSwitches;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(start.Bits, Is.EqualTo(expected));
+            Assert.That(DisplaySwitchState.Default.Bits, Is.EqualTo(expected));
+            Assert.That(start[DisplaySwitch.Text], Is.True);
+            Assert.That(start[DisplaySwitch.Mixed], Is.False);
+            Assert.That(start[DisplaySwitch.Page2], Is.False);
+            Assert.That(start[DisplaySwitch.HiRes], Is.False);
+            Assert.That(start[DisplaySwitch.Col80], Is.False);
+            Assert.That(start[DisplaySwitch.Store80], Is.False);
+            Assert.That(start[DisplaySwitch.DoubleHiRes], Is.True);
+            Assert.That(start[DisplaySwitch.AltCharSet], Is.False);
+            Assert.That(start[DisplaySwitch.NoFlash1], Is.False);
+            Assert.That(start[DisplaySwitch.NoFlash2], Is.True);
+            Assert.That(start[DisplaySwitch.AltGlyph1], Is.False);
+            Assert.That(start[DisplaySwitch.AltGlyph2], Is.False);
+        });
+    }
+
+    /// <summary>
+    /// A reset that leaves every logged switch where it already is records no events.
+    /// </summary>
+    [Test]
+    public void Reset_WhenNoSwitchChanges_RecordsZeroEvents()
+    {
+        var fixture = SwitchLogFixture.Create();
+
+        fixture.Video.Reset();
+        fixture.Extended.Reset();
+        fixture.Character.Reset();
+        fixture.Video.OnResetAsserted(new Cycle(10));
+        fixture.Extended.OnResetAsserted(new Cycle(10));
+        fixture.Character.OnResetAsserted(new Cycle(10));
+        fixture.Video.OnResetReleased(new Cycle(20));
+        fixture.Extended.OnResetReleased(new Cycle(20));
+        fixture.Character.OnResetReleased(new Cycle(20));
+
+        Assert.That(fixture.BackLog(), Is.Empty);
+    }
+
+    /// <summary>
+    /// A VBlank start advances <c>frameStartCycle</c>, so a later record is stamped from that cycle.
+    /// </summary>
+    [Test]
+    public void VBlank_AdvancesFrameStartCycle_ForLaterCycleInFrame()
+    {
+        var fixture = SwitchLogFixture.Create();
+        ulong vblankAt = VideoDevice.CyclesPerFrame - VideoDevice.VBlankDurationCycles;
+        Assert.That(fixture.Video.GetFrameStartCycle(), Is.EqualTo(0ul));
+
+        fixture.AdvanceTo(vblankAt + 40);
+        fixture.Video.Record(DisplaySwitch.Mixed, true);
+
+        DisplaySwitchEvent[] events = fixture.BackLog();
+        Assert.Multiple(() =>
+        {
+            Assert.That(fixture.Video.GetFrameStartCycle(), Is.EqualTo(vblankAt));
+            Assert.That(events, Has.Length.EqualTo(1));
+            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(40, DisplaySwitch.Mixed, true)));
+        });
+    }
+
+    /// <summary>
+    /// VBlank clears the overflow flag when it opens the next frame window.
+    /// </summary>
+    [Test]
+    public void VBlank_ClearsLogOverflowed()
+    {
+        var fixture = SwitchLogFixture.Create();
+        OverflowBackSlot(fixture);
+        Assert.That(fixture.Video.GetBackSwitchLogSlot().LogOverflowed, Is.True);
+
+        ulong vblankAt = VideoDevice.CyclesPerFrame - VideoDevice.VBlankDurationCycles;
+        fixture.AdvanceTo(vblankAt);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(fixture.Video.GetBackSwitchLogSlot().LogOverflowed, Is.False);
+            Assert.That(fixture.Video.GetBackSwitchLogSlot().Count, Is.Zero);
         });
     }
 
@@ -276,18 +405,51 @@ public sealed class DisplaySwitchLogRecordingTests
     public void SwitchLogging_PerChangeCost_IsAtMostFiveNanoseconds()
     {
         var fixture = SwitchLogFixture.Create();
-        const int iterations = 4000;
-        var timer = Stopwatch.StartNew();
+        DisplaySwitchLogSlot slot = fixture.Video.GetBackSwitchLogSlot();
+        const int batch = VideoDevice.SwitchLogCapacity;
+        const int warmupBatches = 8;
+        const int measuredBatches = 256;
 
-        for (int i = 0; i < iterations; i++)
+        for (int batchIndex = 0; batchIndex < warmupBatches; batchIndex++)
+        {
+            RecordBatch(fixture, batch);
+            slot.Reset(DisplaySwitchState.Default);
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        long ticks = 0;
+        int total = 0;
+        for (int batchIndex = 0; batchIndex < measuredBatches; batchIndex++)
+        {
+            long start = Stopwatch.GetTimestamp();
+            RecordBatch(fixture, batch);
+            ticks += Stopwatch.GetTimestamp() - start;
+            total += batch;
+            slot.Reset(DisplaySwitchState.Default);
+        }
+
+        double nanosecondsPerChange = ticks * (1_000_000_000d / Stopwatch.Frequency) / total;
+        TestContext.Out.WriteLine($"Switch-log cost: {nanosecondsPerChange:F2} ns/change over {total} records");
+        Assert.That(nanosecondsPerChange, Is.LessThanOrEqualTo(5d));
+    }
+
+    private static void RecordBatch(SwitchLogFixture fixture, int count)
+    {
+        for (int i = 0; i < count; i++)
         {
             fixture.Video.Record(DisplaySwitch.Mixed, (i & 1) == 0);
         }
+    }
 
-        timer.Stop();
-        double nanosecondsPerChange = (timer.Elapsed.TotalMilliseconds * 1_000_000d) / iterations;
-        TestContext.Out.WriteLine($"Switch-log cost: {nanosecondsPerChange:F2} ns/change");
-        Assert.That(nanosecondsPerChange, Is.LessThanOrEqualTo(5d));
+    private static void OverflowBackSlot(SwitchLogFixture fixture)
+    {
+        DisplaySwitchLogSlot slot = fixture.Video.GetBackSwitchLogSlot();
+        slot.Reset(slot.StartSwitches);
+        slot.Count = VideoDevice.SwitchLogCapacity;
+        fixture.Video.Record(DisplaySwitch.Text, true);
     }
 
     private sealed class SwitchLogFixture
@@ -324,7 +486,7 @@ public sealed class DisplaySwitchLogRecordingTests
 
         public BusAccess AccessContext { get; }
 
-        public static SwitchLogFixture Create(ILogger? logger = null)
+        public static SwitchLogFixture Create(ILogger? logger = null, Func<long>? overflowClock = null)
         {
             var scheduler = new Scheduler();
             var signals = new Mock<ISignalBus>();
@@ -332,11 +494,11 @@ public sealed class DisplaySwitchLogRecordingTests
             var eventContext = new EventContext(scheduler, signals.Object, bus.Object);
             scheduler.SetEventContext(eventContext);
 
-            var video = new VideoDevice();
+            var video = new VideoDevice(overflowClock ?? (static () => Environment.TickCount64));
             var extended = new Extended80ColumnDevice();
             var character = new CharacterDevice();
 
-            eventContext.AddComponent<ILogger>(logger ?? Serilog.Core.Logger.None);
+            eventContext.AddComponent(new MachineLogger(logger ?? Serilog.Core.Logger.None));
             eventContext.AddComponent(video);
             eventContext.AddComponent(extended);
             eventContext.AddComponent(character);

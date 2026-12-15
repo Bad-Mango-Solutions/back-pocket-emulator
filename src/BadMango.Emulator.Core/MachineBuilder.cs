@@ -976,9 +976,12 @@ public sealed partial class MachineBuilder
             machine.AddComponent(component);
         }
 
-        if (machine.GetComponent<Serilog.ILogger>() is null)
+        // Hold the logger in a non-disposable component. Registering ILogger directly would
+        // make Machine.Dispose dispose the caller's sinks, or the shared Logger.None singleton.
+        if (machine.GetComponent<MachineLogger>() is null)
         {
-            machine.AddComponent<Serilog.ILogger>(logger ?? Serilog.Core.Logger.None);
+            Serilog.ILogger resolved = machine.GetComponent<Serilog.ILogger>() ?? logger ?? Serilog.Core.Logger.None;
+            machine.AddComponent(new MachineLogger(resolved));
         }
 
         // Register the bus fault ring as a machine component so debug
