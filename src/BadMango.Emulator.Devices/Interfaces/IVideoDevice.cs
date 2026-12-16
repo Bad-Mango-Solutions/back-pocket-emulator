@@ -132,13 +132,11 @@ public interface IVideoDevice : IMotherboardDevice
     /// <param name="enabled">Whether hi-res mode is enabled.</param>
     /// <remarks>
     /// <para>
-    /// This method is called by the <c>AuxiliaryMemoryController</c> when the
-    /// $C056 (LORES) or $C057 (HIRES) soft switches are triggered.
+    /// <c>AuxiliaryMemoryController</c> calls this through <c>IDisplaySwitchReceiver</c> when it
+    /// owns $C056/$C057. This device calls it from its own handlers when the controller is absent.
     /// </para>
     /// <para>
-    /// The hi-res switch affects both memory banking (handled by <c>AuxiliaryMemoryController</c>)
-    /// and video display mode (handled by this device). This method synchronizes
-    /// the video state with the memory controller's state.
+    /// The call updates the live display-switch state used by the floating bus and the switch log.
     /// </para>
     /// </remarks>
     void SetHiRes(bool enabled);
@@ -149,13 +147,11 @@ public interface IVideoDevice : IMotherboardDevice
     /// <param name="selected">Whether page 2 is selected.</param>
     /// <remarks>
     /// <para>
-    /// This method is called by the <c>AuxiliaryMemoryController</c> when the
-    /// $C054 (PAGE1) or $C055 (PAGE2) soft switches are triggered.
+    /// <c>AuxiliaryMemoryController</c> calls this through <c>IDisplaySwitchReceiver</c> when it
+    /// owns $C054/$C055. This device calls it from its own handlers when the controller is absent.
     /// </para>
     /// <para>
-    /// The page switch affects both memory banking (handled by <c>AuxiliaryMemoryController</c>)
-    /// and which video page is displayed (handled by this device). This method synchronizes
-    /// the video state with the memory controller's state.
+    /// The call updates the live display-switch state used by the floating bus and the switch log.
     /// </para>
     /// </remarks>
     void SetPage2(bool selected);

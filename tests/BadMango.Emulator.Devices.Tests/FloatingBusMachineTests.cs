@@ -98,6 +98,7 @@ public sealed class FloatingBusMachineTests
         var game = machine.GetComponent<GameIOController>()!;
         game.SetPaddle(0, 200);
 
+        Assert.That(machine.GetComponent<AuxiliaryMemoryController>(), Is.Null);
         Assert.That(video.IsPage2, Is.False);
         byte page2 = Read(machine, 0xC055);
         Assert.Multiple(() =>

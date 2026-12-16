@@ -53,6 +53,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
     private IOPageDispatcher? ioDispatcher;
     private IAuxiliaryLanguageCard? auxiliaryLanguageCard;
     private IFloatingBusSource? floatingBusSource;
+    private IDisplaySwitchReceiver? displaySwitchReceiver;
 
     // ─── Soft Switch State ──────────────────────────────────────────────
     private bool store80;
@@ -60,6 +61,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
     private bool ramwrt;
     private bool altzp;
     private bool page2;
+    private bool hires;
 
     /// <inheritdoc />
     public string Name => "Auxiliary Memory Controller";
@@ -123,6 +125,16 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
     /// </remarks>
     public bool IsPage2Selected => page2;
 
+    /// <summary>
+    /// Gets a value indicating whether hi-res mode is selected.
+    /// </summary>
+    /// <value><see langword="true"/> if hi-res is selected; otherwise, <see langword="false"/>.</value>
+    /// <remarks>
+    /// The display device is notified through <see cref="IDisplaySwitchReceiver"/>. This controller
+    /// does not bank the hi-res layers itself.
+    /// </remarks>
+    public bool IsHiResSelected => hires;
+
     /// <inheritdoc />
     public IReadOnlyList<SoftSwitchState> GetSoftSwitchStates()
     {
@@ -133,6 +145,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
             new("RAMWRT", 0xC004, ramwrt, "Writes to auxiliary RAM ($0200-$BFFF)"),
             new("ALTZP", 0xC008, altzp, "Alternate zero page/stack enabled"),
             new("PAGE2", 0xC054, page2, "Page 2 selected for 80STORE"),
+            new("HIRES", 0xC056, hires, "Hi-res mode"),
         ];
     }
 
@@ -146,6 +159,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
         bus = context.Bus;
         auxiliaryLanguageCard = context.GetComponent<IAuxiliaryLanguageCard>();
         floatingBusSource = context.GetComponent<IFloatingBusSource>();
+        displaySwitchReceiver = context.GetComponent<IDisplaySwitchReceiver>();
 
         // Set initial state: all switches disabled (main RAM visible)
         store80 = false;
@@ -153,6 +167,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
         ramwrt = false;
         altzp = false;
         page2 = false;
+        hires = false;
 
         ApplyState();
     }
@@ -174,6 +189,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
     /// <item><description>$C004-$C005: RAMWRT off/on (main/auxiliary write)</description></item>
     /// <item><description>$C008-$C009: ALTZP off/on (standard/alternate zero page)</description></item>
     /// <item><description>$C054-$C055: PAGE2 off/on (page 1/page 2 selection)</description></item>
+    /// <item><description>$C056-$C057: HIRES off/on (lo-res/hi-res selection)</description></item>
     /// </list>
     /// <para>
     /// Note: Some offsets overlap with keyboard ($C000) — write-only switches don't conflict
@@ -216,8 +232,10 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
         // $C055: PAGE2 / TXTPAGE2 - Both read and write
         dispatcher.Register(0x55, HandlePage2Read, HandlePage2Write);
 
-        // Note: $C056/$C057 (LORES/HIRES) are video mode switches handled by VideoDevice.
-        // They do NOT affect auxiliary memory banking directly.
+        // $C056/$C057: LORES/HIRES. The display device hears the change through
+        // IDisplaySwitchReceiver. Hi-res layer banking stays with that device.
+        dispatcher.Register(0x56, HandleLoResRead, HandleLoResWrite);
+        dispatcher.Register(0x57, HandleHiResRead, HandleHiResWrite);
     }
 
     /// <summary>
@@ -239,7 +257,8 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
         ramrd = false;
         ramwrt = false;
         altzp = false;
-        page2 = false;
+        ChangePage2(false);
+        ChangeHiRes(false);
 
         ApplyState();
     }
@@ -260,6 +279,19 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
     public void OnResetReleased(Cycle cycle)
     {
         Reset();
+    }
+
+    /// <summary>
+    /// Points PAGE2 and HIRES notifications at the machine's display receiver.
+    /// </summary>
+    /// <param name="receiver">The display receiver, or <see langword="null"/> when the machine has none.</param>
+    /// <remarks>
+    /// <see cref="MachineBuilder"/> calls this once after every component is registered, the same
+    /// way it wires <see cref="IFloatingBusSource"/>. <see cref="Initialize"/> also resolves it.
+    /// </remarks>
+    internal void BindDisplaySwitchReceiver(IDisplaySwitchReceiver? receiver)
+    {
+        displaySwitchReceiver = receiver;
     }
 
     // ─── Soft Switch Handlers ───────────────────────────────────────────
@@ -355,8 +387,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
     {
         if (!context.IsSideEffectFree)
         {
-            page2 = false;
-            ApplyState();
+            ChangePage2(false);
         }
 
         return FloatingBus.Read(floatingBusSource, context.Cycle);
@@ -369,16 +400,14 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
             return;
         }
 
-        page2 = false;
-        ApplyState();
+        ChangePage2(false);
     }
 
     private byte HandlePage2Read(byte offset, in BusAccess context)
     {
         if (!context.IsSideEffectFree)
         {
-            page2 = true;
-            ApplyState();
+            ChangePage2(true);
         }
 
         return FloatingBus.Read(floatingBusSource, context.Cycle);
@@ -391,7 +420,70 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
             return;
         }
 
-        page2 = true;
+        ChangePage2(true);
+    }
+
+    private byte HandleLoResRead(byte offset, in BusAccess context)
+    {
+        if (!context.IsSideEffectFree)
+        {
+            ChangeHiRes(false);
+        }
+
+        return FloatingBus.Read(floatingBusSource, context.Cycle);
+    }
+
+    private void HandleLoResWrite(byte offset, byte value, in BusAccess context)
+    {
+        if (context.IsSideEffectFree)
+        {
+            return;
+        }
+
+        ChangeHiRes(false);
+    }
+
+    private byte HandleHiResRead(byte offset, in BusAccess context)
+    {
+        if (!context.IsSideEffectFree)
+        {
+            ChangeHiRes(true);
+        }
+
+        return FloatingBus.Read(floatingBusSource, context.Cycle);
+    }
+
+    private void HandleHiResWrite(byte offset, byte value, in BusAccess context)
+    {
+        if (context.IsSideEffectFree)
+        {
+            return;
+        }
+
+        ChangeHiRes(true);
+    }
+
+    private void ChangePage2(bool selected)
+    {
+        if (page2 == selected)
+        {
+            return;
+        }
+
+        page2 = selected;
+        displaySwitchReceiver?.SetPage2(selected);
+        ApplyState();
+    }
+
+    private void ChangeHiRes(bool enabled)
+    {
+        if (hires == enabled)
+        {
+            return;
+        }
+
+        hires = enabled;
+        displaySwitchReceiver?.SetHiRes(enabled);
         ApplyState();
     }
 
@@ -402,9 +494,9 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Note: Hi-res page banking via 80STORE requires coordination with VideoDevice
-    /// for HIRES state. This is not currently implemented as the AuxiliaryMemoryController
-    /// is not typically enabled in the default profile.
+    /// PAGE2 and HIRES notify <see cref="IDisplaySwitchReceiver"/> from the switch handlers.
+    /// This method does not bank the hi-res layers. The display device does that when
+    /// <see cref="IDisplaySwitchReceiver.SetHiRes"/> runs.
     /// </para>
     /// <para>
     /// Sub-page regions (zero page, stack, text page) are handled by

@@ -1101,6 +1101,7 @@ public sealed partial class MachineBuilder
         // Every component, including a profile video device and any composite target created
         // while the memory map or the I/O page was built, is registered by this point.
         WireFloatingBus(machine, bus);
+        WireDisplaySwitchReceiver(machine);
 
         // Machines start Off, so startup scheduling from device initialization must not
         // leave runnable work queued until a later power-on.
@@ -1131,6 +1132,29 @@ public sealed partial class MachineBuilder
             internalRomHandler: romHandler);
         machine.AddComponent<ITrapRegistry>(created);
         return created;
+    }
+
+    /// <summary>
+    /// Gives the auxiliary memory controller the display receiver and the $C054-$C057 handlers.
+    /// </summary>
+    /// <param name="machine">The machine that was just built.</param>
+    /// <remarks>
+    /// Motherboard registration runs in component order, so a video device added later would
+    /// otherwise own PAGE2 and HIRES. Re-registering here leaves the controller as the owner
+    /// whenever it is present. It notifies <see cref="IDisplaySwitchReceiver"/> once per change.
+    /// </remarks>
+    private static void WireDisplaySwitchReceiver(Machine machine)
+    {
+        if (machine.GetComponent<AuxiliaryMemoryController>() is not AuxiliaryMemoryController controller)
+        {
+            return;
+        }
+
+        controller.BindDisplaySwitchReceiver(machine.GetComponent<IDisplaySwitchReceiver>());
+        if (machine.GetComponent<IOPageDispatcher>() is IOPageDispatcher dispatcher)
+        {
+            controller.RegisterHandlers(dispatcher);
+        }
     }
 
     /// <summary>

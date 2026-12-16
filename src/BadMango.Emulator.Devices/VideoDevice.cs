@@ -45,14 +45,13 @@ using Serilog;
 /// Note: ALTCHAR ($C00E/$C00F/$C01E) is handled by <see cref="CharacterDevice"/>.
 /// </para>
 /// <para>
-/// Note: $C054-$C057 (PAGE2/HIRES switches) are handled by AuxiliaryMemoryController
-/// because they affect both video display and memory banking. The
-/// AuxiliaryMemoryController calls SetPage2() and SetHiRes() on this controller
-/// to keep video state synchronized.
+/// When an <see cref="AuxiliaryMemoryController"/> is present it owns $C054-$C057 and
+/// notifies this device through <see cref="IDisplaySwitchReceiver"/>. This device owns
+/// those switches when the controller is absent.
 /// </para>
 /// </remarks>
 [DeviceType("video")]
-public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetReceiver, ICycleStampedDisplaySwitchLog, IFloatingBusSource
+public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwitchProvider, IResetReceiver, ICycleStampedDisplaySwitchLog, IFloatingBusSource
 {
     /// <summary>
     /// Cycles per video frame for NTSC timing (~60 Hz).
@@ -345,10 +344,9 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         dispatcher.Register(0x56, ClearHiResRead, ClearHiResWrite);     // LORES
         dispatcher.Register(0x57, SetHiResRead, SetHiResWrite);         // HIRES
 
-        // Note: When AuxiliaryMemoryController is present, it will re-register
-        // handlers for $C054-$C057 to coordinate memory banking. Those handlers
-        // should call SetPage2() and SetHiRes() on this controller to keep
-        // video state synchronized.
+        // When AuxiliaryMemoryController is present, MachineBuilder re-registers
+        // $C054-$C057 on that controller after every motherboard device. The controller
+        // then calls IDisplaySwitchReceiver.SetPage2 and SetHiRes on this device.
 
         // Annunciators ($C058-$C05F)
         for (byte i = 0; i < 8; i++)
