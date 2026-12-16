@@ -72,7 +72,7 @@ public sealed class VideoCapturePublishingTests
         {
             Assert.That(firstPublished.Cycle, Is.EqualTo(VBlankCycle(0)));
             Assert.That(firstPublished.Count, Is.EqualTo(1));
-            Assert.That(firstPublished.Events[0], Is.EqualTo(new DisplaySwitchEvent(10, DisplaySwitch.Text, false)));
+            Assert.That(firstPublished.Events[0], Is.EqualTo(new DisplaySwitchEvent((uint)(10 + VideoDevice.VBlankDurationCycles), DisplaySwitch.Text, false)));
         });
 
         fixture.AdvanceTo(VBlankCycle(0) + 20);
@@ -92,7 +92,7 @@ public sealed class VideoCapturePublishingTests
         Assert.Multiple(() =>
         {
             Assert.That(published.Cycle, Is.EqualTo(producedAt));
-            Assert.That(fixture.Video.GetFrameStartCycle(), Is.EqualTo(producedAt));
+            Assert.That(fixture.Video.GetFrameStartCycle(), Is.EqualTo((long)producedAt));
             Assert.That(published.Count, Is.EqualTo(2));
             Assert.That(published.Events[0], Is.EqualTo(new DisplaySwitchEvent(100, DisplaySwitch.Page2, true)));
             Assert.That(published.Events[1], Is.EqualTo(new DisplaySwitchEvent(250, DisplaySwitch.HiRes, true)));

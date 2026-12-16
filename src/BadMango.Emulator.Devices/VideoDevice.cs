@@ -58,15 +58,19 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     /// Cycles per video frame for NTSC timing (~60 Hz).
     /// </summary>
     /// <remarks>
-    /// At 1.023 MHz CPU clock, 17,030 cycles yields approximately 60.05 frames per second,
-    /// which matches the NTSC vertical refresh rate of 262 lines × 65 cycles/line.
+    /// At 1.023 MHz CPU clock, one frame yields approximately 60.05 frames per second.
+    /// The count is <see cref="ScannerAddress.LinesPerFrame"/> lines times
+    /// <see cref="ScannerAddress.CyclesPerLine"/> cycles.
     /// </remarks>
-    public const ulong CyclesPerFrame = 17030;
+    public const ulong CyclesPerFrame = (ulong)ScannerAddress.LinesPerFrame * ScannerAddress.CyclesPerLine;
 
     /// <summary>
-    /// Duration of vertical blanking in cycles (approximately 70 lines × 65 cycles = 4550 cycles).
+    /// Duration of vertical blanking in cycles.
     /// </summary>
-    public const ulong VBlankDurationCycles = 4550;
+    /// <remarks>
+    /// <see cref="ScannerAddress.VBlankLines"/> lines times <see cref="ScannerAddress.CyclesPerLine"/>.
+    /// </remarks>
+    public const ulong VBlankDurationCycles = (ulong)ScannerAddress.VBlankLines * ScannerAddress.CyclesPerLine;
 
     /// <summary>
     /// Capacity of each frame slot's switch-log event array.
@@ -75,6 +79,10 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
 
     private const byte StatusBitSet = 0x80;
     private const byte StatusBitClear = 0x00;
+    private const ushort TextPage1Base = 0x0400;
+    private const ushort TextPage1Last = 0x07FF;
+    private const ushort HiResPage1Base = 0x2000;
+    private const ushort HiResPage1Last = 0x3FFF;
     private const long SwitchLogOverflowLogIntervalMilliseconds = 5000;
     private const int NoSideEffectsSourceId = 0;
 
@@ -112,7 +120,17 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     private long switchEvents;
     private long nextOverflowSummaryAt = long.MinValue;
     private long suppressedOverflowsSinceSummary;
-    private ulong frameStartCycle;
+
+    /// <summary>
+    /// VBlank-start cycle for the current frame window.
+    /// </summary>
+    /// <remarks>
+    /// Negative until the first real VBlank. Power-on leaves the scanner on the top displayed
+    /// line, and <see cref="ScheduleNextVBlank"/> arms that VBlank
+    /// <see cref="ScannerAddress.DisplayLines"/> later, so the origin sits
+    /// <see cref="VBlankDurationCycles"/> before <see cref="IEventContext.Now"/>.
+    /// </remarks>
+    private long frameStartCycle;
     private ulong nextCaptureSequence;
     private bool flashOn;
     private int flashCaptureCounter;
@@ -263,14 +281,21 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     public string ProviderName => "Video";
 
     /// <inheritdoc />
+    /// <remarks>
+    /// <see cref="frameStartCycle"/> is the VBlank-start cycle, so cycle 0 of the frame is the
+    /// first blanking line. <see cref="ScannerAddress.Compute"/> treats vertical 0 as the top
+    /// displayed line, <see cref="ScannerAddress.DisplayLines"/> later. A cycle before the
+    /// recorded origin is folded by <see cref="CyclesPerFrame"/> so the phase stays continuous;
+    /// it is not forced onto line 0.
+    /// </remarks>
     public byte ReadFloatingBus(ulong cycle)
     {
-        ulong cycleInFrame = frameStartCycle > cycle ? 0ul : cycle - frameStartCycle;
-        int cycleInCurrentFrame = (int)(cycleInFrame % CyclesPerFrame);
-        int vertical = cycleInCurrentFrame / ScannerAddress.CyclesPerLine;
+        int cycleInCurrentFrame = CyclesIntoFrame(cycle);
+        int cycleLine = cycleInCurrentFrame / ScannerAddress.CyclesPerLine;
         int horizontal = cycleInCurrentFrame % ScannerAddress.CyclesPerLine;
+        int vertical = (cycleLine + ScannerAddress.DisplayLines) % ScannerAddress.LinesPerFrame;
         ushort address = ScannerAddress.Compute(vertical, horizontal, currentSwitches);
-        return ReadFloatingBusAddress(address, cycle);
+        return ReadFloatingBusAddress(address);
     }
 
     /// <inheritdoc />
@@ -284,7 +309,8 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         mainRam = mainMemoryProvider?.MainRam ?? ReadOnlyMemory<byte>.Empty;
         ILogger providedLogger = context.GetComponent<MachineLogger>()?.Logger ?? Serilog.Core.Logger.None;
         logger = providedLogger.ForContext<VideoDevice>();
-        frameStartCycle = scheduler is null ? 0ul : (ulong)scheduler.Now;
+        long now = scheduler is null ? 0L : (long)(ulong)scheduler.Now;
+        frameStartCycle = now - (long)VBlankDurationCycles;
 
         // Get the Extended 80-Column Device if present, to synchronize PAGE2/HIRES state
         extended80ColumnDevice = context.GetComponent<IExtended80ColumnDevice>();
@@ -552,8 +578,10 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     /// <summary>
     /// Gets the frame window start cycle used for <see cref="DisplaySwitchEvent.CycleInFrame"/>.
     /// </summary>
-    /// <returns>The current frame window start cycle.</returns>
-    internal ulong GetFrameStartCycle() => frameStartCycle;
+    /// <returns>
+    /// The current frame window start cycle. Negative when that VBlank is still before cycle 0.
+    /// </returns>
+    internal long GetFrameStartCycle() => frameStartCycle;
 
     /// <summary>
     /// Gets the number of frame-window switch-log overflows.
@@ -622,29 +650,43 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         nextOverflowSummaryAt = now + SwitchLogOverflowLogIntervalMilliseconds;
     }
 
-    private byte ReadFloatingBusAddress(ushort address, ulong cycle)
+    private byte ReadFloatingBusAddress(ushort address)
     {
-        if (mainRam.Length > address)
+        // The scanner reads physical display RAM. A bus read would follow the CPU map and can
+        // land in the Language Card or another overlay, so there is no mapped-bus fallback.
+        IExtended80ColumnDevice? auxDevice = extended80ColumnDevice;
+        if (auxDevice is not null && ReadsAuxiliaryDisplay(address))
         {
-            return mainRam.Span[address];
+            Span<byte> auxRam = auxDevice.AuxiliaryRam;
+            return address < auxRam.Length ? auxRam[address] : FloatingBus.DefaultValue;
         }
 
-        if (memoryBus is null)
+        return mainRam.Length > address ? mainRam.Span[address] : FloatingBus.DefaultValue;
+    }
+
+    /// <summary>
+    /// Selects auxiliary display memory when 80STORE and PAGE2 do.
+    /// </summary>
+    /// <param name="address">The scanner address.</param>
+    /// <returns><see langword="true"/> when the fetch comes from auxiliary RAM.</returns>
+    /// <remarks>
+    /// Sather, <i>Understanding the Apple IIe</i>, chapters 5 and 7: with 80STORE off, PAGE2
+    /// selects the display page and the scanner reads main RAM. With 80STORE on, PAGE2 no longer
+    /// selects the page (<see cref="ScannerAddress.Compute"/> stays on page 1) and instead
+    /// selects auxiliary RAM for text page 1 (<c>$0400</c>–<c>$07FF</c>). HIRES extends that
+    /// selection to hi-res page 1 (<c>$2000</c>–<c>$3FFF</c>). HIRES off leaves <c>$2000</c> on
+    /// main RAM.
+    /// </remarks>
+    private bool ReadsAuxiliaryDisplay(ushort address)
+    {
+        if (!currentSwitches[DisplaySwitch.Store80] || !currentSwitches[DisplaySwitch.Page2])
         {
-            return FloatingBus.DefaultValue;
+            return false;
         }
 
-        var access = new BusAccess(
-            Address: address,
-            Value: 0,
-            WidthBits: 8,
-            Mode: BusAccessMode.Atomic,
-            EmulationFlag: true,
-            Intent: AccessIntent.DmaRead,
-            SourceId: NoSideEffectsSourceId,
-            Cycle: cycle,
-            Flags: AccessFlags.NoSideEffects);
-        return memoryBus.Read8(access);
+        bool textPage = address is >= TextPage1Base and <= TextPage1Last;
+        bool hiresPage = currentSwitches[DisplaySwitch.HiRes] && address is >= HiResPage1Base and <= HiResPage1Last;
+        return textPage || hiresPage;
     }
 
     private byte SetGraphicsRead(byte offset, in BusAccess context)
@@ -927,7 +969,24 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
 
     private uint GetCycleInFrame(ulong cycle)
     {
-        return (uint)(cycle - frameStartCycle);
+        long delta = (long)cycle - frameStartCycle;
+        return (uint)delta;
+    }
+
+    /// <summary>
+    /// Folds <paramref name="cycle"/> into the scanner frame that opened at <see cref="frameStartCycle"/>.
+    /// </summary>
+    /// <param name="cycle">The cycle to place.</param>
+    /// <returns>The cycle offset within the frame, from 0 through <see cref="CyclesPerFrame"/> minus one.</returns>
+    /// <remarks>
+    /// A cycle earlier than the recorded VBlank start still belongs to the running scanner.
+    /// The offset is folded by one frame instead of being reported as line 0.
+    /// </remarks>
+    private int CyclesIntoFrame(ulong cycle)
+    {
+        long delta = (long)cycle - frameStartCycle;
+        long mod = delta % (long)CyclesPerFrame;
+        return (int)(mod < 0 ? mod + (long)CyclesPerFrame : mod);
     }
 
     private void OnModeChanged()
@@ -1181,14 +1240,14 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         frontSwitchLogSlotIndex = previousReady;
         backSwitchLogSlotIndex = 3 - frontSwitchLogSlotIndex - publishedIndex;
         switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
-        frameStartCycle = captureCycle;
+        frameStartCycle = (long)captureCycle;
         return sequence;
     }
 
     private void ResetBackSlotForNextFrame(ulong captureCycle)
     {
         switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
-        frameStartCycle = captureCycle;
+        frameStartCycle = (long)captureCycle;
     }
 
     private bool IsCriticalException(Exception ex) =>
