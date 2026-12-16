@@ -456,15 +456,12 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
         floatingBusSource = source;
         ApplyFloatingBusSource(pageTable, source);
         ApplyFloatingBusSource(basePageTable, source);
-        foreach (List<LayeredMapping> mappings in layeredMappings.Values)
+        foreach (CompositeTargetBase layered in layeredMappings.Values
+            .SelectMany(mappings => mappings)
+            .Select(mapping => mapping.Target)
+            .OfType<CompositeTargetBase>())
         {
-            foreach (LayeredMapping mapping in mappings)
-            {
-                if (mapping.Target is CompositeTargetBase layered)
-                {
-                    layered.SetFloatingBusSource(source);
-                }
-            }
+            layered.SetFloatingBusSource(source);
         }
     }
 
