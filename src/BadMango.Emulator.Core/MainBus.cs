@@ -198,15 +198,6 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
         set => faultRecordingEnabled = value;
     }
 
-    /// <summary>
-    /// Sets the floating-bus source for this bus instance.
-    /// </summary>
-    /// <param name="source">The floating-bus source, or <see langword="null"/> to use <c>$FF</c>.</param>
-    public void SetFloatingBusSource(IFloatingBusSource? source)
-    {
-        floatingBusSource = source;
-    }
-
     /// <inheritdoc />
     public byte Read8(in BusAccess access)
     {
@@ -449,6 +440,43 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
 
         DispatchDataTrap(in access, TrapOperation.Write);
         return result;
+    }
+
+    /// <summary>
+    /// Sets the floating-bus source for this bus and every composite target it already maps.
+    /// </summary>
+    /// <param name="source">The floating-bus source, or <see langword="null"/> to use <c>$FF</c>.</param>
+    /// <remarks>
+    /// Composite holes, including a <see cref="CompositeIOTarget"/> slot ROM or expansion ROM
+    /// with nothing driving the bus, and a <see cref="DefaultCompositeTarget"/> region, read
+    /// through the target's own source. Unmapped pages read through this bus.
+    /// </remarks>
+    internal void SetFloatingBusSource(IFloatingBusSource? source)
+    {
+        floatingBusSource = source;
+        ApplyFloatingBusSource(pageTable, source);
+        ApplyFloatingBusSource(basePageTable, source);
+        foreach (List<LayeredMapping> mappings in layeredMappings.Values)
+        {
+            foreach (LayeredMapping mapping in mappings)
+            {
+                if (mapping.Target is CompositeTargetBase layered)
+                {
+                    layered.SetFloatingBusSource(source);
+                }
+            }
+        }
+    }
+
+    private static void ApplyFloatingBusSource(PageEntry[] pages, IFloatingBusSource? source)
+    {
+        for (int page = 0; page < pages.Length; page++)
+        {
+            if (pages[page].Target is CompositeTargetBase composite)
+            {
+                composite.SetFloatingBusSource(source);
+            }
+        }
     }
 
     /// <summary>

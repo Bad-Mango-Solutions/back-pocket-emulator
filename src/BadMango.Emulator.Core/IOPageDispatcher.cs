@@ -92,15 +92,6 @@ public sealed class IOPageDispatcher
     }
 
     /// <summary>
-    /// Sets the floating-bus source for unhandled I/O reads.
-    /// </summary>
-    /// <param name="source">The machine floating-bus source, or <see langword="null"/> for <c>$FF</c>.</param>
-    public void SetFloatingBusSource(IFloatingBusSource? source)
-    {
-        floatingBusSource = source;
-    }
-
-    /// <summary>
     /// Writes to a soft switch address.
     /// </summary>
     /// <param name="offset">Offset within $C000-$C0FF (0x00-0xFF).</param>
@@ -247,6 +238,15 @@ public sealed class IOPageDispatcher
             readHandlers[baseOffset + i] = null;
             writeHandlers[baseOffset + i] = null;
         }
+    }
+
+    /// <summary>
+    /// Sets the floating-bus source for unhandled I/O reads.
+    /// </summary>
+    /// <param name="source">The machine floating-bus source, or <see langword="null"/> for <c>$FF</c>.</param>
+    internal void SetFloatingBusSource(IFloatingBusSource? source)
+    {
+        floatingBusSource = source;
     }
 
     private static void ValidateSlotNumber(int slot)

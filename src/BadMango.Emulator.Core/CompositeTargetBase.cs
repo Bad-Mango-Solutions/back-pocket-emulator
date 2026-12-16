@@ -46,7 +46,7 @@ public abstract class CompositeTargetBase : ICompositeTarget
     protected const byte FloatingBusValue = 0xFF;
 
     private readonly List<SubRegion> subRegions = [];
-    private readonly IFloatingBusSource? floatingBusSource;
+    private IFloatingBusSource? floatingBusSource;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CompositeTargetBase"/> class.
@@ -215,6 +215,19 @@ public abstract class CompositeTargetBase : ICompositeTarget
         }
 
         // No-op: writes to unmapped subregions are silently ignored
+    }
+
+    /// <summary>
+    /// Sets the floating-bus source after construction.
+    /// </summary>
+    /// <param name="source">The machine floating-bus source, or <see langword="null"/> for <c>$FF</c>.</param>
+    /// <remarks>
+    /// Profile machines create composite targets before the video device is on the machine.
+    /// <see cref="MachineBuilder"/> calls this once every component is registered.
+    /// </remarks>
+    internal void SetFloatingBusSource(IFloatingBusSource? source)
+    {
+        floatingBusSource = source;
     }
 
     /// <summary>

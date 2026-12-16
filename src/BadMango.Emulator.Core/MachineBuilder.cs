@@ -976,8 +976,6 @@ public sealed partial class MachineBuilder
             machine.AddComponent(component);
         }
 
-        bus.SetFloatingBusSource(machine.GetComponent<IFloatingBusSource>());
-
         // Hold the logger in a non-disposable component. Registering ILogger directly would
         // make Machine.Dispose dispose the caller's sinks, or the shared Logger.None singleton.
         if (machine.GetComponent<MachineLogger>() is null)
@@ -1100,6 +1098,10 @@ public sealed partial class MachineBuilder
             callback.OnMachineBuilt(machine);
         }
 
+        // Every component, including a profile video device and any composite target created
+        // while the memory map or the I/O page was built, is registered by this point.
+        WireFloatingBus(machine, bus);
+
         // Machines start Off, so startup scheduling from device initialization must not
         // leave runnable work queued until a later power-on.
         scheduler.FlushPending(keepDeferredWork: false);
@@ -1129,6 +1131,26 @@ public sealed partial class MachineBuilder
             internalRomHandler: romHandler);
         machine.AddComponent<ITrapRegistry>(created);
         return created;
+    }
+
+    /// <summary>
+    /// Points the bus, the I/O dispatcher, and every mapped composite target at the machine's floating-bus source.
+    /// </summary>
+    /// <param name="machine">The machine that was just built.</param>
+    /// <param name="bus">The machine bus.</param>
+    /// <remarks>
+    /// Profile loading builds <see cref="CompositeIOTarget"/> and <see cref="DefaultCompositeTarget"/>
+    /// before the video device can be handed to them. This runs after component factories, so a
+    /// <see cref="IFloatingBusSource"/> registered by then is visible. Machines without one keep <c>$FF</c>.
+    /// </remarks>
+    private static void WireFloatingBus(Machine machine, MainBus bus)
+    {
+        IFloatingBusSource? source = machine.GetComponent<IFloatingBusSource>();
+        bus.SetFloatingBusSource(source);
+        foreach (IOPageDispatcher dispatcher in machine.GetComponents<IOPageDispatcher>())
+        {
+            dispatcher.SetFloatingBusSource(source);
+        }
     }
 
     /// <summary>

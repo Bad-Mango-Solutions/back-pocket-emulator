@@ -309,10 +309,10 @@ public static class Pocket2eMachineBuilderExtensions
                     "the IOPageDispatcher and SlotManager components.");
             }
 
+            // The dispatcher and this target receive the floating-bus source at the end of
+            // MachineBuilder.Build, after every component is registered. Passing the source
+            // here covers reads that happen while the rest of startup is still running.
             var floatingBusSource = machine.GetComponent<IFloatingBusSource>();
-            dispatcher.SetFloatingBusSource(floatingBusSource);
-
-            // Create the I/O page composite target
             var ioPage = new CompositeIOTarget("I/O Page", dispatcher, slotManager, floatingBusSource);
 
             // Register the I/O page device

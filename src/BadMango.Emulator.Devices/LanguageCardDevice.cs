@@ -178,6 +178,12 @@ public sealed class LanguageCardDevice : IMotherboardDevice, ISoftSwitchProvider
     /// Initializes a new instance of the <see cref="LanguageCardDevice"/> class with an explicit floating-bus source.
     /// </summary>
     /// <param name="floatingBusSource">The machine floating-bus source used by soft-switch reads.</param>
+    /// <remarks>
+    /// Dispatcher tests use this constructor. <see cref="Initialize"/> also assigns the source, but
+    /// it requires the language-card swap groups to already exist on the bus, so a handler-only
+    /// test cannot go through <see cref="Initialize"/>. Production machines use the parameterless
+    /// constructor and then <see cref="Initialize"/>.
+    /// </remarks>
     internal LanguageCardDevice(IFloatingBusSource? floatingBusSource)
     {
         this.floatingBusSource = floatingBusSource;
