@@ -108,6 +108,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     private bool verticalBlanking;
     private long switchLogOverflows;
     private long captureErrors;
+    private long subscriberErrors;
     private long switchEvents;
     private long nextOverflowSummaryAt = long.MinValue;
     private long suppressedOverflowsSinceSummary;
@@ -121,7 +122,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     private int frontSwitchLogSlotIndex = 2;
     private int readySwitchLogSlotIndex = 1;
     private DisplaySwitchState currentSwitches = DisplaySwitchState.Default;
-    private Action<ulong>? capturePublished;
+    private Action<ulong>[] capturePublishedHandlers = [];
 
     /// <summary>
     /// Initializes a new instance of the <see cref="VideoDevice"/> class.
@@ -153,10 +154,63 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     /// <summary>
     /// Raised after a VBlank capture slot is published.
     /// </summary>
+    /// <remarks>
+    /// Handlers are stored in an immutable array so dispatch allocates nothing and does not call
+    /// <see cref="Delegate.GetInvocationList"/>. Each handler runs in its own try/catch.
+    /// </remarks>
     internal event Action<ulong>? CapturePublished
     {
-        add => capturePublished += value;
-        remove => capturePublished -= value;
+        add
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            Action<ulong>[] snapshot;
+            Action<ulong>[] updated;
+            do
+            {
+                snapshot = Volatile.Read(ref capturePublishedHandlers);
+                updated = new Action<ulong>[snapshot.Length + 1];
+                snapshot.CopyTo(updated, 0);
+                updated[^1] = value;
+            }
+            while (Interlocked.CompareExchange(ref capturePublishedHandlers, updated, snapshot) != snapshot);
+        }
+
+        remove
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            Action<ulong>[] snapshot;
+            Action<ulong>[] updated;
+            do
+            {
+                snapshot = Volatile.Read(ref capturePublishedHandlers);
+                int index = Array.IndexOf(snapshot, value);
+                if (index < 0)
+                {
+                    return;
+                }
+
+                updated = new Action<ulong>[snapshot.Length - 1];
+                if (index > 0)
+                {
+                    Array.Copy(snapshot, updated, index);
+                }
+
+                int tail = snapshot.Length - index - 1;
+                if (tail > 0)
+                {
+                    Array.Copy(snapshot, index + 1, updated, index, tail);
+                }
+            }
+            while (Interlocked.CompareExchange(ref capturePublishedHandlers, updated, snapshot) != snapshot);
+        }
     }
 
     /// <inheritdoc />
@@ -503,18 +557,24 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     internal long GetCaptureErrors() => Volatile.Read(ref captureErrors);
 
     /// <summary>
+    /// Gets the number of capture-subscriber failures.
+    /// </summary>
+    /// <returns>The count of subscribers that threw after a successful publish.</returns>
+    internal long GetSubscriberErrors() => Volatile.Read(ref subscriberErrors);
+
+    /// <summary>
     /// Gets the number of switch events appended to the log.
     /// </summary>
     /// <returns>The number of successfully appended switch events.</returns>
     internal long GetSwitchEvents() => Volatile.Read(ref switchEvents);
 
     /// <summary>
-    /// Captures and publishes the current frame state for tests without scheduler interaction.
+    /// Captures, publishes, and notifies subscribers for tests without scheduler interaction.
     /// </summary>
     /// <param name="captureCycle">The cycle to stamp on the capture.</param>
     internal void CaptureAndPublishForTest(ulong captureCycle)
     {
-        CaptureAndPublish(captureCycle);
+        NotifyCapturePublished(CaptureAndPublish(captureCycle));
     }
 
     /// <summary>
@@ -949,21 +1009,37 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         glyphSourceSlotIndex = 0;
     }
 
-    private void CaptureAndPublishAtVBlank(IEventContext context)
-    {
-        CaptureAndPublish((ulong)context.Now);
-    }
-
-    private void CaptureAndPublish(ulong captureCycle)
+    private ulong CaptureAndPublish(ulong captureCycle)
     {
         DisplaySwitchLogSlot slot = GetBackSwitchLogSlot();
         CaptureMain(slot, captureCycle);
         CaptureAux(slot);
         CaptureGlyphs(slot);
         UpdateFlashStateForCapture(slot);
-        ulong sequence = PublishBackSlot(captureCycle);
-        Action<ulong>? handlers = capturePublished;
-        handlers?.Invoke(sequence);
+        return PublishBackSlot(captureCycle);
+    }
+
+    /// <summary>
+    /// Raises <see cref="CapturePublished"/> after a successful publish.
+    /// A throwing subscriber is logged and counted, and is not a capture error.
+    /// Later subscribers still run. Critical exceptions propagate.
+    /// </summary>
+    /// <param name="sequence">The sequence that was just published.</param>
+    private void NotifyCapturePublished(ulong sequence)
+    {
+        Action<ulong>[] handlers = Volatile.Read(ref capturePublishedHandlers);
+        for (int i = 0; i < handlers.Length; i++)
+        {
+            try
+            {
+                handlers[i](sequence);
+            }
+            catch (Exception ex) when (!IsCriticalException(ex))
+            {
+                Interlocked.Increment(ref subscriberErrors);
+                logger.Error(ex, "Video capture subscriber failed for sequence {Sequence}.", sequence);
+            }
+        }
     }
 
     private void CaptureMain(DisplaySwitchLogSlot slot, ulong captureCycle)
@@ -1064,6 +1140,8 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         published.Cycle = captureCycle;
 
         int previousReady = Interlocked.Exchange(ref readySwitchLogSlotIndex, publishedIndex);
+
+        // Step 7's consumer will own the front slot; this assignment must be revisited then.
         frontSwitchLogSlotIndex = previousReady;
         backSwitchLogSlotIndex = 3 - frontSwitchLogSlotIndex - publishedIndex;
         switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
@@ -1099,15 +1177,21 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             ScheduleVBlankEnd(scheduler.Now + new Core.Cycle(VBlankDurationCycles));
         }
 
+        ulong publishedSequence = 0;
         try
         {
-            CaptureAndPublishAtVBlank(context);
+            publishedSequence = CaptureAndPublish((ulong)context.Now);
         }
         catch (Exception ex) when (!IsCriticalException(ex))
         {
             Interlocked.Increment(ref captureErrors);
             ResetBackSlotForNextFrame((ulong)context.Now);
             logger.Error(ex, "Video capture failed at VBlank start.");
+        }
+
+        if (publishedSequence != 0)
+        {
+            NotifyCapturePublished(publishedSequence);
         }
 
         // Notify listeners (video window should refresh)
