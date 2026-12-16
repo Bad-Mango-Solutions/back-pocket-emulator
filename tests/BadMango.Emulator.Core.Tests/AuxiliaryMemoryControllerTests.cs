@@ -191,6 +191,26 @@ public class AuxiliaryMemoryControllerTests
         Assert.That(controller.IsPage2Selected, Is.False, "PAGE1 read should disable PAGE2");
     }
 
+    /// <summary>
+    /// Verifies PAGE1/PAGE2 reads return the floating-bus byte when a source is present.
+    /// </summary>
+    [Test]
+    public void PageSwitches_ReadAccess_ReturnsFloatingBusByteFromSource()
+    {
+        var source = new StubFloatingBusSource(0xD4);
+        var (controller, _, dispatcher) = CreateInitializedController(source);
+
+        byte page2 = SimulateRead(dispatcher, 0x55);
+        byte page1 = SimulateRead(dispatcher, 0x54);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(page2, Is.EqualTo(0xD4));
+            Assert.That(page1, Is.EqualTo(0xD4));
+            Assert.That(controller.IsPage2Selected, Is.False);
+        });
+    }
+
     // ─── RAMRD/RAMWRT Tests ($C002-$C005) ───────────────────────────────────────
 
     /// <summary>
@@ -751,7 +771,7 @@ public class AuxiliaryMemoryControllerTests
 
     //// ─── Helper Methods ─────────────────────────────────────────────────────────
 
-    private static (AuxiliaryMemoryController Controller, MainBus Bus, IOPageDispatcher Dispatcher) CreateInitializedController()
+    private static (AuxiliaryMemoryController Controller, MainBus Bus, IOPageDispatcher Dispatcher) CreateInitializedController(IFloatingBusSource? floatingBusSource = null)
     {
         var bus = new MainBus();
         var dispatcher = new IOPageDispatcher();
@@ -830,7 +850,7 @@ public class AuxiliaryMemoryControllerTests
             PhysBase: 0));
 
         controller.RegisterHandlers(dispatcher);
-        var context = CreateMockEventContext(bus);
+        var context = CreateMockEventContext(bus, floatingBusSource);
         controller.Initialize(context);
 
         return (controller, bus, dispatcher);
@@ -951,10 +971,11 @@ public class AuxiliaryMemoryControllerTests
         return (controller, bus, dispatcher);
     }
 
-    private static IEventContext CreateMockEventContext(IMemoryBus bus)
+    private static IEventContext CreateMockEventContext(IMemoryBus bus, IFloatingBusSource? floatingBusSource = null)
     {
         var mockContext = new Mock<IEventContext>();
         mockContext.Setup(c => c.Bus).Returns(bus);
+        mockContext.Setup(c => c.GetComponent<IFloatingBusSource>()).Returns(floatingBusSource);
         return mockContext.Object;
     }
 
@@ -994,5 +1015,10 @@ public class AuxiliaryMemoryControllerTests
             SourceId: 0,
             Cycle: 0,
             Flags: flags);
+    }
+
+    private sealed class StubFloatingBusSource(byte value) : IFloatingBusSource
+    {
+        public byte ReadFloatingBus(ulong cycle) => value;
     }
 }

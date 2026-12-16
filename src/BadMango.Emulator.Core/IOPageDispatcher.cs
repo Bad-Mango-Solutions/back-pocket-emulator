@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Bus;
 
+using Interfaces;
+
 /// <summary>
 /// Flat dispatch table for the $C000-$C0FF soft switch region.
 /// </summary>
@@ -40,11 +42,6 @@ namespace BadMango.Emulator.Bus;
 public sealed class IOPageDispatcher
 {
     /// <summary>
-    /// The value returned when reading from an unregistered address (floating bus).
-    /// </summary>
-    private const byte FloatingBusValue = 0xFF;
-
-    /// <summary>
     /// The number of I/O addresses in the page.
     /// </summary>
     private const int IOPageSize = 256;
@@ -66,6 +63,7 @@ public sealed class IOPageDispatcher
 
     private readonly SoftSwitchReadHandler?[] readHandlers;
     private readonly SoftSwitchWriteHandler?[] writeHandlers;
+    private IFloatingBusSource? floatingBusSource;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="IOPageDispatcher"/> class.
@@ -88,7 +86,18 @@ public sealed class IOPageDispatcher
     public byte Read(byte offset, in BusAccess context)
     {
         var handler = readHandlers[offset];
-        return handler is not null ? handler(offset, in context) : FloatingBusValue;
+        return handler is not null
+            ? handler(offset, in context)
+            : FloatingBus.Read(floatingBusSource, context.Cycle);
+    }
+
+    /// <summary>
+    /// Sets the floating-bus source for unhandled I/O reads.
+    /// </summary>
+    /// <param name="source">The machine floating-bus source, or <see langword="null"/> for <c>$FF</c>.</param>
+    public void SetFloatingBusSource(IFloatingBusSource? source)
+    {
+        floatingBusSource = source;
     }
 
     /// <summary>

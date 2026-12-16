@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Bus.Tests;
 
+using BadMango.Emulator.Bus.Interfaces;
+
 /// <summary>
 /// Unit tests for the <see cref="IOPageDispatcher"/> class.
 /// </summary>
@@ -22,6 +24,21 @@ public class IOPageDispatcherTests
         byte result = dispatcher.Read(0x00, in context);
 
         Assert.That(result, Is.EqualTo(0xFF));
+    }
+
+    /// <summary>
+    /// Verifies that unregistered reads use the configured floating-bus source.
+    /// </summary>
+    [Test]
+    public void Read_UnregisteredOffset_WithFloatingBusSource_UsesSourceByte()
+    {
+        var dispatcher = new IOPageDispatcher();
+        dispatcher.SetFloatingBusSource(new StubFloatingBusSource(0xA7));
+        var context = CreateTestContext();
+
+        byte result = dispatcher.Read(0x20, in context);
+
+        Assert.That(result, Is.EqualTo(0xA7));
     }
 
     /// <summary>
@@ -471,5 +488,10 @@ public class IOPageDispatcherTests
             SourceId: 0,
             Cycle: 0,
             Flags: AccessFlags.None);
+    }
+
+    private sealed class StubFloatingBusSource(byte value) : IFloatingBusSource
+    {
+        public byte ReadFloatingBus(ulong cycle) => value;
     }
 }

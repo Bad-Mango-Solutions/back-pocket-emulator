@@ -976,6 +976,8 @@ public sealed partial class MachineBuilder
             machine.AddComponent(component);
         }
 
+        bus.SetFloatingBusSource(machine.GetComponent<IFloatingBusSource>());
+
         // Hold the logger in a non-disposable component. Registering ILogger directly would
         // make Machine.Dispose dispose the caller's sinks, or the shared Logger.None singleton.
         if (machine.GetComponent<MachineLogger>() is null)

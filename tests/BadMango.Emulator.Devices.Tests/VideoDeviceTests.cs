@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Devices.Tests;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
+using BadMango.Emulator.Devices.Interfaces;
 
 using Moq;
 
@@ -77,6 +78,43 @@ public class VideoDeviceTests
         _ = dispatcher.Read(0x50, in context);
 
         Assert.That(device.IsTextMode, Is.False);
+    }
+
+    /// <summary>
+    /// Verifies that $C050 returns the floating-bus byte while changing the switch state.
+    /// </summary>
+    [Test]
+    public void ReadC050_ReturnsFloatingBusByteAndSetsGraphicsMode()
+    {
+        var ram = new byte[65536];
+        ram[0x0400] = 0x6C;
+
+        var scheduler = new Mock<IScheduler>();
+        scheduler.SetupGet(s => s.Now).Returns(0ul);
+
+        var context = new Mock<IEventContext>();
+        context.SetupGet(c => c.Scheduler).Returns(scheduler.Object);
+        context.SetupGet(c => c.Bus).Returns(Mock.Of<IMemoryBus>());
+        context.Setup(c => c.GetComponent<IMainMemoryProvider>()).Returns(new FakeMainMemoryProvider(ram));
+        device.Initialize(context.Object);
+
+        var readContext = new BusAccess(
+            Address: 0xC050,
+            Value: 0,
+            WidthBits: 8,
+            Mode: BusAccessMode.Decomposed,
+            EmulationFlag: true,
+            Intent: AccessIntent.DataRead,
+            SourceId: 0,
+            Cycle: 25,
+            Flags: AccessFlags.None);
+        byte result = dispatcher.Read(0x50, in readContext);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(0x6C));
+            Assert.That(device.IsTextMode, Is.False);
+        });
     }
 
     /// <summary>
@@ -882,5 +920,12 @@ public class VideoDeviceTests
         var eventContext = new EventContext(scheduler, mockSignals.Object, mockBus.Object);
         scheduler.SetEventContext(eventContext);
         return (scheduler, eventContext);
+    }
+
+    private sealed class FakeMainMemoryProvider(byte[] memory) : IMainMemoryProvider
+    {
+        public ReadOnlyMemory<byte> MainRam => memory;
+
+        public byte ReadMainRam(ushort address) => memory[address];
     }
 }

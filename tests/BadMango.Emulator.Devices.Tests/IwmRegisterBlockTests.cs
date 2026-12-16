@@ -655,6 +655,28 @@ public class IwmRegisterBlockTests
     }
 
     /// <summary>
+    /// Motor-off data-path reads return the configured floating-bus byte.
+    /// </summary>
+    [Test]
+    public void DataRead_MotorOff_WithFloatingBusSource_ReturnsFloatingByte()
+    {
+        using var logger = NewLogger();
+        var source = new Mock<IFloatingBusSource>();
+        source.Setup(s => s.ReadFloatingBus(It.IsAny<ulong>())).Returns(0x99);
+
+        var context = new Mock<IEventContext>();
+        context.Setup(c => c.GetComponent<IFloatingBusSource>()).Returns(source.Object);
+
+        var block = new IwmRegisterBlock(logger);
+        block.BindClock(context.Object);
+        var access = Access();
+
+        byte result = block.Read(0x03, in access);
+
+        Assert.That(result, Is.EqualTo(0x99));
+    }
+
+    /// <summary>
     /// The host installs the handlers. Slot 3 receives them; slot 6 is left alone.
     /// </summary>
     [Test]

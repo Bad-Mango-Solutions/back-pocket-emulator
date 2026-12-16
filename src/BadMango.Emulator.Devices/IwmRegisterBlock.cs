@@ -92,6 +92,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     private readonly Action<Drive525, byte>? freshByteObserver;
 
     private IEventContext? evtContext;
+    private IFloatingBusSource? floatingBusSource;
 
     private EventHandle motorOffHandle;
 
@@ -374,6 +375,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         }
 
         evtContext = context;
+        floatingBusSource = context?.GetComponent<IFloatingBusSource>();
     }
 
     /// <inheritdoc />
@@ -751,7 +753,7 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
         // The latch is held for the next spin-up window.
         if (!motorOn)
         {
-            return FloatingByte;
+            return FloatingBus.Read(floatingBusSource, context.Cycle);
         }
 
         var drive = mechanisms[currentDrive];

@@ -52,7 +52,7 @@ using Serilog;
 /// </para>
 /// </remarks>
 [DeviceType("video")]
-public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetReceiver, ICycleStampedDisplaySwitchLog
+public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetReceiver, ICycleStampedDisplaySwitchLog, IFloatingBusSource
 {
     /// <summary>
     /// Cycles per video frame for NTSC timing (~60 Hz).
@@ -261,6 +261,17 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
 
     /// <inheritdoc />
     public string ProviderName => "Video";
+
+    /// <inheritdoc />
+    public byte ReadFloatingBus(ulong cycle)
+    {
+        ulong cycleInFrame = frameStartCycle > cycle ? 0ul : cycle - frameStartCycle;
+        int cycleInCurrentFrame = (int)(cycleInFrame % CyclesPerFrame);
+        int vertical = cycleInCurrentFrame / ScannerAddress.CyclesPerLine;
+        int horizontal = cycleInCurrentFrame % ScannerAddress.CyclesPerLine;
+        ushort address = ScannerAddress.Compute(vertical, horizontal, currentSwitches);
+        return ReadFloatingBusAddress(address, cycle);
+    }
 
     /// <inheritdoc />
     public void Initialize(IEventContext context)
@@ -611,6 +622,31 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         nextOverflowSummaryAt = now + SwitchLogOverflowLogIntervalMilliseconds;
     }
 
+    private byte ReadFloatingBusAddress(ushort address, ulong cycle)
+    {
+        if (mainRam.Length > address)
+        {
+            return mainRam.Span[address];
+        }
+
+        if (memoryBus is null)
+        {
+            return FloatingBus.DefaultValue;
+        }
+
+        var access = new BusAccess(
+            Address: address,
+            Value: 0,
+            WidthBits: 8,
+            Mode: BusAccessMode.Atomic,
+            EmulationFlag: true,
+            Intent: AccessIntent.DmaRead,
+            SourceId: NoSideEffectsSourceId,
+            Cycle: cycle,
+            Flags: AccessFlags.NoSideEffects);
+        return memoryBus.Read8(access);
+    }
+
     private byte SetGraphicsRead(byte offset, in BusAccess context)
     {
         if (!context.IsSideEffectFree)
@@ -618,7 +654,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             SetTextModeInternal(false);
         }
 
-        return 0xFF;
+        return ReadFloatingBus(context.Cycle);
     }
 
     private void SetGraphicsWrite(byte offset, byte value, in BusAccess context)
@@ -636,7 +672,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             SetTextModeInternal(true);
         }
 
-        return 0xFF;
+        return ReadFloatingBus(context.Cycle);
     }
 
     private void SetTextWrite(byte offset, byte value, in BusAccess context)
@@ -654,7 +690,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             SetMixedModeInternal(false);
         }
 
-        return 0xFF;
+        return ReadFloatingBus(context.Cycle);
     }
 
     private void ClearMixedWrite(byte offset, byte value, in BusAccess context)
@@ -672,7 +708,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             SetMixedModeInternal(true);
         }
 
-        return 0xFF;
+        return ReadFloatingBus(context.Cycle);
     }
 
     private void SetMixedWrite(byte offset, byte value, in BusAccess context)
@@ -690,7 +726,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             SetPage2(false);
         }
 
-        return 0xFF;
+        return ReadFloatingBus(context.Cycle);
     }
 
     private void ClearPage2Write(byte offset, byte value, in BusAccess context)
@@ -708,7 +744,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             SetPage2(true);
         }
 
-        return 0xFF;
+        return ReadFloatingBus(context.Cycle);
     }
 
     private void SetPage2Write(byte offset, byte value, in BusAccess context)
@@ -726,7 +762,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             SetHiRes(false);
         }
 
-        return 0xFF;
+        return ReadFloatingBus(context.Cycle);
     }
 
     private void ClearHiResWrite(byte offset, byte value, in BusAccess context)
@@ -744,7 +780,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             SetHiRes(true);
         }
 
-        return 0xFF;
+        return ReadFloatingBus(context.Cycle);
     }
 
     private void SetHiResWrite(byte offset, byte value, in BusAccess context)
@@ -762,7 +798,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
             SetAnnunciator(annIndex, setValue);
         }
 
-        return 0xFF;
+        return ReadFloatingBus(context.Cycle);
     }
 
     private void HandleAnnunciatorWrite(byte annIndex, bool setValue, in BusAccess context)

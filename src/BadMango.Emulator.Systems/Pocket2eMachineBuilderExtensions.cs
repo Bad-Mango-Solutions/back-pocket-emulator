@@ -309,8 +309,11 @@ public static class Pocket2eMachineBuilderExtensions
                     "the IOPageDispatcher and SlotManager components.");
             }
 
+            var floatingBusSource = machine.GetComponent<IFloatingBusSource>();
+            dispatcher.SetFloatingBusSource(floatingBusSource);
+
             // Create the I/O page composite target
-            var ioPage = new CompositeIOTarget("I/O Page", dispatcher, slotManager);
+            var ioPage = new CompositeIOTarget("I/O Page", dispatcher, slotManager, floatingBusSource);
 
             // Register the I/O page device
             int ioPageDeviceId = machine.Devices.GenerateId();

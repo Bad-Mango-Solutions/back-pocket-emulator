@@ -100,6 +100,7 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
     /// across calls.
     /// </summary>
     private readonly IBusFaultRecorder? faultRecorder;
+    private IFloatingBusSource? floatingBusSource;
 
     /// <summary>
     /// Backing field for <see cref="FaultRecordingEnabled"/>. Kept as a plain
@@ -197,6 +198,15 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
         set => faultRecordingEnabled = value;
     }
 
+    /// <summary>
+    /// Sets the floating-bus source for this bus instance.
+    /// </summary>
+    /// <param name="source">The floating-bus source, or <see langword="null"/> to use <c>$FF</c>.</param>
+    public void SetFloatingBusSource(IFloatingBusSource? source)
+    {
+        floatingBusSource = source;
+    }
+
     /// <inheritdoc />
     public byte Read8(in BusAccess access)
     {
@@ -224,7 +234,7 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
                     RecordSilentFault(access, BusFault.Unmapped(access), page.DeviceId, page.RegionTag, isComposite: true);
                 }
 
-                value = 0xFF;
+                value = FloatingBus.Read(floatingBusSource, access.Cycle);
             }
         }
         else if (page.Target is null)
@@ -236,7 +246,7 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
                 RecordSilentFault(access, BusFault.Unmapped(access), page.DeviceId, page.RegionTag, isComposite: false);
             }
 
-            value = 0xFF;
+            value = FloatingBus.Read(floatingBusSource, access.Cycle);
         }
         else
         {
@@ -345,7 +355,7 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
                         RecordSilentFault(access, BusFault.Unmapped(access), page.DeviceId, page.RegionTag, isComposite: true);
                     }
 
-                    result = ZeroSuccess((byte)0xFF);
+                    result = ZeroSuccess(FloatingBus.Read(floatingBusSource, access.Cycle));
                 }
                 else
                 {

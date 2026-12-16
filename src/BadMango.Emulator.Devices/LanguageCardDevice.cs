@@ -153,6 +153,7 @@ public sealed class LanguageCardDevice : IMotherboardDevice, ISoftSwitchProvider
     private readonly RamTarget auxHighTarget;
 
     private IMemoryBus? bus;
+    private IFloatingBusSource? floatingBusSource;
     private uint bankSwapGroupId;
     private uint highSwapGroupId;
     private int deviceId;
@@ -169,7 +170,17 @@ public sealed class LanguageCardDevice : IMotherboardDevice, ISoftSwitchProvider
     /// Initializes a new instance of the <see cref="LanguageCardDevice"/> class.
     /// </summary>
     public LanguageCardDevice()
+        : this(floatingBusSource: null)
     {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="LanguageCardDevice"/> class with an explicit floating-bus source.
+    /// </summary>
+    /// <param name="floatingBusSource">The machine floating-bus source used by soft-switch reads.</param>
+    internal LanguageCardDevice(IFloatingBusSource? floatingBusSource)
+    {
+        this.floatingBusSource = floatingBusSource;
         handlers = new();
         InitializeHandlers();
 
@@ -375,6 +386,7 @@ public sealed class LanguageCardDevice : IMotherboardDevice, ISoftSwitchProvider
         ArgumentNullException.ThrowIfNull(context);
 
         bus = context.Bus;
+        floatingBusSource = context.GetComponent<IFloatingBusSource>();
 
         // Save the current page table entries for $D000-$FFFF as base mappings.
         // This must be done during Initialize (not ConfigureMemory) because ROMs
@@ -599,7 +611,7 @@ public sealed class LanguageCardDevice : IMotherboardDevice, ISoftSwitchProvider
         }
 
         // Language Card soft switches return floating bus value
-        return 0xFF;
+        return FloatingBus.Read(floatingBusSource, context.Cycle);
     }
 
     private void HandleWrite(byte offset, byte value, in BusAccess context)

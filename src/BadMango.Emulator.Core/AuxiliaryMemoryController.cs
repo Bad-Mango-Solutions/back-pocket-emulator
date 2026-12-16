@@ -52,6 +52,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
     private IMemoryBus? bus;
     private IOPageDispatcher? ioDispatcher;
     private IAuxiliaryLanguageCard? auxiliaryLanguageCard;
+    private IFloatingBusSource? floatingBusSource;
 
     // ─── Soft Switch State ──────────────────────────────────────────────
     private bool store80;
@@ -144,6 +145,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
 
         bus = context.Bus;
         auxiliaryLanguageCard = context.GetComponent<IAuxiliaryLanguageCard>();
+        floatingBusSource = context.GetComponent<IFloatingBusSource>();
 
         // Set initial state: all switches disabled (main RAM visible)
         store80 = false;
@@ -357,7 +359,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
             ApplyState();
         }
 
-        return 0xFF; // Floating bus
+        return FloatingBus.Read(floatingBusSource, context.Cycle);
     }
 
     private void HandlePage1Write(byte offset, byte value, in BusAccess context)
@@ -379,7 +381,7 @@ public sealed class AuxiliaryMemoryController : IMotherboardDevice, ISoftSwitchP
             ApplyState();
         }
 
-        return 0xFF; // Floating bus
+        return FloatingBus.Read(floatingBusSource, context.Cycle);
     }
 
     private void HandlePage2Write(byte offset, byte value, in BusAccess context)
