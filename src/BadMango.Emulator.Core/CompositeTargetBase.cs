@@ -46,16 +46,19 @@ public abstract class CompositeTargetBase : ICompositeTarget
     protected const byte FloatingBusValue = 0xFF;
 
     private readonly List<SubRegion> subRegions = [];
+    private IFloatingBusSource? floatingBusSource;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CompositeTargetBase"/> class.
     /// </summary>
     /// <param name="name">The name of this composite target, typically from the region mapping.</param>
+    /// <param name="floatingBusSource">The machine floating-bus source, if available.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="name"/> is null.</exception>
-    protected CompositeTargetBase(string name)
+    protected CompositeTargetBase(string name, IFloatingBusSource? floatingBusSource = null)
     {
         ArgumentNullException.ThrowIfNull(name);
         Name = name;
+        this.floatingBusSource = floatingBusSource;
     }
 
     /// <inheritdoc />
@@ -191,7 +194,7 @@ public abstract class CompositeTargetBase : ICompositeTarget
         }
 
         // Return floating bus value (open bus behavior)
-        return FloatingBusValue;
+        return ReadFloatingBus(in access);
     }
 
     /// <inheritdoc />
@@ -215,6 +218,19 @@ public abstract class CompositeTargetBase : ICompositeTarget
     }
 
     /// <summary>
+    /// Sets the floating-bus source after construction.
+    /// </summary>
+    /// <param name="source">The machine floating-bus source, or <see langword="null"/> for <c>$FF</c>.</param>
+    /// <remarks>
+    /// Profile machines create composite targets before the video device is on the machine.
+    /// <see cref="MachineBuilder"/> calls this once every component is registered.
+    /// </remarks>
+    internal void SetFloatingBusSource(IFloatingBusSource? source)
+    {
+        floatingBusSource = source;
+    }
+
+    /// <summary>
     /// Finds the subregion containing the specified offset.
     /// </summary>
     /// <param name="offset">The offset to search for.</param>
@@ -231,4 +247,11 @@ public abstract class CompositeTargetBase : ICompositeTarget
 
         return null;
     }
+
+    /// <summary>
+    /// Reads the floating-bus value for this target.
+    /// </summary>
+    /// <param name="access">The active bus access.</param>
+    /// <returns>The floating-bus byte for the cycle.</returns>
+    protected byte ReadFloatingBus(in BusAccess access) => FloatingBus.Read(floatingBusSource, access.Cycle);
 }

@@ -77,6 +77,7 @@ public sealed class SpeakerController : ISpeakerDevice, ISoftSwitchProvider, IDi
     private bool disposed;
     private IScheduler? scheduler;
     private IMachine? machine;
+    private IFloatingBusSource? floatingBusSource;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SpeakerController"/> class
@@ -178,6 +179,7 @@ public sealed class SpeakerController : ISpeakerDevice, ISoftSwitchProvider, IDi
     {
         ArgumentNullException.ThrowIfNull(context);
         scheduler = context.Scheduler;
+        floatingBusSource = context.GetComponent<IFloatingBusSource>();
 
         // Devices are initialized with the machine itself as the event context,
         // which exposes the configured CPU clock rate used to derive pitch.
@@ -297,7 +299,7 @@ public sealed class SpeakerController : ISpeakerDevice, ISoftSwitchProvider, IDi
             Toggle(context.Cycle);
         }
 
-        return 0xFF; // Floating bus
+        return FloatingBus.Read(floatingBusSource, context.Cycle);
     }
 
     private void ToggleSpeakerWrite(byte offset, byte value, in BusAccess context)

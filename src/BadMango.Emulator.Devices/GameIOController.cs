@@ -50,6 +50,7 @@ public sealed class GameIOController : IGamePortDevice, IResetReceiver
     private readonly ulong[] paddleTimers = new ulong[4];
     private IKeyboardDevice? keyboardDevice;
     private IScheduler? scheduler;
+    private IFloatingBusSource? floatingBusSource;
 
     /// <inheritdoc />
     public string Name => "Game I/O Controller";
@@ -72,6 +73,7 @@ public sealed class GameIOController : IGamePortDevice, IResetReceiver
         ArgumentNullException.ThrowIfNull(context);
         scheduler = context.Scheduler;
         keyboardDevice = context.GetComponent<IKeyboardDevice>();
+        floatingBusSource = context.GetComponent<IFloatingBusSource>();
     }
 
     /// <inheritdoc />
@@ -195,7 +197,7 @@ public sealed class GameIOController : IGamePortDevice, IResetReceiver
             TriggerPaddles(context.Cycle);
         }
 
-        return 0xFF; // Floating bus
+        return FloatingBus.Read(floatingBusSource, context.Cycle);
     }
 
     private void TriggerPaddlesWrite(byte offset, byte value, in BusAccess context)

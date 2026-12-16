@@ -100,6 +100,7 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
     /// across calls.
     /// </summary>
     private readonly IBusFaultRecorder? faultRecorder;
+    private IFloatingBusSource? floatingBusSource;
 
     /// <summary>
     /// Backing field for <see cref="FaultRecordingEnabled"/>. Kept as a plain
@@ -224,7 +225,7 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
                     RecordSilentFault(access, BusFault.Unmapped(access), page.DeviceId, page.RegionTag, isComposite: true);
                 }
 
-                value = 0xFF;
+                value = FloatingBus.Read(floatingBusSource, access.Cycle);
             }
         }
         else if (page.Target is null)
@@ -236,7 +237,7 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
                 RecordSilentFault(access, BusFault.Unmapped(access), page.DeviceId, page.RegionTag, isComposite: false);
             }
 
-            value = 0xFF;
+            value = FloatingBus.Read(floatingBusSource, access.Cycle);
         }
         else
         {
@@ -345,7 +346,7 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
                         RecordSilentFault(access, BusFault.Unmapped(access), page.DeviceId, page.RegionTag, isComposite: true);
                     }
 
-                    result = ZeroSuccess((byte)0xFF);
+                    result = ZeroSuccess(FloatingBus.Read(floatingBusSource, access.Cycle));
                 }
                 else
                 {
@@ -439,6 +440,40 @@ public sealed partial class MainBus : IMemoryBus, IResetReceiver
 
         DispatchDataTrap(in access, TrapOperation.Write);
         return result;
+    }
+
+    /// <summary>
+    /// Sets the floating-bus source for this bus and every composite target it already maps.
+    /// </summary>
+    /// <param name="source">The floating-bus source, or <see langword="null"/> to use <c>$FF</c>.</param>
+    /// <remarks>
+    /// Composite holes, including a <see cref="CompositeIOTarget"/> slot ROM or expansion ROM
+    /// with nothing driving the bus, and a <see cref="DefaultCompositeTarget"/> region, read
+    /// through the target's own source. Unmapped pages read through this bus.
+    /// </remarks>
+    internal void SetFloatingBusSource(IFloatingBusSource? source)
+    {
+        floatingBusSource = source;
+        ApplyFloatingBusSource(pageTable, source);
+        ApplyFloatingBusSource(basePageTable, source);
+        foreach (CompositeTargetBase layered in layeredMappings.Values
+            .SelectMany(mappings => mappings)
+            .Select(mapping => mapping.Target)
+            .OfType<CompositeTargetBase>())
+        {
+            layered.SetFloatingBusSource(source);
+        }
+    }
+
+    private static void ApplyFloatingBusSource(PageEntry[] pages, IFloatingBusSource? source)
+    {
+        for (int page = 0; page < pages.Length; page++)
+        {
+            if (pages[page].Target is CompositeTargetBase composite)
+            {
+                composite.SetFloatingBusSource(source);
+            }
+        }
     }
 
     /// <summary>

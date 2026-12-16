@@ -77,12 +77,17 @@ public sealed class CompositeIOTarget : CompositeTargetBase, IScheduledDevice, I
     /// <param name="name">The name of this composite I/O target.</param>
     /// <param name="softSwitches">The soft switch dispatcher for $x000-$x0FF.</param>
     /// <param name="slotManager">The slot manager for slot ROM and expansion ROM access.</param>
+    /// <param name="floatingBusSource">The machine floating-bus source, if available.</param>
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="name"/>, <paramref name="softSwitches"/>,
     /// or <paramref name="slotManager"/> is <see langword="null"/>.
     /// </exception>
-    public CompositeIOTarget(string name, IOPageDispatcher softSwitches, ISlotManager slotManager)
-        : base(name)
+    public CompositeIOTarget(
+        string name,
+        IOPageDispatcher softSwitches,
+        ISlotManager slotManager,
+        IFloatingBusSource? floatingBusSource = null)
+        : base(name, floatingBusSource)
     {
         ArgumentNullException.ThrowIfNull(softSwitches);
         ArgumentNullException.ThrowIfNull(slotManager);
@@ -332,7 +337,7 @@ public sealed class CompositeIOTarget : CompositeTargetBase, IScheduledDevice, I
             return internalRom.Read8(offset, in access);
         }
 
-        return FloatingBusValue;
+        return ReadFloatingBus(in access);
     }
 
     /// <summary>
@@ -435,7 +440,7 @@ public sealed class CompositeIOTarget : CompositeTargetBase, IScheduledDevice, I
                 return defaultRom.Read8(expOffset, in access);
             }
 
-            return FloatingBusValue;
+            return ReadFloatingBus(in access);
         }
 
         if ((intCxRomEnabled || intC8RomEnabled) && internalRom is not null)
@@ -452,7 +457,7 @@ public sealed class CompositeIOTarget : CompositeTargetBase, IScheduledDevice, I
         }
 
         // No expansion ROM available
-        return FloatingBusValue;
+        return ReadFloatingBus(in access);
     }
 
     /// <summary>

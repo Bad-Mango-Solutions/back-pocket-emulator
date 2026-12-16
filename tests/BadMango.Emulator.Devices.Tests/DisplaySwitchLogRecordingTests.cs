@@ -48,10 +48,10 @@ public sealed class DisplaySwitchLogRecordingTests
         Assert.Multiple(() =>
         {
             Assert.That(events, Has.Length.EqualTo(4));
-            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(10, DisplaySwitch.Text, false)));
-            Assert.That(events[1], Is.EqualTo(new DisplaySwitchEvent(22, DisplaySwitch.Mixed, true)));
-            Assert.That(events[2], Is.EqualTo(new DisplaySwitchEvent(25, DisplaySwitch.Page2, true)));
-            Assert.That(events[3], Is.EqualTo(new DisplaySwitchEvent(27, DisplaySwitch.HiRes, true)));
+            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(10), DisplaySwitch.Text, false)));
+            Assert.That(events[1], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(22), DisplaySwitch.Mixed, true)));
+            Assert.That(events[2], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(25), DisplaySwitch.Page2, true)));
+            Assert.That(events[3], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(27), DisplaySwitch.HiRes, true)));
         });
     }
 
@@ -77,8 +77,8 @@ public sealed class DisplaySwitchLogRecordingTests
         Assert.Multiple(() =>
         {
             Assert.That(events, Has.Length.EqualTo(2));
-            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(7, DisplaySwitch.Store80, true)));
-            Assert.That(events[1], Is.EqualTo(new DisplaySwitchEvent(19, DisplaySwitch.Store80, false)));
+            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(7), DisplaySwitch.Store80, true)));
+            Assert.That(events[1], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(19), DisplaySwitch.Store80, false)));
         });
     }
 
@@ -104,8 +104,8 @@ public sealed class DisplaySwitchLogRecordingTests
         Assert.Multiple(() =>
         {
             Assert.That(events, Has.Length.EqualTo(2));
-            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(5, DisplaySwitch.Col80, true)));
-            Assert.That(events[1], Is.EqualTo(new DisplaySwitchEvent(18, DisplaySwitch.Col80, false)));
+            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(5), DisplaySwitch.Col80, true)));
+            Assert.That(events[1], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(18), DisplaySwitch.Col80, false)));
         });
     }
 
@@ -131,10 +131,10 @@ public sealed class DisplaySwitchLogRecordingTests
         Assert.Multiple(() =>
         {
             Assert.That(events, Has.Length.EqualTo(4));
-            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(4, DisplaySwitch.DoubleHiRes, false)));
-            Assert.That(events[1], Is.EqualTo(new DisplaySwitchEvent(9, DisplaySwitch.DoubleHiRes, true)));
-            Assert.That(events[2], Is.EqualTo(new DisplaySwitchEvent(12, DisplaySwitch.DoubleHiRes, false)));
-            Assert.That(events[3], Is.EqualTo(new DisplaySwitchEvent(13, DisplaySwitch.DoubleHiRes, true)));
+            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(4), DisplaySwitch.DoubleHiRes, false)));
+            Assert.That(events[1], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(9), DisplaySwitch.DoubleHiRes, true)));
+            Assert.That(events[2], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(12), DisplaySwitch.DoubleHiRes, false)));
+            Assert.That(events[3], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(13), DisplaySwitch.DoubleHiRes, true)));
         });
     }
 
@@ -167,11 +167,11 @@ public sealed class DisplaySwitchLogRecordingTests
         Assert.Multiple(() =>
         {
             Assert.That(events, Has.Length.EqualTo(5));
-            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(3, DisplaySwitch.AltCharSet, true)));
-            Assert.That(events[1], Is.EqualTo(new DisplaySwitchEvent(4, DisplaySwitch.NoFlash1, true)));
-            Assert.That(events[2], Is.EqualTo(new DisplaySwitchEvent(5, DisplaySwitch.NoFlash2, false)));
-            Assert.That(events[3], Is.EqualTo(new DisplaySwitchEvent(6, DisplaySwitch.AltGlyph1, true)));
-            Assert.That(events[4], Is.EqualTo(new DisplaySwitchEvent(7, DisplaySwitch.AltGlyph2, true)));
+            Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(3), DisplaySwitch.AltCharSet, true)));
+            Assert.That(events[1], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(4), DisplaySwitch.NoFlash1, true)));
+            Assert.That(events[2], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(5), DisplaySwitch.NoFlash2, false)));
+            Assert.That(events[3], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(6), DisplaySwitch.AltGlyph1, true)));
+            Assert.That(events[4], Is.EqualTo(new DisplaySwitchEvent(FromPowerOn(7), DisplaySwitch.AltGlyph2, true)));
         });
     }
 
@@ -209,13 +209,13 @@ public sealed class DisplaySwitchLogRecordingTests
         fixture.Character.Reset();
 
         DisplaySwitchEvent[] after = fixture.BackLog()[before..];
-        Assert.That(after.Any(e => e.CycleInFrame == resetCycle && e.Switch == DisplaySwitch.Page2 && !e.Value), Is.True);
-        Assert.That(after.Any(e => e.CycleInFrame == resetCycle && e.Switch == DisplaySwitch.HiRes && !e.Value), Is.True);
-        Assert.That(after.Any(e => e.CycleInFrame == resetCycle && e.Switch == DisplaySwitch.DoubleHiRes && e.Value), Is.True);
-        Assert.That(after.Any(e => e.CycleInFrame == resetCycle && e.Switch == DisplaySwitch.Col80 && !e.Value), Is.True);
-        Assert.That(after.Any(e => e.CycleInFrame == resetCycle && e.Switch == DisplaySwitch.AltCharSet && !e.Value), Is.True);
-        Assert.That(after.Any(e => e.CycleInFrame == 1500 && e.Switch == DisplaySwitch.Store80 && !e.Value), Is.True);
-        Assert.That(after.Any(e => e.CycleInFrame == 2000 && e.Switch == DisplaySwitch.Store80 && !e.Value), Is.False);
+        Assert.That(after.Any(e => e.CycleInFrame == FromPowerOn(resetCycle) && e.Switch == DisplaySwitch.Page2 && !e.Value), Is.True);
+        Assert.That(after.Any(e => e.CycleInFrame == FromPowerOn(resetCycle) && e.Switch == DisplaySwitch.HiRes && !e.Value), Is.True);
+        Assert.That(after.Any(e => e.CycleInFrame == FromPowerOn(resetCycle) && e.Switch == DisplaySwitch.DoubleHiRes && e.Value), Is.True);
+        Assert.That(after.Any(e => e.CycleInFrame == FromPowerOn(resetCycle) && e.Switch == DisplaySwitch.Col80 && !e.Value), Is.True);
+        Assert.That(after.Any(e => e.CycleInFrame == FromPowerOn(resetCycle) && e.Switch == DisplaySwitch.AltCharSet && !e.Value), Is.True);
+        Assert.That(after.Any(e => e.CycleInFrame == FromPowerOn(1500) && e.Switch == DisplaySwitch.Store80 && !e.Value), Is.True);
+        Assert.That(after.Any(e => e.CycleInFrame == FromPowerOn(2000) && e.Switch == DisplaySwitch.Store80 && !e.Value), Is.False);
     }
 
     /// <summary>
@@ -340,7 +340,7 @@ public sealed class DisplaySwitchLogRecordingTests
     {
         var fixture = SwitchLogFixture.Create();
         ulong vblankAt = VideoDevice.CyclesPerFrame - VideoDevice.VBlankDurationCycles;
-        Assert.That(fixture.Video.GetFrameStartCycle(), Is.EqualTo(0ul));
+        Assert.That(fixture.Video.GetFrameStartCycle(), Is.EqualTo(-(long)VideoDevice.VBlankDurationCycles));
 
         fixture.AdvanceTo(vblankAt + 40);
         fixture.Video.Record(DisplaySwitch.Mixed, true);
@@ -348,7 +348,7 @@ public sealed class DisplaySwitchLogRecordingTests
         DisplaySwitchEvent[] events = fixture.BackLog();
         Assert.Multiple(() =>
         {
-            Assert.That(fixture.Video.GetFrameStartCycle(), Is.EqualTo(vblankAt));
+            Assert.That(fixture.Video.GetFrameStartCycle(), Is.EqualTo((long)vblankAt));
             Assert.That(events, Has.Length.EqualTo(1));
             Assert.That(events[0], Is.EqualTo(new DisplaySwitchEvent(40, DisplaySwitch.Mixed, true)));
         });
@@ -521,6 +521,13 @@ public sealed class DisplaySwitchLogRecordingTests
 
         return Stopwatch.GetTimestamp() - start;
     }
+
+    /// <summary>
+    /// Converts a power-on scheduler cycle into the frame-relative stamp.
+    /// </summary>
+    /// <param name="cycle">The scheduler cycle, counted from power-on.</param>
+    /// <returns>The cycle counted from the VBlank that precedes the top displayed line.</returns>
+    private static uint FromPowerOn(ulong cycle) => (uint)(cycle + VideoDevice.VBlankDurationCycles);
 
     private static void OverflowBackSlot(SwitchLogFixture fixture)
     {

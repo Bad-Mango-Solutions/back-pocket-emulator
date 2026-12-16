@@ -219,6 +219,30 @@ public class SpeakerControllerTests
     }
 
     /// <summary>
+    /// Verifies that $C030 read returns the configured floating-bus byte and still toggles.
+    /// </summary>
+    [Test]
+    public void ReadC030_WithFloatingBusSource_ReturnsFloatingByteAndToggles()
+    {
+        var source = new Mock<IFloatingBusSource>();
+        source.Setup(s => s.ReadFloatingBus(It.IsAny<ulong>())).Returns(0xA5);
+
+        var mockContext = new Mock<IEventContext>();
+        mockContext.Setup(c => c.Scheduler).Returns(Mock.Of<IScheduler>());
+        mockContext.Setup(c => c.GetComponent<IFloatingBusSource>()).Returns(source.Object);
+        controller.Initialize(mockContext.Object);
+
+        var context = CreateTestContext(cycle: 100);
+        byte result = dispatcher.Read(0x30, in context);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(0xA5));
+            Assert.That(controller.State, Is.True);
+        });
+    }
+
+    /// <summary>
     /// Verifies that Initialize does not throw.
     /// </summary>
     [Test]

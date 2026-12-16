@@ -570,6 +570,23 @@ public class LanguageCardDeviceTests
     }
 
     /// <summary>
+    /// Verifies that language-card switch reads return the configured floating-bus byte.
+    /// </summary>
+    [Test]
+    public void IOHandlers_WithFloatingBusSource_ReturnConfiguredByte()
+    {
+        var source = new StubFloatingBusSource(0xC7);
+        var device = new LanguageCardDevice(source);
+        var dispatcher = new IOPageDispatcher();
+        device.RegisterHandlers(dispatcher);
+
+        var context = CreateTestContext();
+        byte result = dispatcher.Read(0x80, in context);
+
+        Assert.That(result, Is.EqualTo(0xC7));
+    }
+
+    /// <summary>
     /// Verifies soft switch bit 3 bank selection logic.
     /// </summary>
     /// <param name="offset">The soft switch offset.</param>
@@ -631,5 +648,10 @@ public class LanguageCardDeviceTests
             SourceId: 0,
             Cycle: 0,
             Flags: flags);
+    }
+
+    private sealed class StubFloatingBusSource(byte value) : IFloatingBusSource
+    {
+        public byte ReadFloatingBus(ulong cycle) => value;
     }
 }

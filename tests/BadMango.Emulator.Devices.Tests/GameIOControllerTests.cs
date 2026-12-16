@@ -304,6 +304,35 @@ public class GameIOControllerTests
     }
 
     /// <summary>
+    /// Verifies that $C070 read returns the floating-bus byte while preserving paddle-trigger side effects.
+    /// </summary>
+    [Test]
+    public void ReadC070_WithFloatingBusSource_ReturnsFloatingByteAndTriggers()
+    {
+        var source = new Mock<IFloatingBusSource>();
+        source.Setup(s => s.ReadFloatingBus(It.IsAny<ulong>())).Returns(0xB6);
+
+        var mockContext = new Mock<IEventContext>();
+        mockContext.Setup(c => c.Scheduler).Returns(Mock.Of<IScheduler>());
+        mockContext.Setup(c => c.GetComponent<IKeyboardDevice>()).Returns((IKeyboardDevice?)null);
+        mockContext.Setup(c => c.GetComponent<IFloatingBusSource>()).Returns(source.Object);
+        controller.Initialize(mockContext.Object);
+
+        controller.SetPaddle(0, 100);
+        var triggerContext = CreateTestContext(cycle: 1000);
+        byte result = dispatcher.Read(0x70, in triggerContext);
+
+        var readContext = CreateTestContext(cycle: 1001);
+        byte paddle = dispatcher.Read(0x64, in readContext);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(0xB6));
+            Assert.That(paddle, Is.EqualTo(0x80));
+        });
+    }
+
+    /// <summary>
     /// Verifies that Initialize does not throw.
     /// </summary>
     [Test]
