@@ -16,6 +16,8 @@ using BadMango.Emulator.Devices.Interfaces;
 
 using Moq;
 using Serilog;
+using Serilog.Core;
+using Serilog.Events;
 
 /// <summary>
 /// Tests VBlank capture publication for the 4b triple-buffer slice.
@@ -46,6 +48,72 @@ public sealed class VideoCapturePublishingTests
             Assert.That(frame1.CapturedState.StartSwitches[DisplaySwitch.Mixed], Is.False);
             Assert.That(frame2.CapturedState.StartSwitches[DisplaySwitch.Mixed], Is.True);
             Assert.That(frame2.CapturedState.StartSwitches[DisplaySwitch.Page2], Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Verifies VBlank capture publishes the switch log recorded during that frame.
+    /// The published slot keeps its production-time cycle stamp and each event's cycle in frame,
+    /// and the slot that becomes the back buffer is reset so later records are only the next frame's.
+    /// </summary>
+    [Test]
+    public void CapturePublish_KeepsFrameSwitchLog_AndResetsBackSlotForNextFrame()
+    {
+        var fixture = CaptureFixture.Create(withMainProvider: true);
+        static ulong VBlankCycle(int index) =>
+            (VideoDevice.CyclesPerFrame - VideoDevice.VBlankDurationCycles)
+            + ((ulong)index * VideoDevice.CyclesPerFrame);
+
+        fixture.AdvanceTo(10);
+        fixture.Video.Record(DisplaySwitch.Text, false);
+        fixture.AdvanceTo(VBlankCycle(0));
+        DisplaySwitchLogSlot firstPublished = fixture.Video.GetReadySwitchLogSlot();
+        Assert.Multiple(() =>
+        {
+            Assert.That(firstPublished.Cycle, Is.EqualTo(VBlankCycle(0)));
+            Assert.That(firstPublished.Count, Is.EqualTo(1));
+            Assert.That(firstPublished.Events[0], Is.EqualTo(new DisplaySwitchEvent(10, DisplaySwitch.Text, false)));
+        });
+
+        fixture.AdvanceTo(VBlankCycle(0) + 20);
+        fixture.Video.Record(DisplaySwitch.Mixed, true);
+        fixture.AdvanceTo(VBlankCycle(1));
+
+        ulong frameStart = VBlankCycle(1);
+        fixture.AdvanceTo(frameStart + 100);
+        fixture.Video.Record(DisplaySwitch.Page2, true);
+        fixture.AdvanceTo(frameStart + 250);
+        fixture.Video.Record(DisplaySwitch.HiRes, true);
+        ulong producedAt = VBlankCycle(2);
+        fixture.AdvanceTo(producedAt);
+
+        DisplaySwitchLogSlot published = fixture.Video.GetReadySwitchLogSlot();
+        DisplaySwitchLogSlot back = fixture.Video.GetBackSwitchLogSlot();
+        Assert.Multiple(() =>
+        {
+            Assert.That(published.Cycle, Is.EqualTo(producedAt));
+            Assert.That(fixture.Video.GetFrameStartCycle(), Is.EqualTo(producedAt));
+            Assert.That(published.Count, Is.EqualTo(2));
+            Assert.That(published.Events[0], Is.EqualTo(new DisplaySwitchEvent(100, DisplaySwitch.Page2, true)));
+            Assert.That(published.Events[1], Is.EqualTo(new DisplaySwitchEvent(250, DisplaySwitch.HiRes, true)));
+            Assert.That(ReferenceEquals(back, firstPublished), Is.True);
+            Assert.That(back.Count, Is.Zero);
+            Assert.That(back.Sequence, Is.EqualTo(0ul));
+            Assert.That(back.Cycle, Is.EqualTo(0ul));
+        });
+
+        const uint nextFrameOffset = 40;
+        fixture.AdvanceTo(producedAt + nextFrameOffset);
+        fixture.Video.Record(DisplaySwitch.Col80, true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(back.Count, Is.EqualTo(1));
+            Assert.That(back.Events[0], Is.EqualTo(new DisplaySwitchEvent(nextFrameOffset, DisplaySwitch.Col80, true)));
+            Assert.That(published.Count, Is.EqualTo(2));
+            Assert.That(published.Cycle, Is.EqualTo(producedAt));
+            Assert.That(published.Events[0].CycleInFrame, Is.EqualTo(100u));
+            Assert.That(published.Events[1].CycleInFrame, Is.EqualTo(250u));
         });
     }
 
@@ -89,6 +157,29 @@ public sealed class VideoCapturePublishingTests
         {
             Assert.That(state.HasAux, Is.False);
             Assert.That(state.Aux.Length, Is.Zero);
+        });
+    }
+
+    /// <summary>
+    /// Verifies an 80-column device sets <see cref="Pocket2CapturedState.HasAux"/> and copies auxiliary bytes.
+    /// </summary>
+    [Test]
+    public void CapturePublish_WithExtended80Column_CopiesAuxBytes()
+    {
+        var extended = new Extended80ColumnDevice();
+        extended.WriteAuxRam(0x0400, 0xA1);
+        extended.WriteAuxRam(0x2000, 0xB2);
+        extended.WriteAuxRam(0x5FFF, 0xC3);
+        var fixture = CaptureFixture.Create(withMainProvider: true, extended80ColumnDevice: extended);
+        fixture.AdvanceToNextVBlankStart();
+
+        Pocket2CapturedState state = fixture.Video.GetReadySwitchLogSlot().CapturedState;
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.HasAux, Is.True);
+            Assert.That(state.Aux[0], Is.EqualTo(0xA1));
+            Assert.That(state.Aux[0x2000 - Pocket2CapturedState.BaseAddress], Is.EqualTo(0xB2));
+            Assert.That(state.Aux[^1], Is.EqualTo(0xC3));
         });
     }
 
@@ -142,25 +233,97 @@ public sealed class VideoCapturePublishingTests
     }
 
     /// <summary>
-    /// Verifies capture failures keep the previous ready slot published, increment CaptureErrors, and skip publish notification.
+    /// Verifies a capture failure leaves the last good ready slot and its sequence published,
+    /// increments CaptureErrors, skips notification, and does not consume the next sequence.
     /// </summary>
     [Test]
     public void CapturePublish_Failure_KeepsPreviousReady_IncrementsCaptureErrors_AndSkipsNotification()
     {
-        var character = new CaptureFixture.CountingCharacterDevice(1) { ThrowOnCopy = true };
+        var character = new CaptureFixture.CountingCharacterDevice(1);
         var fixture = CaptureFixture.Create(withMainProvider: true, characterDevice: character);
-        int notifications = 0;
-        fixture.Video.CapturePublished += _ => notifications++;
-        DisplaySwitchLogSlot before = fixture.Video.GetReadySwitchLogSlot();
+        var sequences = new List<ulong>();
+        fixture.Video.CapturePublished += sequences.Add;
 
         fixture.AdvanceToNextVBlankStart();
-        DisplaySwitchLogSlot after = fixture.Video.GetReadySwitchLogSlot();
+        DisplaySwitchLogSlot published = fixture.Video.GetReadySwitchLogSlot();
+        ulong publishedSequence = published.Sequence;
+
+        character.GlyphVersion++;
+        character.ThrowOnCopy = true;
+        fixture.AdvanceToNextVBlankStart();
+        DisplaySwitchLogSlot afterFailure = fixture.Video.GetReadySwitchLogSlot();
+
+        character.ThrowOnCopy = false;
+        fixture.AdvanceToNextVBlankStart();
+        DisplaySwitchLogSlot recovered = fixture.Video.GetReadySwitchLogSlot();
 
         Assert.Multiple(() =>
         {
-            Assert.That(ReferenceEquals(before, after), Is.True);
+            Assert.That(publishedSequence, Is.EqualTo(1ul));
+            Assert.That(ReferenceEquals(published, afterFailure), Is.True);
+            Assert.That(afterFailure.Sequence, Is.EqualTo(publishedSequence));
             Assert.That(fixture.Video.GetCaptureErrors(), Is.EqualTo(1));
-            Assert.That(notifications, Is.Zero);
+            Assert.That(sequences, Is.EqualTo(new[] { 1ul, 2ul }));
+            Assert.That(recovered.Sequence, Is.EqualTo(2ul));
+        });
+    }
+
+    /// <summary>
+    /// Verifies a throwing subscriber is logged, does not increment CaptureErrors, and does not stop later subscribers.
+    /// </summary>
+    [Test]
+    public void CapturePublish_SubscriberFailure_IsLoggedAndDoesNotCountAsCaptureError()
+    {
+        var sink = new ListSink();
+        using Logger logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+        var fixture = CaptureFixture.Create(withMainProvider: true, logger: logger);
+        int laterSubscribers = 0;
+        int vblanks = 0;
+        fixture.Video.CapturePublished += _ => throw new InvalidOperationException("subscriber boom");
+        fixture.Video.CapturePublished += _ => laterSubscribers++;
+        fixture.Video.VBlankOccurred += () => vblanks++;
+
+        fixture.AdvanceToNextVBlankStart();
+        DisplaySwitchLogSlot published = fixture.Video.GetReadySwitchLogSlot();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(published.Sequence, Is.EqualTo(1ul));
+            Assert.That(fixture.Video.GetCaptureErrors(), Is.Zero);
+            Assert.That(fixture.Video.GetSubscriberErrors(), Is.EqualTo(1));
+            Assert.That(laterSubscribers, Is.EqualTo(1));
+            Assert.That(vblanks, Is.EqualTo(1));
+            Assert.That(sink.Events, Has.Count.EqualTo(1));
+            Assert.That(sink.Events[0].Level, Is.EqualTo(LogEventLevel.Error));
+            Assert.That(sink.Events[0].Exception, Is.InstanceOf<InvalidOperationException>());
+            Assert.That(sink.Events[0].MessageTemplate.Text, Does.Contain("subscriber"));
+        });
+
+        fixture.AdvanceToNextVBlankStart();
+        Assert.Multiple(() =>
+        {
+            Assert.That(fixture.Video.GetReadySwitchLogSlot().Sequence, Is.EqualTo(2ul));
+            Assert.That(fixture.Video.GetCaptureErrors(), Is.Zero);
+            Assert.That(fixture.Video.GetSubscriberErrors(), Is.EqualTo(2));
+            Assert.That(laterSubscribers, Is.EqualTo(2));
+        });
+    }
+
+    /// <summary>
+    /// Verifies a critical subscriber exception propagates and is not counted as a capture error.
+    /// </summary>
+    [Test]
+    public void CapturePublish_CriticalSubscriberException_PropagatesAndIsNotACaptureError()
+    {
+        var fixture = CaptureFixture.Create(withMainProvider: true);
+        fixture.Video.CapturePublished += _ => throw new InvalidProgramException("critical subscriber");
+
+        Assert.Throws<InvalidProgramException>(() => fixture.AdvanceToNextVBlankStart());
+        Assert.Multiple(() =>
+        {
+            Assert.That(fixture.Video.GetCaptureErrors(), Is.Zero);
+            Assert.That(fixture.Video.GetSubscriberErrors(), Is.Zero);
+            Assert.That(fixture.Video.GetReadySwitchLogSlot().Sequence, Is.EqualTo(1ul));
         });
     }
 
@@ -386,6 +549,15 @@ public sealed class VideoCapturePublishingTests
             Scheduler.Advance(new Cycle(amount));
         }
 
+        public void AdvanceTo(ulong targetCycle)
+        {
+            ulong now = Scheduler.Now;
+            if (targetCycle > now)
+            {
+                Scheduler.Advance(new Cycle(targetCycle - now));
+            }
+        }
+
         internal sealed class CountingCharacterDevice : ICharacterDevice
         {
             private readonly byte[] glyph = new byte[0x1000];
@@ -470,6 +642,17 @@ public sealed class VideoCapturePublishingTests
             public Memory<byte> GetCharacterBitmap(byte charCode, bool useAltCharSet) => Memory<byte>.Empty;
 
             public Memory<byte> GetCharacterRomData() => Memory<byte>.Empty;
+        }
+    }
+
+    private sealed class ListSink : ILogEventSink
+    {
+        public List<LogEvent> Events { get; } = [];
+
+        public void Emit(LogEvent logEvent)
+        {
+            ArgumentNullException.ThrowIfNull(logEvent);
+            Events.Add(logEvent);
         }
     }
 }
