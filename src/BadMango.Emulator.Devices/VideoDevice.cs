@@ -76,6 +76,7 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     private const byte StatusBitSet = 0x80;
     private const byte StatusBitClear = 0x00;
     private const long SwitchLogOverflowLogIntervalMilliseconds = 5000;
+    private const int NoSideEffectsSourceId = 0;
 
     private readonly DisplaySwitchLogSlot[] switchLogSlots =
     [
@@ -84,12 +85,14 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         new(SwitchLogCapacity),
     ];
 
-    private readonly int backSwitchLogSlotIndex = 0;
     private readonly bool[] annunciators = new bool[4];
     private readonly Func<long> overflowClock;
     private ILogger logger = Serilog.Core.Logger.None;
+    private IMemoryBus? memoryBus;
     private IScheduler? scheduler;
+    private ReadOnlyMemory<byte> mainRam = ReadOnlyMemory<byte>.Empty;
     private IExtended80ColumnDevice? extended80ColumnDevice;
+    private ICharacterDevice? characterDevice;
     private EventHandle vblankEventHandle;
     private EventHandle vblankEndEventHandle;
     private bool vblankStartScheduled;
@@ -104,11 +107,22 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     private bool doubleHiResMode;
     private bool verticalBlanking;
     private long switchLogOverflows;
+    private long captureErrors;
+    private long subscriberErrors;
     private long switchEvents;
     private long nextOverflowSummaryAt = long.MinValue;
     private long suppressedOverflowsSinceSummary;
     private ulong frameStartCycle;
+    private ulong nextCaptureSequence;
+    private bool flashOn;
+    private int flashCaptureCounter;
+    private long capturedGlyphVersion = long.MinValue;
+    private int glyphSourceSlotIndex;
+    private int backSwitchLogSlotIndex;
+    private int frontSwitchLogSlotIndex = 2;
+    private int readySwitchLogSlotIndex = 1;
     private DisplaySwitchState currentSwitches = DisplaySwitchState.Default;
+    private Action<ulong>[] capturePublishedHandlers = [];
 
     /// <summary>
     /// Initializes a new instance of the <see cref="VideoDevice"/> class.
@@ -136,6 +150,68 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     /// Event raised when vertical blanking begins, signaling the video window to refresh.
     /// </summary>
     public event Action? VBlankOccurred;
+
+    /// <summary>
+    /// Raised after a VBlank capture slot is published.
+    /// </summary>
+    /// <remarks>
+    /// Handlers are stored in an immutable array so dispatch allocates nothing and does not call
+    /// <see cref="Delegate.GetInvocationList"/>. Each handler runs in its own try/catch.
+    /// </remarks>
+    internal event Action<ulong>? CapturePublished
+    {
+        add
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            Action<ulong>[] snapshot;
+            Action<ulong>[] updated;
+            do
+            {
+                snapshot = Volatile.Read(ref capturePublishedHandlers);
+                updated = new Action<ulong>[snapshot.Length + 1];
+                snapshot.CopyTo(updated, 0);
+                updated[^1] = value;
+            }
+            while (Interlocked.CompareExchange(ref capturePublishedHandlers, updated, snapshot) != snapshot);
+        }
+
+        remove
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            Action<ulong>[] snapshot;
+            Action<ulong>[] updated;
+            do
+            {
+                snapshot = Volatile.Read(ref capturePublishedHandlers);
+                int index = Array.IndexOf(snapshot, value);
+                if (index < 0)
+                {
+                    return;
+                }
+
+                updated = new Action<ulong>[snapshot.Length - 1];
+                if (index > 0)
+                {
+                    Array.Copy(snapshot, updated, index);
+                }
+
+                int tail = snapshot.Length - index - 1;
+                if (tail > 0)
+                {
+                    Array.Copy(snapshot, index + 1, updated, index, tail);
+                }
+            }
+            while (Interlocked.CompareExchange(ref capturePublishedHandlers, updated, snapshot) != snapshot);
+        }
+    }
 
     /// <inheritdoc />
     public string Name => "Video Device";
@@ -192,13 +268,17 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         ArgumentNullException.ThrowIfNull(context);
 
         scheduler = context.Scheduler;
+        memoryBus = context.Bus;
+        IMainMemoryProvider? mainMemoryProvider = context.GetComponent<IMainMemoryProvider>();
+        mainRam = mainMemoryProvider?.MainRam ?? ReadOnlyMemory<byte>.Empty;
         ILogger providedLogger = context.GetComponent<MachineLogger>()?.Logger ?? Serilog.Core.Logger.None;
         logger = providedLogger.ForContext<VideoDevice>();
         frameStartCycle = scheduler is null ? 0ul : (ulong)scheduler.Now;
-        GetBackSwitchLogSlot().Reset(currentSwitches);
 
         // Get the Extended 80-Column Device if present, to synchronize PAGE2/HIRES state
         extended80ColumnDevice = context.GetComponent<IExtended80ColumnDevice>();
+        characterDevice = context.GetComponent<ICharacterDevice>();
+        InitializeSwitchLogSlots(currentSwitches);
 
         ScheduleNextVBlank();
     }
@@ -453,6 +533,12 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     internal DisplaySwitchLogSlot GetBackSwitchLogSlot() => switchLogSlots[backSwitchLogSlotIndex];
 
     /// <summary>
+    /// Gets the currently published ready slot.
+    /// </summary>
+    /// <returns>The slot index published by the latest capture.</returns>
+    internal DisplaySwitchLogSlot GetReadySwitchLogSlot() => switchLogSlots[Volatile.Read(ref readySwitchLogSlotIndex)];
+
+    /// <summary>
     /// Gets the frame window start cycle used for <see cref="DisplaySwitchEvent.CycleInFrame"/>.
     /// </summary>
     /// <returns>The current frame window start cycle.</returns>
@@ -465,10 +551,31 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     internal long GetSwitchLogOverflows() => Volatile.Read(ref switchLogOverflows);
 
     /// <summary>
+    /// Gets the number of capture errors.
+    /// </summary>
+    /// <returns>The count of failed capture attempts.</returns>
+    internal long GetCaptureErrors() => Volatile.Read(ref captureErrors);
+
+    /// <summary>
+    /// Gets the number of capture-subscriber failures.
+    /// </summary>
+    /// <returns>The count of subscribers that threw after a successful publish.</returns>
+    internal long GetSubscriberErrors() => Volatile.Read(ref subscriberErrors);
+
+    /// <summary>
     /// Gets the number of switch events appended to the log.
     /// </summary>
     /// <returns>The number of successfully appended switch events.</returns>
     internal long GetSwitchEvents() => Volatile.Read(ref switchEvents);
+
+    /// <summary>
+    /// Captures, publishes, and notifies subscribers for tests without scheduler interaction.
+    /// </summary>
+    /// <param name="captureCycle">The cycle to stamp on the capture.</param>
+    internal void CaptureAndPublishForTest(ulong captureCycle)
+    {
+        NotifyCapturePublished(CaptureAndPublish(captureCycle));
+    }
 
     /// <summary>
     /// Counts one frame-window overflow and logs it at most once every five seconds.
@@ -886,6 +993,171 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         }
     }
 
+    private void InitializeSwitchLogSlots(DisplaySwitchState startSwitches)
+    {
+        backSwitchLogSlotIndex = 0;
+        readySwitchLogSlotIndex = 1;
+        frontSwitchLogSlotIndex = 2;
+        for (int i = 0; i < switchLogSlots.Length; i++)
+        {
+            switchLogSlots[i].Reset(startSwitches);
+            switchLogSlots[i].CapturedState.HasAux = false;
+            switchLogSlots[i].CapturedState.FlashOn = false;
+        }
+
+        capturedGlyphVersion = long.MinValue;
+        glyphSourceSlotIndex = 0;
+    }
+
+    private ulong CaptureAndPublish(ulong captureCycle)
+    {
+        DisplaySwitchLogSlot slot = GetBackSwitchLogSlot();
+        CaptureMain(slot, captureCycle);
+        CaptureAux(slot);
+        CaptureGlyphs(slot);
+        UpdateFlashStateForCapture(slot);
+        return PublishBackSlot(captureCycle);
+    }
+
+    /// <summary>
+    /// Raises <see cref="CapturePublished"/> after a successful publish.
+    /// A throwing subscriber is logged and counted, and is not a capture error.
+    /// Later subscribers still run. Critical exceptions propagate.
+    /// </summary>
+    /// <param name="sequence">The sequence that was just published.</param>
+    private void NotifyCapturePublished(ulong sequence)
+    {
+        Action<ulong>[] handlers = Volatile.Read(ref capturePublishedHandlers);
+        for (int i = 0; i < handlers.Length; i++)
+        {
+            try
+            {
+                handlers[i](sequence);
+            }
+            catch (Exception ex) when (!IsCriticalException(ex))
+            {
+                Interlocked.Increment(ref subscriberErrors);
+                logger.Error(ex, "Video capture subscriber failed for sequence {Sequence}.", sequence);
+            }
+        }
+    }
+
+    private void CaptureMain(DisplaySwitchLogSlot slot, ulong captureCycle)
+    {
+        Span<byte> destination = slot.CapturedState.MainBuffer;
+        if (mainRam.Length >= Pocket2CapturedState.EndAddress)
+        {
+            mainRam.Span.Slice(Pocket2CapturedState.BaseAddress, Pocket2CapturedState.MemorySize).CopyTo(destination);
+            return;
+        }
+
+        if (memoryBus is null)
+        {
+            destination.Clear();
+            return;
+        }
+
+        for (int i = 0; i < destination.Length; i++)
+        {
+            var access = new BusAccess(
+                Address: (ushort)(Pocket2CapturedState.BaseAddress + i),
+                Value: 0,
+                WidthBits: 8,
+                Mode: BusAccessMode.Atomic,
+                EmulationFlag: true,
+                Intent: AccessIntent.DmaRead,
+                SourceId: NoSideEffectsSourceId,
+                Cycle: captureCycle,
+                Flags: AccessFlags.NoSideEffects);
+            destination[i] = memoryBus.Read8(access);
+        }
+    }
+
+    private void CaptureAux(DisplaySwitchLogSlot slot)
+    {
+        if (extended80ColumnDevice is null)
+        {
+            slot.CapturedState.HasAux = false;
+            return;
+        }
+
+        slot.CapturedState.HasAux = true;
+        Span<byte> destination = slot.CapturedState.AuxBuffer;
+        Span<byte> auxRam = extended80ColumnDevice.AuxiliaryRam;
+        if (auxRam.Length >= Pocket2CapturedState.EndAddress)
+        {
+            auxRam.Slice(Pocket2CapturedState.BaseAddress, Pocket2CapturedState.MemorySize).CopyTo(destination);
+            return;
+        }
+
+        for (int i = 0; i < destination.Length; i++)
+        {
+            destination[i] = extended80ColumnDevice.ReadAuxRam((ushort)(Pocket2CapturedState.BaseAddress + i));
+        }
+    }
+
+    private void CaptureGlyphs(DisplaySwitchLogSlot slot)
+    {
+        if (characterDevice is null)
+        {
+            return;
+        }
+
+        long glyphVersion = characterDevice.GlyphVersion;
+        if (glyphVersion != capturedGlyphVersion)
+        {
+            characterDevice.CopyEffectiveGlyphs(slot.CapturedState.GlyphBuffer);
+            capturedGlyphVersion = glyphVersion;
+            glyphSourceSlotIndex = backSwitchLogSlotIndex;
+            return;
+        }
+
+        if (glyphSourceSlotIndex != backSwitchLogSlotIndex)
+        {
+            switchLogSlots[glyphSourceSlotIndex].CapturedState.Glyphs.CopyTo(slot.CapturedState.GlyphBuffer);
+        }
+    }
+
+    private void UpdateFlashStateForCapture(DisplaySwitchLogSlot slot)
+    {
+        flashCaptureCounter++;
+        if (flashCaptureCounter >= 16)
+        {
+            flashCaptureCounter = 0;
+            flashOn = !flashOn;
+        }
+
+        slot.CapturedState.FlashOn = flashOn;
+    }
+
+    private ulong PublishBackSlot(ulong captureCycle)
+    {
+        int publishedIndex = backSwitchLogSlotIndex;
+        DisplaySwitchLogSlot published = switchLogSlots[publishedIndex];
+        ulong sequence = nextCaptureSequence + 1;
+        nextCaptureSequence = sequence;
+        published.Sequence = sequence;
+        published.Cycle = captureCycle;
+
+        int previousReady = Interlocked.Exchange(ref readySwitchLogSlotIndex, publishedIndex);
+
+        // Step 7's consumer will own the front slot; this assignment must be revisited then.
+        frontSwitchLogSlotIndex = previousReady;
+        backSwitchLogSlotIndex = 3 - frontSwitchLogSlotIndex - publishedIndex;
+        switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
+        frameStartCycle = captureCycle;
+        return sequence;
+    }
+
+    private void ResetBackSlotForNextFrame(ulong captureCycle)
+    {
+        switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
+        frameStartCycle = captureCycle;
+    }
+
+    private bool IsCriticalException(Exception ex) =>
+        ex is OutOfMemoryException or AccessViolationException or InvalidProgramException or BadImageFormatException;
+
     /// <summary>
     /// Called when vertical blanking starts.
     /// </summary>
@@ -893,8 +1165,6 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
     private void OnVBlankStart(IEventContext context)
     {
         vblankStartScheduled = false;
-        frameStartCycle = (ulong)context.Now;
-        GetBackSwitchLogSlot().Reset(currentSwitches);
 
         // Assert vertical blanking status
         verticalBlanking = true;
@@ -905,6 +1175,23 @@ public sealed class VideoDevice : IVideoDevice, ISoftSwitchProvider, IResetRecei
         if (scheduler != null)
         {
             ScheduleVBlankEnd(scheduler.Now + new Core.Cycle(VBlankDurationCycles));
+        }
+
+        ulong publishedSequence = 0;
+        try
+        {
+            publishedSequence = CaptureAndPublish((ulong)context.Now);
+        }
+        catch (Exception ex) when (!IsCriticalException(ex))
+        {
+            Interlocked.Increment(ref captureErrors);
+            ResetBackSlotForNextFrame((ulong)context.Now);
+            logger.Error(ex, "Video capture failed at VBlank start.");
+        }
+
+        if (publishedSequence != 0)
+        {
+            NotifyCapturePublished(publishedSequence);
         }
 
         // Notify listeners (video window should refresh)

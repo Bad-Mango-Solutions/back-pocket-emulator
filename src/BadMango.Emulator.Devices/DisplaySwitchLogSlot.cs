@@ -18,12 +18,18 @@ internal sealed class DisplaySwitchLogSlot
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         Events = new DisplaySwitchEvent[capacity];
+        CapturedState = new Pocket2CapturedState(this);
     }
 
     /// <summary>
     /// Gets the preallocated event array for this slot.
     /// </summary>
     internal DisplaySwitchEvent[] Events { get; }
+
+    /// <summary>
+    /// Gets the captured memory state owned by this slot.
+    /// </summary>
+    internal Pocket2CapturedState CapturedState { get; }
 
     /// <summary>
     /// Gets or sets the number of live events in <see cref="Events"/>.
@@ -41,6 +47,16 @@ internal sealed class DisplaySwitchLogSlot
     internal DisplaySwitchState StartSwitches { get; set; }
 
     /// <summary>
+    /// Gets or sets the published frame sequence.
+    /// </summary>
+    internal ulong Sequence { get; set; }
+
+    /// <summary>
+    /// Gets or sets the published frame cycle.
+    /// </summary>
+    internal ulong Cycle { get; set; }
+
+    /// <summary>
     /// Resets this slot for a new frame window.
     /// </summary>
     /// <param name="startSwitches">The frame window start state.</param>
@@ -49,5 +65,7 @@ internal sealed class DisplaySwitchLogSlot
         Count = 0;
         LogOverflowed = false;
         StartSwitches = startSwitches;
+        Sequence = 0;
+        Cycle = 0;
     }
 }
