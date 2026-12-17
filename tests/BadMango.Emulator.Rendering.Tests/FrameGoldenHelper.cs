@@ -20,6 +20,11 @@ public static class FrameGoldenHelper
     /// </summary>
     public const string UpdateGoldenEnvironmentVariable = "BPE_UPDATE_FRAME_GOLDENS";
 
+    /// <summary>
+    /// File id for <see cref="NtscDecoder.FilteredYiq"/> frame goldens.
+    /// </summary>
+    public const string NtscYiqFileId = "ntsc_yiq";
+
     private const string SignalSuffix = ".signal.gz";
 
     /// <summary>
@@ -45,6 +50,12 @@ public static class FrameGoldenHelper
     /// </summary>
     /// <value>An <see cref="NtscFrameProvider"/> constructed with <see cref="NtscOptions"/>.</value>
     public static NtscFrameProvider Ntsc { get; } = new();
+
+    /// <summary>
+    /// Gets the NTSC provider pinned to <see cref="NtscDecoder.FilteredYiq"/>.
+    /// </summary>
+    /// <value>An <see cref="NtscFrameProvider"/> whose decoder is filtered YIQ.</value>
+    public static NtscFrameProvider NtscYiq { get; } = new(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
 
     /// <summary>
     /// Enumerates the signal-golden matrix. Graphics-only modes do not vary ALTCHAR or flash.
@@ -234,9 +245,10 @@ public static class FrameGoldenHelper
     }
 
     /// <summary>
-    /// Renders every signal golden through the three phosphor providers and
-    /// <see cref="NtscFrameProvider"/>, and the hand-built RGB samples through
-    /// <see cref="RgbFrameProvider"/>, and writes the PNGs.
+    /// Renders every signal golden through the three phosphor providers,
+    /// <see cref="NtscFrameProvider"/> with the exact options, and
+    /// <see cref="NtscFrameProvider"/> with <see cref="NtscDecoder.FilteredYiq"/>,
+    /// and the hand-built RGB samples through <see cref="RgbFrameProvider"/>, and writes the PNGs.
     /// </summary>
     public static void WriteAll()
     {
@@ -256,6 +268,16 @@ public static class FrameGoldenHelper
             uint[] ntscPixels = new uint[ntscGeometry.Stride * ntscGeometry.Height];
             Ntsc.Provide(signal, ntscPixels);
             WriteFrame(FrameFileName(stem, Ntsc.Id), ntscPixels, ntscGeometry.Width, ntscGeometry.Height, ntscGeometry.Stride);
+
+            VideoFrameGeometry yiqGeometry = NtscYiq.GetOutputGeometry(signal);
+            uint[] yiqPixels = new uint[yiqGeometry.Stride * yiqGeometry.Height];
+            NtscYiq.Provide(signal, yiqPixels);
+            WriteFrame(
+                FrameFileName(stem, NtscYiqFileId),
+                yiqPixels,
+                yiqGeometry.Width,
+                yiqGeometry.Height,
+                yiqGeometry.Stride);
         }
 
         var rgb = new RgbFrameProvider();

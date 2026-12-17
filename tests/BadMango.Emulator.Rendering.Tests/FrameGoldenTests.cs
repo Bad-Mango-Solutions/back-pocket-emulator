@@ -8,9 +8,9 @@ using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
-/// Pins every step-5b signal golden through the phosphor providers and
-/// <see cref="NtscFrameProvider"/>, and the hand-built RGB signals through
-/// <see cref="RgbFrameProvider"/>, to checked-in PNGs.
+/// Pins every step-5b signal golden through the phosphor providers,
+/// <see cref="NtscFrameProvider"/>, and <see cref="NtscDecoder.FilteredYiq"/>,
+/// and the hand-built RGB signals through <see cref="RgbFrameProvider"/>, to checked-in PNGs.
 /// </summary>
 [TestFixture]
 public sealed class FrameGoldenTests
@@ -54,6 +54,18 @@ public sealed class FrameGoldenTests
         foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
         {
             yield return new TestCaseData(path).SetName($"{FrameGoldenHelper.SignalStem(path)}_ntsc");
+        }
+    }
+
+    /// <summary>
+    /// Gets every signal golden through <see cref="NtscDecoder.FilteredYiq"/>.
+    /// </summary>
+    /// <returns>One case per signal file.</returns>
+    public static IEnumerable<TestCaseData> NtscYiqCells()
+    {
+        foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
+        {
+            yield return new TestCaseData(path).SetName($"{FrameGoldenHelper.SignalStem(path)}_ntsc_yiq");
         }
     }
 
@@ -124,6 +136,25 @@ public sealed class FrameGoldenTests
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
         string fileName = FrameGoldenHelper.FrameFileName(FrameGoldenHelper.SignalStem(signalPath), provider.Id);
+        AssertStoredPng(pixels, geometry, fileName);
+    }
+
+    /// <summary>
+    /// Verifies one filtered-YIQ NTSC frame matches its PNG golden.
+    /// </summary>
+    /// <param name="signalPath">The step-5b signal golden.</param>
+    [TestCaseSource(nameof(NtscYiqCells))]
+    public void NtscYiqFrame_MatchesStoredPng(string signalPath)
+    {
+        GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
+        NtscFrameProvider provider = FrameGoldenHelper.NtscYiq;
+        Assert.That(provider.Options, Is.EqualTo(new NtscOptions { Decoder = NtscDecoder.FilteredYiq }));
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        string fileName = FrameGoldenHelper.FrameFileName(
+            FrameGoldenHelper.SignalStem(signalPath),
+            FrameGoldenHelper.NtscYiqFileId);
         AssertStoredPng(pixels, geometry, fileName);
     }
 

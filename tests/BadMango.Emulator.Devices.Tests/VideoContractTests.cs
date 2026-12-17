@@ -60,7 +60,13 @@ public class VideoContractTests
                 nameof(ScanlineFlags.None),
                 nameof(ScanlineFlags.ColorBurst),
             }));
-            Assert.That(Enum.GetNames<NtscDecoder>(), Is.EqualTo(new[] { nameof(NtscDecoder.FourDotWindow) }));
+            Assert.That(Enum.GetNames<NtscDecoder>(), Is.EqualTo(new[]
+            {
+                nameof(NtscDecoder.FourDotWindow),
+                nameof(NtscDecoder.FilteredYiq),
+            }));
+            Assert.That((byte)NtscDecoder.FourDotWindow, Is.Zero);
+            Assert.That((byte)NtscDecoder.FilteredYiq, Is.EqualTo(1));
             Assert.That(Enum.GetNames<VideoMemoryBank>(), Is.EqualTo(new[]
             {
                 nameof(VideoMemoryBank.Main),

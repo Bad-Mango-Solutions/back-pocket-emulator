@@ -66,7 +66,8 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// Scanline gaps, NTSC lag or decoder, and a non-1 RGB brightness are rejected at construction and by <c>With</c>.
+    /// Scanline gaps, NTSC lag, an undefined NTSC decoder, and a non-1 RGB brightness are rejected
+    /// at construction and by <c>With</c>. <see cref="NtscDecoder.FilteredYiq"/> is accepted.
     /// </summary>
     [Test]
     public void NonExactOptions_ThrowNotSupportedException_AndWithReturnsANewInstance()
@@ -102,7 +103,21 @@ public sealed class FrameProviderRulesTests
             Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ScanlineGaps = true }));
             Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ColorKillerLagLines = 3 }));
             Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ColorKillerLagLines = -1 }));
-            Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { Decoder = (NtscDecoder)1 }));
+            Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { Decoder = (NtscDecoder)255 }));
+            Assert.Throws<NotSupportedException>(() => ntsc.With(new NtscOptions { Decoder = (NtscDecoder)255 }));
+            Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions
+            {
+                Decoder = NtscDecoder.FilteredYiq,
+                ScanlineGaps = true,
+            }));
+            var yiq = new NtscFrameProvider(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
+            NtscFrameProvider yiqFromWith = ntsc.With(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
+            Assert.That(yiq, Is.Not.SameAs(ntsc));
+            Assert.That(yiqFromWith, Is.Not.SameAs(ntsc));
+            Assert.That(yiqFromWith, Is.Not.SameAs(yiq));
+            Assert.That(yiq.Options, Is.EqualTo(new NtscOptions { Decoder = NtscDecoder.FilteredYiq }));
+            Assert.That(yiqFromWith.Options, Is.EqualTo(yiq.Options));
+            Assert.That(((NtscOptions)yiq.Options).Decoder, Is.EqualTo(NtscDecoder.FilteredYiq));
             Assert.Throws<NotSupportedException>(() => ntsc.With(new NtscOptions { ColorKillerLagLines = 3, ScanlineGaps = true }));
             Assert.Throws<ArgumentNullException>(() => new NtscFrameProvider(null!));
             Assert.Throws<ArgumentNullException>(() => ntsc.With(null!));
@@ -309,6 +324,19 @@ public sealed class FrameProviderRulesTests
             ntsc.Provide(composite, ntscLonger);
             Assert.That(ntscLonger[ntscRequired], Is.EqualTo(0x22222222u));
             Assert.That(ntscLonger[^1], Is.EqualTo(0x22222222u));
+
+            var yiq = new NtscFrameProvider(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
+            VideoFrameGeometry yiqGeometry = yiq.GetOutputGeometry(composite);
+            int yiqRequired = yiqGeometry.Stride * yiqGeometry.Height;
+            ArgumentException yiqMissing = Assert.Throws<ArgumentException>(() => yiq.Provide(composite, new uint[yiqRequired - 1]))!;
+            Assert.That(yiqMissing.ParamName, Is.EqualTo("bgraOutput"));
+            ArgumentException yiqEmpty = Assert.Throws<ArgumentException>(() => yiq.Provide(composite, Span<uint>.Empty))!;
+            Assert.That(yiqEmpty.ParamName, Is.EqualTo("bgraOutput"));
+            var yiqLonger = new uint[yiqRequired + 4];
+            Array.Fill(yiqLonger, 0x33333333u);
+            yiq.Provide(composite, yiqLonger);
+            Assert.That(yiqLonger[yiqRequired], Is.EqualTo(0x33333333u));
+            Assert.That(yiqLonger[^1], Is.EqualTo(0x33333333u));
         });
     }
 
@@ -342,7 +370,8 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// Provide allocates nothing over 1,000 iterations after warm-up, for every v1 provider.
+    /// Provide allocates nothing over 1,000 iterations after warm-up, for every v1 provider
+    /// and for <see cref="NtscDecoder.FilteredYiq"/>.
     /// </summary>
     [Test]
     public void Provide_AllocatesZeroBytes_For1000IterationsAfterWarmup()
@@ -359,6 +388,7 @@ public sealed class FrameProviderRulesTests
             new AmberscaleFrameProvider(),
         ];
         var ntsc = new NtscFrameProvider();
+        var yiq = new NtscFrameProvider(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
         var rgb = new RgbFrameProvider();
         for (int i = 0; i < 32; i++)
         {
@@ -368,6 +398,7 @@ public sealed class FrameProviderRulesTests
             }
 
             ntsc.Provide(composite, compositePixels);
+            yiq.Provide(composite, compositePixels);
             rgb.Provide(rgbSignal, rgbPixels);
         }
 
@@ -399,6 +430,18 @@ public sealed class FrameProviderRulesTests
             long ntscAllocated = GC.GetAllocatedBytesForCurrentThread() - ntscBefore;
             allocationSink = ntscSink;
             Assert.That(ntscAllocated, Is.Zero, $"{ntsc.Id} sink 0x{allocationSink:X8}");
+
+            long yiqBefore = GC.GetAllocatedBytesForCurrentThread();
+            uint yiqSink = 0;
+            for (int i = 0; i < 1000; i++)
+            {
+                yiq.Provide(composite, compositePixels);
+                yiqSink ^= compositePixels[0];
+            }
+
+            long yiqAllocated = GC.GetAllocatedBytesForCurrentThread() - yiqBefore;
+            allocationSink = yiqSink;
+            Assert.That(yiqAllocated, Is.Zero, $"filtered-yiq sink 0x{allocationSink:X8}");
 
             long rgbBefore = GC.GetAllocatedBytesForCurrentThread();
             uint rgbSink = 0;

@@ -13,7 +13,7 @@ using BadMango.Emulator.Devices;
 /// Measures NTSC provide cost against the 400 µs budget.
 /// </summary>
 /// <remarks>
-/// Under default tiered compilation the timed loop stays in tier-0 code. This probe re-runs
+/// Under default tiered compilation the timed loop stays in tier-0 code. Each probe re-runs
 /// itself in a child process with <c>DOTNET_TieredCompilation=0</c>, matching the phosphor probe.
 /// The child warms provide for a quarter second, then reports the median of several batches.
 /// The signal is a full 560×192 frame with color burst on every line, which is the decode path.
@@ -26,21 +26,45 @@ public sealed class NtscFrameProviderPerfTests
     private static volatile uint pixelSink;
 
     /// <summary>
-    /// Measures one 560×384 color provide and enforces the 400 µs budget in the perf category.
+    /// Measures one 560×384 four-dot color provide and enforces the 400 µs budget.
     /// </summary>
     [Test]
     [Category("Perf")]
     [Explicit("Non-CI perf probe for NTSC provide cost.")]
-    public void NtscProvide_PerFrameCost_IsAtMostFourHundredMicroseconds()
+    public void NtscProvide_PerFrameCost_IsAtMostFourHundredMicroseconds() =>
+        Measure(
+            new NtscOptions(),
+            "ntsc provide cost",
+            nameof(NtscProvide_PerFrameCost_IsAtMostFourHundredMicroseconds));
+
+    /// <summary>
+    /// Measures one 560×384 filtered-YIQ color provide and enforces the 400 µs budget.
+    /// </summary>
+    [Test]
+    [Category("Perf")]
+    [Explicit("Non-CI perf probe for filtered YIQ NTSC provide cost.")]
+    public void FilteredYiqProvide_PerFrameCost_IsAtMostFourHundredMicroseconds() =>
+        Measure(
+            new NtscOptions { Decoder = NtscDecoder.FilteredYiq },
+            "filtered yiq provide cost",
+            nameof(FilteredYiqProvide_PerFrameCost_IsAtMostFourHundredMicroseconds));
+
+    /// <summary>
+    /// Times <paramref name="selection"/> or re-runs this probe with tiered compilation off.
+    /// </summary>
+    /// <param name="selection">The NTSC options under test.</param>
+    /// <param name="label">The report prefix.</param>
+    /// <param name="testName">The test method the child process runs.</param>
+    private static void Measure(NtscOptions selection, string label, string testName)
     {
         if (Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") != "0")
         {
-            RunOptimizedProbe();
+            RunOptimizedProbe(testName);
             return;
         }
 
         GoldenCompositeSignal signal = ColorFrame();
-        var provider = new NtscFrameProvider();
+        var provider = new NtscFrameProvider(selection);
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var pixels = new uint[geometry.Stride * geometry.Height];
         const int batch = 64;
@@ -62,20 +86,20 @@ public sealed class NtscFrameProviderPerfTests
         Array.Sort(samples);
         double median = samples[measuredBatches / 2];
         string report =
-            $"ntsc provide cost: {median:F2} µs/frame (median of {measuredBatches} optimized batches; min {samples[0]:F2}, max {samples[measuredBatches - 1]:F2}; sink {pixelSink:X8})";
+            $"{label}: {median:F2} µs/frame (median of {measuredBatches} optimized batches; min {samples[0]:F2}, max {samples[measuredBatches - 1]:F2}; sink {pixelSink:X8})";
         Console.WriteLine(report);
         TestContext.Out.WriteLine(report);
         Assert.That(median, Is.LessThanOrEqualTo(BudgetMicroseconds), report);
     }
 
     /// <summary>
-    /// Re-runs this probe in a child process compiled with tiered compilation off.
+    /// Re-runs one probe in a child process compiled with tiered compilation off.
     /// </summary>
-    private static void RunOptimizedProbe()
+    /// <param name="testName">The test method to run.</param>
+    private static void RunOptimizedProbe(string testName)
     {
         string assemblyPath = typeof(NtscFrameProviderPerfTests).Assembly.Location;
-        const string filter =
-            "FullyQualifiedName=BadMango.Emulator.Rendering.Tests.NtscFrameProviderPerfTests.NtscProvide_PerFrameCost_IsAtMostFourHundredMicroseconds";
+        string filter = "FullyQualifiedName=" + typeof(NtscFrameProviderPerfTests).FullName + "." + testName;
         var start = new ProcessStartInfo
         {
             FileName = "dotnet",

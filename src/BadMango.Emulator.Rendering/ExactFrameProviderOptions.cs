@@ -55,7 +55,7 @@ internal static class ExactFrameProviderOptions
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
     /// <exception cref="NotSupportedException">
     /// Thrown when scanline gaps are requested, color-killer lag is not zero, or the decoder is not
-    /// <see cref="NtscDecoder.FourDotWindow"/>.
+    /// <see cref="NtscDecoder.FourDotWindow"/> or <see cref="NtscDecoder.FilteredYiq"/>.
     /// </exception>
     internal static NtscOptions Require(NtscOptions selection)
     {
@@ -66,9 +66,10 @@ internal static class ExactFrameProviderOptions
             throw new NotSupportedException("Color killer lag is not supported in v1.");
         }
 
-        if (selection.Decoder != NtscDecoder.FourDotWindow)
+        if (selection.Decoder is not (NtscDecoder.FourDotWindow or NtscDecoder.FilteredYiq))
         {
-            throw new NotSupportedException("NTSC decoders other than the four-dot window are not supported in v1.");
+            throw new NotSupportedException(
+                "NTSC decoders other than the four-dot window and filtered YIQ are not supported in v1.");
         }
 
         return selection;
