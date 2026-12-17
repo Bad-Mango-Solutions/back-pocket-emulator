@@ -107,7 +107,7 @@ public class VideoContractTests
     }
 
     /// <summary>
-    /// The scanner contract accepts a captured frame and the empty scan-frame placeholder.
+    /// The scanner contract accepts a captured frame and a scan frame.
     /// </summary>
     [Test]
     public void Scanner_AcceptsCapturedFrameAndScanFramePlaceholder()

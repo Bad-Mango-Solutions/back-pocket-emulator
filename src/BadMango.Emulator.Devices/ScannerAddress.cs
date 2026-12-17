@@ -50,11 +50,38 @@ public static class ScannerAddress
     /// </summary>
     public const int VBlankLines = LinesPerFrame - DisplayLines;
 
+    /// <summary>
+    /// Horizontal blanking cycles at the start of each scanline. The displayed fetches begin here.
+    /// </summary>
+    public const int HorizontalBlankCycles = 25;
+
+    /// <summary>
+    /// Displayed memory fetches on each scanline.
+    /// </summary>
+    public const int FetchesPerLine = CyclesPerLine - HorizontalBlankCycles;
+
+    /// <summary>
+    /// Horizontal cycle at which TEXT is sampled for the color-burst gate.
+    /// </summary>
+    /// <remarks>
+    /// The sample is the last cycle of horizontal blanking, so a switch change during blanking
+    /// is visible on that line and a change during the picture waits for the next line.
+    /// Sather, <i>Understanding the Apple IIe</i>, chapter 8: the IOU gates the burst during
+    /// horizontal blanking, and the gate stays shut while TEXT is set.
+    /// </remarks>
+    public const int ColorBurstCycle = HorizontalBlankCycles - 1;
+
+    // VA and VC of the vertical counter. Both set marks the four mixed-mode text rows.
+    private const int MixedTextCounterMask = 0xA0;
+
     private static readonly byte[] VerticalCounterByLine = BuildVerticalCounterTable();
     private static readonly byte[] HorizontalCounterByCycle = BuildHorizontalCounterTable();
     private static readonly ushort[] RowOffsetByVerticalCounter = BuildRowOffsetTable();
     private static readonly ushort[] HiResBlockOffsetByVerticalCounter = BuildHiResBlockOffsetTable();
     private static readonly ushort[,] ColumnOffsetByGroupAndHorizontalCounter = BuildColumnOffsetTable();
+    private static readonly ushort[] DisplayedTextOffset = BuildDisplayedTextOffsets();
+    private static readonly ushort[] DisplayedHiresOffset = BuildDisplayedHiresOffsets();
+    private static readonly bool[] DisplayedMixedTextRow = BuildDisplayedMixedTextRows();
 
     /// <summary>
     /// Computes the scanner address for a display-relative line and cycle.
@@ -76,7 +103,7 @@ public static class ScannerAddress
         ushort columnOffset = ColumnOffsetByGroupAndHorizontalCounter[rowGroup, horizontalCounter];
 
         bool page2 = switches[DisplaySwitch.Page2] && !switches[DisplaySwitch.Store80];
-        bool mixedTextWindow = switches[DisplaySwitch.Mixed] && (verticalCounter & 0xA0) == 0xA0;
+        bool mixedTextWindow = switches[DisplaySwitch.Mixed] && IsMixedTextCounter(verticalCounter);
         bool hires = !switches[DisplaySwitch.Text] && switches[DisplaySwitch.HiRes] && !mixedTextWindow;
 
         if (hires)
@@ -87,6 +114,106 @@ public static class ScannerAddress
 
         ushort textBase = page2 ? (ushort)0x0800 : (ushort)0x0400;
         return (ushort)(textBase + rowOffset + columnOffset);
+    }
+
+    /// <summary>
+    /// Computes the address of one displayed fetch. Equal to <see cref="Compute"/> for picture cycles.
+    /// </summary>
+    /// <param name="y">Display-relative line, 0 through <see cref="DisplayLines"/> minus one.</param>
+    /// <param name="column">Fetch column, 0 through <see cref="FetchesPerLine"/> minus one.</param>
+    /// <param name="switches">The display-switch state at this fetch.</param>
+    /// <returns>The physical video fetch address.</returns>
+    /// <remarks>
+    /// The offsets are built by calling <see cref="Compute"/>, so the picture addresses stay
+    /// locked to the floating-bus formula. The scanner uses this form because a frame is
+    /// 7,680 of these calls.
+    /// </remarks>
+    public static ushort ComputeFetch(int y, int column, DisplaySwitchState switches)
+    {
+        int index = (y * FetchesPerLine) + column;
+        bool page2 = switches[DisplaySwitch.Page2] && !switches[DisplaySwitch.Store80];
+        bool hires = !switches[DisplaySwitch.Text]
+            && switches[DisplaySwitch.HiRes]
+            && !(switches[DisplaySwitch.Mixed] && DisplayedMixedTextRow[y]);
+        return hires
+            ? (ushort)((page2 ? 0x4000 : 0x2000) + DisplayedHiresOffset[index])
+            : (ushort)((page2 ? 0x0800 : 0x0400) + DisplayedTextOffset[index]);
+    }
+
+    /// <summary>
+    /// Reports whether a display-relative line is one of the four mixed-mode text rows.
+    /// </summary>
+    /// <param name="vertical">Display-relative scanline. Zero is the top displayed line.</param>
+    /// <returns>
+    /// <see langword="true"/> when the vertical counter's mixed-text bits are set.
+    /// The caller still has to test <see cref="DisplaySwitch.Mixed"/>.
+    /// </returns>
+    public static bool IsMixedTextLine(int vertical)
+    {
+        int normalizedVertical = Normalize(vertical, LinesPerFrame);
+        return IsMixedTextCounter(VerticalCounterByLine[normalizedVertical]);
+    }
+
+    /// <summary>
+    /// Gets the text-page offset of each displayed fetch, built from <see cref="Compute"/>.
+    /// </summary>
+    /// <returns>One offset per displayed fetch, line-major. Add <c>$0400</c> or <c>$0800</c>.</returns>
+    internal static ReadOnlySpan<ushort> GetDisplayedTextOffsets() => DisplayedTextOffset;
+
+    /// <summary>
+    /// Gets the hi-res-page offset of each displayed fetch, built from <see cref="Compute"/>.
+    /// </summary>
+    /// <returns>One offset per displayed fetch, line-major. Add <c>$2000</c> or <c>$4000</c>.</returns>
+    internal static ReadOnlySpan<ushort> GetDisplayedHiresOffsets() => DisplayedHiresOffset;
+
+    private static bool IsMixedTextCounter(int verticalCounter) =>
+        (verticalCounter & MixedTextCounterMask) == MixedTextCounterMask;
+
+    private static ushort[] BuildDisplayedTextOffsets()
+    {
+        var table = new ushort[DisplayLines * FetchesPerLine];
+        DisplaySwitchState text = DisplaySwitchState.Default;
+        for (int y = 0; y < DisplayLines; y++)
+        {
+            int row = y * FetchesPerLine;
+            for (int column = 0; column < FetchesPerLine; column++)
+            {
+                ushort address = Compute(y, HorizontalBlankCycles + column, text);
+                table[row + column] = (ushort)(address - 0x0400);
+            }
+        }
+
+        return table;
+    }
+
+    private static ushort[] BuildDisplayedHiresOffsets()
+    {
+        var table = new ushort[DisplayLines * FetchesPerLine];
+        DisplaySwitchState hires = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true);
+        for (int y = 0; y < DisplayLines; y++)
+        {
+            int row = y * FetchesPerLine;
+            for (int column = 0; column < FetchesPerLine; column++)
+            {
+                ushort address = Compute(y, HorizontalBlankCycles + column, hires);
+                table[row + column] = (ushort)(address - 0x2000);
+            }
+        }
+
+        return table;
+    }
+
+    private static bool[] BuildDisplayedMixedTextRows()
+    {
+        var table = new bool[DisplayLines];
+        for (int y = 0; y < table.Length; y++)
+        {
+            table[y] = IsMixedTextLine(y);
+        }
+
+        return table;
     }
 
     private static int Normalize(int value, int modulus)

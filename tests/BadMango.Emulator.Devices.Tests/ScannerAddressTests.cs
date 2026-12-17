@@ -70,6 +70,40 @@ public sealed class ScannerAddressTests
     }
 
     /// <summary>
+    /// The displayed-fetch address matches <see cref="ScannerAddress.Compute"/> at every picture cycle.
+    /// </summary>
+    [Test]
+    public void ComputeFetch_MatchesCompute_ForEveryDisplayedFetch()
+    {
+        DisplaySwitchState[] states =
+        [
+            DisplaySwitchState.Default,
+            DisplaySwitchState.Default.With(DisplaySwitch.Page2, true),
+            DisplaySwitchState.Default.With(DisplaySwitch.Text, false).With(DisplaySwitch.HiRes, true),
+            DisplaySwitchState.Default.With(DisplaySwitch.Text, false).With(DisplaySwitch.HiRes, true).With(DisplaySwitch.Page2, true),
+            DisplaySwitchState.Default.With(DisplaySwitch.Text, false).With(DisplaySwitch.HiRes, true).With(DisplaySwitch.Mixed, true),
+            DisplaySwitchState.Default.With(DisplaySwitch.Text, false).With(DisplaySwitch.HiRes, true).With(DisplaySwitch.Page2, true).With(DisplaySwitch.Store80, true),
+            DisplaySwitchState.Default.With(DisplaySwitch.Text, false).With(DisplaySwitch.Page2, true),
+        ];
+
+        foreach (DisplaySwitchState switches in states)
+        {
+            for (int y = 0; y < ScannerAddress.DisplayLines; y++)
+            {
+                for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
+                {
+                    ushort fast = ScannerAddress.ComputeFetch(y, column, switches);
+                    ushort slow = ScannerAddress.Compute(y, ScannerAddress.HorizontalBlankCycles + column, switches);
+                    if (fast != slow)
+                    {
+                        Assert.Fail($"y={y} column={column} bits={switches.Bits:X4} fast={fast:X4} slow={slow:X4}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Verifies floating-bus reads return the byte at the scanner-computed address.
     /// </summary>
     [Test]

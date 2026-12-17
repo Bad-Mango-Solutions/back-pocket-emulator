@@ -11,9 +11,8 @@ using BadMango.Emulator.Devices;
 /// </summary>
 /// <typeparam name="TState">The machine-specific state stored on the captured frame.</typeparam>
 /// <remarks>
-/// The signature is the whole contract in this step. The Pocket2 scanner, and the contents
-/// of <see cref="ScanFrame"/>, arrive later. <see cref="ScanFrame"/> is an empty placeholder
-/// so this interface can compile.
+/// Implementations replay <see cref="CapturedFrame{TState}"/> into a preallocated
+/// <see cref="ScanFrame"/> and do not touch the machine.
 /// </remarks>
 public interface IVideoScanner<TState>
     where TState : class
