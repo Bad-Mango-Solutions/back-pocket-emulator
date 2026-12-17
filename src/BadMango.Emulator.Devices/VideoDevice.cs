@@ -558,7 +558,9 @@ public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwi
         }
 
         slot.LogOverflowed = true;
-        NoteSwitchLogOverflow(GetCycleInFrame(cycle));
+        uint cycleInFrame = GetCycleInFrame(cycle);
+        slot.FirstDroppedCycleInFrame = cycleInFrame;
+        NoteSwitchLogOverflow(cycleInFrame);
     }
 
     /// <summary>
@@ -1231,6 +1233,10 @@ public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwi
         nextCaptureSequence = sequence;
         published.Sequence = sequence;
         published.Cycle = captureCycle;
+        if (published.LogOverflowed)
+        {
+            published.EndSwitches = currentSwitches;
+        }
 
         int previousReady = Interlocked.Exchange(ref readySwitchLogSlotIndex, publishedIndex);
 

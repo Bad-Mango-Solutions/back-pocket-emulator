@@ -375,6 +375,79 @@ public sealed class DisplaySwitchLogRecordingTests
     }
 
     /// <summary>
+    /// An overflowed frame records the end switch state and the first dropped cycle.
+    /// Later drops keep that cycle, reuse clears both, and a frame that did not overflow stays clear.
+    /// </summary>
+    [Test]
+    public void Overflow_RecordsEndStateAndFirstDroppedCycle_AndResetClearsBoth()
+    {
+        var fixture = SwitchLogFixture.Create();
+        for (int i = 0; i < VideoDevice.SwitchLogCapacity; i++)
+        {
+            fixture.Video.RecordAt(DisplaySwitch.Text, (i & 1) == 0, (ulong)i);
+        }
+
+        const ulong droppedAt = 100_000;
+        fixture.Video.RecordAt(DisplaySwitch.Mixed, true, droppedAt);
+        uint firstDropped = FromPowerOn(droppedAt);
+        fixture.Video.RecordAt(DisplaySwitch.HiRes, true, droppedAt + 5_000);
+        fixture.Video.RecordAt(DisplaySwitch.Page2, true, droppedAt + 9_000);
+
+        DisplaySwitchLogSlot beforePublish = fixture.Video.GetBackSwitchLogSlot();
+        Assert.Multiple(() =>
+        {
+            Assert.That(beforePublish.LogOverflowed, Is.True);
+            Assert.That(beforePublish.FirstDroppedCycleInFrame, Is.EqualTo(firstDropped));
+        });
+
+        fixture.Video.CaptureAndPublishForTest(droppedAt + 20_000);
+        DisplaySwitchLogSlot published = fixture.Video.GetReadySwitchLogSlot();
+        DisplaySwitchLogSlot reused = fixture.Video.GetBackSwitchLogSlot();
+        Assert.Multiple(() =>
+        {
+            Assert.That(published.LogOverflowed, Is.True);
+            Assert.That(published.FirstDroppedCycleInFrame, Is.EqualTo(firstDropped));
+            Assert.That(published.EndSwitches[DisplaySwitch.Text], Is.False);
+            Assert.That(published.EndSwitches[DisplaySwitch.Mixed], Is.True);
+            Assert.That(published.EndSwitches[DisplaySwitch.HiRes], Is.True);
+            Assert.That(published.EndSwitches[DisplaySwitch.Page2], Is.True);
+            Assert.That(published.EndSwitches[DisplaySwitch.NoFlash2], Is.True);
+            Assert.That(published.EndSwitches[DisplaySwitch.DoubleHiRes], Is.True);
+            Assert.That(reused.LogOverflowed, Is.False);
+            Assert.That(reused.FirstDroppedCycleInFrame, Is.Zero);
+            Assert.That(reused.EndSwitches.Bits, Is.Zero);
+        });
+
+        published.Reset(published.StartSwitches);
+        Assert.Multiple(() =>
+        {
+            Assert.That(published.LogOverflowed, Is.False);
+            Assert.That(published.FirstDroppedCycleInFrame, Is.Zero);
+            Assert.That(published.EndSwitches.Bits, Is.Zero);
+        });
+    }
+
+    /// <summary>
+    /// A frame whose log did not overflow leaves the end state and first-dropped cycle unused.
+    /// </summary>
+    [Test]
+    public void Publish_WithoutOverflow_LeavesEndStateUnset()
+    {
+        var fixture = SwitchLogFixture.Create();
+        fixture.Video.RecordAt(DisplaySwitch.Mixed, true, 40);
+        fixture.Video.CaptureAndPublishForTest(80);
+
+        DisplaySwitchLogSlot published = fixture.Video.GetReadySwitchLogSlot();
+        Assert.Multiple(() =>
+        {
+            Assert.That(published.LogOverflowed, Is.False);
+            Assert.That(published.Count, Is.EqualTo(1));
+            Assert.That(published.FirstDroppedCycleInFrame, Is.Zero);
+            Assert.That(published.EndSwitches.Bits, Is.Zero);
+        });
+    }
+
+    /// <summary>
     /// Verifies switch logging allocates zero bytes after warm-up over 1,000 writes.
     /// </summary>
     [Test]

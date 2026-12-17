@@ -19,8 +19,14 @@ namespace BadMango.Emulator.Devices;
 /// it, is valid only while the caller holds the slot.
 /// </para>
 /// <para>
-/// <see cref="WriteLog"/> is always empty. No write log is installed in v1.
+/// Production capture leaves <see cref="WriteLog"/> empty. No write log is installed in v1.
+/// Tests may attach a synthetic log without changing capture.
 /// Published sequences start at 1; <see cref="Sequence"/> 0 means none yet.
+/// </para>
+/// <para>
+/// <see cref="EndSwitches"/> and <see cref="FirstDroppedCycleInFrame"/> are meaningful only when
+/// <see cref="LogOverflowed"/> is <see langword="true"/>. The scanner then applies
+/// <see cref="EndSwitches"/> to every fetch at or after <see cref="FirstDroppedCycleInFrame"/>.
 /// </para>
 /// </remarks>
 public sealed class CapturedFrame<TState>
@@ -30,6 +36,9 @@ public sealed class CapturedFrame<TState>
 
     private readonly DisplaySwitchEvent[] switchEvents;
     private readonly int switchCount;
+    private VideoWriteEvent[] writeEvents = EmptyWrites;
+    private int writeCount;
+    private bool writeLogOverflowed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CapturedFrame{TState}"/> class.
@@ -41,6 +50,14 @@ public sealed class CapturedFrame<TState>
     /// <param name="switchEvents">The slot's preallocated switch-log array. Not copied.</param>
     /// <param name="switchCount">How many leading entries of <paramref name="switchEvents"/> are live.</param>
     /// <param name="logOverflowed"><see langword="true"/> when further switch events were dropped.</param>
+    /// <param name="endSwitches">
+    /// The live switch state at publish. Used only when <paramref name="logOverflowed"/> is
+    /// <see langword="true"/>.
+    /// </param>
+    /// <param name="firstDroppedCycleInFrame">
+    /// The <see cref="DisplaySwitchEvent.CycleInFrame"/> of the first dropped switch event.
+    /// Used only when <paramref name="logOverflowed"/> is <see langword="true"/>.
+    /// </param>
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="state"/> or <paramref name="switchEvents"/> is <see langword="null"/>.
     /// </exception>
@@ -54,7 +71,9 @@ public sealed class CapturedFrame<TState>
         TState state,
         DisplaySwitchEvent[] switchEvents,
         int switchCount,
-        bool logOverflowed)
+        bool logOverflowed,
+        DisplaySwitchState endSwitches = default,
+        uint firstDroppedCycleInFrame = 0)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(switchEvents);
@@ -68,6 +87,8 @@ public sealed class CapturedFrame<TState>
         this.switchEvents = switchEvents;
         this.switchCount = switchCount;
         LogOverflowed = logOverflowed;
+        EndSwitches = endSwitches;
+        FirstDroppedCycleInFrame = firstDroppedCycleInFrame;
     }
 
     /// <summary>
@@ -107,14 +128,57 @@ public sealed class CapturedFrame<TState>
     public bool LogOverflowed { get; }
 
     /// <summary>
-    /// Gets the reserved video-write log. Always empty in v1.
+    /// Gets the switch state at the end of an overflowed frame.
     /// </summary>
-    /// <value>An empty span, computed on every read.</value>
-    public ReadOnlySpan<VideoWriteEvent> WriteLog => EmptyWrites.AsSpan(0, 0);
+    /// <value>
+    /// The live switches when the slot was published. The scanner applies this from
+    /// <see cref="FirstDroppedCycleInFrame"/> onward when <see cref="LogOverflowed"/> is set.
+    /// </value>
+    public DisplaySwitchState EndSwitches { get; }
 
     /// <summary>
-    /// Gets a value indicating whether the reserved write log overflowed. Always <see langword="false"/> in v1.
+    /// Gets the cycle of the first switch event the log could not store.
     /// </summary>
-    /// <value><see langword="false"/>.</value>
-    public bool WriteLogOverflowed => false;
+    /// <value>
+    /// Counted from the frame-window start. Meaningful when <see cref="LogOverflowed"/> is set;
+    /// otherwise zero.
+    /// </value>
+    public uint FirstDroppedCycleInFrame { get; }
+
+    /// <summary>
+    /// Gets the reserved video-write log.
+    /// </summary>
+    /// <value>
+    /// The live prefix of an attached write log, computed on every read. Production capture
+    /// leaves this empty.
+    /// </value>
+    public ReadOnlySpan<VideoWriteEvent> WriteLog => writeEvents.AsSpan(0, writeCount);
+
+    /// <summary>
+    /// Gets a value indicating whether the reserved write log overflowed.
+    /// </summary>
+    /// <value><see langword="false"/> unless a test attached an overflowed synthetic log.</value>
+    public bool WriteLogOverflowed => writeLogOverflowed;
+
+    /// <summary>
+    /// Attaches a synthetic write log for tests. Production capture never calls this.
+    /// </summary>
+    /// <param name="writes">The writes, in <see cref="VideoWriteEvent.CycleInFrame"/> order. Copied.</param>
+    /// <param name="overflowed"><see langword="true"/> when the synthetic log dropped later writes.</param>
+    internal void AttachWriteLogForTest(ReadOnlySpan<VideoWriteEvent> writes, bool overflowed = false)
+    {
+        if (writes.IsEmpty)
+        {
+            writeEvents = EmptyWrites;
+            writeCount = 0;
+            writeLogOverflowed = overflowed;
+            return;
+        }
+
+        var copy = new VideoWriteEvent[writes.Length];
+        writes.CopyTo(copy);
+        writeEvents = copy;
+        writeCount = copy.Length;
+        writeLogOverflowed = overflowed;
+    }
 }

@@ -47,6 +47,21 @@ internal sealed class DisplaySwitchLogSlot
     internal DisplaySwitchState StartSwitches { get; set; }
 
     /// <summary>
+    /// Gets or sets the live switch state when an overflowed slot is published.
+    /// </summary>
+    /// <value>All bits clear when the log did not overflow. Cleared by <see cref="Reset"/>.</value>
+    internal DisplaySwitchState EndSwitches { get; set; }
+
+    /// <summary>
+    /// Gets or sets the cycle of the first switch event this slot could not store.
+    /// </summary>
+    /// <value>
+    /// Counted from the frame-window start. Recorded on the first drop only. Zero when the
+    /// log did not overflow. Cleared by <see cref="Reset"/>.
+    /// </value>
+    internal uint FirstDroppedCycleInFrame { get; set; }
+
+    /// <summary>
     /// Gets or sets the published frame sequence.
     /// </summary>
     internal ulong Sequence { get; set; }
@@ -65,6 +80,8 @@ internal sealed class DisplaySwitchLogSlot
         Count = 0;
         LogOverflowed = false;
         StartSwitches = startSwitches;
+        EndSwitches = default;
+        FirstDroppedCycleInFrame = 0;
         Sequence = 0;
         Cycle = 0;
     }
