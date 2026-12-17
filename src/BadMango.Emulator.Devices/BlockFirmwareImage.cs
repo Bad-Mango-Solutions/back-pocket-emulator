@@ -58,8 +58,13 @@ public static class BlockFirmwareImage
     /// <param name="slot">The expansion slot number.</param>
     /// <param name="unitCount">The number of units exposed by the card.</param>
     /// <param name="anyRemovable">Whether any unit is removable.</param>
+    /// <param name="presentAsDiskII">
+    /// Whether the page should identify as a 16-sector Disk II and carry the read loop
+    /// ProDOS relocates from <c>$Cn63</c>–<c>$CnEA</c>. Nibble and sector 5.25&quot; units use this.
+    /// Block units keep the SmartPort identity.
+    /// </param>
     /// <returns>The generated firmware image.</returns>
-    public static byte[] Create(int slot, int unitCount, bool anyRemovable)
+    public static byte[] Create(int slot, int unitCount, bool anyRemovable, bool presentAsDiskII = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(slot, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(slot, 7);
@@ -242,6 +247,36 @@ public static class BlockFirmwareImage
         image[0xFD] = 0x00;
         image[0xFE] = (byte)(0x0F | (volumeCountMinusOne << 4) | (anyRemovable ? 0x80 : 0));
         image[0xFF] = 0x80;
+        if (presentAsDiskII)
+        {
+            ApplyDiskIIPresentation(image, page);
+        }
+
         return image;
+    }
+
+    /// <summary>
+    /// Rewrites the identity bytes and the relocated read window for a nibble or sector 5.25&quot; unit.
+    /// </summary>
+    /// <param name="image">The slot page already filled by <see cref="Create"/>.</param>
+    /// <param name="page">The slot page number, <c>$C0</c> plus the slot.</param>
+    private static void ApplyDiskIIPresentation(byte[] image, byte page)
+    {
+        // ProDOS reads $Cn07 ($3C on a 16-sector controller) and $CnFF ($00). Any other
+        // value at $CnFF selects the block entry at $Cn00 + that byte, which has no media
+        // once the unit is routed through the IWM.
+        image[0x07] = DiskIIRelocatedReadWindow.ControlByte;
+        image[0xFB] = 0x00;
+        image[0xFC] = 0x00;
+        image[0xFD] = 0x00;
+        image[0xFE] = 0x00;
+        image[0xFF] = 0x00;
+
+        // $Cn60 is the reboot fallback on the block page. Point it at the failure
+        // sequence so it does not fall into the read loop.
+        image[RebootFallbackOffset] = 0x4C;
+        image[RebootFallbackOffset + 1] = (byte)NonScanFailureOffset;
+        image[RebootFallbackOffset + 2] = page;
+        DiskIIRelocatedReadWindow.Write(image);
     }
 }

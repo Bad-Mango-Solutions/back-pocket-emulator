@@ -1235,6 +1235,235 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
+    /// Verifies nibble and sector 5.25&quot; units publish the Disk II identity ProDOS checks.
+    /// </summary>
+    /// <param name="mode">The DrivePort floppy525 mode under test.</param>
+    [TestCase("nibble")]
+    [TestCase("sector")]
+    public void FirmwareRom_NibbleAndSector_PublishesDiskIIIdentity(string mode)
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            File.WriteAllBytes(Path.Join(root, "disk.po"), new byte[MediaFormats.Apple140K.TotalBytes]);
+            using IMachine machine = Build(
+                root,
+                Card(
+                    7,
+                    $$"""{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "{{mode}}", "image": "disk.po" } ] }"""));
+            ICpu cpu = machine.Cpu;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Read8(0xC701), Is.EqualTo(0x20));
+                Assert.That(cpu.Read8(0xC703), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(0xC705), Is.EqualTo(0x03));
+                Assert.That(cpu.Read8(0xC707), Is.EqualTo(DiskIIRelocatedReadWindow.ControlByte));
+                Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x00));
+                Assert.That(cpu.Read8(0xC763), Is.EqualTo(0x49));
+                Assert.That(cpu.Read8(0xC764), Is.EqualTo(0xD5));
+                Assert.That(cpu.Read8(0xC7EA), Is.EqualTo(0xEE));
+                Assert.That(cpu.Read8(0xC75C), Is.EqualTo(0xEA));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a disk mounted into an empty nibble bay while powered publishes Disk II identity after power-off and power-on.
+    /// </summary>
+    [Test]
+    public void FirmwareRom_MountWhilePowered_DiskIIIdentityAfterPowerCycle()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string imagePath = Path.Join(root, "disk.po");
+            File.WriteAllBytes(imagePath, new byte[MediaFormats.Apple140K.TotalBytes]);
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
+            ICpu cpu = machine.Cpu;
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+
+            Power(machine);
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+
+            DrivePortCard card = CardIn(machine, 7);
+            using (DiskImageOpenResult open = new DiskImageFactory().Open(imagePath, forceReadOnly: true))
+            {
+                ((IStorageController)card).Mount(1, open, imagePath);
+                Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80), "A powered machine keeps the live slot page.");
+            }
+
+            PowerOff(machine);
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x00));
+            Power(machine);
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x00));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies ejecting a nibble disk restores the block page while off, and after a powered eject plus power cycle.
+    /// </summary>
+    [Test]
+    public void FirmwareRom_EjectNibble_RestoresBlockPageWhileOffAndAfterPowerCycle()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            File.WriteAllBytes(Path.Join(root, "disk.po"), new byte[MediaFormats.Apple140K.TotalBytes]);
+            {
+                using IMachine offMachine = Build(
+                    root,
+                    Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "disk.po" } ] }"""));
+                Assert.That(offMachine.Cpu.Read8(0xC7FF), Is.EqualTo(0x00));
+                ((IStorageController)CardIn(offMachine, 7)).Eject(1, new StorageEjectOptions(StorageEjectKind.Soft));
+                Assert.That(offMachine.Cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+            }
+
+            using IMachine powered = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "disk.po" } ] }"""));
+            Power(powered);
+            Assert.That(powered.Cpu.Read8(0xC7FF), Is.EqualTo(0x00));
+            ((IStorageController)CardIn(powered, 7)).Eject(1, new StorageEjectOptions(StorageEjectKind.Soft));
+            Assert.That(powered.Cpu.Read8(0xC7FF), Is.EqualTo(0x00), "A powered eject keeps the live slot page.");
+            PowerOff(powered);
+            Assert.That(powered.Cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+            Power(powered);
+            Assert.That(powered.Cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a loaded user P5A image stays the slot page across eject and a power cycle.
+    /// </summary>
+    [Test]
+    public void FirmwareRom_UserBootRom_SurvivesEjectAndPowerCycle()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            File.WriteAllBytes(Path.Join(root, "disk.po"), new byte[MediaFormats.Apple140K.TotalBytes]);
+            var romBytes = new byte[DiskIIBootRom.RomSize];
+            romBytes[0xFF] = 0x11;
+            string romPath = Path.Join(root, "synthetic-p5a.rom");
+            File.WriteAllBytes(romPath, romBytes);
+            SlotCardProfile card = Card(
+                7,
+                """{ "rom": "driveport-p5a", "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "disk.po" } ] }""");
+            using IMachine machine = BuildWithRom(root, card, romPath);
+            ICpu cpu = machine.Cpu;
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x11));
+
+            ((IStorageController)CardIn(machine, 7)).Eject(1, new StorageEjectOptions(StorageEjectKind.Soft));
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x11));
+
+            Power(machine);
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x11));
+            PowerOff(machine);
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x11));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a SmartPort unit on the same card keeps the block identity.
+    /// </summary>
+    [Test]
+    public void FirmwareRom_NibbleFloppyBesideHardDisk_StaysBlockDevice()
+    {
+        using IMachine machine = Build(
+            null,
+            Card(
+                7,
+                """
+                {
+                  "drives": [
+                    { "unit": 1, "kind": "floppy35" },
+                    { "unit": 2, "kind": "floppy525", "mode": "nibble" }
+                  ]
+                }
+                """));
+
+        Assert.That(machine.Cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+    }
+
+    /// <summary>
+    /// Verifies a ProDOS-order 140K image in nibble or sector mode serves the boot block's
+    /// Disk II read: physical sector 2 through <c>$Cn5C</c>, then a later physical sector
+    /// through the relocated nibble loop.
+    /// </summary>
+    /// <param name="mode">The DrivePort floppy525 mode under test.</param>
+    [TestCase("nibble")]
+    [TestCase("sector")]
+    public void Floppy525ProDosOrder_NibbleAndSector_ReadsBootSectors(string mode)
+    {
+        const byte slotPage = 0xC5;
+        const byte firstSectorMarker = 0xA5;
+        const byte laterSectorMarker = 0x5A;
+        const int laterPhysicalSector = 4;
+        string root = CreateTempRoot();
+        try
+        {
+            byte[] image = new byte[MediaFormats.Apple140K.TotalBytes];
+            ProdosNibbleBootSector(slotPage, firstSectorMarker).CopyTo(image, 0);
+            int partner = SectorSkew.PhysicalToLogical(SectorOrder.ProDos, 2);
+            int later = SectorSkew.PhysicalToLogical(SectorOrder.ProDos, laterPhysicalSector);
+            image[partner * GcrEncoder.BytesPerSector] = firstSectorMarker;
+            WriteReadPreamble(image, partner * GcrEncoder.BytesPerSector);
+            image[later * GcrEncoder.BytesPerSector] = laterSectorMarker;
+            File.WriteAllBytes(Path.Join(root, "boot.po"), image);
+            using IMachine machine = Build(
+                root,
+                Card(
+                    5,
+                    $$"""
+                    {
+                      "drives": [
+                        { "unit": 1, "kind": "floppy525", "mode": "{{mode}}", "image": "boot.po" }
+                      ]
+                    }
+                    """));
+            Power(machine);
+            ICpu cpu = machine.Cpu;
+            cpu.SetPC(0xC500);
+            for (int step = 0; step < 2_000_000 && !cpu.Halted; step++)
+            {
+                machine.Step();
+            }
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(cpu.Halted, Is.True, $"PC ${cpu.GetPC():X4}");
+                Assert.That(cpu.Read8(0x0240), Is.EqualTo(firstSectorMarker));
+                Assert.That(cpu.Read8(0x0241), Is.EqualTo(laterSectorMarker));
+                Assert.That(cpu.Read8(0xC507), Is.EqualTo(DiskIIRelocatedReadWindow.ControlByte));
+                Assert.That(cpu.Read8(0xC5FF), Is.EqualTo(0x00));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// Verifies a raised DrivePort cap still clamps the firmware's unit-count encoding at four.
     /// </summary>
     [Test]
@@ -2972,6 +3201,14 @@ public sealed class DrivePortCardTests
         }
     }
 
+    private static void PowerOff(IMachine machine)
+    {
+        if (machine.State != MachineState.Off)
+        {
+            machine.PowerOffAsync().GetAwaiter().GetResult();
+        }
+    }
+
     private static IMachine Build(string? directory, params SlotCardProfile[] cards)
         => Build(directory, logger: null, cards);
 
@@ -3120,6 +3357,108 @@ public sealed class DrivePortCardTests
 
         File.WriteAllBytes(path, data);
         return path;
+    }
+
+    /// <summary>
+    /// Track-0 sector 0 of a synthetic ProDOS boot. It asks <c>$Cn5C</c> for physical sector 2,
+    /// copies the slot read window, applies ProDOS's seven branch patches, and reads physical sector 4.
+    /// </summary>
+    /// <param name="slotPage">The slot page, <c>$C0</c> plus the slot.</param>
+    /// <param name="partnerMarker">The first byte expected from physical sector 2.</param>
+    /// <returns>The 256-byte boot sector.</returns>
+    private static byte[] ProdosNibbleBootSector(byte slotPage, byte partnerMarker)
+    {
+        byte[] sector = new byte[GcrEncoder.BytesPerSector];
+        byte[] program =
+        [
+            0x01,
+            0xC9, 0x03,
+            0xB0, 0x0E,
+            0xA9, 0x03,
+            0x8D, 0x00, 0x08,
+            0xE6, 0x3D,
+            0xA9, slotPage,
+            0x48,
+            0xA9, 0x5B,
+            0x48,
+            0x60,
+            0xAD, 0x00, 0x09,
+            0xC9, partnerMarker,
+            0xD0, 0x50,
+            0xA0, 0x63,
+            0xB9, 0x00, slotPage,
+            0x99, 0x94, 0x09,
+            0xC8,
+            0xC0, 0xEB,
+            0xD0, 0xF5,
+            0xA2, 0x06,
+            0xBC, 0x70, 0x08,
+            0xBD, 0x77, 0x08,
+            0x99, 0xF2, 0x09,
+            0xCA,
+            0x10, 0xF4,
+            0xA2, 0x06,
+            0xBD, 0x7E, 0x08,
+            0x9D, 0x7F, 0x0A,
+            0xCA,
+            0x10, 0xF7,
+            0xA9, 0x00,
+            0x85, 0x26,
+            0xA9, 0x10,
+            0x85, 0x27,
+            0xA9, 0x04,
+            0x85, 0x3D,
+            0xA9, 0x00,
+            0x85, 0x41,
+            0x85, 0x40,
+            0x85, 0x51,
+            0xA9, 0xFF,
+            0x85, 0x52,
+            0xA6, 0x2B,
+            0x20, 0xE8, 0x09,
+            0xAD, 0x00, 0x10,
+            0x8D, 0x41, 0x02,
+            0xAD, 0x00, 0x09,
+            0x8D, 0x40, 0x02,
+            0xDB,
+            0x8D, 0x42, 0x02,
+            0xDB,
+        ];
+        program.CopyTo(sector, 0);
+
+        // ProDOS patch table, indexed from the end: offsets then replacement displacements.
+        byte[] patches =
+        [
+            0x08, 0x1E, 0x24, 0x3F, 0x45, 0x47, 0x76,
+            0xF4, 0xD7, 0xD1, 0xB6, 0x4B, 0xB4, 0xAC,
+            0xA6, 0x2B, 0x18, 0x60, 0x4C, 0xE8, 0x09,
+        ];
+        patches.CopyTo(sector, 0x70);
+        return sector;
+    }
+
+    /// <summary>
+    /// Writes the boot-block preamble that the relocated reader branches back to.
+    /// </summary>
+    /// <param name="image">The ProDOS-order image.</param>
+    /// <param name="sectorBase">File offset of physical sector 2.</param>
+    private static void WriteReadPreamble(byte[] image, int sectorBase)
+    {
+        image[sectorBase + 0xBB] = 0x60;
+        byte[] preamble =
+        [
+            0x28,
+            0x38,
+            0xC6, 0x52,
+            0xF0, 0xCE,
+            0x18,
+            0x08,
+            0x88,
+            0xF0, 0xF5,
+            0xBD, 0x8C, 0xC0,
+            0x10, 0xFB,
+        ];
+        preamble.CopyTo(image, sectorBase + 0xE7);
     }
 
     private static string CreateTempRoot()
