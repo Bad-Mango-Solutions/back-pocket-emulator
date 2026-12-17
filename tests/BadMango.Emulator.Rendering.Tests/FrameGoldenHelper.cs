@@ -1,0 +1,391 @@
+// <copyright file="FrameGoldenHelper.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Rendering.Tests;
+
+using System.IO.Compression;
+using System.Runtime.CompilerServices;
+
+using BadMango.Emulator.Devices;
+using BadMango.Emulator.Devices.Interfaces;
+
+/// <summary>
+/// Loads step-5b signal goldens and reads or writes the PNG frame goldens for this slice.
+/// </summary>
+public static class FrameGoldenHelper
+{
+    /// <summary>
+    /// Environment variable that rewrites the checked-in frame goldens.
+    /// </summary>
+    public const string UpdateGoldenEnvironmentVariable = "BPE_UPDATE_FRAME_GOLDENS";
+
+    private const string SignalSuffix = ".signal.gz";
+
+    /// <summary>
+    /// Gets a value indicating whether this run should rewrite the frame goldens.
+    /// </summary>
+    /// <value><see langword="true"/> when <see cref="UpdateGoldenEnvironmentVariable"/> is <c>1</c>.</value>
+    public static bool UpdateRequested =>
+        string.Equals(Environment.GetEnvironmentVariable(UpdateGoldenEnvironmentVariable), "1", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Gets the three phosphor monitors and the step-1 color mode each one must match for text.
+    /// </summary>
+    /// <value>Greyscale to white, greenscale to green, and amberscale to amber.</value>
+    public static IReadOnlyList<(DisplayColorMode ColorMode, IFrameProvider<ICompositeSignal> Provider)> Phosphors { get; } =
+    [
+        (DisplayColorMode.White, new GreyscaleFrameProvider()),
+        (DisplayColorMode.Green, new GreenscaleFrameProvider()),
+        (DisplayColorMode.Amber, new AmberscaleFrameProvider()),
+    ];
+
+    /// <summary>
+    /// Enumerates the signal-golden matrix. Graphics-only modes do not vary ALTCHAR or flash.
+    /// </summary>
+    /// <returns>The mode, page, ALTCHAR, and flash combinations stored by step 5b.</returns>
+    public static IEnumerable<(VideoMode Mode, bool IsPage2, bool UseAltCharSet, bool FlashOn)> EnumerateCells()
+    {
+        VideoMode[] modes =
+        [
+            VideoMode.Text40,
+            VideoMode.Text80,
+            VideoMode.LoRes,
+            VideoMode.DoubleLoRes,
+            VideoMode.HiRes,
+            VideoMode.DoubleHiRes,
+            VideoMode.LoResMixed,
+            VideoMode.DoubleLoResMixed,
+            VideoMode.HiResMixed,
+            VideoMode.DoubleHiResMixed,
+        ];
+
+        foreach (VideoMode mode in modes)
+        {
+            bool includesText = mode is VideoMode.Text40
+                or VideoMode.Text80
+                or VideoMode.LoResMixed
+                or VideoMode.DoubleLoResMixed
+                or VideoMode.HiResMixed
+                or VideoMode.DoubleHiResMixed;
+            foreach (bool isPage2 in new[] { false, true })
+            {
+                if (!includesText)
+                {
+                    yield return (mode, isPage2, false, false);
+                    continue;
+                }
+
+                foreach (bool useAltCharSet in new[] { false, true })
+                {
+                    foreach (bool flashOn in new[] { false, true })
+                    {
+                        yield return (mode, isPage2, useAltCharSet, flashOn);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Lists the checked-in signal goldens in ordinal path order.
+    /// </summary>
+    /// <returns>The absolute paths of the gzip files.</returns>
+    public static string[] ListSignalGoldenPaths()
+    {
+        string[] paths = Directory.GetFiles(GetSignalGoldenDirectory(), "*" + SignalSuffix);
+        Array.Sort(paths, StringComparer.Ordinal);
+        return paths;
+    }
+
+    /// <summary>
+    /// Loads one signal golden.
+    /// </summary>
+    /// <param name="path">The absolute path of the gzip file.</param>
+    /// <returns>The composite signal stored in the file.</returns>
+    /// <exception cref="FileNotFoundException">Thrown when <paramref name="path"/> is missing.</exception>
+    public static GoldenCompositeSignal LoadSignal(string path)
+    {
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException($"Signal golden not found: {path}", path);
+        }
+
+        using var input = File.OpenRead(path);
+        using var gzip = new GZipStream(input, CompressionMode.Decompress);
+        using var memory = new MemoryStream();
+        gzip.CopyTo(memory);
+        return GoldenCompositeSignal.FromPayload(memory.ToArray(), path);
+    }
+
+    /// <summary>
+    /// Gets the stem of a signal golden, without <c>.signal.gz</c>.
+    /// </summary>
+    /// <param name="path">The signal golden path.</param>
+    /// <returns>The file name used to build the frame-golden name.</returns>
+    public static string SignalStem(string path)
+    {
+        string fileName = Path.GetFileName(path);
+        if (!fileName.EndsWith(SignalSuffix, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException($"Signal golden name '{fileName}' does not end with {SignalSuffix}.");
+        }
+
+        return fileName[..^SignalSuffix.Length];
+    }
+
+    /// <summary>
+    /// Reads the mode and switches from a signal-golden file name.
+    /// </summary>
+    /// <param name="path">The signal golden path.</param>
+    /// <param name="mode">The video mode.</param>
+    /// <param name="isPage2">Whether the name selects page 2.</param>
+    /// <param name="useAltCharSet">Whether the name selects ALTCHAR.</param>
+    /// <param name="flashOn">Whether the name selects flash on.</param>
+    /// <exception cref="InvalidDataException">Thrown when the name is not <c>mode_page_alt_flash</c>.</exception>
+    public static void ParseSignalName(
+        string path,
+        out VideoMode mode,
+        out bool isPage2,
+        out bool useAltCharSet,
+        out bool flashOn)
+    {
+        string[] parts = SignalStem(path).Split('_');
+        if (parts.Length != 4 || !Enum.TryParse(parts[0], out mode))
+        {
+            throw new InvalidDataException($"Signal golden name '{Path.GetFileName(path)}' is not mode_page_alt_flash.");
+        }
+
+        if (parts[1] == "p1")
+        {
+            isPage2 = false;
+        }
+        else if (parts[1] == "p2")
+        {
+            isPage2 = true;
+        }
+        else
+        {
+            throw new InvalidDataException($"Signal golden page '{parts[1]}' is not p1 or p2.");
+        }
+
+        if (parts[2] == "altchar0")
+        {
+            useAltCharSet = false;
+        }
+        else if (parts[2] == "altchar1")
+        {
+            useAltCharSet = true;
+        }
+        else
+        {
+            throw new InvalidDataException($"Signal golden ALTCHAR '{parts[2]}' is not altchar0 or altchar1.");
+        }
+
+        if (parts[3] == "flash0")
+        {
+            flashOn = false;
+        }
+        else if (parts[3] == "flash1")
+        {
+            flashOn = true;
+        }
+        else
+        {
+            throw new InvalidDataException($"Signal golden flash '{parts[3]}' is not flash0 or flash1.");
+        }
+    }
+
+    /// <summary>
+    /// Gets the PNG name for one signal through one provider.
+    /// </summary>
+    /// <param name="signalStem">The signal file stem.</param>
+    /// <param name="providerId">The provider id.</param>
+    /// <returns>The PNG file name.</returns>
+    public static string FrameFileName(string signalStem, string providerId) => $"{signalStem}_{providerId}.png";
+
+    /// <summary>
+    /// Gets the PNG name for one hand-built RGB sample.
+    /// </summary>
+    /// <param name="sampleName">The sample name.</param>
+    /// <returns>The PNG file name.</returns>
+    public static string RgbFrameFileName(string sampleName) => $"rgb_{sampleName}.png";
+
+    /// <summary>
+    /// Resolves a frame golden, preferring the build-output copy.
+    /// </summary>
+    /// <param name="fileName">The PNG file name.</param>
+    /// <returns>The absolute path to read.</returns>
+    public static string ResolveFramePath(string fileName)
+    {
+        string outputPath = Path.Join(AppContext.BaseDirectory, "Goldens", "Frame", fileName);
+        if (File.Exists(outputPath))
+        {
+            return outputPath;
+        }
+
+        return Path.Join(GetSourceFrameDirectory(), fileName);
+    }
+
+    /// <summary>
+    /// Renders every signal golden through the three phosphor providers, and the hand-built RGB
+    /// samples through <see cref="RgbFrameProvider"/>, and writes the PNGs.
+    /// </summary>
+    public static void WriteAll()
+    {
+        foreach (string path in ListSignalGoldenPaths())
+        {
+            GoldenCompositeSignal signal = LoadSignal(path);
+            string stem = SignalStem(path);
+            foreach ((DisplayColorMode _, IFrameProvider<ICompositeSignal> provider) in Phosphors)
+            {
+                VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+                uint[] pixels = new uint[geometry.Stride * geometry.Height];
+                provider.Provide(signal, pixels);
+                WriteFrame(FrameFileName(stem, provider.Id), pixels, geometry.Width, geometry.Height, geometry.Stride);
+            }
+        }
+
+        var rgb = new RgbFrameProvider();
+        foreach ((string name, HandBuiltRgbSignal signal) in HandBuiltRgbSignal.Samples())
+        {
+            VideoFrameGeometry geometry = rgb.GetOutputGeometry(signal);
+            uint[] pixels = new uint[geometry.Stride * geometry.Height];
+            rgb.Provide(signal, pixels);
+            WriteFrame(RgbFrameFileName(name), pixels, geometry.Width, geometry.Height, geometry.Stride);
+        }
+    }
+
+    /// <summary>
+    /// Copies the active pixels of a frame, dropping per-row padding.
+    /// </summary>
+    /// <param name="frame">The provided pixels.</param>
+    /// <param name="geometry">The geometry the provider reported.</param>
+    /// <returns>A tightly packed <c>width * height</c> buffer.</returns>
+    public static uint[] CopyActive(ReadOnlySpan<uint> frame, VideoFrameGeometry geometry)
+    {
+        var tight = new uint[checked(geometry.Width * geometry.Height)];
+        for (int y = 0; y < geometry.Height; y++)
+        {
+            frame.Slice(y * geometry.Stride, geometry.Width).CopyTo(tight.AsSpan(y * geometry.Width, geometry.Width));
+        }
+
+        return tight;
+    }
+
+    /// <summary>
+    /// Fails at the first pixel that differs.
+    /// </summary>
+    /// <param name="actual">The pixels under test.</param>
+    /// <param name="expected">The pixels they must match.</param>
+    /// <param name="width">The row width used to report a coordinate.</param>
+    /// <param name="name">The case name included in the failure.</param>
+    public static void AssertSamePixels(ReadOnlySpan<uint> actual, ReadOnlySpan<uint> expected, int width, string name)
+    {
+        if (actual.Length != expected.Length)
+        {
+            Assert.Fail($"{name} length {actual.Length} does not equal {expected.Length}.");
+        }
+
+        if (actual.SequenceEqual(expected))
+        {
+            return;
+        }
+
+        for (int i = 0; i < actual.Length; i++)
+        {
+            if (actual[i] != expected[i])
+            {
+                int x = width == 0 ? 0 : i % width;
+                int y = width == 0 ? 0 : i / width;
+                Assert.Fail($"{name} differs at {x},{y} (index {i}): actual 0x{actual[i]:X8}, expected 0x{expected[i]:X8}.");
+            }
+        }
+    }
+
+    private static void WriteFrame(string fileName, ReadOnlySpan<uint> pixels, int width, int height, int stride)
+    {
+        byte[] png = PngWriter.Encode(pixels, width, height, stride);
+        string sourcePath = Path.Join(GetSourceFrameDirectory(), fileName);
+        WriteBytes(sourcePath, png);
+        string outputPath = Path.Join(AppContext.BaseDirectory, "Goldens", "Frame", fileName);
+        if (!string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+        {
+            WriteBytes(outputPath, png);
+        }
+    }
+
+    private static void WriteBytes(string path, byte[] png)
+    {
+        string? directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        File.WriteAllBytes(path, png);
+    }
+
+    private static string GetSignalGoldenDirectory()
+    {
+        string? tests = Path.GetDirectoryName(GetRenderingTestsDirectory());
+        if (string.IsNullOrEmpty(tests))
+        {
+            throw new InvalidOperationException("Unable to locate the tests directory.");
+        }
+
+        string directory = Path.Join(tests, "BadMango.Emulator.Devices.Tests", "Goldens", "Signal");
+        if (!Directory.Exists(directory))
+        {
+            throw new DirectoryNotFoundException($"Signal goldens not found: {directory}");
+        }
+
+        return directory;
+    }
+
+    private static string GetSourceFrameDirectory()
+    {
+        string directory = Path.Join(GetRenderingTestsDirectory(), "Goldens", "Frame");
+        Directory.CreateDirectory(directory);
+        return directory;
+    }
+
+    private static string GetRenderingTestsDirectory([CallerFilePath] string helperSourcePath = "")
+    {
+        string? fromCaller = DirectoryWithProject(Path.GetDirectoryName(helperSourcePath));
+        if (fromCaller is not null)
+        {
+            return fromCaller;
+        }
+
+        var walked = new DirectoryInfo(AppContext.BaseDirectory);
+        while (walked is not null)
+        {
+            string? match = DirectoryWithProject(walked.FullName);
+            if (match is not null)
+            {
+                return match;
+            }
+
+            walked = walked.Parent;
+        }
+
+        throw new InvalidOperationException(
+            "Unable to locate tests/BadMango.Emulator.Rendering.Tests from '"
+            + helperSourcePath
+            + "' or '"
+            + AppContext.BaseDirectory
+            + "'.");
+    }
+
+    private static string? DirectoryWithProject(string? directory)
+    {
+        if (string.IsNullOrEmpty(directory))
+        {
+            return null;
+        }
+
+        string project = Path.Join(directory, "BadMango.Emulator.Rendering.Tests.csproj");
+        return File.Exists(project) ? directory : null;
+    }
+}

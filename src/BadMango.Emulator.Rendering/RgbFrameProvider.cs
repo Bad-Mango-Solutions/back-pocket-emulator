@@ -1,0 +1,101 @@
+// <copyright file="RgbFrameProvider.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Rendering;
+
+using BadMango.Emulator.Devices;
+using BadMango.Emulator.Devices.Interfaces;
+
+/// <summary>
+/// RGB monitor. Copies the signal's finished BGRA at the signal's own size.
+/// </summary>
+/// <remarks>
+/// The output has already mapped hardware colors. This provider never maps palettes.
+/// Padding past the width is left untouched.
+/// </remarks>
+public sealed class RgbFrameProvider : IFrameProvider<IRgbSignal>
+{
+    private readonly RgbOptions configured;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RgbFrameProvider"/> class
+    /// with the exact options.
+    /// </summary>
+    public RgbFrameProvider()
+        : this(new RgbOptions())
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RgbFrameProvider"/> class.
+    /// </summary>
+    /// <param name="selection">The RGB options. Non-exact values are rejected.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
+    /// <exception cref="NotSupportedException">Thrown when <paramref name="selection"/> is not the exact options.</exception>
+    public RgbFrameProvider(RgbOptions selection)
+    {
+        configured = ExactFrameProviderOptions.Require(selection);
+    }
+
+    /// <summary>
+    /// Gets the stable provider id.
+    /// </summary>
+    /// <value><c>rgb</c>.</value>
+    public string Id => "rgb";
+
+    /// <summary>
+    /// Gets the name shown in a monitor menu.
+    /// </summary>
+    /// <value><c>RGB</c>.</value>
+    public string DisplayName => "RGB";
+
+    /// <summary>
+    /// Gets the options this instance was constructed with.
+    /// </summary>
+    /// <value>The exact RGB options unless a caller passed another exact record.</value>
+    public FrameProviderOptions Options => configured;
+
+    /// <summary>
+    /// Returns a new provider that uses <paramref name="selection"/>.
+    /// </summary>
+    /// <param name="selection">The RGB options. Non-exact values are rejected.</param>
+    /// <returns>A new <see cref="RgbFrameProvider"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
+    /// <exception cref="NotSupportedException">Thrown when <paramref name="selection"/> is not the exact options.</exception>
+    public RgbFrameProvider With(RgbOptions selection) => new(selection);
+
+    /// <summary>
+    /// Gets the signal's own width, height, and stride.
+    /// </summary>
+    /// <param name="signal">The RGB signal being measured.</param>
+    /// <returns>The signal's geometry, unchanged.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
+    public VideoFrameGeometry GetOutputGeometry(IRgbSignal signal)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        return new VideoFrameGeometry(signal.Width, signal.Height, signal.Stride);
+    }
+
+    /// <summary>
+    /// Copies <paramref name="signal"/> into <paramref name="bgraOutput"/>.
+    /// </summary>
+    /// <param name="signal">The finished BGRA signal. Its pixels are not remapped.</param>
+    /// <param name="bgraOutput">The destination pixels.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown when <paramref name="bgraOutput"/> is shorter than stride times height.
+    /// </exception>
+    public void Provide(IRgbSignal signal, Span<uint> bgraOutput)
+    {
+        VideoFrameGeometry geometry = GetOutputGeometry(signal);
+        FrameOutput.RequireDestination(bgraOutput, geometry);
+        ReadOnlySpan<uint> source = signal.Pixels.Span;
+        int sourceStride = signal.Stride;
+        int width = geometry.Width;
+        for (int y = 0; y < geometry.Height; y++)
+        {
+            source.Slice(y * sourceStride, width).CopyTo(FrameOutput.Row(bgraOutput, geometry, y));
+        }
+    }
+}

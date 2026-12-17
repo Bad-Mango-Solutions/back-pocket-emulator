@@ -1,0 +1,57 @@
+// <copyright file="ExactFrameProviderOptions.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Rendering;
+
+using BadMango.Emulator.Devices;
+
+/// <summary>
+/// Rejects provider options v1 does not implement. The type system accepts the values;
+/// construction is where they fail.
+/// </summary>
+internal static class ExactFrameProviderOptions
+{
+    /// <summary>
+    /// Returns <paramref name="selection"/> when it is the exact monochrome options.
+    /// </summary>
+    /// <param name="selection">The options a monochrome provider was given.</param>
+    /// <returns>The same instance when it is exact.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
+    /// <exception cref="NotSupportedException">Thrown when scanline gaps are requested.</exception>
+    internal static MonochromeOptions Require(MonochromeOptions selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        RequireGapsOff(selection);
+        return selection;
+    }
+
+    /// <summary>
+    /// Returns <paramref name="selection"/> when it is the exact RGB options.
+    /// </summary>
+    /// <param name="selection">The options an RGB provider was given.</param>
+    /// <returns>The same instance when it is exact.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
+    /// <exception cref="NotSupportedException">
+    /// Thrown when scanline gaps are requested or brightness is not <c>1.0</c>.
+    /// </exception>
+    internal static RgbOptions Require(RgbOptions selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        RequireGapsOff(selection);
+        if (selection.Brightness != 1.0f)
+        {
+            throw new NotSupportedException("Brightness other than 1.0 is not supported in v1.");
+        }
+
+        return selection;
+    }
+
+    private static void RequireGapsOff(FrameProviderOptions selection)
+    {
+        if (selection.ScanlineGaps)
+        {
+            throw new NotSupportedException("Scanline gaps are not supported in v1.");
+        }
+    }
+}
