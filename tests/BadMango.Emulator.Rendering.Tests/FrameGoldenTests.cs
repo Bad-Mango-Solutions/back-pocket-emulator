@@ -8,8 +8,9 @@ using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
-/// Pins every step-5b signal golden through the phosphor providers, and the hand-built RGB
-/// signals through <see cref="RgbFrameProvider"/>, to checked-in PNGs.
+/// Pins every step-5b signal golden through the phosphor providers and
+/// <see cref="NtscFrameProvider"/>, and the hand-built RGB signals through
+/// <see cref="RgbFrameProvider"/>, to checked-in PNGs.
 /// </summary>
 [TestFixture]
 public sealed class FrameGoldenTests
@@ -41,6 +42,18 @@ public sealed class FrameGoldenTests
             {
                 yield return new TestCaseData(path, provider.Id).SetName($"{stem}_{provider.Id}");
             }
+        }
+    }
+
+    /// <summary>
+    /// Gets every signal golden through <see cref="NtscFrameProvider"/>.
+    /// </summary>
+    /// <returns>One case per signal file.</returns>
+    public static IEnumerable<TestCaseData> NtscCells()
+    {
+        foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
+        {
+            yield return new TestCaseData(path).SetName($"{FrameGoldenHelper.SignalStem(path)}_ntsc");
         }
     }
 
@@ -90,6 +103,23 @@ public sealed class FrameGoldenTests
     {
         GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
         IFrameProvider<ICompositeSignal> provider = FrameGoldenHelper.Phosphors.First(pair => pair.Provider.Id == providerId).Provider;
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        string fileName = FrameGoldenHelper.FrameFileName(FrameGoldenHelper.SignalStem(signalPath), provider.Id);
+        AssertStoredPng(pixels, geometry, fileName);
+    }
+
+    /// <summary>
+    /// Verifies one NTSC frame matches its PNG golden. The golden is pinned to the exact options.
+    /// </summary>
+    /// <param name="signalPath">The step-5b signal golden.</param>
+    [TestCaseSource(nameof(NtscCells))]
+    public void NtscFrame_MatchesStoredPng(string signalPath)
+    {
+        GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
+        NtscFrameProvider provider = FrameGoldenHelper.Ntsc;
+        Assert.That(provider.Options, Is.EqualTo(new NtscOptions()));
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);

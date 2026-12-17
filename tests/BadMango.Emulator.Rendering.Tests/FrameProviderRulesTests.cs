@@ -9,7 +9,7 @@ using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
 /// Locks provider identity, exact options, burst handling, RGB pass-through, destination
-/// length, padding, and the zero-allocation provide path.
+/// length, padding, and the zero-allocation provide path, including NTSC.
 /// </summary>
 [TestFixture]
 public sealed class FrameProviderRulesTests
@@ -25,8 +25,15 @@ public sealed class FrameProviderRulesTests
         var greyscale = new GreyscaleFrameProvider();
         var greenscale = new GreenscaleFrameProvider();
         var amberscale = new AmberscaleFrameProvider();
+        var ntsc = new NtscFrameProvider();
         var rgb = new RgbFrameProvider();
         var explicitMonochrome = new GreyscaleFrameProvider(new MonochromeOptions { ScanlineGaps = false });
+        var explicitNtsc = new NtscFrameProvider(new NtscOptions
+        {
+            Decoder = NtscDecoder.FourDotWindow,
+            ColorKillerLagLines = 0,
+            ScanlineGaps = false,
+        });
         var explicitRgb = new RgbFrameProvider(new RgbOptions { Brightness = 1.0f, ScanlineGaps = false });
 
         Assert.Multiple(() =>
@@ -34,16 +41,20 @@ public sealed class FrameProviderRulesTests
             Assert.That(greyscale.Options, Is.EqualTo(new MonochromeOptions()));
             Assert.That(greenscale.Options, Is.EqualTo(new MonochromeOptions()));
             Assert.That(amberscale.Options, Is.EqualTo(new MonochromeOptions()));
+            Assert.That(ntsc.Options, Is.EqualTo(new NtscOptions()));
             Assert.That(rgb.Options, Is.EqualTo(new RgbOptions()));
             Assert.That(explicitMonochrome.Options, Is.EqualTo(new MonochromeOptions()));
+            Assert.That(explicitNtsc.Options, Is.EqualTo(new NtscOptions()));
             Assert.That(explicitRgb.Options, Is.EqualTo(new RgbOptions()));
             Assert.That(greyscale.Id, Is.EqualTo("greyscale"));
             Assert.That(greenscale.Id, Is.EqualTo("greenscale"));
             Assert.That(amberscale.Id, Is.EqualTo("amberscale"));
+            Assert.That(ntsc.Id, Is.EqualTo("ntsc"));
             Assert.That(rgb.Id, Is.EqualTo("rgb"));
             Assert.That(greyscale.DisplayName, Is.EqualTo("Greyscale"));
             Assert.That(greenscale.DisplayName, Is.EqualTo("Greenscale"));
             Assert.That(amberscale.DisplayName, Is.EqualTo("Amberscale"));
+            Assert.That(ntsc.DisplayName, Is.EqualTo("NTSC"));
             Assert.That(rgb.DisplayName, Is.EqualTo("RGB"));
             Assert.That(GreyscaleFrameProvider.Phosphor, Is.EqualTo(DisplayColors.WhitePhosphor));
             Assert.That(GreenscaleFrameProvider.Phosphor, Is.EqualTo(DisplayColors.GreenPhosphor));
@@ -55,7 +66,7 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// Scanline gaps and a non-1 RGB brightness are rejected at construction and by <c>With</c>.
+    /// Scanline gaps, NTSC lag or decoder, and a non-1 RGB brightness are rejected at construction and by <c>With</c>.
     /// </summary>
     [Test]
     public void NonExactOptions_ThrowNotSupportedException_AndWithReturnsANewInstance()
@@ -63,11 +74,13 @@ public sealed class FrameProviderRulesTests
         var greyscale = new GreyscaleFrameProvider();
         var greenscale = new GreenscaleFrameProvider();
         var amberscale = new AmberscaleFrameProvider();
+        var ntsc = new NtscFrameProvider();
         var rgb = new RgbFrameProvider();
         var gaps = new MonochromeOptions { ScanlineGaps = true };
         GreyscaleFrameProvider greyscaleCopy = greyscale.With(new MonochromeOptions());
         GreenscaleFrameProvider greenscaleCopy = greenscale.With(new MonochromeOptions());
         AmberscaleFrameProvider amberscaleCopy = amberscale.With(new MonochromeOptions());
+        NtscFrameProvider ntscCopy = ntsc.With(new NtscOptions());
         RgbFrameProvider rgbCopy = rgb.With(new RgbOptions());
 
         Assert.Multiple(() =>
@@ -75,8 +88,10 @@ public sealed class FrameProviderRulesTests
             Assert.That(greyscaleCopy, Is.Not.SameAs(greyscale));
             Assert.That(greenscaleCopy, Is.Not.SameAs(greenscale));
             Assert.That(amberscaleCopy, Is.Not.SameAs(amberscale));
+            Assert.That(ntscCopy, Is.Not.SameAs(ntsc));
             Assert.That(rgbCopy, Is.Not.SameAs(rgb));
             Assert.That(greyscaleCopy.Options, Is.EqualTo(greyscale.Options));
+            Assert.That(ntscCopy.Options, Is.EqualTo(ntsc.Options));
             Assert.That(rgbCopy.Options, Is.EqualTo(rgb.Options));
             Assert.Throws<NotSupportedException>(() => new GreyscaleFrameProvider(gaps));
             Assert.Throws<NotSupportedException>(() => new GreenscaleFrameProvider(gaps));
@@ -84,11 +99,19 @@ public sealed class FrameProviderRulesTests
             Assert.Throws<NotSupportedException>(() => greyscale.With(gaps));
             Assert.Throws<NotSupportedException>(() => greenscale.With(gaps));
             Assert.Throws<NotSupportedException>(() => amberscale.With(gaps));
+            Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ScanlineGaps = true }));
+            Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ColorKillerLagLines = 3 }));
+            Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ColorKillerLagLines = -1 }));
+            Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { Decoder = (NtscDecoder)1 }));
+            Assert.Throws<NotSupportedException>(() => ntsc.With(new NtscOptions { ColorKillerLagLines = 3, ScanlineGaps = true }));
+            Assert.Throws<ArgumentNullException>(() => new NtscFrameProvider(null!));
+            Assert.Throws<ArgumentNullException>(() => ntsc.With(null!));
             Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { ScanlineGaps = true }));
             Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { Brightness = 0.5f }));
             Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { Brightness = 1.5f, ScanlineGaps = true }));
             Assert.Throws<NotSupportedException>(() => rgb.With(new RgbOptions { Brightness = 0.25f }));
             Assert.That(greyscale.Options, Is.EqualTo(new MonochromeOptions()));
+            Assert.That(ntsc.Options, Is.EqualTo(new NtscOptions()));
             Assert.That(rgb.Options, Is.EqualTo(new RgbOptions()));
         });
     }
@@ -273,6 +296,19 @@ public sealed class FrameProviderRulesTests
             int rgbRequired = rgbGeometry.Stride * rgbGeometry.Height;
             ArgumentException rgbMissing = Assert.Throws<ArgumentException>(() => rgb.Provide(rgbSignal, new uint[rgbRequired - 1]))!;
             Assert.That(rgbMissing.ParamName, Is.EqualTo("bgraOutput"));
+
+            var ntsc = new NtscFrameProvider();
+            VideoFrameGeometry ntscGeometry = ntsc.GetOutputGeometry(composite);
+            int ntscRequired = ntscGeometry.Stride * ntscGeometry.Height;
+            ArgumentException ntscMissing = Assert.Throws<ArgumentException>(() => ntsc.Provide(composite, new uint[ntscRequired - 1]))!;
+            Assert.That(ntscMissing.ParamName, Is.EqualTo("bgraOutput"));
+            ArgumentException ntscEmpty = Assert.Throws<ArgumentException>(() => ntsc.Provide(composite, Span<uint>.Empty))!;
+            Assert.That(ntscEmpty.ParamName, Is.EqualTo("bgraOutput"));
+            var ntscLonger = new uint[ntscRequired + 4];
+            Array.Fill(ntscLonger, 0x22222222u);
+            ntsc.Provide(composite, ntscLonger);
+            Assert.That(ntscLonger[ntscRequired], Is.EqualTo(0x22222222u));
+            Assert.That(ntscLonger[^1], Is.EqualTo(0x22222222u));
         });
     }
 
@@ -306,7 +342,7 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// Provide allocates nothing over 1,000 iterations after warm-up, for every provider in this slice.
+    /// Provide allocates nothing over 1,000 iterations after warm-up, for every v1 provider.
     /// </summary>
     [Test]
     public void Provide_AllocatesZeroBytes_For1000IterationsAfterWarmup()
@@ -322,6 +358,7 @@ public sealed class FrameProviderRulesTests
             new GreenscaleFrameProvider(),
             new AmberscaleFrameProvider(),
         ];
+        var ntsc = new NtscFrameProvider();
         var rgb = new RgbFrameProvider();
         for (int i = 0; i < 32; i++)
         {
@@ -330,6 +367,7 @@ public sealed class FrameProviderRulesTests
                 provider.Provide(composite, compositePixels);
             }
 
+            ntsc.Provide(composite, compositePixels);
             rgb.Provide(rgbSignal, rgbPixels);
         }
 
@@ -349,6 +387,18 @@ public sealed class FrameProviderRulesTests
                 allocationSink = sink;
                 Assert.That(allocated, Is.Zero, $"{provider.Id} sink 0x{allocationSink:X8}");
             }
+
+            long ntscBefore = GC.GetAllocatedBytesForCurrentThread();
+            uint ntscSink = 0;
+            for (int i = 0; i < 1000; i++)
+            {
+                ntsc.Provide(composite, compositePixels);
+                ntscSink ^= compositePixels[0];
+            }
+
+            long ntscAllocated = GC.GetAllocatedBytesForCurrentThread() - ntscBefore;
+            allocationSink = ntscSink;
+            Assert.That(ntscAllocated, Is.Zero, $"{ntsc.Id} sink 0x{allocationSink:X8}");
 
             long rgbBefore = GC.GetAllocatedBytesForCurrentThread();
             uint rgbSink = 0;

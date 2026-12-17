@@ -41,6 +41,12 @@ public static class FrameGoldenHelper
     ];
 
     /// <summary>
+    /// Gets the NTSC provider pinned to the exact options. Frame goldens use this instance.
+    /// </summary>
+    /// <value>An <see cref="NtscFrameProvider"/> constructed with <see cref="NtscOptions"/>.</value>
+    public static NtscFrameProvider Ntsc { get; } = new();
+
+    /// <summary>
     /// Enumerates the signal-golden matrix. Graphics-only modes do not vary ALTCHAR or flash.
     /// </summary>
     /// <returns>The mode, page, ALTCHAR, and flash combinations stored by step 5b.</returns>
@@ -228,8 +234,9 @@ public static class FrameGoldenHelper
     }
 
     /// <summary>
-    /// Renders every signal golden through the three phosphor providers, and the hand-built RGB
-    /// samples through <see cref="RgbFrameProvider"/>, and writes the PNGs.
+    /// Renders every signal golden through the three phosphor providers and
+    /// <see cref="NtscFrameProvider"/>, and the hand-built RGB samples through
+    /// <see cref="RgbFrameProvider"/>, and writes the PNGs.
     /// </summary>
     public static void WriteAll()
     {
@@ -244,6 +251,11 @@ public static class FrameGoldenHelper
                 provider.Provide(signal, pixels);
                 WriteFrame(FrameFileName(stem, provider.Id), pixels, geometry.Width, geometry.Height, geometry.Stride);
             }
+
+            VideoFrameGeometry ntscGeometry = Ntsc.GetOutputGeometry(signal);
+            uint[] ntscPixels = new uint[ntscGeometry.Stride * ntscGeometry.Height];
+            Ntsc.Provide(signal, ntscPixels);
+            WriteFrame(FrameFileName(stem, Ntsc.Id), ntscPixels, ntscGeometry.Width, ntscGeometry.Height, ntscGeometry.Stride);
         }
 
         var rgb = new RgbFrameProvider();

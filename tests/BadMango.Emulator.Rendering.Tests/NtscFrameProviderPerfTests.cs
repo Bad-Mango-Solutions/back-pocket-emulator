@@ -1,0 +1,154 @@
+// <copyright file="NtscFrameProviderPerfTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Rendering.Tests;
+
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+
+using BadMango.Emulator.Devices;
+
+/// <summary>
+/// Measures NTSC provide cost against the 400 µs budget.
+/// </summary>
+/// <remarks>
+/// Under default tiered compilation the timed loop stays in tier-0 code. This probe re-runs
+/// itself in a child process with <c>DOTNET_TieredCompilation=0</c>, matching the phosphor probe.
+/// The child warms provide for a quarter second, then reports the median of several batches.
+/// The signal is a full 560×192 frame with color burst on every line, which is the decode path.
+/// </remarks>
+[TestFixture]
+public sealed class NtscFrameProviderPerfTests
+{
+    private const double BudgetMicroseconds = 400d;
+
+    private static volatile uint pixelSink;
+
+    /// <summary>
+    /// Measures one 560×384 color provide and enforces the 400 µs budget in the perf category.
+    /// </summary>
+    [Test]
+    [Category("Perf")]
+    [Explicit("Non-CI perf probe for NTSC provide cost.")]
+    public void NtscProvide_PerFrameCost_IsAtMostFourHundredMicroseconds()
+    {
+        if (Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") != "0")
+        {
+            RunOptimizedProbe();
+            return;
+        }
+
+        GoldenCompositeSignal signal = ColorFrame();
+        var provider = new NtscFrameProvider();
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
+        const int batch = 64;
+        const int measuredBatches = 11;
+        long warmupStart = Stopwatch.GetTimestamp();
+        long warmupTicks = Stopwatch.Frequency / 4;
+        while (Stopwatch.GetTimestamp() - warmupStart < warmupTicks)
+        {
+            _ = TimeBatch(provider, signal, pixels, batch);
+        }
+
+        var samples = new double[measuredBatches];
+        for (int sample = 0; sample < measuredBatches; sample++)
+        {
+            long ticks = TimeBatch(provider, signal, pixels, batch);
+            samples[sample] = ticks * (1_000_000d / Stopwatch.Frequency) / batch;
+        }
+
+        Array.Sort(samples);
+        double median = samples[measuredBatches / 2];
+        string report =
+            $"ntsc provide cost: {median:F2} µs/frame (median of {measuredBatches} optimized batches; min {samples[0]:F2}, max {samples[measuredBatches - 1]:F2}; sink {pixelSink:X8})";
+        Console.WriteLine(report);
+        TestContext.Out.WriteLine(report);
+        Assert.That(median, Is.LessThanOrEqualTo(BudgetMicroseconds), report);
+    }
+
+    /// <summary>
+    /// Re-runs this probe in a child process compiled with tiered compilation off.
+    /// </summary>
+    private static void RunOptimizedProbe()
+    {
+        string assemblyPath = typeof(NtscFrameProviderPerfTests).Assembly.Location;
+        const string filter =
+            "FullyQualifiedName=BadMango.Emulator.Rendering.Tests.NtscFrameProviderPerfTests.NtscProvide_PerFrameCost_IsAtMostFourHundredMicroseconds";
+        var start = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("test");
+        start.ArgumentList.Add(assemblyPath);
+        start.ArgumentList.Add("--filter");
+        start.ArgumentList.Add(filter);
+        start.ArgumentList.Add("--nologo");
+        start.ArgumentList.Add("--logger");
+        start.ArgumentList.Add("console;verbosity=detailed");
+        start.Environment["DOTNET_TieredCompilation"] = "0";
+
+        using Process process = Process.Start(start)
+            ?? throw new InvalidOperationException("Failed to start the optimized NTSC probe.");
+        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(120_000))
+        {
+            process.Kill(entireProcessTree: true);
+            Assert.Fail("Optimized NTSC probe did not finish within 120 seconds.");
+        }
+
+        string stdout = stdoutTask.GetAwaiter().GetResult();
+        string stderr = stderrTask.GetAwaiter().GetResult();
+        TestContext.Out.WriteLine(stdout);
+        if (stderr.Length > 0)
+        {
+            TestContext.Out.WriteLine(stderr);
+        }
+
+        Assert.That(process.ExitCode, Is.Zero, stdout + stderr);
+    }
+
+    /// <summary>
+    /// Times one batch of provides. The sink read keeps the write from being removed.
+    /// </summary>
+    /// <param name="provider">The NTSC provider under test.</param>
+    /// <param name="signal">The reused composite signal.</param>
+    /// <param name="pixels">The reused destination.</param>
+    /// <param name="count">How many provides to time.</param>
+    /// <returns>Elapsed timestamp ticks.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long TimeBatch(NtscFrameProvider provider, GoldenCompositeSignal signal, uint[] pixels, int count)
+    {
+        uint sink = 0;
+        long started = Stopwatch.GetTimestamp();
+        for (int i = 0; i < count; i++)
+        {
+            provider.Provide(signal, pixels);
+            sink ^= pixels[0] ^ pixels[pixels.Length / 2] ^ pixels[^1];
+        }
+
+        long elapsed = Stopwatch.GetTimestamp() - started;
+        pixelSink = sink;
+        return elapsed;
+    }
+
+    private static GoldenCompositeSignal ColorFrame()
+    {
+        int lines = ScannerAddress.DisplayLines;
+        int strideWords = Composite560Signal.WordsPerLine;
+        var dots = new ulong[lines * strideWords];
+        for (int i = 0; i < dots.Length; i++)
+        {
+            dots[i] = 0x0123456789ABCDEFUL ^ ((ulong)i * 0x9E3779B97F4A7C15UL);
+        }
+
+        var lineFlags = new ScanlineFlags[lines];
+        Array.Fill(lineFlags, ScanlineFlags.ColorBurst);
+        return new GoldenCompositeSignal(Composite560Signal.ActiveDotsPerLine, lines, strideWords, dots, lineFlags);
+    }
+}

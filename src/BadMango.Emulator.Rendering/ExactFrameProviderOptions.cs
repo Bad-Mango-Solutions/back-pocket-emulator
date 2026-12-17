@@ -47,6 +47,33 @@ internal static class ExactFrameProviderOptions
         return selection;
     }
 
+    /// <summary>
+    /// Returns <paramref name="selection"/> when it is the exact NTSC options.
+    /// </summary>
+    /// <param name="selection">The options an NTSC provider was given.</param>
+    /// <returns>The same instance when it is exact.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
+    /// <exception cref="NotSupportedException">
+    /// Thrown when scanline gaps are requested, color-killer lag is not zero, or the decoder is not
+    /// <see cref="NtscDecoder.FourDotWindow"/>.
+    /// </exception>
+    internal static NtscOptions Require(NtscOptions selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        RequireGapsOff(selection);
+        if (selection.ColorKillerLagLines != 0)
+        {
+            throw new NotSupportedException("Color killer lag is not supported in v1.");
+        }
+
+        if (selection.Decoder != NtscDecoder.FourDotWindow)
+        {
+            throw new NotSupportedException("NTSC decoders other than the four-dot window are not supported in v1.");
+        }
+
+        return selection;
+    }
+
     private static void RequireGapsOff(FrameProviderOptions selection)
     {
         if (selection.ScanlineGaps)
