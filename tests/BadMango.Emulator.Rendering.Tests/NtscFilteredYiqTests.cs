@@ -330,8 +330,8 @@ public sealed class NtscFilteredYiqTests
             dots[tap] = Dot(words, width, x + tap - Radius);
         }
 
-        double yFlat = (dots[2] + (2 * dots[3]) + (2 * dots[4]) + (2 * dots[5]) + dots[6]) / 8.0;
-        double ySharp = (dots[3] + (14 * dots[4]) + dots[5]) / 16.0;
+        double yFlat = (dots[2] + (2.0 * dots[3]) + (2.0 * dots[4]) + (2.0 * dots[5]) + dots[6]) / 8.0;
+        double ySharp = (dots[3] + (14.0 * dots[4]) + dots[5]) / 16.0;
         int mismatches = (dots[0] ^ dots[4])
             + (dots[1] ^ dots[5])
             + (dots[2] ^ dots[6])
