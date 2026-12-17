@@ -1205,14 +1205,14 @@ public sealed class DrivePortCardTests
     }
 
     /// <summary>
-    /// Verifies a block-routed DrivePort ROM publishes the clean-room block-device entries and metadata.
+    /// Verifies the default DrivePort ROM publishes the clean-room block-device entries and metadata.
     /// </summary>
     [Test]
     public void FirmwareRom_DefaultLayout_PublishesEntriesIdsAndTrapSentinels()
     {
         using IMachine machine = Build(
             null,
-            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "block" } ] }"""));
+            Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
         DrivePortCard card = CardIn(machine, 7);
         ICpu cpu = machine.Cpu;
 
@@ -1229,7 +1229,7 @@ public sealed class DrivePortCardTests
             Assert.That(cpu.Read8(0xC780), Is.EqualTo(0xDB));
             Assert.That(cpu.Read8(0xC783), Is.EqualTo(0xDB));
             Assert.That(cpu.Read8(0xC7FB), Is.EqualTo(0x80));
-            Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(0x8F));
+            Assert.That(cpu.Read8(0xC7FE), Is.EqualTo(0x0F));
             Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
         });
     }
@@ -1265,6 +1265,116 @@ public sealed class DrivePortCardTests
                 Assert.That(cpu.Read8(0xC7EA), Is.EqualTo(0xEE));
                 Assert.That(cpu.Read8(0xC75C), Is.EqualTo(0xEA));
             });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a disk mounted into an empty nibble bay while powered publishes Disk II identity after power-off and power-on.
+    /// </summary>
+    [Test]
+    public void FirmwareRom_MountWhilePowered_DiskIIIdentityAfterPowerCycle()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            string imagePath = Path.Join(root, "disk.po");
+            File.WriteAllBytes(imagePath, new byte[MediaFormats.Apple140K.TotalBytes]);
+            using IMachine machine = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble" } ] }"""));
+            ICpu cpu = machine.Cpu;
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+
+            Power(machine);
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+
+            DrivePortCard card = CardIn(machine, 7);
+            using (DiskImageOpenResult open = new DiskImageFactory().Open(imagePath, forceReadOnly: true))
+            {
+                ((IStorageController)card).Mount(1, open, imagePath);
+                Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x80), "A powered machine keeps the live slot page.");
+            }
+
+            PowerOff(machine);
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x00));
+            Power(machine);
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x00));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies ejecting a nibble disk restores the block page while off, and after a powered eject plus power cycle.
+    /// </summary>
+    [Test]
+    public void FirmwareRom_EjectNibble_RestoresBlockPageWhileOffAndAfterPowerCycle()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            File.WriteAllBytes(Path.Join(root, "disk.po"), new byte[MediaFormats.Apple140K.TotalBytes]);
+            {
+                using IMachine offMachine = Build(
+                    root,
+                    Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "disk.po" } ] }"""));
+                Assert.That(offMachine.Cpu.Read8(0xC7FF), Is.EqualTo(0x00));
+                ((IStorageController)CardIn(offMachine, 7)).Eject(1, new StorageEjectOptions(StorageEjectKind.Soft));
+                Assert.That(offMachine.Cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+            }
+
+            using IMachine powered = Build(
+                root,
+                Card(7, """{ "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "disk.po" } ] }"""));
+            Power(powered);
+            Assert.That(powered.Cpu.Read8(0xC7FF), Is.EqualTo(0x00));
+            ((IStorageController)CardIn(powered, 7)).Eject(1, new StorageEjectOptions(StorageEjectKind.Soft));
+            Assert.That(powered.Cpu.Read8(0xC7FF), Is.EqualTo(0x00), "A powered eject keeps the live slot page.");
+            PowerOff(powered);
+            Assert.That(powered.Cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+            Power(powered);
+            Assert.That(powered.Cpu.Read8(0xC7FF), Is.EqualTo(0x80));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a loaded user P5A image stays the slot page across eject and a power cycle.
+    /// </summary>
+    [Test]
+    public void FirmwareRom_UserBootRom_SurvivesEjectAndPowerCycle()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            File.WriteAllBytes(Path.Join(root, "disk.po"), new byte[MediaFormats.Apple140K.TotalBytes]);
+            var romBytes = new byte[DiskIIBootRom.RomSize];
+            romBytes[0xFF] = 0x11;
+            string romPath = Path.Join(root, "synthetic-p5a.rom");
+            File.WriteAllBytes(romPath, romBytes);
+            SlotCardProfile card = Card(
+                7,
+                """{ "rom": "driveport-p5a", "drives": [ { "unit": 1, "kind": "floppy525", "mode": "nibble", "image": "disk.po" } ] }""");
+            using IMachine machine = BuildWithRom(root, card, romPath);
+            ICpu cpu = machine.Cpu;
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x11));
+
+            ((IStorageController)CardIn(machine, 7)).Eject(1, new StorageEjectOptions(StorageEjectKind.Soft));
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x11));
+
+            Power(machine);
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x11));
+            PowerOff(machine);
+            Assert.That(cpu.Read8(0xC7FF), Is.EqualTo(0x11));
         }
         finally
         {
@@ -3088,6 +3198,14 @@ public sealed class DrivePortCardTests
         if (machine.State == MachineState.Off)
         {
             machine.PowerOnAsync().GetAwaiter().GetResult();
+        }
+    }
+
+    private static void PowerOff(IMachine machine)
+    {
+        if (machine.State != MachineState.Off)
+        {
+            machine.PowerOffAsync().GetAwaiter().GetResult();
         }
     }
 

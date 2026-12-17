@@ -836,6 +836,10 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         ClearEjectedFloppyImage(state);
+
+        // While the machine is off the empty bay must drop Disk II identity immediately.
+        // A powered machine keeps the live page until the next power transition.
+        RegenerateFirmwareRomIfMachineOff();
         return true;
     }
 
@@ -1121,6 +1125,11 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         // Power-on drops the PR# reboot window. Soft RESET leaves it: the reboot
         // this guard just allowed has to stay inside the window.
         prFailureGuard.Clear();
+
+        // Mount and eject while powered leave the live page alone. Power-off and
+        // power-on both call Reset, so the next cold transition matches the media
+        // that is mounted now. A user P5A image stays in place.
+        RegenerateFirmwareRom();
     }
 
     /// <inheritdoc />
