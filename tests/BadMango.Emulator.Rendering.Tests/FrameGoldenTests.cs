@@ -1,0 +1,134 @@
+// <copyright file="FrameGoldenTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Rendering.Tests;
+
+using BadMango.Emulator.Devices;
+using BadMango.Emulator.Devices.Interfaces;
+
+/// <summary>
+/// Pins every step-5b signal golden through the phosphor providers, and the hand-built RGB
+/// signals through <see cref="RgbFrameProvider"/>, to checked-in PNGs.
+/// </summary>
+[TestFixture]
+public sealed class FrameGoldenTests
+{
+    /// <summary>
+    /// Rewrites the frame goldens when <see cref="FrameGoldenHelper.UpdateGoldenEnvironmentVariable"/> is 1.
+    /// </summary>
+    [OneTimeSetUp]
+    public static void WriteGoldensWhenRequested()
+    {
+        if (!FrameGoldenHelper.UpdateRequested)
+        {
+            return;
+        }
+
+        FrameGoldenHelper.WriteAll();
+    }
+
+    /// <summary>
+    /// Gets every signal golden through every phosphor provider.
+    /// </summary>
+    /// <returns>One case per signal file and provider.</returns>
+    public static IEnumerable<TestCaseData> CompositeCells()
+    {
+        foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
+        {
+            string stem = FrameGoldenHelper.SignalStem(path);
+            foreach ((DisplayColorMode _, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
+            {
+                yield return new TestCaseData(path, provider.Id).SetName($"{stem}_{provider.Id}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the hand-built RGB samples.
+    /// </summary>
+    /// <returns>One case per sample.</returns>
+    public static IEnumerable<TestCaseData> RgbCells()
+    {
+        foreach ((string name, HandBuiltRgbSignal _) in HandBuiltRgbSignal.Samples())
+        {
+            yield return new TestCaseData(name).SetName($"rgb_{name}");
+        }
+    }
+
+    /// <summary>
+    /// The checked-in signal files are the step-5b matrix and nothing else.
+    /// </summary>
+    [Test]
+    public void SignalGoldenFiles_MatchTheStep5Matrix()
+    {
+        var expected = new HashSet<string>(StringComparer.Ordinal);
+        foreach ((VideoMode mode, bool isPage2, bool useAltCharSet, bool flashOn) in FrameGoldenHelper.EnumerateCells())
+        {
+            string page = isPage2 ? "p2" : "p1";
+            string alt = useAltCharSet ? "altchar1" : "altchar0";
+            string flash = flashOn ? "flash1" : "flash0";
+            expected.Add($"{mode}_{page}_{alt}_{flash}.signal.gz");
+        }
+
+        var actual = new List<string>();
+        foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
+        {
+            actual.Add(Path.GetFileName(path) ?? string.Empty);
+        }
+
+        Assert.That(actual, Is.EquivalentTo(expected));
+    }
+
+    /// <summary>
+    /// Verifies one phosphor frame matches its PNG golden.
+    /// </summary>
+    /// <param name="signalPath">The step-5b signal golden.</param>
+    /// <param name="providerId">The phosphor provider id.</param>
+    [TestCaseSource(nameof(CompositeCells))]
+    public void PhosphorFrame_MatchesStoredPng(string signalPath, string providerId)
+    {
+        GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
+        IFrameProvider<ICompositeSignal> provider = FrameGoldenHelper.Phosphors.First(pair => pair.Provider.Id == providerId).Provider;
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        string fileName = FrameGoldenHelper.FrameFileName(FrameGoldenHelper.SignalStem(signalPath), provider.Id);
+        AssertStoredPng(pixels, geometry, fileName);
+    }
+
+    /// <summary>
+    /// Verifies one RGB sample matches its PNG golden.
+    /// </summary>
+    /// <param name="sampleName">The hand-built sample name.</param>
+    [TestCaseSource(nameof(RgbCells))]
+    public void RgbFrame_MatchesStoredPng(string sampleName)
+    {
+        HandBuiltRgbSignal signal = HandBuiltRgbSignal.Samples().First(sample => sample.Name == sampleName).Signal;
+        var provider = new RgbFrameProvider();
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        AssertStoredPng(pixels, geometry, FrameGoldenHelper.RgbFrameFileName(sampleName));
+    }
+
+    private static void AssertStoredPng(ReadOnlySpan<uint> pixels, VideoFrameGeometry geometry, string fileName)
+    {
+        string path = FrameGoldenHelper.ResolveFramePath(fileName);
+        if (!File.Exists(path))
+        {
+            Assert.Fail($"Frame golden not found: {path}. Set {FrameGoldenHelper.UpdateGoldenEnvironmentVariable}=1 to write it.");
+        }
+
+        PngDecoder.DecodedPng decoded = PngDecoder.Decode(File.ReadAllBytes(path));
+        Assert.Multiple(() =>
+        {
+            Assert.That(decoded.Width, Is.EqualTo(geometry.Width), fileName);
+            Assert.That(decoded.Height, Is.EqualTo(geometry.Height), fileName);
+            Assert.That(decoded.BitDepth, Is.EqualTo(8), fileName);
+            Assert.That(decoded.ColorType, Is.EqualTo(6), fileName);
+        });
+        uint[] actual = FrameGoldenHelper.CopyActive(pixels, geometry);
+        FrameGoldenHelper.AssertSamePixels(actual, decoded.Pixels, geometry.Width, fileName);
+    }
+}

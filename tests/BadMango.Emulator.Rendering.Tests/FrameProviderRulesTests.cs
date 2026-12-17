@@ -1,0 +1,388 @@
+// <copyright file="FrameProviderRulesTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Rendering.Tests;
+
+using BadMango.Emulator.Devices;
+using BadMango.Emulator.Devices.Interfaces;
+
+/// <summary>
+/// Locks provider identity, exact options, burst handling, RGB pass-through, destination
+/// length, padding, and the zero-allocation provide path.
+/// </summary>
+[TestFixture]
+public sealed class FrameProviderRulesTests
+{
+    private static volatile uint allocationSink;
+
+    /// <summary>
+    /// Default options equal the exact records, and the provider ids and phosphor colors are the v1 values.
+    /// </summary>
+    [Test]
+    public void DefaultOptions_EqualTheExactRecords()
+    {
+        var greyscale = new GreyscaleFrameProvider();
+        var greenscale = new GreenscaleFrameProvider();
+        var amberscale = new AmberscaleFrameProvider();
+        var rgb = new RgbFrameProvider();
+        var explicitMonochrome = new GreyscaleFrameProvider(new MonochromeOptions { ScanlineGaps = false });
+        var explicitRgb = new RgbFrameProvider(new RgbOptions { Brightness = 1.0f, ScanlineGaps = false });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(greyscale.Options, Is.EqualTo(new MonochromeOptions()));
+            Assert.That(greenscale.Options, Is.EqualTo(new MonochromeOptions()));
+            Assert.That(amberscale.Options, Is.EqualTo(new MonochromeOptions()));
+            Assert.That(rgb.Options, Is.EqualTo(new RgbOptions()));
+            Assert.That(explicitMonochrome.Options, Is.EqualTo(new MonochromeOptions()));
+            Assert.That(explicitRgb.Options, Is.EqualTo(new RgbOptions()));
+            Assert.That(greyscale.Id, Is.EqualTo("greyscale"));
+            Assert.That(greenscale.Id, Is.EqualTo("greenscale"));
+            Assert.That(amberscale.Id, Is.EqualTo("amberscale"));
+            Assert.That(rgb.Id, Is.EqualTo("rgb"));
+            Assert.That(greyscale.DisplayName, Is.EqualTo("Greyscale"));
+            Assert.That(greenscale.DisplayName, Is.EqualTo("Greenscale"));
+            Assert.That(amberscale.DisplayName, Is.EqualTo("Amberscale"));
+            Assert.That(rgb.DisplayName, Is.EqualTo("RGB"));
+            Assert.That(GreyscaleFrameProvider.Phosphor, Is.EqualTo(DisplayColors.WhitePhosphor));
+            Assert.That(GreenscaleFrameProvider.Phosphor, Is.EqualTo(DisplayColors.GreenPhosphor));
+            Assert.That(AmberscaleFrameProvider.Phosphor, Is.EqualTo(DisplayColors.AmberPhosphor));
+            Assert.That(GreyscaleFrameProvider.Background, Is.EqualTo(DisplayColors.Black));
+            Assert.That(GreenscaleFrameProvider.Background, Is.EqualTo(DisplayColors.Black));
+            Assert.That(AmberscaleFrameProvider.Background, Is.EqualTo(DisplayColors.Black));
+        });
+    }
+
+    /// <summary>
+    /// Scanline gaps and a non-1 RGB brightness are rejected at construction and by <c>With</c>.
+    /// </summary>
+    [Test]
+    public void NonExactOptions_ThrowNotSupportedException_AndWithReturnsANewInstance()
+    {
+        var greyscale = new GreyscaleFrameProvider();
+        var greenscale = new GreenscaleFrameProvider();
+        var amberscale = new AmberscaleFrameProvider();
+        var rgb = new RgbFrameProvider();
+        var gaps = new MonochromeOptions { ScanlineGaps = true };
+        GreyscaleFrameProvider greyscaleCopy = greyscale.With(new MonochromeOptions());
+        GreenscaleFrameProvider greenscaleCopy = greenscale.With(new MonochromeOptions());
+        AmberscaleFrameProvider amberscaleCopy = amberscale.With(new MonochromeOptions());
+        RgbFrameProvider rgbCopy = rgb.With(new RgbOptions());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(greyscaleCopy, Is.Not.SameAs(greyscale));
+            Assert.That(greenscaleCopy, Is.Not.SameAs(greenscale));
+            Assert.That(amberscaleCopy, Is.Not.SameAs(amberscale));
+            Assert.That(rgbCopy, Is.Not.SameAs(rgb));
+            Assert.That(greyscaleCopy.Options, Is.EqualTo(greyscale.Options));
+            Assert.That(rgbCopy.Options, Is.EqualTo(rgb.Options));
+            Assert.Throws<NotSupportedException>(() => new GreyscaleFrameProvider(gaps));
+            Assert.Throws<NotSupportedException>(() => new GreenscaleFrameProvider(gaps));
+            Assert.Throws<NotSupportedException>(() => new AmberscaleFrameProvider(gaps));
+            Assert.Throws<NotSupportedException>(() => greyscale.With(gaps));
+            Assert.Throws<NotSupportedException>(() => greenscale.With(gaps));
+            Assert.Throws<NotSupportedException>(() => amberscale.With(gaps));
+            Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { ScanlineGaps = true }));
+            Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { Brightness = 0.5f }));
+            Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { Brightness = 1.5f, ScanlineGaps = true }));
+            Assert.Throws<NotSupportedException>(() => rgb.With(new RgbOptions { Brightness = 0.25f }));
+            Assert.That(greyscale.Options, Is.EqualTo(new MonochromeOptions()));
+            Assert.That(rgb.Options, Is.EqualTo(new RgbOptions()));
+        });
+    }
+
+    /// <summary>
+    /// A composite signal is 560 dots wide and twice as tall, with stride equal to the width.
+    /// An RGB signal keeps its own size.
+    /// </summary>
+    [Test]
+    public void OutputGeometry_DoublesCompositeScanlines_AndPassesRgbThrough()
+    {
+        GoldenCompositeSignal composite = GoldenCompositeSignal.ExerciseFrame();
+        var greyscale = new GreyscaleFrameProvider();
+        VideoFrameGeometry geometry = greyscale.GetOutputGeometry(composite);
+        HandBuiltRgbSignal padded = HandBuiltRgbSignal.Padded();
+        VideoFrameGeometry rgbGeometry = new RgbFrameProvider().GetOutputGeometry(padded);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(geometry.Width, Is.EqualTo(Composite560Signal.ActiveDotsPerLine));
+            Assert.That(geometry.Height, Is.EqualTo(ScannerAddress.DisplayLines * FrameOutput.CompositeScanlineRepeat));
+            Assert.That(geometry.Stride, Is.EqualTo(geometry.Width));
+            Assert.That(rgbGeometry.Width, Is.EqualTo(padded.Width));
+            Assert.That(rgbGeometry.Height, Is.EqualTo(padded.Height));
+            Assert.That(rgbGeometry.Stride, Is.EqualTo(padded.Stride));
+            Assert.That(rgbGeometry.Stride, Is.GreaterThan(rgbGeometry.Width));
+        });
+    }
+
+    /// <summary>
+    /// One on dot becomes the phosphor on both doubled rows, and every other pixel is background.
+    /// </summary>
+    /// <param name="dot">The dot index that is on.</param>
+    [TestCase(0)]
+    [TestCase(1)]
+    [TestCase(7)]
+    [TestCase(8)]
+    [TestCase(63)]
+    [TestCase(64)]
+    [TestCase(65)]
+    [TestCase(511)]
+    [TestCase(512)]
+    [TestCase(559)]
+    public void OnDot_IsPhosphorOnBothRows(int dot)
+    {
+        (IFrameProvider<ICompositeSignal> Provider, uint Phosphor, uint Background)[] monitors =
+        [
+            (new GreyscaleFrameProvider(), GreyscaleFrameProvider.Phosphor, GreyscaleFrameProvider.Background),
+            (new GreenscaleFrameProvider(), GreenscaleFrameProvider.Phosphor, GreenscaleFrameProvider.Background),
+            (new AmberscaleFrameProvider(), AmberscaleFrameProvider.Phosphor, AmberscaleFrameProvider.Background),
+        ];
+
+        Assert.Multiple(() =>
+        {
+            foreach ((IFrameProvider<ICompositeSignal> provider, uint phosphor, uint background) in monitors)
+            {
+                GoldenCompositeSignal signal = SingleDot(dot, ScanlineFlags.ColorBurst);
+                VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+                var pixels = new uint[geometry.Stride * geometry.Height];
+                provider.Provide(signal, pixels);
+                int phosphorCount = 0;
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    if (pixels[i] == phosphor)
+                    {
+                        phosphorCount++;
+                    }
+                    else
+                    {
+                        Assert.That(pixels[i], Is.EqualTo(background), $"{provider.Id} pixel {i}");
+                    }
+                }
+
+                Assert.That(phosphorCount, Is.EqualTo(FrameOutput.CompositeScanlineRepeat), provider.Id);
+                Assert.That(pixels[dot], Is.EqualTo(phosphor), provider.Id);
+                Assert.That(pixels[dot + geometry.Stride], Is.EqualTo(phosphor), provider.Id);
+            }
+        });
+    }
+
+    /// <summary>
+    /// The same dots with burst set and burst clear produce the same pixels.
+    /// </summary>
+    [Test]
+    public void BurstFlag_DoesNotChangePixels()
+    {
+        GoldenCompositeSignal source = GoldenCompositeSignal.ExerciseFrame();
+        ulong[] dots = source.Dots.ToArray();
+        var burst = new ScanlineFlags[source.Lines];
+        Array.Fill(burst, ScanlineFlags.ColorBurst);
+        var quiet = new ScanlineFlags[source.Lines];
+        var withBurst = new GoldenCompositeSignal(source.DotsPerLine, source.Lines, source.StrideWords, dots, burst);
+        var withoutBurst = new GoldenCompositeSignal(source.DotsPerLine, source.Lines, source.StrideWords, dots, quiet);
+
+        Assert.Multiple(() =>
+        {
+            foreach ((DisplayColorMode _, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
+            {
+                uint[] burstPixels = Provide(provider, withBurst);
+                uint[] quietPixels = Provide(provider, withoutBurst);
+                Assert.That(burstPixels, Is.EqualTo(quietPixels), provider.Id);
+            }
+        });
+    }
+
+    /// <summary>
+    /// RGB copies finished pixels and does not replace padding in the destination.
+    /// </summary>
+    [Test]
+    public void RgbProvider_CopiesActivePixels_AndLeavesPaddingUntouched()
+    {
+        HandBuiltRgbSignal signal = HandBuiltRgbSignal.Padded();
+        var provider = new RgbFrameProvider();
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var destination = new uint[geometry.Stride * geometry.Height];
+        Array.Fill(destination, 0xAAAAAAAAu);
+        provider.Provide(signal, destination);
+        uint[] source = signal.Pixels.ToArray();
+
+        Assert.Multiple(() =>
+        {
+            for (int y = 0; y < geometry.Height; y++)
+            {
+                for (int x = 0; x < geometry.Stride; x++)
+                {
+                    int index = (y * geometry.Stride) + x;
+                    uint expected = x < geometry.Width ? source[index] : 0xAAAAAAAAu;
+                    Assert.That(destination[index], Is.EqualTo(expected), $"{x},{y}");
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// A patterned RGB frame is returned unchanged, including alpha and colors outside the Apple II palette.
+    /// </summary>
+    [Test]
+    public void RgbProvider_PassesPixelsThroughUnchanged()
+    {
+        foreach (HandBuiltRgbSignal signal in new[] { HandBuiltRgbSignal.Solid(), HandBuiltRgbSignal.Pattern() })
+        {
+            var provider = new RgbFrameProvider();
+            VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+            var destination = new uint[geometry.Stride * geometry.Height];
+            provider.Provide(signal, destination);
+            Assert.That(destination, Is.EqualTo(signal.Pixels.ToArray()), $"{geometry.Width}x{geometry.Height}");
+        }
+    }
+
+    /// <summary>
+    /// A destination shorter than stride times height throws <see cref="ArgumentException"/>.
+    /// An exact or longer buffer is accepted, and bytes past the frame stay put.
+    /// </summary>
+    [Test]
+    public void Provide_ShortDestination_ThrowsArgumentException()
+    {
+        GoldenCompositeSignal composite = GoldenCompositeSignal.ExerciseFrame();
+        Assert.Multiple(() =>
+        {
+            foreach ((DisplayColorMode _, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
+            {
+                VideoFrameGeometry geometry = provider.GetOutputGeometry(composite);
+                int required = geometry.Stride * geometry.Height;
+                var shortDestination = new uint[required - 1];
+                ArgumentException missing = Assert.Throws<ArgumentException>(() => provider.Provide(composite, shortDestination))!;
+                Assert.That(missing.ParamName, Is.EqualTo("bgraOutput"), provider.Id);
+                ArgumentException empty = Assert.Throws<ArgumentException>(() => provider.Provide(composite, Span<uint>.Empty))!;
+                Assert.That(empty.ParamName, Is.EqualTo("bgraOutput"), provider.Id);
+
+                var exact = new uint[required];
+                provider.Provide(composite, exact);
+                var longer = new uint[required + 4];
+                Array.Fill(longer, 0x11111111u);
+                provider.Provide(composite, longer);
+                Assert.That(longer[required], Is.EqualTo(0x11111111u), provider.Id);
+                Assert.That(longer[^1], Is.EqualTo(0x11111111u), provider.Id);
+            }
+
+            HandBuiltRgbSignal rgbSignal = HandBuiltRgbSignal.Solid();
+            var rgb = new RgbFrameProvider();
+            VideoFrameGeometry rgbGeometry = rgb.GetOutputGeometry(rgbSignal);
+            int rgbRequired = rgbGeometry.Stride * rgbGeometry.Height;
+            ArgumentException rgbMissing = Assert.Throws<ArgumentException>(() => rgb.Provide(rgbSignal, new uint[rgbRequired - 1]))!;
+            Assert.That(rgbMissing.ParamName, Is.EqualTo("bgraOutput"));
+        });
+    }
+
+    /// <summary>
+    /// The shared row writer stores only the active width, which is the rule the NTSC provider reuses.
+    /// </summary>
+    [Test]
+    public void FrameOutput_RowLeavesPaddingUntouched()
+    {
+        var geometry = new VideoFrameGeometry(2, 2, 5);
+        var buffer = new uint[geometry.Stride * geometry.Height];
+        Array.Fill(buffer, 0xA5A5A5A5u);
+        FrameOutput.RequireDestination(buffer, geometry);
+        FrameOutput.Row(buffer, geometry, 0)[0] = 1;
+        FrameOutput.Row(buffer, geometry, 0)[1] = 2;
+        FrameOutput.Row(buffer, geometry, 1)[0] = 3;
+        FrameOutput.Row(buffer, geometry, 1)[1] = 4;
+        uint[] expected =
+        [
+            1, 2, 0xA5A5A5A5, 0xA5A5A5A5, 0xA5A5A5A5,
+            3, 4, 0xA5A5A5A5, 0xA5A5A5A5, 0xA5A5A5A5,
+        ];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(buffer, Is.EqualTo(expected));
+            Assert.Throws<ArgumentException>(() => FrameOutput.RequireDestination(new uint[expected.Length - 1], geometry));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                FrameOutput.RequireDestination(new uint[8], new VideoFrameGeometry(4, 1, 2)));
+        });
+    }
+
+    /// <summary>
+    /// Provide allocates nothing over 1,000 iterations after warm-up, for every provider in this slice.
+    /// </summary>
+    [Test]
+    public void Provide_AllocatesZeroBytes_For1000IterationsAfterWarmup()
+    {
+        GoldenCompositeSignal composite = GoldenCompositeSignal.ExerciseFrame();
+        VideoFrameGeometry geometry = new GreyscaleFrameProvider().GetOutputGeometry(composite);
+        var compositePixels = new uint[geometry.Stride * geometry.Height];
+        HandBuiltRgbSignal rgbSignal = HandBuiltRgbSignal.Pattern();
+        var rgbPixels = new uint[rgbSignal.Stride * rgbSignal.Height];
+        IFrameProvider<ICompositeSignal>[] phosphors =
+        [
+            new GreyscaleFrameProvider(),
+            new GreenscaleFrameProvider(),
+            new AmberscaleFrameProvider(),
+        ];
+        var rgb = new RgbFrameProvider();
+        for (int i = 0; i < 32; i++)
+        {
+            foreach (IFrameProvider<ICompositeSignal> provider in phosphors)
+            {
+                provider.Provide(composite, compositePixels);
+            }
+
+            rgb.Provide(rgbSignal, rgbPixels);
+        }
+
+        Assert.Multiple(() =>
+        {
+            foreach (IFrameProvider<ICompositeSignal> provider in phosphors)
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                uint sink = 0;
+                for (int i = 0; i < 1000; i++)
+                {
+                    provider.Provide(composite, compositePixels);
+                    sink ^= compositePixels[0];
+                }
+
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                allocationSink = sink;
+                Assert.That(allocated, Is.Zero, $"{provider.Id} sink 0x{allocationSink:X8}");
+            }
+
+            long rgbBefore = GC.GetAllocatedBytesForCurrentThread();
+            uint rgbSink = 0;
+            for (int i = 0; i < 1000; i++)
+            {
+                rgb.Provide(rgbSignal, rgbPixels);
+                rgbSink ^= rgbPixels[0];
+            }
+
+            long rgbAllocated = GC.GetAllocatedBytesForCurrentThread() - rgbBefore;
+            allocationSink = rgbSink;
+            Assert.That(rgbAllocated, Is.Zero, $"{rgb.Id} sink 0x{allocationSink:X8}");
+        });
+    }
+
+    private static GoldenCompositeSignal SingleDot(int dot, ScanlineFlags flags)
+    {
+        var dots = new ulong[Composite560Signal.WordsPerLine];
+        int wordIndex = dot >> Composite560Signal.WordShift;
+        int bit = dot & Composite560Signal.WordMask;
+        dots[wordIndex] = 1UL << bit;
+        return new GoldenCompositeSignal(
+            Composite560Signal.ActiveDotsPerLine,
+            1,
+            Composite560Signal.WordsPerLine,
+            dots,
+            [flags]);
+    }
+
+    private static uint[] Provide(IFrameProvider<ICompositeSignal> provider, GoldenCompositeSignal signal)
+    {
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        return pixels;
+    }
+}
