@@ -244,13 +244,14 @@ public class DiskImageFactory
     private DiskImageOpenResult OpenNib(string path, bool forceReadOnly)
     {
         var backend = this.OpenBackend(path, forceReadOnly);
-        if (backend.Length % GcrEncoder.StandardTrackLength != 0 || backend.Length == 0)
+        long length = backend.Length;
+        if (length % GcrEncoder.StandardTrackLength != 0 || length == 0)
         {
             backend.Dispose();
-            throw new InvalidDataException($".nib image length must be a positive multiple of {GcrEncoder.StandardTrackLength}; '{path}' is {backend.Length}.");
+            throw new InvalidDataException($".nib image length must be a positive multiple of {GcrEncoder.StandardTrackLength}; '{path}' is {length}.");
         }
 
-        var trackCount = (int)(backend.Length / GcrEncoder.StandardTrackLength);
+        var trackCount = (int)(length / GcrEncoder.StandardTrackLength);
         var media = new NibbleImageMedia(backend, trackCount, backingOffset: 0, writeProtected: forceReadOnly);
         var result = new Image525Result(media, DiskImageFormat.NibbleImage, path, media.IsReadOnly)
         {
@@ -263,14 +264,15 @@ public class DiskImageFactory
     private DiskImageOpenResult OpenHdv(string path, bool forceReadOnly)
     {
         var backend = this.OpenBackend(path, forceReadOnly);
-        if (backend.Length == 0 || backend.Length % 512 != 0)
+        long length = backend.Length;
+        if (length == 0 || length % MediaFormat.LogicalBlockSize != 0)
         {
             backend.Dispose();
-            throw new InvalidDataException($".hdv image length must be a positive multiple of 512; '{path}' is {backend.Length}.");
+            throw new InvalidDataException($".hdv image length must be a positive multiple of {MediaFormat.LogicalBlockSize}; '{path}' is {length}.");
         }
 
-        var blockCount = (int)(backend.Length / 512);
-        var media = new BlockImageMedia(backend, blockCount, blockSize: 512, backingOffset: 0, writeProtected: forceReadOnly);
+        var blockCount = (int)(length / MediaFormat.LogicalBlockSize);
+        var media = new BlockImageMedia(backend, blockCount, blockSize: MediaFormat.LogicalBlockSize, backingOffset: 0, writeProtected: forceReadOnly);
         var result = new ImageBlockResult(media, DiskImageFormat.HdvBlockImage, path, media.IsReadOnly)
         {
             MediaFormat = MediaFormats.ResolveBlockCount(blockCount),
@@ -282,14 +284,15 @@ public class DiskImageFactory
     private DiskImageOpenResult OpenHeaderlessBlockImage(string path, bool forceReadOnly, string extension)
     {
         var backend = this.OpenBackend(path, forceReadOnly);
-        if (!TryGetHeaderlessBlockCount(backend.Length, out int blockCount))
+        long length = backend.Length;
+        if (!TryGetHeaderlessBlockCount(length, out int blockCount))
         {
             backend.Dispose();
             throw new InvalidDataException(
-                $"{extension} block image length must be a positive multiple of 512 in 1..{BlockVolumeLimits.MaxBlocks} blocks; '{path}' is {backend.Length} bytes.");
+                $"{extension} block image length must be a positive multiple of {MediaFormat.LogicalBlockSize} in 1..{BlockVolumeLimits.MaxBlocks} blocks; '{path}' is {length} bytes.");
         }
 
-        var media = new BlockImageMedia(backend, blockCount, blockSize: 512, backingOffset: 0, writeProtected: forceReadOnly);
+        var media = new BlockImageMedia(backend, blockCount, blockSize: MediaFormat.LogicalBlockSize, backingOffset: 0, writeProtected: forceReadOnly);
         var result = new ImageBlockResult(media, DiskImageFormat.HdvBlockImage, path, media.IsReadOnly)
         {
             MediaFormat = MediaFormats.ResolveBlockCount(blockCount),
@@ -366,12 +369,12 @@ public class DiskImageFactory
     private bool TryGetHeaderlessBlockCount(long length, out int blockCount)
     {
         blockCount = 0;
-        if (length <= 0 || length % 512 != 0)
+        if (length <= 0 || length % MediaFormat.LogicalBlockSize != 0)
         {
             return false;
         }
 
-        var blocks = length / 512;
+        var blocks = length / MediaFormat.LogicalBlockSize;
         if (blocks is < 1 or > BlockVolumeLimits.MaxBlocks)
         {
             return false;

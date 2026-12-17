@@ -452,6 +452,71 @@ public class DiskImageFactoryTests
     }
 
     /// <summary>
+    /// A zero-length or misaligned <c>.hdv</c> or <c>.nib</c> throws <see cref="InvalidDataException"/>
+    /// naming the path and the actual length.
+    /// </summary>
+    /// <param name="extension"><c>.hdv</c> or <c>.nib</c>.</param>
+    /// <param name="length">Byte length of the temporary image. Zero, or not a legal multiple for that format.</param>
+    [TestCase(".hdv", 0)]
+    [TestCase(".hdv", 100)]
+    [TestCase(".nib", 0)]
+    [TestCase(".nib", 100)]
+    public void Open_InvalidImageLength_ThrowsInvalidDataNamingPathAndLength(string extension, int length)
+    {
+        var root = Path.Join(Path.GetTempPath(), "bms-open-length-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var path = Path.Join(root, "image" + extension);
+            File.WriteAllBytes(path, new byte[length]);
+            var expected = extension == ".nib"
+                ? $".nib image length must be a positive multiple of {GcrEncoder.StandardTrackLength}; '{path}' is {length}."
+                : $".hdv image length must be a positive multiple of {MediaFormat.LogicalBlockSize}; '{path}' is {length}.";
+
+            var error = Assert.Throws<InvalidDataException>(() => new DiskImageFactory().Open(path));
+
+            Assert.That(error!.Message, Is.EqualTo(expected));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A headerless block image whose backend length is illegal throws <see cref="InvalidDataException"/>
+    /// naming the path and that length, including after the backend has been disposed.
+    /// </summary>
+    /// <param name="reportedLength">Length the substitute backend reports. Zero, or not a multiple of the block size.</param>
+    /// <remarks>
+    /// Callers reject an illegal file length before the headerless open. A one-block <c>.po</c> passes that
+    /// check, and the substitute backend then reports <paramref name="reportedLength"/>. Its length throws
+    /// once disposed, which is the same failure a closed file stream produces.
+    /// </remarks>
+    [TestCase(0)]
+    [TestCase(100)]
+    public void Open_HeaderlessBlockImage_InvalidBackendLength_ThrowsInvalidData(int reportedLength)
+    {
+        var root = Path.Join(Path.GetTempPath(), "bms-open-length-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var path = Path.Join(root, "volume.po");
+            File.WriteAllBytes(path, new byte[MediaFormat.LogicalBlockSize]);
+            var factory = new FixedBackendFactory(new ClosedLengthBackend(reportedLength));
+            var expected = $".po block image length must be a positive multiple of {MediaFormat.LogicalBlockSize} in 1..{BlockVolumeLimits.MaxBlocks} blocks; '{path}' is {reportedLength} bytes.";
+
+            var error = Assert.Throws<InvalidDataException>(() => factory.Open(path));
+
+            Assert.That(error!.Message, Is.EqualTo(expected));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// A <c>.d13</c> image is recognised and refused with a clear error.
     /// </summary>
     [Test]
@@ -621,5 +686,59 @@ public class DiskImageFactoryTests
         var path = ImageFixtures.WriteTempFile(bytes, extension);
         this.tempPaths.Add(path);
         return path;
+    }
+
+    /// <summary>
+    /// Opens every image through one substitute backend.
+    /// </summary>
+    private sealed class FixedBackendFactory(IStorageBackend opened) : DiskImageFactory
+    {
+        /// <inheritdoc />
+        protected override IStorageBackend OpenBackend(string path, bool readOnly) => opened;
+    }
+
+    /// <summary>
+    /// Reports a fixed length, then throws <see cref="ObjectDisposedException"/> from <see cref="Length"/> after disposal.
+    /// </summary>
+    private sealed class ClosedLengthBackend : IStorageBackend
+    {
+        private readonly long reportedLength;
+        private bool disposed;
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="ClosedLengthBackend"/> class.
+        /// </summary>
+        /// <param name="imageLength">The length returned while the backend is open.</param>
+        public ClosedLengthBackend(long imageLength)
+        {
+            this.reportedLength = imageLength;
+        }
+
+        /// <inheritdoc />
+        public long Length
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(this.disposed, this);
+                return this.reportedLength;
+            }
+        }
+
+        /// <inheritdoc />
+        public bool CanWrite => false;
+
+        /// <inheritdoc />
+        public void Read(long offset, Span<byte> destination) => throw new NotSupportedException();
+
+        /// <inheritdoc />
+        public void Write(long offset, ReadOnlySpan<byte> source) => throw new NotSupportedException();
+
+        /// <inheritdoc />
+        public void Flush()
+        {
+        }
+
+        /// <inheritdoc />
+        public void Dispose() => this.disposed = true;
     }
 }
