@@ -11,7 +11,8 @@ using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
 /// Expands composite dots to phosphor pixels. Eight dots become eight pixels through a
-/// 256-entry table. Burst is not read.
+/// 256-entry table. Burst is not read. The NTSC color killer reuses <see cref="ExpandLine"/>
+/// for lines without <see cref="ScanlineFlags.ColorBurst"/>.
 /// </summary>
 internal static class MonochromeExpansion
 {
@@ -81,7 +82,13 @@ internal static class MonochromeExpansion
         }
     }
 
-    private static void ExpandLine(ReadOnlySpan<ulong> words, Span<uint> row, ReadOnlySpan<uint> table)
+    /// <summary>
+    /// Expands one composite line into <paramref name="row"/>. Burst is not read.
+    /// </summary>
+    /// <param name="words">The packed dots of one line, least significant bit first.</param>
+    /// <param name="row">The destination row. Only its length is written.</param>
+    /// <param name="table">The phosphor expansion table from <see cref="CreateTable"/>.</param>
+    internal static void ExpandLine(ReadOnlySpan<ulong> words, Span<uint> row, ReadOnlySpan<uint> table)
     {
         int width = row.Length;
         int x = 0;

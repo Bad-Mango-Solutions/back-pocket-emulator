@@ -10,8 +10,8 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
 /// <summary>
-/// Compiles pairing snippets against the built assemblies and checks CS1503 (§14.3).
-/// The catalog half of §14.3 waits for the real providers.
+/// Compiles stub pairing snippets against the built assemblies and checks CS1503 (§14.3).
+/// The real-provider and catalog halves live in the rendering tests.
 /// </summary>
 [TestFixture]
 public class VideoPipelinePairingTests
