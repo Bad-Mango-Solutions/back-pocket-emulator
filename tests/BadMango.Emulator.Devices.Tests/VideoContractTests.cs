@@ -27,6 +27,7 @@ public class VideoContractTests
             Assert.That(ntsc.ScanlineGaps, Is.False);
             Assert.That(ntsc.Decoder, Is.EqualTo(NtscDecoder.FourDotWindow));
             Assert.That(ntsc.ColorKillerLagLines, Is.EqualTo(0));
+            Assert.That(ntsc.MonochromeTextLines, Is.False);
             Assert.That(rgb.ScanlineGaps, Is.False);
             Assert.That(rgb.Brightness, Is.EqualTo(1.0f));
         });
@@ -59,7 +60,9 @@ public class VideoContractTests
             {
                 nameof(ScanlineFlags.None),
                 nameof(ScanlineFlags.ColorBurst),
+                nameof(ScanlineFlags.Text),
             }));
+            Assert.That((byte)ScanlineFlags.Text, Is.EqualTo(2));
             Assert.That(Enum.GetNames<NtscDecoder>(), Is.EqualTo(new[]
             {
                 nameof(NtscDecoder.FourDotWindow),

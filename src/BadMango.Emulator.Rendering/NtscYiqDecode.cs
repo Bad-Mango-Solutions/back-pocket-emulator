@@ -94,11 +94,14 @@ internal static class NtscYiqDecode
     /// </summary>
     /// <param name="signal">The composite signal. Burst is read once per line.</param>
     /// <param name="bgraOutput">The destination pixels.</param>
+    /// <param name="monochromeTextLines">
+    /// When <see langword="true"/>, a burst-on line flagged <see cref="ScanlineFlags.Text"/> is white monochrome.
+    /// </param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// Thrown when <paramref name="bgraOutput"/> is shorter than stride times height.
     /// </exception>
-    internal static void Provide(ICompositeSignal signal, Span<uint> bgraOutput)
+    internal static void Provide(ICompositeSignal signal, Span<uint> bgraOutput, bool monochromeTextLines)
     {
         ArgumentNullException.ThrowIfNull(signal);
         VideoFrameGeometry geometry = FrameOutput.CompositeGeometry(signal);
@@ -117,13 +120,16 @@ internal static class NtscYiqDecode
             int firstRow = line * FrameOutput.CompositeScanlineRepeat;
             Span<uint> top = FrameOutput.Row(bgraOutput, geometry, firstRow);
             ReadOnlySpan<ulong> lineWords = dots.Slice(line * strideWords, strideWords);
-            if ((flags[line] & ScanlineFlags.ColorBurst) != 0)
+            ScanlineFlags lineFlags = flags[line];
+            bool drawMonochrome = (lineFlags & ScanlineFlags.ColorBurst) == 0
+                || (monochromeTextLines && (lineFlags & ScanlineFlags.Text) != 0);
+            if (drawMonochrome)
             {
-                DecodeColorLine(lineWords, top, table0, table1, table2, table3);
+                MonochromeExpansion.ExpandLine(lineWords, top, monochrome);
             }
             else
             {
-                MonochromeExpansion.ExpandLine(lineWords, top, monochrome);
+                DecodeColorLine(lineWords, top, table0, table1, table2, table3);
             }
 
             for (int repeat = 1; repeat < FrameOutput.CompositeScanlineRepeat; repeat++)

@@ -28,7 +28,9 @@ using BadMango.Emulator.Devices.Interfaces;
 /// </para>
 /// <para>
 /// A burst-off line uses the same white phosphor and background as
-/// <see cref="GreyscaleFrameProvider"/> for either decoder. Each scanline is written twice.
+/// <see cref="GreyscaleFrameProvider"/> for either decoder. When
+/// <see cref="NtscOptions.MonochromeTextLines"/> is set, a burst-on line flagged
+/// <see cref="ScanlineFlags.Text"/> uses that same white expansion. Each scanline is written twice.
 /// </para>
 /// </remarks>
 public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
@@ -94,7 +96,7 @@ public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
     /// <summary>
     /// Writes the NTSC frame for <paramref name="signal"/>.
     /// </summary>
-    /// <param name="signal">The composite signal. Burst selects color or white monochrome per line.</param>
+    /// <param name="signal">The composite signal. Burst and the text flag select color or white monochrome per line.</param>
     /// <param name="bgraOutput">The destination pixels.</param>
     /// <remarks>
     /// <see cref="NtscDecoder.FourDotWindow"/> calls <see cref="NtscWindowDecode.Provide"/>.
@@ -113,10 +115,10 @@ public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
         switch (configured.Decoder)
         {
             case NtscDecoder.FourDotWindow:
-                NtscWindowDecode.Provide(signal, bgraOutput);
+                NtscWindowDecode.Provide(signal, bgraOutput, configured.MonochromeTextLines);
                 return;
             case NtscDecoder.FilteredYiq:
-                NtscYiqDecode.Provide(signal, bgraOutput);
+                NtscYiqDecode.Provide(signal, bgraOutput, configured.MonochromeTextLines);
                 return;
             default:
                 throw new NotSupportedException(

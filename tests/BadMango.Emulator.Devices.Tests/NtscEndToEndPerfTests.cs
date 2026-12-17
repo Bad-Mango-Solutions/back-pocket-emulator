@@ -63,10 +63,10 @@ public sealed class NtscEndToEndPerfTests
         {
             scanner.Scan(modes[index].Frame, scan);
             Assert.That(scan.Line(0)[0].Mode, Is.EqualTo(modes[index].Mode), modes[index].Name);
-            ScanlineFlags burst = modes[index].Mode is ScanMode.Text40 or ScanMode.Text80
-                ? ScanlineFlags.None
+            ScanlineFlags line0Flags = modes[index].Mode is ScanMode.Text40 or ScanMode.Text80
+                ? ScanlineFlags.Text
                 : ScanlineFlags.ColorBurst;
-            Assert.That(scan.LineFlags[0], Is.EqualTo(burst), modes[index].Name);
+            Assert.That(scan.LineFlags[0], Is.EqualTo(line0Flags), modes[index].Name);
         }
 
         var reports = new string[modes.Length];

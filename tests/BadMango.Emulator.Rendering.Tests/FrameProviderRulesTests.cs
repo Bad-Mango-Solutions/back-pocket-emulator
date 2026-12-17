@@ -67,7 +67,8 @@ public sealed class FrameProviderRulesTests
 
     /// <summary>
     /// Scanline gaps, NTSC lag, an undefined NTSC decoder, and a non-1 RGB brightness are rejected
-    /// at construction and by <c>With</c>. <see cref="NtscDecoder.FilteredYiq"/> is accepted.
+    /// at construction and by <c>With</c>. <see cref="NtscDecoder.FilteredYiq"/> and crisp text lines
+    /// are accepted.
     /// </summary>
     [Test]
     public void NonExactOptions_ThrowNotSupportedException_AndWithReturnsANewInstance()
@@ -118,6 +119,29 @@ public sealed class FrameProviderRulesTests
             Assert.That(yiq.Options, Is.EqualTo(new NtscOptions { Decoder = NtscDecoder.FilteredYiq }));
             Assert.That(yiqFromWith.Options, Is.EqualTo(yiq.Options));
             Assert.That(((NtscOptions)yiq.Options).Decoder, Is.EqualTo(NtscDecoder.FilteredYiq));
+            var monoText = new NtscFrameProvider(new NtscOptions { MonochromeTextLines = true });
+            var yiqMonoText = new NtscFrameProvider(new NtscOptions
+            {
+                Decoder = NtscDecoder.FilteredYiq,
+                MonochromeTextLines = true,
+            });
+            NtscFrameProvider monoFromWith = ntsc.With(new NtscOptions { MonochromeTextLines = true });
+            NtscFrameProvider yiqMonoFromWith = yiq.With(new NtscOptions
+            {
+                Decoder = NtscDecoder.FilteredYiq,
+                MonochromeTextLines = true,
+            });
+            Assert.That(monoText, Is.Not.SameAs(ntsc));
+            Assert.That(monoFromWith, Is.Not.SameAs(ntsc));
+            Assert.That(monoFromWith, Is.Not.SameAs(monoText));
+            Assert.That(yiqMonoText, Is.Not.SameAs(yiq));
+            Assert.That(yiqMonoFromWith, Is.Not.SameAs(yiq));
+            Assert.That(yiqMonoFromWith, Is.Not.SameAs(yiqMonoText));
+            Assert.That(monoText.Options, Is.EqualTo(new NtscOptions { MonochromeTextLines = true }));
+            Assert.That(monoFromWith.Options, Is.EqualTo(monoText.Options));
+            Assert.That(yiqMonoText.Options, Is.EqualTo(yiqMonoFromWith.Options));
+            Assert.That(((NtscOptions)ntsc.Options).MonochromeTextLines, Is.False);
+            Assert.That(((NtscOptions)yiq.Options).MonochromeTextLines, Is.False);
             Assert.Throws<NotSupportedException>(() => ntsc.With(new NtscOptions { ColorKillerLagLines = 3, ScanlineGaps = true }));
             Assert.Throws<ArgumentNullException>(() => new NtscFrameProvider(null!));
             Assert.Throws<ArgumentNullException>(() => ntsc.With(null!));
@@ -337,6 +361,25 @@ public sealed class FrameProviderRulesTests
             yiq.Provide(composite, yiqLonger);
             Assert.That(yiqLonger[yiqRequired], Is.EqualTo(0x33333333u));
             Assert.That(yiqLonger[^1], Is.EqualTo(0x33333333u));
+
+            var monoText = new NtscFrameProvider(new NtscOptions { MonochromeTextLines = true });
+            var yiqMonoText = new NtscFrameProvider(new NtscOptions
+            {
+                Decoder = NtscDecoder.FilteredYiq,
+                MonochromeTextLines = true,
+            });
+            foreach (NtscFrameProvider provider in new[] { monoText, yiqMonoText })
+            {
+                ArgumentException missing = Assert.Throws<ArgumentException>(() => provider.Provide(composite, new uint[ntscRequired - 1]))!;
+                Assert.That(missing.ParamName, Is.EqualTo("bgraOutput"), provider.Options.ToString());
+                ArgumentException empty = Assert.Throws<ArgumentException>(() => provider.Provide(composite, Span<uint>.Empty))!;
+                Assert.That(empty.ParamName, Is.EqualTo("bgraOutput"), provider.Options.ToString());
+                var longer = new uint[ntscRequired + 4];
+                Array.Fill(longer, 0x44444444u);
+                provider.Provide(composite, longer);
+                Assert.That(longer[ntscRequired], Is.EqualTo(0x44444444u));
+                Assert.That(longer[^1], Is.EqualTo(0x44444444u));
+            }
         });
     }
 
@@ -370,8 +413,8 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// Provide allocates nothing over 1,000 iterations after warm-up, for every v1 provider
-    /// and for <see cref="NtscDecoder.FilteredYiq"/>.
+    /// Provide allocates nothing over 1,000 iterations after warm-up, for every v1 provider,
+    /// for <see cref="NtscDecoder.FilteredYiq"/>, and for crisp text lines on either decoder.
     /// </summary>
     [Test]
     public void Provide_AllocatesZeroBytes_For1000IterationsAfterWarmup()
@@ -389,6 +432,24 @@ public sealed class FrameProviderRulesTests
         ];
         var ntsc = new NtscFrameProvider();
         var yiq = new NtscFrameProvider(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
+        var monoText = new NtscFrameProvider(new NtscOptions { MonochromeTextLines = true });
+        var yiqMonoText = new NtscFrameProvider(new NtscOptions
+        {
+            Decoder = NtscDecoder.FilteredYiq,
+            MonochromeTextLines = true,
+        });
+        ScanlineFlags[] textFlags = composite.LineFlags.ToArray();
+        for (int line = 0; line < textFlags.Length; line++)
+        {
+            textFlags[line] |= ScanlineFlags.Text;
+        }
+
+        var textSignal = new GoldenCompositeSignal(
+            composite.DotsPerLine,
+            composite.Lines,
+            composite.StrideWords,
+            composite.Dots.ToArray(),
+            textFlags);
         var rgb = new RgbFrameProvider();
         for (int i = 0; i < 32; i++)
         {
@@ -399,6 +460,8 @@ public sealed class FrameProviderRulesTests
 
             ntsc.Provide(composite, compositePixels);
             yiq.Provide(composite, compositePixels);
+            monoText.Provide(textSignal, compositePixels);
+            yiqMonoText.Provide(textSignal, compositePixels);
             rgb.Provide(rgbSignal, rgbPixels);
         }
 
@@ -442,6 +505,30 @@ public sealed class FrameProviderRulesTests
             long yiqAllocated = GC.GetAllocatedBytesForCurrentThread() - yiqBefore;
             allocationSink = yiqSink;
             Assert.That(yiqAllocated, Is.Zero, $"filtered-yiq sink 0x{allocationSink:X8}");
+
+            long monoBefore = GC.GetAllocatedBytesForCurrentThread();
+            uint monoSink = 0;
+            for (int i = 0; i < 1000; i++)
+            {
+                monoText.Provide(textSignal, compositePixels);
+                monoSink ^= compositePixels[0];
+            }
+
+            long monoAllocated = GC.GetAllocatedBytesForCurrentThread() - monoBefore;
+            allocationSink = monoSink;
+            Assert.That(monoAllocated, Is.Zero, $"monochrome-text sink 0x{allocationSink:X8}");
+
+            long yiqMonoBefore = GC.GetAllocatedBytesForCurrentThread();
+            uint yiqMonoSink = 0;
+            for (int i = 0; i < 1000; i++)
+            {
+                yiqMonoText.Provide(textSignal, compositePixels);
+                yiqMonoSink ^= compositePixels[0];
+            }
+
+            long yiqMonoAllocated = GC.GetAllocatedBytesForCurrentThread() - yiqMonoBefore;
+            allocationSink = yiqMonoSink;
+            Assert.That(yiqMonoAllocated, Is.Zero, $"filtered-yiq monochrome-text sink 0x{allocationSink:X8}");
 
             long rgbBefore = GC.GetAllocatedBytesForCurrentThread();
             uint rgbSink = 0;
