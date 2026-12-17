@@ -1736,16 +1736,17 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
             drive.ResetTransientState();
             drive.Media = routedMode is Floppy525Mode.Nibble or Floppy525Mode.Sector ? routedTrack : null;
             drive.ImagePath = routedMode is Floppy525Mode.Nibble or Floppy525Mode.Sector ? routedPath : null;
-            if (runtimeIndex is not int index)
+            if (runtimeIndex is int index)
             {
-                return;
+                runtime.SetMountedMedia(
+                    index,
+                    routedBlock,
+                    routedBlock is not null ? routedPath : null,
+                    markDiskSwitched);
             }
 
-            runtime.SetMountedMedia(
-                index,
-                routedBlock,
-                routedBlock is not null ? routedPath : null,
-                markDiskSwitched);
+            // Nibble and sector units have no SmartPort index, and the slot page still has to
+            // pick up their Disk II identity.
             RegenerateFirmwareRomIfMachineOff();
         });
         return routedMode;
@@ -3003,7 +3004,43 @@ public sealed class DrivePortCard : ISlotCard, IBlockDeviceController, IResetRec
         }
 
         int romUnits = Math.Min(Math.Max(1, runtime.HighestConfiguredUnit), BlockFirmwareImage.MaxUnitCount);
-        romRegion = new FirmwareRom(BlockFirmwareImage.Create(slotNumber, romUnits, runtime.AnyRemovableConfiguredUnit));
+        romRegion = new FirmwareRom(BlockFirmwareImage.Create(
+            slotNumber,
+            romUnits,
+            runtime.AnyRemovableConfiguredUnit,
+            PresentsAsDiskII()));
+    }
+
+    /// <summary>
+    /// A mounted nibble or sector 5.25&quot; unit has no SmartPort number. ProDOS then has to
+    /// see a 16-sector Disk II, or its boot block takes the block entry and the read fails.
+    /// An empty bay keeps the block page so the no-boot stub still warm-starts. A card that
+    /// also has a SmartPort unit keeps the block page.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when every unit is off the SmartPort bus and one nibble or sector
+    /// floppy has media mounted.
+    /// </returns>
+    private bool PresentsAsDiskII()
+    {
+        bool nibbleSide = false;
+        foreach (UnitDescriptor descriptor in unitTable)
+        {
+            if (descriptor.SmartPortNumber.HasValue)
+            {
+                return false;
+            }
+
+            if (descriptor.Kind == VolumeKind.Floppy525
+                && descriptor.Mode is Floppy525Mode.Nibble or Floppy525Mode.Sector
+                && floppyRuntimeStates.TryGetValue(descriptor.ProfileUnit, out FloppyRuntimeState? state)
+                && state.TrackMedia is not null)
+            {
+                nibbleSide = true;
+            }
+        }
+
+        return nibbleSide;
     }
 
     private void RegenerateFirmwareRomIfMachineOff()

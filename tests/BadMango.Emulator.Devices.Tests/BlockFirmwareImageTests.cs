@@ -64,6 +64,33 @@ public class BlockFirmwareImageTests
     }
 
     /// <summary>
+    /// Verifies a Disk II presentation keeps the boot stub and replaces the block identity.
+    /// </summary>
+    [Test]
+    public void Create_DiskIIPresentation_PublishesReadWindowAndControlByte()
+    {
+        byte[] image = BlockFirmwareImage.Create(slot: 5, unitCount: 1, anyRemovable: true, presentAsDiskII: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(image[0x01], Is.EqualTo(0x20));
+            Assert.That(image[0x03], Is.EqualTo(0x00));
+            Assert.That(image[0x05], Is.EqualTo(0x03));
+            Assert.That(image[0x07], Is.EqualTo(DiskIIRelocatedReadWindow.ControlByte));
+            Assert.That(image[0x08], Is.EqualTo(0x4C));
+            Assert.That(image[0x09], Is.EqualTo(0x10));
+            Assert.That(image[0x5C], Is.EqualTo(0xEA));
+            Assert.That(image[0x60], Is.EqualTo(0x4C));
+            Assert.That(image[0x61], Is.EqualTo((byte)BlockFirmwareImage.NonScanFailureOffset));
+            Assert.That(image[0x62], Is.EqualTo(0xC5));
+            Assert.That(image[DiskIIRelocatedReadWindow.FirstOffset], Is.EqualTo(0x49));
+            Assert.That(image[DiskIIRelocatedReadWindow.LastOffset], Is.EqualTo(0xEE));
+            Assert.That(image[0xFF], Is.EqualTo(0x00));
+            Assert.That(image[0xFB], Is.EqualTo(0x00));
+        });
+    }
+
+    /// <summary>
     /// Verifies the slot 5 firmware image.
     /// </summary>
     [Test]
