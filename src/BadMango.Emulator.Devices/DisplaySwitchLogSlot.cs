@@ -19,6 +19,14 @@ internal sealed class DisplaySwitchLogSlot
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         Events = new DisplaySwitchEvent[capacity];
         CapturedState = new Pocket2CapturedState(this);
+        CapturedFrame = new CapturedFrame<Pocket2CapturedState>(
+            0,
+            0,
+            0,
+            CapturedState,
+            Events,
+            0,
+            false);
     }
 
     /// <summary>
@@ -30,6 +38,12 @@ internal sealed class DisplaySwitchLogSlot
     /// Gets the captured memory state owned by this slot.
     /// </summary>
     internal Pocket2CapturedState CapturedState { get; }
+
+    /// <summary>
+    /// Gets the reusable captured-frame view over <see cref="CapturedState"/> and <see cref="Events"/>.
+    /// </summary>
+    /// <value>Refreshed in place when the consumer takes this slot. Valid only while the slot is held.</value>
+    internal CapturedFrame<Pocket2CapturedState> CapturedFrame { get; }
 
     /// <summary>
     /// Gets or sets the number of live events in <see cref="Events"/>.

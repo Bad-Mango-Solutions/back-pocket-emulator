@@ -35,7 +35,13 @@ public sealed class CapturedFrame<TState>
     private static readonly VideoWriteEvent[] EmptyWrites = [];
 
     private readonly DisplaySwitchEvent[] switchEvents;
-    private readonly int switchCount;
+    private int switchCount;
+    private ulong sequence;
+    private ulong cycle;
+    private ulong frameStartCycle;
+    private bool logOverflowed;
+    private DisplaySwitchState endSwitches;
+    private uint firstDroppedCycleInFrame;
     private VideoWriteEvent[] writeEvents = EmptyWrites;
     private int writeCount;
     private bool writeLogOverflowed;
@@ -80,34 +86,34 @@ public sealed class CapturedFrame<TState>
         ArgumentOutOfRangeException.ThrowIfNegative(switchCount);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(switchCount, switchEvents.Length);
 
-        Sequence = sequence;
-        Cycle = cycle;
-        FrameStartCycle = frameStartCycle;
+        this.sequence = sequence;
+        this.cycle = cycle;
+        this.frameStartCycle = frameStartCycle;
         State = state;
         this.switchEvents = switchEvents;
         this.switchCount = switchCount;
-        LogOverflowed = logOverflowed;
-        EndSwitches = endSwitches;
-        FirstDroppedCycleInFrame = firstDroppedCycleInFrame;
+        this.logOverflowed = logOverflowed;
+        this.endSwitches = endSwitches;
+        this.firstDroppedCycleInFrame = firstDroppedCycleInFrame;
     }
 
     /// <summary>
     /// Gets the frame sequence.
     /// </summary>
     /// <value>0 means none yet. Published frames start at 1.</value>
-    public ulong Sequence { get; }
+    public ulong Sequence { get => sequence; }
 
     /// <summary>
     /// Gets the cycle the frame was captured at.
     /// </summary>
     /// <value>The VBlank-start cycle, or the cycle of an explicit frame request.</value>
-    public ulong Cycle { get; }
+    public ulong Cycle { get => cycle; }
 
     /// <summary>
     /// Gets the cycle the frame window opened on.
     /// </summary>
-    /// <value>The previous VBlank start.</value>
-    public ulong FrameStartCycle { get; }
+    /// <value>The previous VBlank start. Zero when the slot view was refreshed without one.</value>
+    public ulong FrameStartCycle { get => frameStartCycle; }
 
     /// <summary>
     /// Gets the machine-specific snapshot: memory, glyphs, and the switches at the window start.
@@ -125,7 +131,7 @@ public sealed class CapturedFrame<TState>
     /// Gets a value indicating whether the switch log dropped events after it filled.
     /// </summary>
     /// <value><see langword="true"/> when the log overflowed.</value>
-    public bool LogOverflowed { get; }
+    public bool LogOverflowed { get => logOverflowed; }
 
     /// <summary>
     /// Gets the switch state at the end of an overflowed frame.
@@ -134,7 +140,7 @@ public sealed class CapturedFrame<TState>
     /// The live switches when the slot was published. The scanner applies this from
     /// <see cref="FirstDroppedCycleInFrame"/> onward when <see cref="LogOverflowed"/> is set.
     /// </value>
-    public DisplaySwitchState EndSwitches { get; }
+    public DisplaySwitchState EndSwitches { get => endSwitches; }
 
     /// <summary>
     /// Gets the cycle of the first switch event the log could not store.
@@ -143,7 +149,7 @@ public sealed class CapturedFrame<TState>
     /// Counted from the frame-window start. Meaningful when <see cref="LogOverflowed"/> is set;
     /// otherwise zero.
     /// </value>
-    public uint FirstDroppedCycleInFrame { get; }
+    public uint FirstDroppedCycleInFrame { get => firstDroppedCycleInFrame; }
 
     /// <summary>
     /// Gets the reserved video-write log.
@@ -159,6 +165,43 @@ public sealed class CapturedFrame<TState>
     /// </summary>
     /// <value><see langword="false"/> unless a test attached an overflowed synthetic log.</value>
     public bool WriteLogOverflowed => writeLogOverflowed;
+
+    /// <summary>
+    /// Updates this view in place from the slot that owns it. The event array and
+    /// <see cref="State"/> stay the ones passed to the constructor.
+    /// </summary>
+    /// <param name="publishedSequence">The frame sequence. Published frames start at 1.</param>
+    /// <param name="publishedCycle">The cycle the frame was captured at.</param>
+    /// <param name="publishedFrameStartCycle">
+    /// The cycle the frame window opened on. The capture slot does not store this; callers pass 0.
+    /// </param>
+    /// <param name="publishedSwitchCount">How many leading switch-log entries are live.</param>
+    /// <param name="publishedLogOverflowed"><see langword="true"/> when further switch events were dropped.</param>
+    /// <param name="publishedEndSwitches">The live switch state at publish. Used when the log overflowed.</param>
+    /// <param name="publishedFirstDroppedCycle">The cycle of the first dropped switch event.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="publishedSwitchCount"/> is negative or past the end of the switch log.
+    /// </exception>
+    internal void Refresh(
+        ulong publishedSequence,
+        ulong publishedCycle,
+        ulong publishedFrameStartCycle,
+        int publishedSwitchCount,
+        bool publishedLogOverflowed,
+        DisplaySwitchState publishedEndSwitches,
+        uint publishedFirstDroppedCycle)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(publishedSwitchCount);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(publishedSwitchCount, switchEvents.Length);
+
+        sequence = publishedSequence;
+        cycle = publishedCycle;
+        frameStartCycle = publishedFrameStartCycle;
+        switchCount = publishedSwitchCount;
+        logOverflowed = publishedLogOverflowed;
+        endSwitches = publishedEndSwitches;
+        firstDroppedCycleInFrame = publishedFirstDroppedCycle;
+    }
 
     /// <summary>
     /// Attaches a synthetic write log for tests. Production capture never calls this.

@@ -18,8 +18,8 @@ namespace BadMango.Emulator.Devices;
 /// </para>
 /// <para>
 /// The buffer returns to the pool only when the table is empty and the slot is no longer
-/// the cache entry for the latest sequence. Debug builds then fill the pixel buffer with
-/// <c>0xDEADBEEF</c>.
+/// the cache entry for the latest sequence. Debug builds then fill pixels with
+/// <see cref="VideoPoison.Pixel"/> and, when the slot holds one, poison the signal buffers too.
 /// </para>
 /// </remarks>
 internal sealed class FrameSlot
@@ -77,6 +77,12 @@ internal sealed class FrameSlot
             }
         }
     }
+
+    /// <summary>
+    /// Gets the writable pixel buffer. Callers write it only while the slot is free and the hub lock is held.
+    /// </summary>
+    /// <value>The exact-length pixel array. Empty when this slot holds a signal.</value>
+    internal Span<uint> PixelBuffer { get => pixels; }
 
     /// <summary>
     /// Gets the frame identity stored at publish time.
@@ -252,6 +258,28 @@ internal sealed class FrameSlot
     }
 
     /// <summary>
+    /// Publishes a frame whose pixels were already written to <see cref="PixelBuffer"/>.
+    /// </summary>
+    /// <param name="frameInfo">The sequence, cycle, and geometry.</param>
+    /// <returns><see langword="false"/> when the slot is already published.</returns>
+    internal bool TryCommitFrame(VideoFrameInfo frameInfo)
+    {
+        lock (gate)
+        {
+            if (inUse)
+            {
+                return false;
+            }
+
+            signal = null;
+            info = frameInfo;
+            inUse = true;
+            cached = true;
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Drops the cache flag. Retires the slot when nobody still holds it.
     /// </summary>
     internal void DemoteFromCache()
@@ -321,10 +349,14 @@ internal sealed class FrameSlot
     private void Retire()
     {
         cached = false;
-        signal = null;
 #if DEBUG
-        Array.Fill(pixels, 0xDEADBEEFu);
+        Array.Fill(pixels, VideoPoison.Pixel);
+        if (signal is IDebugPoisonable poisonable)
+        {
+            poisonable.Poison();
+        }
 #endif
+        signal = null;
         inUse = false;
     }
 }
