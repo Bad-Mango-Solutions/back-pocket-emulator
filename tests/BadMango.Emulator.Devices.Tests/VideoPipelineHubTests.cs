@@ -467,8 +467,10 @@ public sealed class VideoPipelineHubTests
     /// Signal generation and every composite provider's provide allocate nothing after warm-up.
     /// </summary>
     [Test]
+    [NonParallelizable]
     public void SignalAndFrameAcquire_AllocateZeroBytes_For1000Iterations()
     {
+        const int WarmupIterations = 64;
         (VideoDevice video, _) = CreateVideo();
         var composite = new Composite560HubOutput(new Composite560Out());
         using var hub = CreateHub(video, new Pocket2VideoScanner(), [composite], Logger.None);
@@ -478,23 +480,42 @@ public sealed class VideoPipelineHubTests
             providers[i] = FrameProviders.For<ICompositeSignal>()[i];
         }
 
-        for (int i = 0; i < 3; i++)
+        ulong sequence = 1;
+        bool warmupFailed = false;
+        for (int i = 0; i < WarmupIterations; i++)
         {
-            video.CaptureAndPublishForTest((ulong)(i + 1));
-            Assert.That(hub.TryAcquireSignal(composite, out SignalLease<ICompositeSignal> warmSignal), Is.True);
+            video.CaptureAndPublishForTest(sequence);
+            sequence++;
+            if (!hub.TryAcquireSignal(composite, out SignalLease<ICompositeSignal> warmSignal))
+            {
+                warmupFailed = true;
+                break;
+            }
+
+            _ = warmSignal.Signal.Sequence;
             warmSignal.Dispose();
             for (int providerIndex = 0; providerIndex < providers.Length; providerIndex++)
             {
-                Assert.That(hub.TryAcquireFrame(composite, providers[providerIndex], out VideoFrame warmFrame), Is.True);
+                if (!hub.TryAcquireFrame(composite, providers[providerIndex], out VideoFrame warmFrame))
+                {
+                    warmupFailed = true;
+                    break;
+                }
+
+                _ = warmFrame.Pixels.Span[0];
                 warmFrame.Dispose();
             }
         }
+
+        Assert.That(warmupFailed, Is.False, "Warm-up acquire failed.");
+        CollectBeforeMeasure();
 
         bool signalFailed = false;
         long signalBefore = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < MeasuredIterations; i++)
         {
-            video.CaptureAndPublishForTest((ulong)(i + 100));
+            video.CaptureAndPublishForTest(sequence);
+            sequence++;
             if (!hub.TryAcquireSignal(composite, out SignalLease<ICompositeSignal> lease))
             {
                 signalFailed = true;
@@ -516,10 +537,12 @@ public sealed class VideoPipelineHubTests
         var frameFailed = new bool[providers.Length];
         for (int providerIndex = 0; providerIndex < providers.Length; providerIndex++)
         {
+            CollectBeforeMeasure();
             long before = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < MeasuredIterations; i++)
             {
-                video.CaptureAndPublishForTest((ulong)(i + 2_000 + (providerIndex * MeasuredIterations)));
+                video.CaptureAndPublishForTest(sequence);
+                sequence++;
                 if (!hub.TryAcquireFrame(composite, providers[providerIndex], out VideoFrame frame))
                 {
                     frameFailed[providerIndex] = true;
@@ -812,6 +835,13 @@ public sealed class VideoPipelineHubTests
         }
 
         return count;
+    }
+
+    private static void CollectBeforeMeasure()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
     }
 
     private static VideoPipelineHub<Pocket2CapturedState> CreateHub(
