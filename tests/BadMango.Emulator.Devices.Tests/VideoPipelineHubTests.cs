@@ -45,7 +45,7 @@ public sealed class VideoPipelineHubTests
         Assert.That(video.GetReadySwitchLogSlot().Sequence, Is.EqualTo(1ul));
 
         Assert.That(hub.TryAcquireSignal(composite, out SignalLease<ICompositeSignal> held), Is.True);
-        try
+        using (held)
         {
             Assert.Multiple(() =>
             {
@@ -70,10 +70,6 @@ public sealed class VideoPipelineHubTests
                 Assert.That(held.Signal.Sequence, Is.EqualTo(1ul));
                 Assert.That(held.Signal.Cycle, Is.EqualTo(40ul));
             });
-        }
-        finally
-        {
-            held.Dispose();
         }
 
         ram[0x0400] = 0x33;
