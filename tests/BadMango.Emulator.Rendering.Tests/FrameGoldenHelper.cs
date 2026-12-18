@@ -20,6 +20,21 @@ public static class FrameGoldenHelper
     /// </summary>
     public const string UpdateGoldenEnvironmentVariable = "BPE_UPDATE_FRAME_GOLDENS";
 
+    /// <summary>
+    /// File id for <see cref="NtscDecoder.FilteredYiq"/> frame goldens.
+    /// </summary>
+    public const string NtscYiqFileId = "ntsc_yiq";
+
+    /// <summary>
+    /// File id for four-dot NTSC frames that draw text lines in white.
+    /// </summary>
+    public const string NtscMonoTextFileId = "ntsc_monotext";
+
+    /// <summary>
+    /// File id for filtered-YIQ frames that draw text lines in white.
+    /// </summary>
+    public const string NtscYiqMonoTextFileId = "ntsc_yiq_monotext";
+
     private const string SignalSuffix = ".signal.gz";
 
     /// <summary>
@@ -45,6 +60,28 @@ public static class FrameGoldenHelper
     /// </summary>
     /// <value>An <see cref="NtscFrameProvider"/> constructed with <see cref="NtscOptions"/>.</value>
     public static NtscFrameProvider Ntsc { get; } = new();
+
+    /// <summary>
+    /// Gets the NTSC provider pinned to <see cref="NtscDecoder.FilteredYiq"/>.
+    /// </summary>
+    /// <value>An <see cref="NtscFrameProvider"/> whose decoder is filtered YIQ.</value>
+    public static NtscFrameProvider NtscYiq { get; } = new(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
+
+    /// <summary>
+    /// Gets the four-dot NTSC provider that draws text lines in white.
+    /// </summary>
+    /// <value>An <see cref="NtscFrameProvider"/> with <see cref="NtscOptions.MonochromeTextLines"/> set.</value>
+    public static NtscFrameProvider NtscMonoText { get; } = new(new NtscOptions { MonochromeTextLines = true });
+
+    /// <summary>
+    /// Gets the filtered-YIQ provider that draws text lines in white.
+    /// </summary>
+    /// <value>
+    /// An <see cref="NtscFrameProvider"/> with <see cref="NtscDecoder.FilteredYiq"/> and
+    /// <see cref="NtscOptions.MonochromeTextLines"/> set.
+    /// </value>
+    public static NtscFrameProvider NtscYiqMonoText { get; } =
+        new(new NtscOptions { Decoder = NtscDecoder.FilteredYiq, MonochromeTextLines = true });
 
     /// <summary>
     /// Enumerates the signal-golden matrix. Graphics-only modes do not vary ALTCHAR or flash.
@@ -123,6 +160,17 @@ public static class FrameGoldenHelper
         gzip.CopyTo(memory);
         return GoldenCompositeSignal.FromPayload(memory.ToArray(), path);
     }
+
+    /// <summary>
+    /// Reports whether <paramref name="mode"/> has a four-row text window under graphics.
+    /// </summary>
+    /// <param name="mode">The video mode from a signal-golden name.</param>
+    /// <returns><see langword="true"/> for the four mixed modes.</returns>
+    public static bool IsMixedMode(VideoMode mode) =>
+        mode is VideoMode.LoResMixed
+            or VideoMode.DoubleLoResMixed
+            or VideoMode.HiResMixed
+            or VideoMode.DoubleHiResMixed;
 
     /// <summary>
     /// Gets the stem of a signal golden, without <c>.signal.gz</c>.
@@ -234,9 +282,11 @@ public static class FrameGoldenHelper
     }
 
     /// <summary>
-    /// Renders every signal golden through the three phosphor providers and
-    /// <see cref="NtscFrameProvider"/>, and the hand-built RGB samples through
-    /// <see cref="RgbFrameProvider"/>, and writes the PNGs.
+    /// Renders every signal golden through the three phosphor providers,
+    /// <see cref="NtscFrameProvider"/> with the exact options, and
+    /// <see cref="NtscFrameProvider"/> with <see cref="NtscDecoder.FilteredYiq"/>.
+    /// Mixed-mode signals are also rendered with crisp white text lines.
+    /// Hand-built RGB samples go through <see cref="RgbFrameProvider"/>. The method writes the PNGs.
     /// </summary>
     public static void WriteAll()
     {
@@ -256,6 +306,42 @@ public static class FrameGoldenHelper
             uint[] ntscPixels = new uint[ntscGeometry.Stride * ntscGeometry.Height];
             Ntsc.Provide(signal, ntscPixels);
             WriteFrame(FrameFileName(stem, Ntsc.Id), ntscPixels, ntscGeometry.Width, ntscGeometry.Height, ntscGeometry.Stride);
+
+            VideoFrameGeometry yiqGeometry = NtscYiq.GetOutputGeometry(signal);
+            uint[] yiqPixels = new uint[yiqGeometry.Stride * yiqGeometry.Height];
+            NtscYiq.Provide(signal, yiqPixels);
+            WriteFrame(
+                FrameFileName(stem, NtscYiqFileId),
+                yiqPixels,
+                yiqGeometry.Width,
+                yiqGeometry.Height,
+                yiqGeometry.Stride);
+
+            ParseSignalName(path, out VideoMode mode, out _, out _, out _);
+            if (!IsMixedMode(mode))
+            {
+                continue;
+            }
+
+            VideoFrameGeometry monoGeometry = NtscMonoText.GetOutputGeometry(signal);
+            uint[] monoPixels = new uint[monoGeometry.Stride * monoGeometry.Height];
+            NtscMonoText.Provide(signal, monoPixels);
+            WriteFrame(
+                FrameFileName(stem, NtscMonoTextFileId),
+                monoPixels,
+                monoGeometry.Width,
+                monoGeometry.Height,
+                monoGeometry.Stride);
+
+            VideoFrameGeometry yiqMonoGeometry = NtscYiqMonoText.GetOutputGeometry(signal);
+            uint[] yiqMonoPixels = new uint[yiqMonoGeometry.Stride * yiqMonoGeometry.Height];
+            NtscYiqMonoText.Provide(signal, yiqMonoPixels);
+            WriteFrame(
+                FrameFileName(stem, NtscYiqMonoTextFileId),
+                yiqMonoPixels,
+                yiqMonoGeometry.Width,
+                yiqMonoGeometry.Height,
+                yiqMonoGeometry.Stride);
         }
 
         var rgb = new RgbFrameProvider();

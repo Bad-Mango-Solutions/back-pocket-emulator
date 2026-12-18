@@ -20,4 +20,11 @@ public sealed record NtscOptions : FrameProviderOptions
     /// </summary>
     /// <value>Zero is the exact default.</value>
     public int ColorKillerLagLines { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether burst-on lines flagged <see cref="ScanlineFlags.Text"/>
+    /// are drawn as crisp white monochrome.
+    /// </summary>
+    /// <value><see langword="false"/> leaves those lines on the selected color decoder.</value>
+    public bool MonochromeTextLines { get; init; }
 }

@@ -26,6 +26,11 @@ using BadMango.Emulator.Devices.Interfaces;
 /// set). 80-column text needs only 80COL. Without captured auxiliary memory those modes fall
 /// back to the 40-column sibling, so a later output can render them from <see cref="ScanMode"/> alone.
 /// </para>
+/// <para>
+/// <see cref="ScanlineFlags.ColorBurst"/> follows <c>TEXT</c> at the burst sample and stays set on
+/// mixed text rows. <see cref="ScanlineFlags.Text"/> is set for a full text line and for a mixed
+/// text row, using that same switch snapshot.
+/// </para>
 /// </remarks>
 public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
 {
@@ -96,9 +101,15 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
                 overflowApplied = logOverflowed && burstCycle >= firstDroppedCycle;
             }
 
-            flags[y] = switches[DisplaySwitch.Text] ? ScanlineFlags.None : ScanlineFlags.ColorBurst;
-
             bool mixedTextRow = ScannerAddress.IsMixedTextLine(y);
+            ScanlineFlags lineFlags = switches[DisplaySwitch.Text] ? ScanlineFlags.None : ScanlineFlags.ColorBurst;
+            if (switches[DisplaySwitch.Text] || (switches[DisplaySwitch.Mixed] && mixedTextRow))
+            {
+                lineFlags |= ScanlineFlags.Text;
+            }
+
+            flags[y] = lineFlags;
+
             int glyphRow = y % GlyphRowCount;
             int lineOffset = y * ScannerAddress.FetchesPerLine;
             uint lastFetch = lineStart + (uint)ScannerAddress.HorizontalBlankCycles + (uint)(ScannerAddress.FetchesPerLine - 1);

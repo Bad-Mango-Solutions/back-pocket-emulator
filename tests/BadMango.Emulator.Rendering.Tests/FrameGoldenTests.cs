@@ -8,9 +8,9 @@ using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
-/// Pins every step-5b signal golden through the phosphor providers and
-/// <see cref="NtscFrameProvider"/>, and the hand-built RGB signals through
-/// <see cref="RgbFrameProvider"/>, to checked-in PNGs.
+/// Pins every step-5b signal golden through the phosphor providers,
+/// <see cref="NtscFrameProvider"/>, and <see cref="NtscDecoder.FilteredYiq"/>,
+/// and the hand-built RGB signals through <see cref="RgbFrameProvider"/>, to checked-in PNGs.
 /// </summary>
 [TestFixture]
 public sealed class FrameGoldenTests
@@ -54,6 +54,42 @@ public sealed class FrameGoldenTests
         foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
         {
             yield return new TestCaseData(path).SetName($"{FrameGoldenHelper.SignalStem(path)}_ntsc");
+        }
+    }
+
+    /// <summary>
+    /// Gets every signal golden through <see cref="NtscDecoder.FilteredYiq"/>.
+    /// </summary>
+    /// <returns>One case per signal file.</returns>
+    public static IEnumerable<TestCaseData> NtscYiqCells()
+    {
+        foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
+        {
+            yield return new TestCaseData(path).SetName($"{FrameGoldenHelper.SignalStem(path)}_ntsc_yiq");
+        }
+    }
+
+    /// <summary>
+    /// Gets every mixed-mode signal golden through four-dot NTSC with crisp text lines.
+    /// </summary>
+    /// <returns>One case per mixed-mode signal file.</returns>
+    public static IEnumerable<TestCaseData> NtscMonoTextCells()
+    {
+        foreach (string path in MixedSignalPaths())
+        {
+            yield return new TestCaseData(path).SetName($"{FrameGoldenHelper.SignalStem(path)}_ntsc_monotext");
+        }
+    }
+
+    /// <summary>
+    /// Gets every mixed-mode signal golden through filtered YIQ with crisp text lines.
+    /// </summary>
+    /// <returns>One case per mixed-mode signal file.</returns>
+    public static IEnumerable<TestCaseData> NtscYiqMonoTextCells()
+    {
+        foreach (string path in MixedSignalPaths())
+        {
+            yield return new TestCaseData(path).SetName($"{FrameGoldenHelper.SignalStem(path)}_ntsc_yiq_monotext");
         }
     }
 
@@ -128,6 +164,53 @@ public sealed class FrameGoldenTests
     }
 
     /// <summary>
+    /// Verifies one filtered-YIQ NTSC frame matches its PNG golden.
+    /// </summary>
+    /// <param name="signalPath">The step-5b signal golden.</param>
+    [TestCaseSource(nameof(NtscYiqCells))]
+    public void NtscYiqFrame_MatchesStoredPng(string signalPath)
+    {
+        GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
+        NtscFrameProvider provider = FrameGoldenHelper.NtscYiq;
+        Assert.That(provider.Options, Is.EqualTo(new NtscOptions { Decoder = NtscDecoder.FilteredYiq }));
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        string fileName = FrameGoldenHelper.FrameFileName(
+            FrameGoldenHelper.SignalStem(signalPath),
+            FrameGoldenHelper.NtscYiqFileId);
+        AssertStoredPng(pixels, geometry, fileName);
+    }
+
+    /// <summary>
+    /// Verifies one four-dot frame with crisp text lines matches its PNG golden.
+    /// </summary>
+    /// <param name="signalPath">The step-5b mixed-mode signal golden.</param>
+    [TestCaseSource(nameof(NtscMonoTextCells))]
+    public void NtscMonoTextFrame_MatchesStoredPng(string signalPath)
+    {
+        AssertNtscOptionsFrame(
+            signalPath,
+            FrameGoldenHelper.NtscMonoText,
+            new NtscOptions { MonochromeTextLines = true },
+            FrameGoldenHelper.NtscMonoTextFileId);
+    }
+
+    /// <summary>
+    /// Verifies one filtered-YIQ frame with crisp text lines matches its PNG golden.
+    /// </summary>
+    /// <param name="signalPath">The step-5b mixed-mode signal golden.</param>
+    [TestCaseSource(nameof(NtscYiqMonoTextCells))]
+    public void NtscYiqMonoTextFrame_MatchesStoredPng(string signalPath)
+    {
+        AssertNtscOptionsFrame(
+            signalPath,
+            FrameGoldenHelper.NtscYiqMonoText,
+            new NtscOptions { Decoder = NtscDecoder.FilteredYiq, MonochromeTextLines = true },
+            FrameGoldenHelper.NtscYiqMonoTextFileId);
+    }
+
+    /// <summary>
     /// Verifies one RGB sample matches its PNG golden.
     /// </summary>
     /// <param name="sampleName">The hand-built sample name.</param>
@@ -140,6 +223,33 @@ public sealed class FrameGoldenTests
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
         AssertStoredPng(pixels, geometry, FrameGoldenHelper.RgbFrameFileName(sampleName));
+    }
+
+    private static IEnumerable<string> MixedSignalPaths()
+    {
+        foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
+        {
+            FrameGoldenHelper.ParseSignalName(path, out VideoMode mode, out _, out _, out _);
+            if (FrameGoldenHelper.IsMixedMode(mode))
+            {
+                yield return path;
+            }
+        }
+    }
+
+    private static void AssertNtscOptionsFrame(
+        string signalPath,
+        NtscFrameProvider provider,
+        NtscOptions options,
+        string fileId)
+    {
+        GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
+        Assert.That(provider.Options, Is.EqualTo(options));
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        string fileName = FrameGoldenHelper.FrameFileName(FrameGoldenHelper.SignalStem(signalPath), fileId);
+        AssertStoredPng(pixels, geometry, fileName);
     }
 
     private static void AssertStoredPng(ReadOnlySpan<uint> pixels, VideoFrameGeometry geometry, string fileName)

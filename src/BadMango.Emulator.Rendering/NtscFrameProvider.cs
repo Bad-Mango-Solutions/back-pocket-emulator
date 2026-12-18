@@ -8,21 +8,29 @@ using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
-/// NTSC composite monitor. Lines with color burst are decoded with a four-dot window;
+/// NTSC composite monitor. Lines with color burst use the configured decoder;
 /// lines without burst are white monochrome.
 /// </summary>
 /// <remarks>
 /// <para>
-/// For dot <c>x</c> on a burst line, the window is dots <c>x−3</c> through <c>x</c>
-/// (dots before 0 are off). The oldest dot is bit 0. That nibble rotates left by
-/// <c>(x + 1) mod 4</c> and indexes the 16-color Apple II palette. A solid lo-res,
-/// double lo-res, or double hi-res area therefore decodes to its own nibble. Hi-res
-/// yields its six colors, and adjacent on dots become white. Edges keep the natural
-/// one- to three-dot fringes. The palette copies live in <see cref="NtscWindowDecode"/>.
+/// <see cref="NtscDecoder.FourDotWindow"/> is the exact default. For dot <c>x</c> on a
+/// burst line, the window is dots <c>x−3</c> through <c>x</c> (dots before 0 are off).
+/// The oldest dot is bit 0. That nibble rotates left by <c>(x + 1) mod 4</c> and indexes
+/// the 16-color Apple II palette. A solid lo-res, double lo-res, or double hi-res area
+/// therefore decodes to its own nibble. Hi-res yields its six colors, and adjacent on
+/// dots become white. Edges keep the natural one- to three-dot fringes. The palette
+/// copies live in <see cref="NtscWindowDecode"/>.
+/// </para>
+/// <para>
+/// <see cref="NtscDecoder.FilteredYiq"/> reads a centered 9-dot window through a phase
+/// lookup table. Solid 4-dot colors stay flat, and a narrow stroke keeps a bright center.
+/// The tables live in <see cref="NtscYiqDecode"/>.
 /// </para>
 /// <para>
 /// A burst-off line uses the same white phosphor and background as
-/// <see cref="GreyscaleFrameProvider"/>. Each scanline is written twice.
+/// <see cref="GreyscaleFrameProvider"/> for either decoder. When
+/// <see cref="NtscOptions.MonochromeTextLines"/> is set, a burst-on line flagged
+/// <see cref="ScanlineFlags.Text"/> uses that same white expansion. Each scanline is written twice.
 /// </para>
 /// </remarks>
 public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
@@ -88,12 +96,33 @@ public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
     /// <summary>
     /// Writes the NTSC frame for <paramref name="signal"/>.
     /// </summary>
-    /// <param name="signal">The composite signal. Burst selects color or white monochrome per line.</param>
+    /// <param name="signal">The composite signal. Burst and the text flag select color or white monochrome per line.</param>
     /// <param name="bgraOutput">The destination pixels.</param>
+    /// <remarks>
+    /// <see cref="NtscDecoder.FourDotWindow"/> calls <see cref="NtscWindowDecode.Provide"/>.
+    /// <see cref="NtscDecoder.FilteredYiq"/> calls <see cref="NtscYiqDecode.Provide"/>.
+    /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// Thrown when <paramref name="bgraOutput"/> is shorter than stride times height.
     /// </exception>
-    public void Provide(ICompositeSignal signal, Span<uint> bgraOutput) =>
-        NtscWindowDecode.Provide(signal, bgraOutput);
+    /// <exception cref="NotSupportedException">
+    /// Thrown when the configured decoder is not <see cref="NtscDecoder.FourDotWindow"/> or
+    /// <see cref="NtscDecoder.FilteredYiq"/>. Construction rejects that value first.
+    /// </exception>
+    public void Provide(ICompositeSignal signal, Span<uint> bgraOutput)
+    {
+        switch (configured.Decoder)
+        {
+            case NtscDecoder.FourDotWindow:
+                NtscWindowDecode.Provide(signal, bgraOutput, configured.MonochromeTextLines);
+                return;
+            case NtscDecoder.FilteredYiq:
+                NtscYiqDecode.Provide(signal, bgraOutput, configured.MonochromeTextLines);
+                return;
+            default:
+                throw new NotSupportedException(
+                    "NTSC decoders other than the four-dot window and filtered YIQ are not supported in v1.");
+        }
+    }
 }

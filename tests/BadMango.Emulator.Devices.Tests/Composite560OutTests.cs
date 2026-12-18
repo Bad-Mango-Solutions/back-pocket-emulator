@@ -277,8 +277,9 @@ public sealed class Composite560OutTests
     }
 
     /// <summary>
-    /// The signal copies the scan's burst gate. Mixed text rows keep it, and a mid-frame TEXT flip
-    /// moves it on the following line. The gate is not recomputed from the fetch mode.
+    /// The signal copies the scan's line flags. Mixed text rows keep burst and gain the text flag.
+    /// A mid-frame TEXT flip moves both bits on the following line. The flags are not recomputed
+    /// from the fetch mode.
     /// </summary>
     [Test]
     public void BurstGate_CopiesTheScan_IncludingMixedRowsAndAMidFrameFlip()
@@ -315,20 +316,31 @@ public sealed class Composite560OutTests
         {
             Assert.That(copied.LineFlags.Span[0], Is.EqualTo(ScanlineFlags.ColorBurst));
             Assert.That(copied.LineFlags.Span[1], Is.EqualTo(ScanlineFlags.None));
-            Assert.That(text.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.None));
+            Assert.That(text.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.Text));
             Assert.That(picture.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.ColorBurst));
-            Assert.That(mixedSignal.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.ColorBurst));
             AssertDots(mixedSignal, 159, 0, "00110000000000");
             AssertDots(mixedSignal, 160, 0, "11000000000000");
-            Assert.That(flipped.LineFlags.Span[100], Is.EqualTo(ScanlineFlags.None));
+            Assert.That(flipped.LineFlags.Span[100], Is.EqualTo(ScanlineFlags.Text));
             Assert.That(flipped.LineFlags.Span[101], Is.EqualTo(ScanlineFlags.ColorBurst));
-            Assert.That(flippedInBlanking.LineFlags.Span[99], Is.EqualTo(ScanlineFlags.None));
+            Assert.That(flippedInBlanking.LineFlags.Span[99], Is.EqualTo(ScanlineFlags.Text));
             Assert.That(flippedInBlanking.LineFlags.Span[100], Is.EqualTo(ScanlineFlags.ColorBurst));
+            for (int y = 0; y < 160; y++)
+            {
+                Assert.That(mixedSignal.LineFlags.Span[y], Is.EqualTo(ScanlineFlags.ColorBurst), $"mixed {y}");
+            }
+
+            for (int y = 160; y < ScannerAddress.DisplayLines; y++)
+            {
+                Assert.That(
+                    mixedSignal.LineFlags.Span[y],
+                    Is.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.Text),
+                    $"mixed {y}");
+            }
         });
 
         for (int y = 0; y < ScannerAddress.DisplayLines; y++)
         {
-            ScanlineFlags expected = y > 100 ? ScanlineFlags.ColorBurst : ScanlineFlags.None;
+            ScanlineFlags expected = y > 100 ? ScanlineFlags.ColorBurst : ScanlineFlags.Text;
             Assert.That(flipped.LineFlags.Span[y], Is.EqualTo(expected), $"line {y}");
         }
     }
