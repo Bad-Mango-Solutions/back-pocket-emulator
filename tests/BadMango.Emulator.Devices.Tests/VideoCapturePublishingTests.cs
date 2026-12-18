@@ -28,6 +28,10 @@ public sealed class VideoCapturePublishingTests
     /// <summary>
     /// Verifies published sequences start at 1 and increment, and start switches carry to the next frame.
     /// </summary>
+    /// <remarks>
+    /// The first frame's sequence and start switches are snapshotted before the next publish.
+    /// With no consumer, the producer overwrites the unconsumed ready slot on the following VBlank.
+    /// </remarks>
     [Test]
     public void CapturePublish_SequenceStartsAtOne_AndStartSwitchesCarryForward()
     {
@@ -36,6 +40,8 @@ public sealed class VideoCapturePublishingTests
 
         fixture.AdvanceToNextVBlankStart();
         DisplaySwitchLogSlot frame1 = fixture.Video.GetReadySwitchLogSlot();
+        ulong sequence1 = frame1.Sequence;
+        bool frame1Mixed = frame1.CapturedState.StartSwitches[DisplaySwitch.Mixed];
 
         fixture.Video.Record(DisplaySwitch.Page2, true);
         fixture.AdvanceToNextVBlankStart();
@@ -43,9 +49,9 @@ public sealed class VideoCapturePublishingTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(frame1.Sequence, Is.EqualTo(1ul));
+            Assert.That(sequence1, Is.EqualTo(1ul));
             Assert.That(frame2.Sequence, Is.EqualTo(2ul));
-            Assert.That(frame1.CapturedState.StartSwitches[DisplaySwitch.Mixed], Is.False);
+            Assert.That(frame1Mixed, Is.False);
             Assert.That(frame2.CapturedState.StartSwitches[DisplaySwitch.Mixed], Is.True);
             Assert.That(frame2.CapturedState.StartSwitches[DisplaySwitch.Page2], Is.False);
         });
@@ -96,7 +102,10 @@ public sealed class VideoCapturePublishingTests
             Assert.That(published.Count, Is.EqualTo(2));
             Assert.That(published.Events[0], Is.EqualTo(new DisplaySwitchEvent(100, DisplaySwitch.Page2, true)));
             Assert.That(published.Events[1], Is.EqualTo(new DisplaySwitchEvent(250, DisplaySwitch.HiRes, true)));
-            Assert.That(ReferenceEquals(back, firstPublished), Is.True);
+
+            // No consumer: the producer ping-pongs two slots, so the first published slot is ready again.
+            Assert.That(ReferenceEquals(published, firstPublished), Is.True);
+            Assert.That(ReferenceEquals(back, firstPublished), Is.False);
             Assert.That(back.Count, Is.Zero);
             Assert.That(back.Sequence, Is.EqualTo(0ul));
             Assert.That(back.Cycle, Is.EqualTo(0ul));
@@ -235,6 +244,7 @@ public sealed class VideoCapturePublishingTests
     /// <summary>
     /// Verifies a capture failure leaves the last good ready slot and its sequence published,
     /// increments CaptureErrors, skips notification, and does not consume the next sequence.
+    /// The slot identity is snapshotted before the recovery publish, which reuses that slot.
     /// </summary>
     [Test]
     public void CapturePublish_Failure_KeepsPreviousReady_IncrementsCaptureErrors_AndSkipsNotification()
@@ -252,6 +262,8 @@ public sealed class VideoCapturePublishingTests
         character.ThrowOnCopy = true;
         fixture.AdvanceToNextVBlankStart();
         DisplaySwitchLogSlot afterFailure = fixture.Video.GetReadySwitchLogSlot();
+        bool sameSlot = ReferenceEquals(published, afterFailure);
+        ulong sequenceAfterFailure = afterFailure.Sequence;
 
         character.ThrowOnCopy = false;
         fixture.AdvanceToNextVBlankStart();
@@ -260,8 +272,8 @@ public sealed class VideoCapturePublishingTests
         Assert.Multiple(() =>
         {
             Assert.That(publishedSequence, Is.EqualTo(1ul));
-            Assert.That(ReferenceEquals(published, afterFailure), Is.True);
-            Assert.That(afterFailure.Sequence, Is.EqualTo(publishedSequence));
+            Assert.That(sameSlot, Is.True);
+            Assert.That(sequenceAfterFailure, Is.EqualTo(publishedSequence));
             Assert.That(fixture.Video.GetCaptureErrors(), Is.EqualTo(1));
             Assert.That(sequences, Is.EqualTo(new[] { 1ul, 2ul }));
             Assert.That(recovered.Sequence, Is.EqualTo(2ul));

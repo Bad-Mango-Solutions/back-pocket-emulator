@@ -23,7 +23,7 @@ using BadMango.Emulator.Devices.Interfaces;
 /// A byte view of the dots requires a little-endian host.
 /// </para>
 /// </remarks>
-public sealed class Composite560Signal : ICompositeSignal
+public sealed class Composite560Signal : ICompositeSignal, ISignalPublication, IDebugPoisonable
 {
     /// <summary>
     /// Dots produced for one scanner fetch. Forty fetches make one active line.
@@ -57,6 +57,8 @@ public sealed class Composite560Signal : ICompositeSignal
 
     private readonly ulong[] dots = new ulong[ScannerAddress.DisplayLines * WordsPerLine];
     private readonly ScanlineFlags[] lineFlags = new ScanlineFlags[ScannerAddress.DisplayLines];
+    private ulong sequenceValue;
+    private ulong cycleValue;
 
     /// <summary>
     /// Gets the number of dots in one active line.
@@ -92,13 +94,13 @@ public sealed class Composite560Signal : ICompositeSignal
     /// Gets the frame sequence this signal was generated from.
     /// </summary>
     /// <value>Zero until the hub publishes the signal. Published sequences start at 1.</value>
-    public ulong Sequence => 0;
+    public ulong Sequence { get => sequenceValue; }
 
     /// <summary>
     /// Gets the machine cycle this signal was captured at.
     /// </summary>
     /// <value>Zero until the hub publishes the signal.</value>
-    public ulong Cycle => 0;
+    public ulong Cycle { get => cycleValue; }
 
     /// <summary>
     /// Gets the writable dot buffer. Generation overwrites every word.
@@ -109,6 +111,20 @@ public sealed class Composite560Signal : ICompositeSignal
     /// Gets the writable per-line flags. Generation copies the scan's burst gate here.
     /// </summary>
     internal Span<ScanlineFlags> LineFlagBuffer => lineFlags;
+
+    /// <inheritdoc />
+    void ISignalPublication.SetPublication(ulong sequence, ulong cycle)
+    {
+        sequenceValue = sequence;
+        cycleValue = cycle;
+    }
+
+    /// <inheritdoc />
+    void IDebugPoisonable.Poison()
+    {
+        Array.Fill(dots, VideoPoison.Dot);
+        Array.Fill(lineFlags, VideoPoison.Flag);
+    }
 
     /// <summary>
     /// Gets the packed dots as little-endian bytes.

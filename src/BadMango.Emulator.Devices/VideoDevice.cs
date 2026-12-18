@@ -51,7 +51,14 @@ using Serilog;
 /// </para>
 /// </remarks>
 [DeviceType("video")]
-public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwitchProvider, IResetReceiver, ICycleStampedDisplaySwitchLog, IFloatingBusSource
+public sealed class VideoDevice :
+    IVideoDevice,
+    IDisplaySwitchReceiver,
+    ISoftSwitchProvider,
+    IResetReceiver,
+    ICycleStampedDisplaySwitchLog,
+    IFloatingBusSource,
+    ICaptureSource<Pocket2CapturedState>
 {
     /// <summary>
     /// Cycles per video frame for NTSC timing (~60 Hz).
@@ -75,6 +82,17 @@ public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwi
     /// Capacity of each frame slot's switch-log event array.
     /// </summary>
     internal const int SwitchLogCapacity = 4096;
+
+    /// <summary>
+    /// Bits of <see cref="readySwitchLogSlotIndex"/> that store the slot index.
+    /// Higher bits are the fresh flag and, later, recorder spare slots.
+    /// </summary>
+    internal const int SwitchLogSlotIndexMask = 3;
+
+    /// <summary>
+    /// Fresh flag stored with the ready slot index. The producer sets it; the consumer clears it.
+    /// </summary>
+    internal const int SwitchLogSlotFreshBit = 4;
 
     private const byte StatusBitSet = 0x80;
     private const byte StatusBitClear = 0x00;
@@ -138,6 +156,7 @@ public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwi
     private int backSwitchLogSlotIndex;
     private int frontSwitchLogSlotIndex = 2;
     private int readySwitchLogSlotIndex = 1;
+    private bool frontSlotHeld;
     private DisplaySwitchState currentSwitches = DisplaySwitchState.Default;
     private Action<ulong>[] capturePublishedHandlers = [];
 
@@ -259,6 +278,18 @@ public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwi
 
     /// <inheritdoc />
     public bool IsDoubleHiRes => doubleHiResMode;
+
+    /// <inheritdoc />
+    ulong ICaptureSource<Pocket2CapturedState>.PublishedSequence { get => nextCaptureSequence; }
+
+    /// <inheritdoc />
+    long ICaptureSource<Pocket2CapturedState>.SwitchEvents { get => GetSwitchEvents(); }
+
+    /// <inheritdoc />
+    long ICaptureSource<Pocket2CapturedState>.SwitchLogOverflows { get => GetSwitchLogOverflows(); }
+
+    /// <inheritdoc />
+    long ICaptureSource<Pocket2CapturedState>.CaptureErrors { get => GetCaptureErrors(); }
 
     /// <summary>
     /// Gets or sets a value indicating whether vertical blanking is in progress.
@@ -563,6 +594,32 @@ public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwi
         NoteSwitchLogOverflow(cycleInFrame);
     }
 
+    /// <inheritdoc />
+    bool ICaptureSource<Pocket2CapturedState>.TryConsumeFront(out CapturedFrame<Pocket2CapturedState> frame)
+    {
+        int observed = Volatile.Read(ref readySwitchLogSlotIndex);
+        if (frontSlotHeld && (observed & SwitchLogSlotFreshBit) == 0)
+        {
+            frame = switchLogSlots[frontSwitchLogSlotIndex].CapturedFrame;
+            return frame.Sequence != 0;
+        }
+
+        int previous = Interlocked.Exchange(ref readySwitchLogSlotIndex, frontSwitchLogSlotIndex);
+        frontSwitchLogSlotIndex = previous & SwitchLogSlotIndexMask;
+        frontSlotHeld = true;
+        DisplaySwitchLogSlot slot = switchLogSlots[frontSwitchLogSlotIndex];
+        slot.CapturedFrame.Refresh(
+            slot.Sequence,
+            slot.Cycle,
+            0,
+            slot.Count,
+            slot.LogOverflowed,
+            slot.EndSwitches,
+            slot.FirstDroppedCycleInFrame);
+        frame = slot.CapturedFrame;
+        return frame.Sequence != 0;
+    }
+
     /// <summary>
     /// Gets the back slot the emulator thread writes switch events into.
     /// </summary>
@@ -570,10 +627,29 @@ public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwi
     internal DisplaySwitchLogSlot GetBackSwitchLogSlot() => switchLogSlots[backSwitchLogSlotIndex];
 
     /// <summary>
-    /// Gets the currently published ready slot.
+    /// Gets the currently published ready slot. The fresh flag is masked off the index.
     /// </summary>
-    /// <returns>The slot index published by the latest capture.</returns>
-    internal DisplaySwitchLogSlot GetReadySwitchLogSlot() => switchLogSlots[Volatile.Read(ref readySwitchLogSlotIndex)];
+    /// <returns>The slot published by the latest capture.</returns>
+    internal DisplaySwitchLogSlot GetReadySwitchLogSlot() =>
+        switchLogSlots[Volatile.Read(ref readySwitchLogSlotIndex) & SwitchLogSlotIndexMask];
+
+    /// <summary>
+    /// Gets the raw ready-slot word, including the fresh flag.
+    /// </summary>
+    /// <returns>The value stored by the latest producer or consumer exchange.</returns>
+    internal int GetReadySwitchLogSlotWord() => Volatile.Read(ref readySwitchLogSlotIndex);
+
+    /// <summary>
+    /// Gets a value indicating whether the consumer currently owns <see cref="GetFrontSwitchLogSlot"/>.
+    /// </summary>
+    /// <returns><see langword="true"/> after the first consume, including a consume before any publish.</returns>
+    internal bool FrontSlotIsHeld() => frontSlotHeld;
+
+    /// <summary>
+    /// Gets the front slot. Meaningful once <see cref="FrontSlotIsHeld"/> is <see langword="true"/>.
+    /// </summary>
+    /// <returns>The slot the consumer last took.</returns>
+    internal DisplaySwitchLogSlot GetFrontSwitchLogSlot() => switchLogSlots[frontSwitchLogSlotIndex];
 
     /// <summary>
     /// Gets the frame window start cycle used for <see cref="DisplaySwitchEvent.CycleInFrame"/>.
@@ -1093,9 +1169,11 @@ public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwi
         backSwitchLogSlotIndex = 0;
         readySwitchLogSlotIndex = 1;
         frontSwitchLogSlotIndex = 2;
+        frontSlotHeld = false;
         for (int i = 0; i < switchLogSlots.Length; i++)
         {
             switchLogSlots[i].Reset(startSwitches);
+            switchLogSlots[i].CapturedFrame.Refresh(0, 0, 0, 0, false, default, 0);
             switchLogSlots[i].CapturedState.HasAux = false;
             switchLogSlots[i].CapturedState.FlashOn = false;
         }
@@ -1238,11 +1316,13 @@ public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwi
             published.EndSwitches = currentSwitches;
         }
 
-        int previousReady = Interlocked.Exchange(ref readySwitchLogSlotIndex, publishedIndex);
-
-        // Step 7's consumer will own the front slot; this assignment must be revisited then.
-        frontSwitchLogSlotIndex = previousReady;
-        backSwitchLogSlotIndex = 3 - frontSwitchLogSlotIndex - publishedIndex;
+        // The consumer owns the front slot. This exchange publishes the back slot and
+        // sets the fresh flag. The previous ready slot, fresh flag masked off, becomes
+        // the new back buffer. With no consumer, two slots ping-pong and the third stays idle.
+        int previousReady = Interlocked.Exchange(
+            ref readySwitchLogSlotIndex,
+            publishedIndex | SwitchLogSlotFreshBit);
+        backSwitchLogSlotIndex = previousReady & SwitchLogSlotIndexMask;
         switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
         frameStartCycle = (long)captureCycle;
         return sequence;
@@ -1254,8 +1334,7 @@ public sealed class VideoDevice : IVideoDevice, IDisplaySwitchReceiver, ISoftSwi
         frameStartCycle = (long)captureCycle;
     }
 
-    private bool IsCriticalException(Exception ex) =>
-        ex is OutOfMemoryException or AccessViolationException or InvalidProgramException or BadImageFormatException;
+    private bool IsCriticalException(Exception ex) => VideoPipelineExceptions.IsCritical(ex);
 
     /// <summary>
     /// Called when vertical blanking starts.
