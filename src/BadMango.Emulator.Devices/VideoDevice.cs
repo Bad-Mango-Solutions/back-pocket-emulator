@@ -110,6 +110,8 @@ public sealed class VideoDevice :
         new(SwitchLogCapacity),
     ];
 
+    private readonly DisplaySwitchLogSlot requestedCaptureLogScratch = new(SwitchLogCapacity);
+
     private readonly bool[] annunciators = new bool[4];
     private readonly Func<long> overflowClock;
     private ILogger logger = Serilog.Core.Logger.None;
@@ -712,8 +714,8 @@ public sealed class VideoDevice :
     /// <remarks>
     /// A successful publish raises <see cref="CapturePublished"/> once. A failed capture
     /// counts capture errors, leaves the previous ready slot published, and
-    /// raises no notification. The VBlank frame-window origin is left unchanged so later
-    /// switch events stay relative to the last VBlank.
+    /// raises no notification. The VBlank frame-window origin is left unchanged, and the
+    /// current frame's switch history stays on the back slot so later records append to it.
     /// </remarks>
     internal void CaptureAndPublishRequested()
     {
@@ -726,7 +728,6 @@ public sealed class VideoDevice :
         catch (Exception ex) when (!IsCriticalException(ex))
         {
             Interlocked.Increment(ref captureErrors);
-            switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
             logger.Error(ex, "Video requested capture failed at cycle {CaptureCycle}.", captureCycle);
         }
 
@@ -1370,6 +1371,13 @@ public sealed class VideoDevice :
             published.EndSwitches = currentSwitches;
         }
 
+        // Copy while the producer still owns the back slot. After the exchange the
+        // published slot is ready, and a consumer may take it before this method returns.
+        if (!beginNextFrameWindow)
+        {
+            requestedCaptureLogScratch.CopySwitchLogFrom(published);
+        }
+
         // The consumer owns the front slot. This exchange publishes the back slot and
         // sets the fresh flag. The previous ready slot, fresh flag masked off, becomes
         // the new back buffer. With no consumer, two slots ping-pong and the third stays idle.
@@ -1377,10 +1385,14 @@ public sealed class VideoDevice :
             ref readySwitchLogSlotIndex,
             publishedIndex | SwitchLogSlotFreshBit);
         backSwitchLogSlotIndex = previousReady & SwitchLogSlotIndexMask;
-        switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
         if (beginNextFrameWindow)
         {
+            switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
             frameStartCycle = (long)captureCycle;
+        }
+        else
+        {
+            switchLogSlots[backSwitchLogSlotIndex].CopySwitchLogFrom(requestedCaptureLogScratch);
         }
 
         return sequence;

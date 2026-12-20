@@ -174,6 +174,106 @@ public sealed class VideoPipelineFrameReadyTests
     }
 
     /// <summary>
+    /// A requested capture keeps the current frame's switch history for the next VBlank.
+    /// </summary>
+    [Test]
+    public void RequestFrame_PreservesSwitchHistory_ForTheNextVBlank()
+    {
+        PipelineFixture fixture = PipelineFixture.Create();
+        using (fixture.Hub)
+        {
+            fixture.Machine.State = MachineState.Paused;
+            fixture.AdvanceToNextVBlankStart();
+            long frameStart = fixture.Video.GetFrameStartCycle();
+            fixture.Advance((ulong)fixture.Scheduler.Now + 3000);
+            fixture.Video.Record(DisplaySwitch.Page2, true);
+
+            fixture.Output.RequestFrame();
+            DisplaySwitchLogSlot requested = fixture.Video.GetReadySwitchLogSlot();
+            ulong requestedSequence = requested.Sequence;
+            bool requestedStartPage2 = requested.StartSwitches[DisplaySwitch.Page2];
+            int requestedCount = requested.Count;
+            DisplaySwitchEvent requestedEvent = requested.Events[0];
+            long frameStartAfterRequest = fixture.Video.GetFrameStartCycle();
+
+            fixture.AdvanceToNextVBlankStart();
+            DisplaySwitchLogSlot next = fixture.Video.GetReadySwitchLogSlot();
+            Assert.Multiple(() =>
+            {
+                Assert.That(requestedSequence, Is.EqualTo(2ul));
+                Assert.That(requestedStartPage2, Is.False);
+                Assert.That(requestedCount, Is.EqualTo(1));
+                Assert.That(requestedEvent, Is.EqualTo(new DisplaySwitchEvent(3000, DisplaySwitch.Page2, true)));
+                Assert.That(frameStartAfterRequest, Is.EqualTo(frameStart));
+                Assert.That(next.StartSwitches[DisplaySwitch.Page2], Is.False);
+                Assert.That(next.Count, Is.EqualTo(1));
+                Assert.That(next.Events[0], Is.EqualTo(new DisplaySwitchEvent(3000, DisplaySwitch.Page2, true)));
+            });
+        }
+    }
+
+    /// <summary>
+    /// A switch recorded after a requested capture still belongs to the current VBlank frame.
+    /// </summary>
+    [Test]
+    public void RequestFrame_LaterSwitch_IsLoggedOnTheNextVBlank()
+    {
+        PipelineFixture fixture = PipelineFixture.Create();
+        using (fixture.Hub)
+        {
+            fixture.Machine.State = MachineState.Paused;
+            fixture.AdvanceToNextVBlankStart();
+            fixture.Advance((ulong)fixture.Scheduler.Now + 3000);
+            fixture.Video.Record(DisplaySwitch.Page2, true);
+            fixture.Output.RequestFrame();
+
+            fixture.Advance((ulong)fixture.Scheduler.Now + 500);
+            fixture.Video.Record(DisplaySwitch.HiRes, true);
+            fixture.AdvanceToNextVBlankStart();
+            DisplaySwitchLogSlot next = fixture.Video.GetReadySwitchLogSlot();
+            Assert.Multiple(() =>
+            {
+                Assert.That(next.StartSwitches[DisplaySwitch.Page2], Is.False);
+                Assert.That(next.StartSwitches[DisplaySwitch.HiRes], Is.False);
+                Assert.That(next.Count, Is.EqualTo(2));
+                Assert.That(next.Events[0], Is.EqualTo(new DisplaySwitchEvent(3000, DisplaySwitch.Page2, true)));
+                Assert.That(next.Events[1], Is.EqualTo(new DisplaySwitchEvent(3500, DisplaySwitch.HiRes, true)));
+            });
+        }
+    }
+
+    /// <summary>
+    /// A failed requested capture leaves the current frame's switch history in place.
+    /// </summary>
+    [Test]
+    public void RequestFrame_FailedCapture_PreservesSwitchHistory()
+    {
+        var character = new FaultingCharacterDevice();
+        PipelineFixture fixture = PipelineFixture.Create(characterDevice: character);
+        using (fixture.Hub)
+        {
+            fixture.Machine.State = MachineState.Paused;
+            fixture.AdvanceToNextVBlankStart();
+            fixture.Advance((ulong)fixture.Scheduler.Now + 3000);
+            fixture.Video.Record(DisplaySwitch.Page2, true);
+            character.GlyphVersion++;
+            character.ThrowOnCopy = true;
+
+            fixture.Output.RequestFrame();
+            character.ThrowOnCopy = false;
+            fixture.AdvanceToNextVBlankStart();
+            DisplaySwitchLogSlot next = fixture.Video.GetReadySwitchLogSlot();
+            Assert.Multiple(() =>
+            {
+                Assert.That(fixture.Video.GetCaptureErrors(), Is.EqualTo(1));
+                Assert.That(next.StartSwitches[DisplaySwitch.Page2], Is.False);
+                Assert.That(next.Count, Is.EqualTo(1));
+                Assert.That(next.Events[0], Is.EqualTo(new DisplaySwitchEvent(3000, DisplaySwitch.Page2, true)));
+            });
+        }
+    }
+
+    /// <summary>
     /// After the hub is disposed, handlers are released, RequestFrame does nothing,
     /// acquires through Composite560Out return false, and a lease taken earlier stays readable.
     /// </summary>
@@ -520,6 +620,15 @@ public sealed class VideoPipelineFrameReadyTests
                 : VideoDevice.CyclesPerFrame;
             firstCapture = false;
             Scheduler.Advance(new Cycle(amount));
+        }
+
+        internal void Advance(ulong targetCycle)
+        {
+            ulong now = Scheduler.Now;
+            if (targetCycle > now)
+            {
+                Scheduler.Advance(new Cycle(targetCycle - now));
+            }
         }
     }
 }
