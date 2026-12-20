@@ -291,6 +291,9 @@ public sealed class VideoDevice :
     /// <inheritdoc />
     long ICaptureSource<Pocket2CapturedState>.CaptureErrors { get => GetCaptureErrors(); }
 
+    /// <inheritdoc />
+    long ICaptureSource<Pocket2CapturedState>.CaptureSubscriberErrors { get => GetSubscriberErrors(); }
+
     /// <summary>
     /// Gets or sets a value indicating whether vertical blanking is in progress.
     /// </summary>
@@ -595,6 +598,17 @@ public sealed class VideoDevice :
     }
 
     /// <inheritdoc />
+    void ICaptureSource<Pocket2CapturedState>.SubscribeCapturePublished(Action<ulong> handler) =>
+        CapturePublished += handler;
+
+    /// <inheritdoc />
+    void ICaptureSource<Pocket2CapturedState>.UnsubscribeCapturePublished(Action<ulong> handler) =>
+        CapturePublished -= handler;
+
+    /// <inheritdoc />
+    void ICaptureSource<Pocket2CapturedState>.CaptureAndPublishRequested() => CaptureAndPublishRequested();
+
+    /// <inheritdoc />
     bool ICaptureSource<Pocket2CapturedState>.TryConsumeFront(out CapturedFrame<Pocket2CapturedState> frame)
     {
         int observed = Volatile.Read(ref readySwitchLogSlotIndex);
@@ -690,6 +704,36 @@ public sealed class VideoDevice :
     internal void CaptureAndPublishForTest(ulong captureCycle)
     {
         NotifyCapturePublished(CaptureAndPublish(captureCycle));
+    }
+
+    /// <summary>
+    /// Captures and publishes at <see cref="IScheduler.Now"/> without advancing flash.
+    /// </summary>
+    /// <remarks>
+    /// A successful publish raises <see cref="CapturePublished"/> once. A failed capture
+    /// counts capture errors, leaves the previous ready slot published, and
+    /// raises no notification. The VBlank frame-window origin is left unchanged so later
+    /// switch events stay relative to the last VBlank.
+    /// </remarks>
+    internal void CaptureAndPublishRequested()
+    {
+        ulong captureCycle = scheduler is null ? 0UL : (ulong)scheduler.Now;
+        ulong publishedSequence = 0;
+        try
+        {
+            publishedSequence = CaptureAndPublishWithoutFlash(captureCycle);
+        }
+        catch (Exception ex) when (!IsCriticalException(ex))
+        {
+            Interlocked.Increment(ref captureErrors);
+            switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
+            logger.Error(ex, "Video requested capture failed at cycle {CaptureCycle}.", captureCycle);
+        }
+
+        if (publishedSequence != 0)
+        {
+            NotifyCapturePublished(publishedSequence);
+        }
     }
 
     /// <summary>
@@ -1189,7 +1233,17 @@ public sealed class VideoDevice :
         CaptureAux(slot);
         CaptureGlyphs(slot);
         UpdateFlashStateForCapture(slot);
-        return PublishBackSlot(captureCycle);
+        return PublishBackSlot(captureCycle, beginNextFrameWindow: true);
+    }
+
+    private ulong CaptureAndPublishWithoutFlash(ulong captureCycle)
+    {
+        DisplaySwitchLogSlot slot = GetBackSwitchLogSlot();
+        CaptureMain(slot, captureCycle);
+        CaptureAux(slot);
+        CaptureGlyphs(slot);
+        slot.CapturedState.FlashOn = flashOn;
+        return PublishBackSlot(captureCycle, beginNextFrameWindow: false);
     }
 
     /// <summary>
@@ -1303,7 +1357,7 @@ public sealed class VideoDevice :
         slot.CapturedState.FlashOn = flashOn;
     }
 
-    private ulong PublishBackSlot(ulong captureCycle)
+    private ulong PublishBackSlot(ulong captureCycle, bool beginNextFrameWindow)
     {
         int publishedIndex = backSwitchLogSlotIndex;
         DisplaySwitchLogSlot published = switchLogSlots[publishedIndex];
@@ -1324,7 +1378,11 @@ public sealed class VideoDevice :
             publishedIndex | SwitchLogSlotFreshBit);
         backSwitchLogSlotIndex = previousReady & SwitchLogSlotIndexMask;
         switchLogSlots[backSwitchLogSlotIndex].Reset(currentSwitches);
-        frameStartCycle = (long)captureCycle;
+        if (beginNextFrameWindow)
+        {
+            frameStartCycle = (long)captureCycle;
+        }
+
         return sequence;
     }
 

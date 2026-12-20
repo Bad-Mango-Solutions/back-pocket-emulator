@@ -68,6 +68,37 @@ public class VideoPipelinePairingTests
         }
         """;
 
+    private const string RgbProviderOnComposite560OutSource = """
+        using BadMango.Emulator.Devices;
+        using BadMango.Emulator.Rendering;
+
+        public static class Probe
+        {
+            public static void Run()
+            {
+                var composite = new Composite560Out();
+                composite.TryAcquireLatestFrame(new RgbFrameProvider(), out _);
+            }
+        }
+        """;
+
+    private const string GreyscaleProviderOnComposite560OutSource = """
+        using BadMango.Emulator.Devices;
+        using BadMango.Emulator.Rendering;
+
+        public static class Probe
+        {
+            public static void Run()
+            {
+                var composite = new Composite560Out();
+                composite.TryAcquireLatestFrame(new GreyscaleFrameProvider(), out _);
+                composite.TryAcquireLatestFrame(new GreenscaleFrameProvider(), out _);
+                composite.TryAcquireLatestFrame(new AmberscaleFrameProvider(), out _);
+                composite.TryAcquireLatestFrame(new NtscFrameProvider(), out _);
+            }
+        }
+        """;
+
     private static readonly MetadataReference[] References = CreateReferences();
 
     /// <summary>
@@ -104,6 +135,24 @@ public class VideoPipelinePairingTests
     public void RgbProvider_OnRgbSource_Compiles()
     {
         AssertCompiles(RgbProviderOnRgbSource);
+    }
+
+    /// <summary>
+    /// An RGB provider cannot be passed to the real composite output.
+    /// </summary>
+    [Test]
+    public void RgbProvider_OnComposite560Out_FailsWithCs1503()
+    {
+        AssertCs1503(RgbProviderOnComposite560OutSource);
+    }
+
+    /// <summary>
+    /// Every composite provider compiles against the real composite output.
+    /// </summary>
+    [Test]
+    public void CompositeProviders_OnComposite560Out_Compile()
+    {
+        AssertCompiles(GreyscaleProviderOnComposite560OutSource);
     }
 
     private static void AssertCs1503(string source)
