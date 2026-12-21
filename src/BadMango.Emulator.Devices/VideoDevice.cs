@@ -154,6 +154,7 @@ public sealed class VideoDevice :
     private bool flashOn;
     private int flashCaptureCounter;
     private long capturedGlyphVersion = long.MinValue;
+    private long glyphCopyCount;
     private int glyphSourceSlotIndex;
     private int backSwitchLogSlotIndex;
     private int frontSwitchLogSlotIndex = 2;
@@ -698,6 +699,18 @@ public sealed class VideoDevice :
     /// </summary>
     /// <returns>The number of successfully appended switch events.</returns>
     internal long GetSwitchEvents() => Volatile.Read(ref switchEvents);
+
+    /// <summary>
+    /// Gets how many times capture copied the effective glyph table from the character device.
+    /// </summary>
+    /// <returns>The glyph-copy counter. A capture with an unchanged <c>GlyphVersion</c> does not increment it.</returns>
+    internal long GetGlyphCopyCount() => Volatile.Read(ref glyphCopyCount);
+
+    /// <summary>
+    /// Gets how many handlers are currently subscribed to capture publication.
+    /// </summary>
+    /// <returns>The subscriber count. The hub is the subscriber while it is alive.</returns>
+    internal int GetCapturePublishedSubscriberCount() => Volatile.Read(ref capturePublishedHandlers).Length;
 
     /// <summary>
     /// Captures, publishes, and notifies subscribers for tests without scheduler interaction.
@@ -1337,6 +1350,7 @@ public sealed class VideoDevice :
             characterDevice.CopyEffectiveGlyphs(slot.CapturedState.GlyphBuffer);
             capturedGlyphVersion = glyphVersion;
             glyphSourceSlotIndex = backSwitchLogSlotIndex;
+            _ = Interlocked.Increment(ref glyphCopyCount);
             return;
         }
 
