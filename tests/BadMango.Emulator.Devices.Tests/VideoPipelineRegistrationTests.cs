@@ -51,6 +51,9 @@ public sealed class VideoPipelineRegistrationTests
                 Assert.That(frame.Pixels.Length, Is.GreaterThan(0));
                 Assert.That(machine.GetComponent<Pocket2VideoScanner>(), Is.Not.Null);
                 Assert.That(machine.GetComponent<VideoPipelineHub<Pocket2CapturedState>>(), Is.Not.Null);
+                Assert.That(
+                    machine.GetComponent<VideoProfileDefaults>(),
+                    Is.EqualTo(new VideoProfileDefaults("composite", "ntsc")));
             });
         }
     }
@@ -83,6 +86,7 @@ public sealed class VideoPipelineRegistrationTests
             Assert.That(machine.GetComponent<Pocket2VideoScanner>(), Is.Null);
             Assert.That(machine.GetComponent<VideoPipelineHub<Pocket2CapturedState>>(), Is.Null);
             Assert.That(machine.GetComponent<Composite560Out>(), Is.Null);
+            Assert.That(machine.GetComponent<VideoProfileDefaults>(), Is.Null);
         });
     }
 
