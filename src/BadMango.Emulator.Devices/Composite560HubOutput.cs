@@ -7,8 +7,7 @@ namespace BadMango.Emulator.Devices;
 using Interfaces;
 
 /// <summary>
-/// Adapts <see cref="Composite560Out"/> to <see cref="IHubOutput"/> without making it an
-/// <see cref="IVideoSignalSource{TSignal}"/>. That surface is step 7b.
+/// Adapts <see cref="Composite560Out"/> to <see cref="IHubOutput"/>.
 /// </summary>
 internal sealed class Composite560HubOutput : IHubOutput
 {
@@ -54,4 +53,16 @@ internal sealed class Composite560HubOutput : IHubOutput
 
         output.GenerateSignal(scan, composite);
     }
+
+    /// <inheritdoc />
+    public void DispatchFrameReady(ulong sequence) => output.DispatchFrameReady(sequence);
+
+    /// <inheritdoc />
+    public void ReleaseFrameReadyHandlers() => output.ReleaseFrameReadyHandlers();
+
+    /// <summary>
+    /// Connects the wrapped output to <paramref name="hub"/> so acquires and requests reach it.
+    /// </summary>
+    /// <param name="hub">The hub that owns this adapter.</param>
+    internal void Attach(VideoPipelineHub<Pocket2CapturedState> hub) => output.Attach(hub, this);
 }

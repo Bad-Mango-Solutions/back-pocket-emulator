@@ -99,4 +99,21 @@ internal sealed class DisplaySwitchLogSlot
         Sequence = 0;
         Cycle = 0;
     }
+
+    /// <summary>
+    /// Copies this frame window's switch history from <paramref name="source"/>.
+    /// </summary>
+    /// <param name="source">A slot the producer still owns. Captured memory is not copied.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="source"/> is <see langword="null"/>.</exception>
+    internal void CopySwitchLogFrom(DisplaySwitchLogSlot source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        int count = source.Count;
+        Array.Copy(source.Events, Events, count);
+        Count = count;
+        LogOverflowed = source.LogOverflowed;
+        StartSwitches = source.StartSwitches;
+        EndSwitches = source.EndSwitches;
+        FirstDroppedCycleInFrame = source.FirstDroppedCycleInFrame;
+    }
 }

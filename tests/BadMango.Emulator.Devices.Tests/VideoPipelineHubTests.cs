@@ -1013,6 +1013,15 @@ public sealed class VideoPipelineHubTests
 
         public IVideoSignal CreateSignal() => new ProbeSignal();
 
+        public void DispatchFrameReady(ulong sequence)
+        {
+            _ = sequence;
+        }
+
+        public void ReleaseFrameReadyHandlers()
+        {
+        }
+
         public void Generate(ScanFrame scan, IVideoSignal destination)
         {
             if (Throw)

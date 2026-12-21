@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Devices;
 
+using Interfaces;
+
 /// <summary>
 /// Generates the 560-dot composite signal for one <see cref="ScanFrame"/>.
 /// </summary>
@@ -25,11 +27,11 @@ namespace BadMango.Emulator.Devices;
 /// </para>
 /// <para>
 /// <see cref="GenerateSignal"/> writes through lookup tables and a 64-bit accumulator.
-/// It allocates nothing and keeps no per-frame state. Pooling and the signal-source
-/// surface arrive with the hub.
+/// It allocates nothing and keeps no per-frame state. After the hub attaches this output,
+/// <see cref="IVideoSignalSource{TSignal}"/> acquires and <see cref="RequestFrame"/> go through that hub.
 /// </para>
 /// </remarks>
-public sealed class Composite560Out
+public sealed class Composite560Out : IVideoSignalSource<ICompositeSignal>
 {
     private const int NibbleBits = 4;
     private const int NibbleCount = 1 << NibbleBits;
@@ -46,6 +48,180 @@ public sealed class Composite560Out
     private static readonly byte[] Text7Dots = BuildText7Dots();
     private static readonly ushort[] HiResDots = BuildHiResDots();
     private static readonly ushort[] LoResDots = BuildLoResDots();
+
+    private Action<ulong>[] frameReadyHandlers = [];
+    private VideoPipelineHub<Pocket2CapturedState>? hub;
+    private IHubOutput? hubOutput;
+    private bool outputDisposed;
+
+    /// <inheritdoc />
+    public event Action<ulong>? FrameReady
+    {
+        add
+        {
+            if (value is null || Volatile.Read(ref outputDisposed))
+            {
+                return;
+            }
+
+            Action<ulong>[] snapshot;
+            Action<ulong>[] updated;
+            do
+            {
+                snapshot = Volatile.Read(ref frameReadyHandlers);
+                updated = new Action<ulong>[snapshot.Length + 1];
+                snapshot.CopyTo(updated, 0);
+                updated[^1] = value;
+            }
+            while (Interlocked.CompareExchange(ref frameReadyHandlers, updated, snapshot) != snapshot);
+        }
+
+        remove
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            Action<ulong>[] snapshot;
+            Action<ulong>[] updated;
+            do
+            {
+                snapshot = Volatile.Read(ref frameReadyHandlers);
+                int index = Array.IndexOf(snapshot, value);
+                if (index < 0)
+                {
+                    return;
+                }
+
+                updated = new Action<ulong>[snapshot.Length - 1];
+                if (index > 0)
+                {
+                    Array.Copy(snapshot, updated, index);
+                }
+
+                int tail = snapshot.Length - index - 1;
+                if (tail > 0)
+                {
+                    Array.Copy(snapshot, index + 1, updated, index, tail);
+                }
+            }
+            while (Interlocked.CompareExchange(ref frameReadyHandlers, updated, snapshot) != snapshot);
+        }
+    }
+
+    /// <inheritdoc />
+    public string Name { get => "composite"; }
+
+    /// <inheritdoc />
+    public Type SignalType { get => typeof(ICompositeSignal); }
+
+    /// <inheritdoc />
+    public ulong LatestSequence { get => hub?.GetStats().LatestSequence ?? 0UL; }
+
+    /// <summary>
+    /// Releases this output's <see cref="FrameReady"/> handlers.
+    /// </summary>
+    /// <remarks>
+    /// Does not dispose the hub. The machine disposes the hub and the outputs separately.
+    /// A second call does nothing. Later acquires return false.
+    /// </remarks>
+    public void Dispose()
+    {
+        Volatile.Write(ref outputDisposed, true);
+        ReleaseFrameReadyHandlers();
+    }
+
+    /// <inheritdoc />
+    public void RequestFrame()
+    {
+        if (Volatile.Read(ref outputDisposed))
+        {
+            return;
+        }
+
+        hub?.RequestFrame();
+    }
+
+    /// <inheritdoc />
+    public VideoPipelineStats GetStats() => hub?.GetStats() ?? default;
+
+    /// <inheritdoc />
+    public TResult Accept<TResult>(IVideoOutputVisitor<TResult> visitor)
+    {
+        ArgumentNullException.ThrowIfNull(visitor);
+        return visitor.Visit<ICompositeSignal>(this);
+    }
+
+    /// <inheritdoc />
+    public bool TryAcquireLatestSignal(out SignalLease<ICompositeSignal> signal)
+    {
+        if (Volatile.Read(ref outputDisposed) || hub is null || hubOutput is null)
+        {
+            signal = default;
+            return false;
+        }
+
+        return hub.TryAcquireSignal(hubOutput, out signal);
+    }
+
+    /// <inheritdoc />
+    public bool TryAcquireLatestFrame(IFrameProvider<ICompositeSignal> provider, out VideoFrame frame)
+    {
+        if (Volatile.Read(ref outputDisposed) || hub is null || hubOutput is null)
+        {
+            frame = default;
+            return false;
+        }
+
+        return hub.TryAcquireFrame(hubOutput, provider, out frame);
+    }
+
+    /// <summary>
+    /// Connects this output to <paramref name="pipeline"/> and the hub's adapter for this output.
+    /// </summary>
+    /// <param name="pipeline">The hub that serves this output.</param>
+    /// <param name="registeredOutput">The <see cref="IHubOutput"/> registered with <paramref name="pipeline"/>.</param>
+    internal void Attach(VideoPipelineHub<Pocket2CapturedState> pipeline, IHubOutput registeredOutput)
+    {
+        hub = pipeline;
+        hubOutput = registeredOutput;
+    }
+
+    /// <summary>
+    /// Raises <see cref="FrameReady"/> for <paramref name="sequence"/>. Allocates nothing.
+    /// </summary>
+    /// <param name="sequence">The sequence that was just published.</param>
+    internal void DispatchFrameReady(ulong sequence)
+    {
+        if (Volatile.Read(ref outputDisposed))
+        {
+            return;
+        }
+
+        Action<ulong>[] handlers = Volatile.Read(ref frameReadyHandlers);
+        for (int i = 0; i < handlers.Length; i++)
+        {
+            try
+            {
+                handlers[i](sequence);
+            }
+            catch (Exception ex) when (!VideoPipelineExceptions.IsCritical(ex))
+            {
+                if (hub is null)
+                {
+                    throw;
+                }
+
+                hub.NoteFrameReadyFailure(ex, sequence);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Drops every <see cref="FrameReady"/> handler.
+    /// </summary>
+    internal void ReleaseFrameReadyHandlers() => Volatile.Write(ref frameReadyHandlers, []);
 
     /// <summary>
     /// Writes <paramref name="scan"/> into <paramref name="destination"/>.

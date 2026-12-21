@@ -4,6 +4,9 @@
 
 namespace BadMango.Emulator.Devices;
 
+using BadMango.Emulator.Bus;
+using BadMango.Emulator.Bus.Interfaces;
+
 using Interfaces;
 
 using Serilog;
@@ -15,10 +18,11 @@ using Serilog;
 /// <typeparam name="TState">The machine-specific snapshot. Pocket2 uses <see cref="Pocket2CapturedState"/>.</typeparam>
 /// <remarks>
 /// <para>
-/// One <see cref="Lock"/> serializes the caches. The emulator thread never takes it and this hub
-/// does not subscribe to capture publication: a frame is scanned only when a consumer acquires.
-/// The first consumer to need a key does the work; a second consumer waits on the lock instead
-/// of repeating it.
+/// One <see cref="Lock"/> serializes the caches. The emulator thread never takes it.
+/// The hub subscribes once to capture publication and forwards each sequence to every
+/// output's <c>FrameReady</c> handlers. Dispatch does no scanning, signal generation, or providing.
+/// A frame is scanned only when a consumer acquires. The first consumer to need a key does
+/// the work; a second consumer waits on the lock instead of repeating it.
 /// </para>
 /// <para>
 /// Scan, signal, and provide failures are logged and counted. The acquire returns false and the
@@ -34,6 +38,10 @@ internal sealed class VideoPipelineHub<TState> : IDisposable
     private readonly IVideoScanner<TState> scanner;
     private readonly ILogger logger;
     private readonly Func<long> clock;
+    private readonly Func<MachineState>? readMachineState;
+    private readonly IMachineDispatcher? machineDispatcher;
+    private readonly Action<ulong> capturePublishedHandler;
+    private readonly Action requestCapture;
     private readonly ScanFrame scan = new();
     private readonly OutputState[] outputs;
     private readonly FailureWindow scanFailures = new();
@@ -49,6 +57,7 @@ internal sealed class VideoPipelineHub<TState> : IDisposable
     private long scanErrors;
     private long signalErrors;
     private long provideErrors;
+    private long subscriberErrors;
     private long poolExhausted;
     private bool disposed;
 
@@ -62,6 +71,12 @@ internal sealed class VideoPipelineHub<TState> : IDisposable
     /// <param name="clock">
     /// Millisecond clock for the five-second error summary. The default is <see cref="Environment.TickCount64"/>.
     /// </param>
+    /// <param name="readMachineState">
+    /// Reads the machine lifecycle state for <see cref="RequestFrame"/>. When omitted, <see cref="RequestFrame"/> does nothing.
+    /// </param>
+    /// <param name="machineDispatcher">
+    /// Posts a requested capture onto the machine thread. When omitted, <see cref="RequestFrame"/> does nothing.
+    /// </param>
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="capture"/>, <paramref name="scanner"/>, <paramref name="outputs"/>,
     /// or <paramref name="logger"/> is <see langword="null"/>.
@@ -72,7 +87,9 @@ internal sealed class VideoPipelineHub<TState> : IDisposable
         IVideoScanner<TState> scanner,
         IReadOnlyList<IHubOutput> outputs,
         ILogger logger,
-        Func<long>? clock = null)
+        Func<long>? clock = null,
+        Func<MachineState>? readMachineState = null,
+        IMachineDispatcher? machineDispatcher = null)
     {
         ArgumentNullException.ThrowIfNull(capture);
         ArgumentNullException.ThrowIfNull(scanner);
@@ -83,19 +100,30 @@ internal sealed class VideoPipelineHub<TState> : IDisposable
         this.scanner = scanner;
         this.logger = logger.ForContext<VideoPipelineHub<TState>>();
         this.clock = clock ?? (static () => Environment.TickCount64);
+        this.readMachineState = readMachineState;
+        this.machineDispatcher = machineDispatcher;
+        this.capturePublishedHandler = OnCapturePublished;
+        this.requestCapture = capture.CaptureAndPublishRequested;
         this.outputs = new OutputState[outputs.Count];
         for (int i = 0; i < outputs.Count; i++)
         {
             IHubOutput output = outputs[i] ?? throw new ArgumentException("An output entry is null.", nameof(outputs));
             this.outputs[i] = new OutputState(output);
+            if (output is Composite560HubOutput composite && this is VideoPipelineHub<Pocket2CapturedState> pocketHub)
+            {
+                composite.Attach(pocketHub);
+            }
         }
+
+        capture.SubscribeCapturePublished(capturePublishedHandler);
     }
 
     /// <summary>
-    /// Demotes cached slots so their buffers return to the pools once holders release.
+    /// Unsubscribes from capture publication, releases <c>FrameReady</c> handlers, and
+    /// demotes cached slots so their buffers return to the pools once holders release.
     /// A lease taken before disposal stays readable until that lease is disposed.
     /// </summary>
-    /// <remarks>A second call does nothing. Later acquires return false.</remarks>
+    /// <remarks>A second call does nothing. Later acquires return false. <see cref="RequestFrame"/> does nothing.</remarks>
     public void Dispose()
     {
         lock (gate)
@@ -106,9 +134,11 @@ internal sealed class VideoPipelineHub<TState> : IDisposable
             }
 
             disposed = true;
+            capture.UnsubscribeCapturePublished(capturePublishedHandler);
             for (int i = 0; i < outputs.Length; i++)
             {
                 OutputState state = outputs[i];
+                state.Output.ReleaseFrameReadyHandlers();
                 state.CachedSignal?.DemoteFromCache();
                 state.CachedSignal = null;
                 state.CachedSignalObject = null;
@@ -120,6 +150,40 @@ internal sealed class VideoPipelineHub<TState> : IDisposable
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Asks for a capture when the machine is not running.
+    /// </summary>
+    /// <remarks>
+    /// When the machine is <see cref="MachineState.Running"/>, or the hub is disposed, this does nothing.
+    /// Otherwise the capture is posted through <see cref="IMachineDispatcher.Post"/> and runs inline
+    /// when the machine is quiescent, so capture always happens on the machine thread.
+    /// </remarks>
+    internal void RequestFrame()
+    {
+        if (Volatile.Read(ref disposed) || readMachineState is null || machineDispatcher is null)
+        {
+            return;
+        }
+
+        if (readMachineState() == MachineState.Running)
+        {
+            return;
+        }
+
+        machineDispatcher.Post(requestCapture);
+    }
+
+    /// <summary>
+    /// Logs and counts one <c>FrameReady</c> handler failure.
+    /// </summary>
+    /// <param name="ex">The exception the handler threw.</param>
+    /// <param name="sequence">The sequence that was being dispatched.</param>
+    internal void NoteFrameReadyFailure(Exception ex, ulong sequence)
+    {
+        long total = Interlocked.Increment(ref subscriberErrors);
+        logger.Error(ex, "Video FrameReady subscriber failed for sequence {Sequence} ({Total} total).", sequence, total);
     }
 
     /// <summary>
@@ -222,8 +286,9 @@ internal sealed class VideoPipelineHub<TState> : IDisposable
     /// </summary>
     /// <returns>
     /// Producer counters from the capture source, consumer counters from this hub.
-    /// <see cref="VideoPipelineStats.SubscriberErrors"/> and <see cref="VideoPipelineStats.RecorderDroppedFrames"/>
-    /// stay 0 until those features exist.
+    /// <see cref="VideoPipelineStats.SubscriberErrors"/> is the <c>FrameReady</c> failures counted
+    /// here plus the capture source's own post-publish subscriber errors.
+    /// <see cref="VideoPipelineStats.RecorderDroppedFrames"/> stays 0 until the recorder exists.
     /// </returns>
     internal VideoPipelineStats GetStats()
     {
@@ -241,11 +306,31 @@ internal sealed class VideoPipelineHub<TState> : IDisposable
                 ScanErrors: Volatile.Read(ref scanErrors),
                 SignalErrors: Volatile.Read(ref signalErrors),
                 ProvideErrors: Volatile.Read(ref provideErrors),
-                SubscriberErrors: 0,
+                SubscriberErrors: Volatile.Read(ref subscriberErrors) + capture.CaptureSubscriberErrors,
                 LeasesOutstanding: CountLeases(),
                 PoolExhausted: Volatile.Read(ref poolExhausted),
                 RecorderDroppedFrames: 0,
                 LatestSequence: capture.PublishedSequence);
+        }
+    }
+
+    private void OnCapturePublished(ulong sequence)
+    {
+        if (Volatile.Read(ref disposed))
+        {
+            return;
+        }
+
+        for (int i = 0; i < outputs.Length; i++)
+        {
+            try
+            {
+                outputs[i].Output.DispatchFrameReady(sequence);
+            }
+            catch (Exception ex) when (!VideoPipelineExceptions.IsCritical(ex))
+            {
+                NoteFrameReadyFailure(ex, sequence);
+            }
         }
     }
 

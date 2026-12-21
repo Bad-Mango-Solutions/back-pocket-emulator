@@ -10,8 +10,9 @@ using Interfaces;
 /// One output the hub can turn a scan into a pooled signal for.
 /// </summary>
 /// <remarks>
-/// <see cref="Composite560Out"/> stays a plain class until step 7b completes
-/// <see cref="IVideoSignalSource{TSignal}"/>. The hub talks to this adapter instead.
+/// The hub talks to this adapter for generation and for <c>FrameReady</c> dispatch.
+/// Each output keeps its own handler list, so a subscriber on one output never
+/// receives another output's events.
 /// </remarks>
 internal interface IHubOutput
 {
@@ -33,4 +34,19 @@ internal interface IHubOutput
     /// <param name="scan">The scan to read. It is not retained.</param>
     /// <param name="destination">The pooled signal to fill. The same instance <see cref="CreateSignal"/> returned.</param>
     void Generate(ScanFrame scan, IVideoSignal destination);
+
+    /// <summary>
+    /// Raises this output's <c>FrameReady</c> handlers for <paramref name="sequence"/>.
+    /// </summary>
+    /// <param name="sequence">The sequence that was just published.</param>
+    /// <remarks>
+    /// Each handler runs in its own try/catch. A non-critical failure is reported to the hub
+    /// and later handlers still run. Dispatch allocates nothing.
+    /// </remarks>
+    void DispatchFrameReady(ulong sequence);
+
+    /// <summary>
+    /// Drops every <c>FrameReady</c> handler owned by this output.
+    /// </summary>
+    void ReleaseFrameReadyHandlers();
 }
