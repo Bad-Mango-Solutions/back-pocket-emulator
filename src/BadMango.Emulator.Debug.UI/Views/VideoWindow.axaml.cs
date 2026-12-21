@@ -813,21 +813,14 @@ public partial class VideoWindow : Window
             return;
         }
 
-        VideoFrame frame = acquireFrameVisitor.Frame;
-        try
+        using VideoFrame frame = acquireFrameVisitor.Frame;
+        EnsurePixelBuffer(frame.Info.Width, frame.Info.Height);
+        pixelBuffer.CopyFrom(frame);
+        VideoImage.InvalidateVisual();
+        if (frame.Info.Sequence != lastPresentedSequence)
         {
-            EnsurePixelBuffer(frame.Info.Width, frame.Info.Height);
-            pixelBuffer.CopyFrom(frame);
-            VideoImage.InvalidateVisual();
-            if (frame.Info.Sequence != lastPresentedSequence)
-            {
-                lastPresentedSequence = frame.Info.Sequence;
-                frameCount++;
-            }
-        }
-        finally
-        {
-            frame.Dispose();
+            lastPresentedSequence = frame.Info.Sequence;
+            frameCount++;
         }
     }
 
