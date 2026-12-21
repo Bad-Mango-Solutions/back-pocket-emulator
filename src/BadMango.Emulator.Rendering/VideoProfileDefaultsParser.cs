@@ -98,16 +98,9 @@ internal static class VideoProfileDefaultsParser
             return null;
         }
 
-        foreach (MotherboardDeviceEntry entry in motherboard)
-        {
-            if (entry.Enabled
-                && string.Equals(entry.Type, VideoDeviceType, StringComparison.OrdinalIgnoreCase))
-            {
-                return entry;
-            }
-        }
-
-        return null;
+        return motherboard.FirstOrDefault(entry =>
+            entry.Enabled
+            && string.Equals(entry.Type, VideoDeviceType, StringComparison.OrdinalIgnoreCase));
     }
 
     private static VideoProfileDefaults ResolveConfig(JsonElement? config)
