@@ -938,11 +938,26 @@
                 "config": {
                     "type": "object",
                     "description": "Device-specific configuration",
+                    "propertyNames": {
+                        "description": "The retired video key colorMode is rejected. Use defaultMonitor.",
+                        "pattern": "^(?!colorMode$)"
+                    },
                     "properties": {
                         "autoRepeat": {
                             "type": "boolean",
                             "description": "Keyboard only. When true (the default), a held matrix key sets the strobe again after 40 vertical blanks and then every 4. When false, the key latches once.",
                             "default": true
+                        },
+                        "defaultMonitor": {
+                            "type": "string",
+                            "description": "Video device only. Frame-provider Id for a new window or screenshot: greyscale, greenscale, amberscale, ntsc, or rgb. When omitted, ntsc for a composite defaultOutput and rgb for an rgb defaultOutput. Compared ordinal-sensitively. Must be compatible with defaultOutput.",
+                            "enum": ["greyscale", "greenscale", "amberscale", "ntsc", "rgb"]
+                        },
+                        "defaultOutput": {
+                            "type": "string",
+                            "description": "Video device only. Output Name: composite or rgb. Defaults to composite. Compared ordinal-sensitively. rgb is accepted when the monitor pair is compatible; whether a given machine has an RGB output is a later step.",
+                            "enum": ["composite", "rgb"],
+                            "default": "composite"
                         }
                     },
                     "additionalProperties": true

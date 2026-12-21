@@ -165,6 +165,72 @@ public class MachineProfileSchemaTests
     }
 
     /// <summary>
+    /// Every shipped profile validates, uses <c>defaultMonitor</c> rather than <c>colorMode</c>,
+    /// and the schema accepts the documented video keys.
+    /// </summary>
+    [Test]
+    public void ShippedProfiles_ValidateAndRejectRetiredColorMode()
+    {
+        string profilesDirectory = Path.Join(LocateRepositoryRoot(), "profiles");
+        string[] profilePaths = Directory.EnumerateFiles(profilesDirectory, "*.json")
+            .OrderBy(static filePath => filePath, StringComparer.Ordinal)
+            .ToArray();
+        Assert.That(profilePaths, Is.Not.Empty);
+
+        Assert.Multiple(() =>
+        {
+            foreach (string profilePath in profilePaths)
+            {
+                string json = File.ReadAllText(profilePath);
+                Assert.That(() => MachineProfileSchema.Validate(json), Throws.Nothing, Path.GetFileName(profilePath));
+                Assert.That(json, Does.Not.Contain("\"colorMode\""), Path.GetFileName(profilePath));
+            }
+        });
+    }
+
+    /// <summary>
+    /// The schema accepts allowed <c>defaultMonitor</c> and <c>defaultOutput</c> values on a video device.
+    /// </summary>
+    /// <param name="config">The video device config object.</param>
+    [TestCase("""{ "preset": "enhanced", "defaultMonitor": "ntsc" }""")]
+    [TestCase("""{ "defaultMonitor": "greyscale" }""")]
+    [TestCase("""{ "defaultMonitor": "greenscale" }""")]
+    [TestCase("""{ "defaultMonitor": "amberscale" }""")]
+    [TestCase("""{ "defaultMonitor": "rgb", "defaultOutput": "rgb" }""")]
+    [TestCase("""{ "defaultOutput": "composite" }""")]
+    [TestCase("""{ "defaultOutput": "rgb" }""")]
+    public void VideoDefaults_AllowedValues_AreValid(string config)
+    {
+        Assert.That(() => MachineProfileSchema.Validate(VideoProfile(config)), Throws.Nothing);
+    }
+
+    /// <summary>
+    /// The schema rejects unknown video default values and a <c>colorMode</c> property.
+    /// </summary>
+    [Test]
+    public void VideoDefaults_UnknownValuesAndColorMode_AreInvalid()
+    {
+        AssertInvalid(
+            VideoProfile("""{ "defaultMonitor": "sepia" }"""),
+            "$.devices.motherboard[0].config.defaultMonitor");
+        AssertInvalid(
+            VideoProfile("""{ "defaultMonitor": "NTSC" }"""),
+            "$.devices.motherboard[0].config.defaultMonitor");
+        AssertInvalid(
+            VideoProfile("""{ "defaultOutput": "hdmi" }"""),
+            "$.devices.motherboard[0].config.defaultOutput");
+        AssertInvalid(
+            VideoProfile("""{ "defaultOutput": "COMPOSITE" }"""),
+            "$.devices.motherboard[0].config.defaultOutput");
+        AssertInvalid(
+            VideoProfile("""{ "colorMode": "ntsc" }"""),
+            "$.devices.motherboard[0].config.colorMode");
+        AssertInvalid(
+            VideoProfile("""{ "preset": "enhanced", "colorMode": "ntsc" }"""),
+            "$.devices.motherboard[0].config.colorMode");
+    }
+
+    /// <summary>
     /// Storage-card configs reject legacy and unknown card-level keys.
     /// </summary>
     [Test]
@@ -555,6 +621,16 @@ public class MachineProfileSchemaTests
             + "\"memory\": { \"regions\": [ { \"name\": \"ram\", \"type\": \"ram\", \"start\": \"0x0000\", \"size\": \"0x1000\", \"permissions\": \"rwx\" } ] },"
             + "\"devices\": { \"slots\": " + slots + " },"
             + "\"boot\": { \"startupSlot\": 5 }"
+            + "}";
+    }
+
+    private static string VideoProfile(string config)
+    {
+        return "{"
+            + "\"name\": \"schema-video\","
+            + "\"cpu\": { \"type\": \"65C02\" },"
+            + "\"memory\": { \"regions\": [ { \"name\": \"ram\", \"type\": \"ram\", \"start\": \"0x0000\", \"size\": \"0x1000\", \"permissions\": \"rwx\" } ] },"
+            + "\"devices\": { \"motherboard\": [ { \"type\": \"video\", \"enabled\": true, \"config\": " + config + " } ] }"
             + "}";
     }
 

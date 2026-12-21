@@ -376,7 +376,7 @@ The editor is a section list and a detail column. Sections follow [`schemas/mach
 | Motherboard | `devices.motherboard[]`: `type`, `name`, `enabled`, `config` |
 | Slots | `devices.slots`: `enabled`, `internalC3Rom`, `internalCxRom`, `cards[]` (`slot`, `type`, `preset`, `config`), `defaultSet`, `sets`. Each card row includes the ROM its `config` references |
 | Drives | The slot cards whose type is a disk controller, and that card's `config` (for a Disk II compatible card, `drive1` and `drive2`). The running drive buttons in section 5.7 mount images. This section chooses the controller |
-| Video | The `video` motherboard device's `config` (`preset`, `colorMode`). That `colorMode` is the default monitor type for a new machine window. View → Display on an open window overrides it for that window only |
+| Video | The `video` motherboard device's `config` (`preset`, `defaultMonitor`, `defaultOutput`). `defaultOutput` is the output name (`composite` or `rgb`; omitted means `composite`). `defaultMonitor` is the monitor id (`greyscale`, `greenscale`, `amberscale`, `ntsc`, or `rgb`). When `defaultMonitor` is omitted it is `ntsc` for composite and `rgb` for RGB. Those keys are the defaults for a new machine window. View → Display on an open window overrides them for that window only |
 | Input | The `keyboard` device (`preset`, and the rest of its `config`) and the `gameio` device (`joystickDeadzone` and the rest of its `config`) |
 | Boot | `boot.autoStart`, `boot.powerOnMemory.pattern`, `boot.powerOnMemory.seed`. `boot.startupSlot` is shown and labeled as not applied: guest ROM autostart owns the boot slot |
 | Guest OS | `guestOs.detect`, `guestOs.bootLog`, `guestOs.callLog` |

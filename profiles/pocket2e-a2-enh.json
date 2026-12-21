@@ -119,7 +119,7 @@
                 "enabled": true,
                 "config": {
                     "preset": "enhanced",
-                    "colorMode": "ntsc"
+                    "defaultMonitor": "ntsc"
                 }
             },
             {
