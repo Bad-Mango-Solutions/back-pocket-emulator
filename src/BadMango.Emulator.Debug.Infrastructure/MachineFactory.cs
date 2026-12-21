@@ -14,6 +14,7 @@ using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.GuestOs;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Emulation.Debugging;
+using BadMango.Emulator.Rendering;
 
 using Serilog;
 
@@ -71,7 +72,8 @@ public static class MachineFactory
 
         builder
             .FromProfile(profile, pathResolver)
-            .WithCpuFactory(CreateCpuFactory(profile.Cpu));
+            .WithCpuFactory(CreateCpuFactory(profile.Cpu))
+            .WithVideoPipeline(profile);
         AttachGuestOs(builder, profile);
         var machine = builder.Build();
 
@@ -124,7 +126,8 @@ public static class MachineFactory
 
         builder
             .FromProfile(profile, pathResolver)
-            .WithCpuFactory(CreateCpuFactory(profile.Cpu));
+            .WithCpuFactory(CreateCpuFactory(profile.Cpu))
+            .WithVideoPipeline(profile);
         AttachGuestOs(builder, profile);
         var machine = builder.Build();
 

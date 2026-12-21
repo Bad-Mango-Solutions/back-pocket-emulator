@@ -81,6 +81,8 @@ public sealed class DebugMcpProfileLoader
         (IMachine machine, IDisassembler disassembler, BadMango.Emulator.Core.Configuration.MachineInfo info) =
             MachineFactory.CreateDebugSystem(profile, resolver);
 
+        IMachine? previousMachine = debugContext.Machine;
+        previousMachine?.Dispose();
         debugContext.DetachSystem();
         var tracingListener = new TracingDebugListener();
         machine.Cpu.AttachDebugger(tracingListener);

@@ -437,6 +437,10 @@ public sealed class ProfileCommand : CommandHandlerBase, ICommandHelp
             (IMachine machine, IDisassembler disassembler, MachineInfo info) =
                 MachineFactory.CreateDebugSystem(profile, pathResolver);
 
+            // Dispose the previous machine so its video hub and outputs go away with it.
+            IMachine? previousMachine = mutableContext.Machine;
+            previousMachine?.Dispose();
+
             // Detach old system and attach new one
             mutableContext.DetachSystem();
 
