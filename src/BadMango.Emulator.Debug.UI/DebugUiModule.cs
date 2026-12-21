@@ -7,7 +7,10 @@ namespace BadMango.Emulator.Debug.UI;
 using Autofac;
 
 using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Debug.UI.Services;
+
+using Serilog;
 
 /// <summary>
 /// Autofac module for registering Debug UI services.
@@ -39,7 +42,10 @@ public class DebugUiModule : Module
     /// <inheritdoc />
     protected override void Load(ContainerBuilder builder)
     {
-        builder.RegisterType<DebugWindowManager>()
+        builder.Register(ctx => new DebugWindowManager(
+                ctx.ResolveOptional<ILogger>(),
+                ctx.ResolveOptional<IDebugLogEventStream>(),
+                ctx.ResolveOptional<IDebugContext>()))
             .As<IDebugWindowManager>()
             .SingleInstance();
     }

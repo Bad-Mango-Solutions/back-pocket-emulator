@@ -2,7 +2,7 @@
 // Copyright (c) Bad Mango Solutions. All rights reserved.
 // </copyright>
 
-namespace BadMango.Emulator.Rendering;
+namespace BadMango.Emulator.Debug.UI;
 
 using System.Buffers;
 using System.Runtime.InteropServices;
@@ -10,6 +10,8 @@ using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+
+using BadMango.Emulator.Devices;
 
 /// <summary>
 /// Manages a pixel buffer backed by pooled memory for efficient rendering to a <see cref="WriteableBitmap"/>.
@@ -132,6 +134,37 @@ public sealed class PixelBuffer : IDisposable
     }
 
     /// <summary>
+    /// Copies a leased frame into the locked <see cref="WriteableBitmap"/> framebuffer.
+    /// </summary>
+    /// <param name="frame">The leased BGRA8888 frame. The caller keeps ownership and disposes it.</param>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown when the buffer has been disposed, or when <paramref name="frame"/> is disposed or default.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown when the frame geometry does not match this buffer.
+    /// </exception>
+    /// <remarks>
+    /// The present path copies <c>frame.Pixels.Span</c> into this buffer and then into the
+    /// locked framebuffer. The CPU-side buffer stays consistent for <see cref="GetPixels"/>.
+    /// </remarks>
+    public void CopyFrom(VideoFrame frame)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+
+        VideoFrameInfo info = frame.Info;
+        if (info.Width != Width || info.Height != Height)
+        {
+            throw new ArgumentException(
+                $"Frame geometry {info.Width}x{info.Height} does not match PixelBuffer {Width}x{Height}.",
+                nameof(frame));
+        }
+
+        ReadOnlySpan<uint> source = frame.Pixels.Span;
+        CopyRows(source, GetPixels(), info.Stride, Width, Height);
+        Commit();
+    }
+
+    /// <summary>
     /// Commits the pixel buffer to the <see cref="WriteableBitmap"/> for display.
     /// </summary>
     /// <remarks>
@@ -176,6 +209,25 @@ public sealed class PixelBuffer : IDisposable
         buffer = default;
         bitmap = null;
         disposed = true;
+    }
+
+    private static void CopyRows(
+        ReadOnlySpan<uint> source,
+        Span<uint> destination,
+        int sourceStride,
+        int width,
+        int height)
+    {
+        if (sourceStride == width)
+        {
+            source[..(width * height)].CopyTo(destination);
+            return;
+        }
+
+        for (int y = 0; y < height; y++)
+        {
+            source.Slice(y * sourceStride, width).CopyTo(destination.Slice(y * width, width));
+        }
     }
 
     private void AllocateBuffer()

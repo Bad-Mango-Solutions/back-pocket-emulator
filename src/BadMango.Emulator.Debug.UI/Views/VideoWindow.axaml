@@ -10,26 +10,33 @@
         Focusable="True"
         KeyboardNavigation.TabNavigation="None"
         CanResize="True">
-    
-    <Grid>
-        <!-- Video display area -->
-        <Image x:Name="VideoImage"
-               Stretch="Uniform"
-               RenderOptions.BitmapInterpolationMode="None"
-               HorizontalAlignment="Center"
-               VerticalAlignment="Center" />
-        
-        <!-- FPS overlay (top-left corner) -->
-        <TextBlock x:Name="FpsDisplay"
-                   IsVisible="False"
-                   Text="60 FPS"
-                   Foreground="Lime"
-                   Background="#80000000"
-                   Padding="4"
-                   FontFamily="Consolas, Courier New"
-                   FontSize="12"
-                   HorizontalAlignment="Left"
-                   VerticalAlignment="Top"
-                   Margin="8" />
-    </Grid>
+
+    <DockPanel>
+        <Menu DockPanel.Dock="Top">
+            <MenuItem x:Name="OutputMenu" Header="Output" />
+            <MenuItem x:Name="MonitorMenu" Header="Monitor" />
+        </Menu>
+
+        <Grid>
+            <!-- Video display area -->
+            <Image x:Name="VideoImage"
+                   Stretch="Uniform"
+                   RenderOptions.BitmapInterpolationMode="None"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center" />
+
+            <!-- FPS overlay (top-left corner) -->
+            <TextBlock x:Name="FpsDisplay"
+                       IsVisible="False"
+                       Text="60 FPS"
+                       Foreground="Lime"
+                       Background="#80000000"
+                       Padding="4"
+                       FontFamily="Consolas, Courier New"
+                       FontSize="12"
+                       HorizontalAlignment="Left"
+                       VerticalAlignment="Top"
+                       Margin="8" />
+        </Grid>
+    </DockPanel>
 </Window>

@@ -16,6 +16,7 @@ using BadMango.Emulator.Debug.UI.Editor.Views;
 using BadMango.Emulator.Debug.UI.StatusMonitor;
 using BadMango.Emulator.Debug.UI.Views;
 using BadMango.Emulator.Devices.Interfaces;
+using BadMango.Emulator.Rendering;
 using BadMango.Emulator.Storage.Media;
 using BadMango.Emulator.TextEditor;
 
@@ -60,6 +61,7 @@ public class DebugWindowManager : IDebugWindowManager
     ];
 
     private readonly IDebugLogEventStream? logEventStream;
+    private readonly IDebugContext? debugContext;
     private readonly ConcurrentDictionary<string, Window> openWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly ILogger logger;
     private int textEditorCounter;
@@ -68,7 +70,7 @@ public class DebugWindowManager : IDebugWindowManager
     /// Initializes a new instance of the <see cref="DebugWindowManager"/> class.
     /// </summary>
     public DebugWindowManager()
-        : this(null, null)
+        : this(null, null, null)
     {
     }
 
@@ -77,7 +79,7 @@ public class DebugWindowManager : IDebugWindowManager
     /// </summary>
     /// <param name="logger">The logger used for debug-window failures.</param>
     public DebugWindowManager(ILogger? logger)
-        : this(logger, null)
+        : this(logger, null, null)
     {
     }
 
@@ -86,7 +88,7 @@ public class DebugWindowManager : IDebugWindowManager
     /// </summary>
     /// <param name="logEventStream">Optional stream for forwarding runtime log events to the log window.</param>
     public DebugWindowManager(IDebugLogEventStream? logEventStream)
-        : this(null, logEventStream)
+        : this(null, logEventStream, null)
     {
     }
 
@@ -96,9 +98,27 @@ public class DebugWindowManager : IDebugWindowManager
     /// <param name="logger">The logger used for debug-window failures.</param>
     /// <param name="logEventStream">Optional stream for forwarding runtime log events to the log window.</param>
     public DebugWindowManager(ILogger? logger, IDebugLogEventStream? logEventStream)
+        : this(logger, logEventStream, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DebugWindowManager"/> class.
+    /// </summary>
+    /// <param name="logger">The logger used for debug-window failures.</param>
+    /// <param name="logEventStream">Optional stream for forwarding runtime log events to the log window.</param>
+    /// <param name="debugContext">
+    /// Optional debug context. When present, an open video window reattaches after a profile reload.
+    /// </param>
+    public DebugWindowManager(ILogger? logger, IDebugLogEventStream? logEventStream, IDebugContext? debugContext)
     {
         this.logger = logger ?? Serilog.Core.Logger.None;
         this.logEventStream = logEventStream;
+        this.debugContext = debugContext;
+        if (this.debugContext is not null)
+        {
+            this.debugContext.MachineChanged += OnDebugMachineChanged;
+        }
     }
 
     /// <inheritdoc />
@@ -267,6 +287,14 @@ public class DebugWindowManager : IDebugWindowManager
         return window;
     }
 
+    private static void AttachVideoWindow(VideoWindow window, IMachine machine)
+    {
+        IVideoOutput[] outputs = machine.GetComponents<IVideoOutput>() is { } found
+            ? [.. found]
+            : [];
+        window.AttachMachine(machine, outputs, machine.GetComponent<VideoProfileDefaults>());
+    }
+
     /// <summary>
     /// Applies context data to an existing window.
     /// </summary>
@@ -279,7 +307,7 @@ public class DebugWindowManager : IDebugWindowManager
             var machine = ResolveMachineFromContext(context);
             if (machine is not null)
             {
-                videoWindow.AttachMachine(machine);
+                AttachVideoWindow(videoWindow, machine);
             }
 
             ApplyVideoWindowContext(videoWindow, context);
@@ -376,13 +404,32 @@ public class DebugWindowManager : IDebugWindowManager
         var machine = ResolveMachineFromContext(context);
         if (machine is not null)
         {
-            window.AttachMachine(machine);
+            AttachVideoWindow(window, machine);
         }
 
         // Apply VideoWindowContext settings if provided
         ApplyVideoWindowContext(window, context);
 
         return window;
+    }
+
+    private void OnDebugMachineChanged(IMachine? machine)
+    {
+        if (!this.openWindows.TryGetValue("Video", out Window? window) || window is not VideoWindow videoWindow)
+        {
+            return;
+        }
+
+        _ = Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (machine is null)
+            {
+                videoWindow.DetachMachine();
+                return;
+            }
+
+            AttachVideoWindow(videoWindow, machine);
+        });
     }
 
     private LogWindow CreateLogWindow()

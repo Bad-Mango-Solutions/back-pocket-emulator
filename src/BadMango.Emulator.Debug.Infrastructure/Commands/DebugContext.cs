@@ -83,6 +83,9 @@ public sealed class DebugContext : IDebugContext, IDisposable
     }
 
     /// <inheritdoc/>
+    public event Action<IMachine?>? MachineChanged;
+
+    /// <inheritdoc/>
     public ICommandDispatcher Dispatcher { get; }
 
     /// <inheritdoc/>
@@ -229,6 +232,7 @@ public sealed class DebugContext : IDebugContext, IDisposable
         this.Machine = machine;
         this.Cpu = machine.Cpu;
         this.Bus = machine.Bus;
+        this.MachineChanged?.Invoke(machine);
     }
 
     /// <summary>
@@ -273,6 +277,7 @@ public sealed class DebugContext : IDebugContext, IDisposable
         this.TracingListener = tracingListener;
 
         WireDebuggingManagers();
+        this.MachineChanged?.Invoke(machine);
     }
 
     /// <summary>
@@ -359,6 +364,7 @@ public sealed class DebugContext : IDebugContext, IDisposable
         this.MachineInfo = null;
         this.TracingListener = null;
         this.Machine = null;
+        this.MachineChanged?.Invoke(null);
 
         // Mounted-disk file handles only make sense while a machine is attached;
         // release them eagerly so the host filesystem is not still holding the
