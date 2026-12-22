@@ -350,6 +350,21 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
             window.ColorMode = videoContext.ColorMode;
         }
 
+        if (videoContext.NtscDecoder is { } decoder)
+        {
+            window.SetNtscDecoder(decoder);
+        }
+
+        if (videoContext.NtscMonochromeTextLines is { } crispText)
+        {
+            window.SetNtscMonochromeTextLines(crispText);
+        }
+
+        if (videoContext.NtscCrispLoRes is { } crispLoRes)
+        {
+            window.SetNtscCrispLoRes(crispLoRes);
+        }
+
         // Toggle or set FPS display
         if (videoContext.ToggleFps)
         {

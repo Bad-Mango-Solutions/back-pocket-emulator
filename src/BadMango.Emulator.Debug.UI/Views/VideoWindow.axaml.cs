@@ -60,9 +60,12 @@ public partial class VideoWindow : Window
     private const int DefaultScale = 2;
     private const int WindowChromeWidth = 20;
     private const int WindowChromeHeight = 40;
-    private const int MenuBarHeight = 28;
+    private const int TopControlBarHeight = 38;
+    private const int DisplayOptionsPanelWidth = 270;
     private const uint BlankPixel = DisplayColors.Black;
     private const string NtscMonitorId = "ntsc";
+    private const string FilteredDecoderLabel = "Filtered";
+    private const string FourDotDecoderLabel = "4-dot";
 
     private readonly ILogger logger;
     private readonly DispatcherTimer fpsTimer;
@@ -72,6 +75,7 @@ public partial class VideoWindow : Window
     private readonly Action<ulong> frameReadyHandler;
     private readonly CompatibleMonitorsVisitor compatibleMonitorsVisitor = new();
     private readonly AcquireFrameVisitor acquireFrameVisitor = new();
+    private readonly NtscFrameProvider defaultNtscProvider = new();
 
     private readonly IWriteableBitmapPresenter presenter;
     private IMachine? machine;
@@ -89,9 +93,16 @@ public partial class VideoWindow : Window
 
     private int scale = DefaultScale;
     private bool showFps;
+    private bool displayOptionsOpen;
+    private bool suppressPanelSync;
     private int frameCount;
     private ulong lastPresentedSequence;
     private double lastFps;
+    private NtscDecoder ntscDecoder = NtscDecoder.FilteredYiq;
+    private bool ntscMonochromeTextLines = true;
+    private bool ntscCrispLoRes = true;
+    private NtscOptions cachedNtscOptions = new();
+    private NtscFrameProvider? cachedNtscProvider;
 
     // Track Left/Right Alt state separately since Avalonia's KeyModifiers.Alt doesn't distinguish
     private bool leftAltPressed;
@@ -123,6 +134,7 @@ public partial class VideoWindow : Window
 
         VideoImage.Source = presenter.Bitmap;
         presenter.Clear(BlankPixel);
+        InitializeDisplayOptionsPanel();
 
         fpsTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -153,8 +165,9 @@ public partial class VideoWindow : Window
             }
 
             scale = value;
+            SyncScaleCombo();
             UpdateWindowSize();
-            ForceRedraw();
+            PresentLatestFrame();
         }
     }
 
@@ -214,14 +227,50 @@ public partial class VideoWindow : Window
     internal string? SelectedMonitorId => selectedMonitorId;
 
     /// <summary>
-    /// Gets the output names currently listed in the Output menu.
+    /// Gets the output names currently listed in the Display port dropdown.
     /// </summary>
-    internal IReadOnlyList<string> OutputMenuNames => ReadMenuHeaders(OutputMenu);
+    internal IReadOnlyList<string> DisplayPortNames => ReadComboTags(DisplayPortCombo);
 
     /// <summary>
-    /// Gets the monitor ids currently listed in the Monitor menu.
+    /// Gets the monitor ids currently listed in the Monitor dropdown.
     /// </summary>
-    internal IReadOnlyList<string> MonitorMenuIds => ReadMenuTags(MonitorMenu);
+    internal IReadOnlyList<string> MonitorDropdownIds => ReadComboTags(MonitorCombo);
+
+    /// <summary>
+    /// Gets a value indicating whether the Display Options panel is open.
+    /// </summary>
+    internal bool IsDisplayOptionsOpen => displayOptionsOpen;
+
+    /// <summary>
+    /// Gets the current NTSC decoder.
+    /// </summary>
+    internal NtscDecoder NtscDecoder => ntscDecoder;
+
+    /// <summary>
+    /// Gets a value indicating whether mixed-mode text lines are drawn crisp.
+    /// </summary>
+    internal bool NtscMonochromeTextLines => ntscMonochromeTextLines;
+
+    /// <summary>
+    /// Gets a value indicating whether lo-res cells are drawn crisp.
+    /// </summary>
+    internal bool NtscCrispLoRes => ntscCrispLoRes;
+
+    /// <summary>
+    /// Gets the NTSC provider instance used for the current options, or <see langword="null"/>
+    /// when NTSC has not been acquired yet.
+    /// </summary>
+    internal NtscFrameProvider? CachedNtscProvider => cachedNtscProvider;
+
+    /// <summary>
+    /// Gets the width of the video image in device-independent pixels.
+    /// </summary>
+    internal double PictureWidth => VideoImage.Width;
+
+    /// <summary>
+    /// Gets the height of the video image in device-independent pixels.
+    /// </summary>
+    internal double PictureHeight => VideoImage.Height;
 
     /// <summary>
     /// Gets the width of the last presented or blanked frame.
@@ -294,7 +343,7 @@ public partial class VideoWindow : Window
         machineIsOff = this.machine.State == MachineState.Off;
 
         ResolveSelection(keepSelection, keptOutputName, keptMonitorId);
-        RebuildMenus();
+        RebuildDisplayOptions();
         SubscribeSelectedOutput();
 
         if (machineIsOff || selectedOutput is null)
@@ -329,7 +378,7 @@ public partial class VideoWindow : Window
         heldLegacyKeys.Clear();
         machineIsOff = false;
         Interlocked.Exchange(ref presentPending, 0);
-        RebuildMenus();
+        RebuildDisplayOptions();
     }
 
     /// <summary>
@@ -396,7 +445,7 @@ public partial class VideoWindow : Window
         }
 
         EnsureCompatibleMonitor();
-        RebuildMenus();
+        RebuildDisplayOptions();
         PresentLatestFrame();
     }
 
@@ -418,8 +467,69 @@ public partial class VideoWindow : Window
         }
 
         selectedMonitorId = monitorId;
-        RebuildMenus();
+        RebuildDisplayOptions();
         PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets the NTSC decoder and re-presents the latest frame.
+    /// </summary>
+    /// <param name="decoder">The decoder to use when the NTSC monitor is selected.</param>
+    internal void SetNtscDecoder(NtscDecoder decoder)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        ntscDecoder = decoder;
+        RebuildDisplayOptions();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets whether mixed-mode text lines are drawn crisp and re-presents the latest frame.
+    /// </summary>
+    /// <param name="crisp"><see langword="true"/> for crisp white text lines.</param>
+    internal void SetNtscMonochromeTextLines(bool crisp)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        ntscMonochromeTextLines = crisp;
+        RebuildDisplayOptions();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets whether lo-res cells are drawn crisp and re-presents the latest frame.
+    /// </summary>
+    /// <param name="crisp"><see langword="true"/> for crisp lo-res cells.</param>
+    internal void SetNtscCrispLoRes(bool crisp)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        ntscCrispLoRes = crisp;
+        RebuildDisplayOptions();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Opens or closes the Display Options panel and resizes the window so the picture keeps its size.
+    /// </summary>
+    /// <param name="open"><see langword="true"/> to open the panel.</param>
+    internal void SetDisplayOptionsOpen(bool open)
+    {
+        displayOptionsOpen = open;
+        DisplayOptionsPanel.IsVisible = open;
+        DisplayOptionsToggle.Classes.Set("open", open);
+        UpdateWindowSize();
+        ReturnFocusToWindow();
     }
 
     /// <inheritdoc/>
@@ -438,26 +548,12 @@ public partial class VideoWindow : Window
         e.Handled = handled;
     }
 
-    private static IReadOnlyList<string> ReadMenuHeaders(MenuItem menu)
-    {
-        List<string> names = [];
-        foreach (object? item in menu.Items)
-        {
-            if (item is MenuItem menuItem && menuItem.Header is string header)
-            {
-                names.Add(header);
-            }
-        }
-
-        return names;
-    }
-
-    private static IReadOnlyList<string> ReadMenuTags(MenuItem menu)
+    private static IReadOnlyList<string> ReadComboTags(ComboBox combo)
     {
         List<string> ids = [];
-        foreach (object? item in menu.Items)
+        foreach (object? item in combo.Items)
         {
-            if (item is MenuItem menuItem && menuItem.Tag is string id)
+            if (item is ComboBoxItem comboItem && comboItem.Tag is string id)
             {
                 ids.Add(id);
             }
@@ -789,6 +885,7 @@ public partial class VideoWindow : Window
         }
 
         acquireFrameVisitor.MonitorId = selectedMonitorId;
+        acquireFrameVisitor.NtscProvider = ResolveNtscProvider();
         if (!selectedOutput.Accept(acquireFrameVisitor))
         {
             return;
@@ -857,8 +954,11 @@ public partial class VideoWindow : Window
         int width = CanonicalWidth * scale;
         int height = CanonicalHeight * scale;
 
-        Width = width + WindowChromeWidth;
-        Height = height + WindowChromeHeight + MenuBarHeight;
+        int panelWidth = displayOptionsOpen ? DisplayOptionsPanelWidth : 0;
+        Width = width + WindowChromeWidth + panelWidth;
+        Height = height + WindowChromeHeight + TopControlBarHeight;
+        MinWidth = (CanonicalWidth * MinScale) + WindowChromeWidth + panelWidth;
+        MinHeight = (CanonicalHeight * MinScale) + WindowChromeHeight + TopControlBarHeight;
 
         VideoImage.Width = width;
         VideoImage.Height = height;
@@ -1070,53 +1170,255 @@ public partial class VideoWindow : Window
         }
     }
 
-    private void RebuildMenus()
+    private void InitializeDisplayOptionsPanel()
     {
-        OutputMenu.Items.Clear();
-        for (int index = 0; index < outputs.Length; index++)
+        DisplayOptionsToggle.Click += OnDisplayOptionsToggleClick;
+        DisplayOptionsCollapse.Click += OnDisplayOptionsCollapseClick;
+        DisplayPortCombo.SelectionChanged += OnDisplayPortChanged;
+        MonitorCombo.SelectionChanged += OnMonitorChanged;
+        ScaleCombo.SelectionChanged += OnScaleChanged;
+        NtscDecoderCombo.SelectionChanged += OnNtscDecoderChanged;
+        CrispTextCheckBox.IsCheckedChanged += OnCrispTextChanged;
+        CrispLoResCheckBox.IsCheckedChanged += OnCrispLoResChanged;
+        DisplayPortCombo.DropDownClosed += OnPanelDropDownClosed;
+        MonitorCombo.DropDownClosed += OnPanelDropDownClosed;
+        ScaleCombo.DropDownClosed += OnPanelDropDownClosed;
+        NtscDecoderCombo.DropDownClosed += OnPanelDropDownClosed;
+
+        NtscDecoderCombo.Items.Add(new ComboBoxItem { Content = FilteredDecoderLabel, Tag = NtscDecoder.FilteredYiq, Focusable = false });
+        NtscDecoderCombo.Items.Add(new ComboBoxItem { Content = FourDotDecoderLabel, Tag = NtscDecoder.FourDotWindow, Focusable = false });
+
+        for (int value = MinScale; value <= MaxScale; value++)
         {
-            IVideoOutput output = outputs[index];
-            var item = new MenuItem
+            int pictureWidth = CanonicalWidth * value;
+            int pictureHeight = CanonicalHeight * value;
+            ScaleCombo.Items.Add(new ComboBoxItem
             {
-                Header = output.Name,
-                Tag = output.Name,
-                ToggleType = MenuItemToggleType.Radio,
-                IsChecked = string.Equals(output.Name, selectedOutputName, StringComparison.Ordinal),
-            };
-            item.Click += OnOutputMenuClick;
-            OutputMenu.Items.Add(item);
+                Content = $"{value}× ({pictureWidth}×{pictureHeight})",
+                Tag = value,
+                Focusable = false,
+            });
         }
 
-        MonitorMenu.Items.Clear();
-        IReadOnlyList<(string Id, string DisplayName)> monitors = CompatibleMonitors();
-        for (int index = 0; index < monitors.Count; index++)
+        RebuildDisplayOptions();
+        UpdateWindowSize();
+    }
+
+    private void RebuildDisplayOptions()
+    {
+        suppressPanelSync = true;
+        try
         {
-            (string id, string displayName) = monitors[index];
-            var item = new MenuItem
+            DisplayPortCombo.Items.Clear();
+            int selectedPort = -1;
+            for (int index = 0; index < outputs.Length; index++)
             {
-                Header = displayName,
-                Tag = id,
-                ToggleType = MenuItemToggleType.Radio,
-                IsChecked = string.Equals(id, selectedMonitorId, StringComparison.Ordinal),
-            };
-            item.Click += OnMonitorMenuClick;
-            MonitorMenu.Items.Add(item);
+                IVideoOutput output = outputs[index];
+                DisplayPortCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = output.Name,
+                    Tag = output.Name,
+                    Focusable = false,
+                });
+                if (string.Equals(output.Name, selectedOutputName, StringComparison.Ordinal))
+                {
+                    selectedPort = index;
+                }
+            }
+
+            DisplayPortCombo.SelectedIndex = selectedPort;
+
+            MonitorCombo.Items.Clear();
+            IReadOnlyList<(string Id, string DisplayName)> monitors = CompatibleMonitors();
+            int selectedMonitor = -1;
+            for (int index = 0; index < monitors.Count; index++)
+            {
+                (string id, string displayName) = monitors[index];
+                MonitorCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = displayName,
+                    Tag = id,
+                    Focusable = false,
+                });
+                if (string.Equals(id, selectedMonitorId, StringComparison.Ordinal))
+                {
+                    selectedMonitor = index;
+                }
+            }
+
+            MonitorCombo.SelectedIndex = selectedMonitor;
+            SyncScaleCombo();
+            SyncNtscControls();
+        }
+        finally
+        {
+            suppressPanelSync = false;
         }
     }
 
-    private void OnOutputMenuClick(object? sender, RoutedEventArgs e)
+    private void SyncScaleCombo()
     {
-        if (sender is MenuItem { Tag: string outputName })
+        bool previous = suppressPanelSync;
+        suppressPanelSync = true;
+        try
+        {
+            ScaleCombo.SelectedIndex = scale - MinScale;
+        }
+        finally
+        {
+            suppressPanelSync = previous;
+        }
+    }
+
+    private void SyncNtscControls()
+    {
+        bool ntscSelected = string.Equals(selectedMonitorId, NtscMonitorId, StringComparison.Ordinal);
+        NtscOptionsExpander.IsVisible = ntscSelected;
+        NoMonitorOptionsNote.IsVisible = !ntscSelected;
+        NtscDecoderCombo.SelectedIndex = ntscDecoder == NtscDecoder.FourDotWindow ? 1 : 0;
+        CrispTextCheckBox.IsChecked = ntscMonochromeTextLines;
+        CrispLoResCheckBox.IsChecked = ntscCrispLoRes;
+    }
+
+    private NtscFrameProvider ResolveNtscProvider()
+    {
+        var options = new NtscOptions
+        {
+            Decoder = ntscDecoder,
+            MonochromeTextLines = ntscMonochromeTextLines,
+            CrispLoRes = ntscCrispLoRes,
+        };
+
+        if (cachedNtscProvider is not null && cachedNtscOptions.Equals(options))
+        {
+            return cachedNtscProvider;
+        }
+
+        cachedNtscOptions = options;
+        cachedNtscProvider = defaultNtscProvider.With(options);
+        return cachedNtscProvider;
+    }
+
+    private void OnDisplayOptionsToggleClick(object? sender, RoutedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        SetDisplayOptionsOpen(!displayOptionsOpen);
+    }
+
+    private void OnDisplayOptionsCollapseClick(object? sender, RoutedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        SetDisplayOptionsOpen(false);
+    }
+
+    private void OnDisplayPortChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        if (DisplayPortCombo.SelectedItem is ComboBoxItem { Tag: string outputName })
         {
             SelectOutput(outputName);
         }
+
+        ReturnFocusToWindow();
     }
 
-    private void OnMonitorMenuClick(object? sender, RoutedEventArgs e)
+    private void OnMonitorChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (sender is MenuItem { Tag: string monitorId })
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        if (MonitorCombo.SelectedItem is ComboBoxItem { Tag: string monitorId })
         {
             SelectMonitor(monitorId);
+        }
+
+        ReturnFocusToWindow();
+    }
+
+    private void OnScaleChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        if (ScaleCombo.SelectedItem is ComboBoxItem { Tag: int selectedScale } && selectedScale != scale)
+        {
+            Scale = selectedScale;
+        }
+
+        ReturnFocusToWindow();
+    }
+
+    private void OnNtscDecoderChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        if (NtscDecoderCombo.SelectedItem is ComboBoxItem { Tag: NtscDecoder decoder })
+        {
+            SetNtscDecoder(decoder);
+        }
+
+        ReturnFocusToWindow();
+    }
+
+    private void OnCrispTextChanged(object? sender, RoutedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        SetNtscMonochromeTextLines(CrispTextCheckBox.IsChecked == true);
+        ReturnFocusToWindow();
+    }
+
+    private void OnCrispLoResChanged(object? sender, RoutedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        SetNtscCrispLoRes(CrispLoResCheckBox.IsChecked == true);
+        ReturnFocusToWindow();
+    }
+
+    private void OnPanelDropDownClosed(object? sender, EventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        ReturnFocusToWindow();
+    }
+
+    private void ReturnFocusToWindow()
+    {
+        if (!isClosed)
+        {
+            Focus();
         }
     }
 
@@ -1158,6 +1460,11 @@ public partial class VideoWindow : Window
         public string? MonitorId { get; set; }
 
         /// <summary>
+        /// Gets or sets the configured NTSC provider used when <see cref="MonitorId"/> is <c>ntsc</c>.
+        /// </summary>
+        public NtscFrameProvider? NtscProvider { get; set; }
+
+        /// <summary>
         /// Gets the leased frame when <see cref="Visit{TSignal}"/> returns <see langword="true"/>.
         /// </summary>
         public VideoFrame Frame { get; private set; }
@@ -1167,7 +1474,18 @@ public partial class VideoWindow : Window
             where TSignal : class, IVideoSignal
         {
             Frame = default;
-            if (MonitorId is null || !FrameProviders.TryGet(MonitorId, out IFrameProvider<TSignal>? provider))
+            if (MonitorId is null)
+            {
+                return false;
+            }
+
+            if (string.Equals(MonitorId, "ntsc", StringComparison.Ordinal)
+                && NtscProvider is IFrameProvider<TSignal> ntscProvider)
+            {
+                return output.TryAcquireLatestFrame(ntscProvider, out VideoFrame ntscFrame) && Assign(ntscFrame);
+            }
+
+            if (!FrameProviders.TryGet(MonitorId, out IFrameProvider<TSignal>? provider))
             {
                 return false;
             }

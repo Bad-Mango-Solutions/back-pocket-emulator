@@ -98,10 +98,10 @@ public sealed class VideoWindowPipelineTests
     }
 
     /// <summary>
-    /// The Output menu lists the machine's outputs and a new window starts on the profile defaults.
+    /// The Display port dropdown lists the machine's outputs and a new window starts on the profile defaults.
     /// </summary>
     [AvaloniaTest]
-    public void NewWindow_StartsOnProfileDefaults_AndOutputMenuListsOutputs()
+    public void NewWindow_StartsOnProfileDefaults_AndDisplayPortDropdownListsOutputs()
     {
         using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
         IMachine machine = fixture.Machine;
@@ -110,19 +110,19 @@ public sealed class VideoWindowPipelineTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(window.OutputMenuNames, Is.EqualTo(new[] { "composite" }));
+            Assert.That(window.DisplayPortNames, Is.EqualTo(new[] { "composite" }));
             Assert.That(window.SelectedOutputName, Is.EqualTo("composite"));
             Assert.That(window.SelectedMonitorId, Is.EqualTo("ntsc"));
-            Assert.That(window.MonitorMenuIds, Is.EqualTo(new[] { "greyscale", "greenscale", "amberscale", "ntsc" }));
-            Assert.That(window.MonitorMenuIds, Does.Not.Contain("rgb"));
+            Assert.That(window.MonitorDropdownIds, Is.EqualTo(new[] { "greyscale", "greenscale", "amberscale", "ntsc" }));
+            Assert.That(window.MonitorDropdownIds, Does.Not.Contain("rgb"));
         });
     }
 
     /// <summary>
-    /// The Monitor menu lists only providers compatible with the selected output.
+    /// The Monitor dropdown lists only providers compatible with the selected output.
     /// </summary>
     [AvaloniaTest]
-    public void MonitorMenu_ListsOnlyCompatibleProviders()
+    public void MonitorDropdown_ListsOnlyCompatibleProviders()
     {
         var rgbOutput = new StubRgbOutput();
         var machine = new Mock<IMachine>();
@@ -138,8 +138,8 @@ public sealed class VideoWindowPipelineTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(window.OutputMenuNames, Is.EqualTo(new[] { "rgb" }));
-            Assert.That(window.MonitorMenuIds, Is.EqualTo(new[] { "rgb" }));
+            Assert.That(window.DisplayPortNames, Is.EqualTo(new[] { "rgb" }));
+            Assert.That(window.MonitorDropdownIds, Is.EqualTo(new[] { "rgb" }));
             Assert.That(window.SelectedMonitorId, Is.EqualTo("rgb"));
         });
     }

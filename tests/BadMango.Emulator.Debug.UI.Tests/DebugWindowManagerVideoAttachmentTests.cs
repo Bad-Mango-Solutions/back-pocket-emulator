@@ -14,6 +14,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Debug.UI.Services;
 using BadMango.Emulator.Debug.UI.Views;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
@@ -155,6 +156,30 @@ public class DebugWindowManagerVideoAttachmentTests
             [new VideoWindowContext { Machine = machine, ColorMode = "amberscale" }])!;
 
         Assert.That(window.SelectedMonitorId, Is.EqualTo("amberscale"));
+    }
+
+    /// <summary>
+    /// Verifies VideoWindowContext NTSC settings apply independently.
+    /// </summary>
+    [AvaloniaTest]
+    public void ApplyContextToWindow_NtscOptions_ApplyNamedSettingOnly()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        IMachine machine = fixture.Machine;
+        Pocket2eVideoMachine.PowerOn(machine);
+        var window = (VideoWindow)CreateVideoWindowMethod.Invoke(
+            WindowManager,
+            [new VideoWindowContext { Machine = machine }])!;
+
+        ApplyContextToWindowMethod.Invoke(
+            null,
+            [window, new VideoWindowContext { NtscDecoder = NtscDecoder.FourDotWindow }]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(window.NtscDecoder, Is.EqualTo(NtscDecoder.FourDotWindow));
+            Assert.That(window.NtscMonochromeTextLines, Is.True);
+            Assert.That(window.NtscCrispLoRes, Is.True);
+        });
     }
 
     private static void FillTextPage(IMachine machine, byte value)
