@@ -135,6 +135,10 @@ internal static class NtscYiqDecode
         Span<int> aboveEnds = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
         Span<int> belowStarts = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
         Span<int> belowEnds = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
+        Span<int> cacheStarts = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
+        Span<int> cacheEnds = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
+        int cacheLine = -1;
+        int cacheCount = 0;
         for (int line = 0; line < lines; line++)
         {
             int firstRow = line * FrameOutput.CompositeScanlineRepeat;
@@ -178,7 +182,11 @@ internal static class NtscYiqDecode
                     aboveStarts,
                     aboveEnds,
                     belowStarts,
-                    belowEnds);
+                    belowEnds,
+                    cacheStarts,
+                    cacheEnds,
+                    ref cacheLine,
+                    ref cacheCount);
             }
 
             for (int repeat = 1; repeat < FrameOutput.CompositeScanlineRepeat; repeat++)

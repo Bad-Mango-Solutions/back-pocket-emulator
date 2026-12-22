@@ -4,7 +4,10 @@
 
 namespace BadMango.Emulator.Rendering;
 
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 using BadMango.Emulator.Devices;
 
@@ -184,6 +187,10 @@ internal static class NtscHiResDecode
     /// <param name="aboveEnds">Scratch for on-run ends on the row above.</param>
     /// <param name="belowStarts">Scratch for on-run starts on the row below.</param>
     /// <param name="belowEnds">Scratch for on-run ends on the row below.</param>
+    /// <param name="cacheStarts">On-run starts cached from the previous hi-res row.</param>
+    /// <param name="cacheEnds">On-run ends cached from the previous hi-res row.</param>
+    /// <param name="cacheLine">The line stored in the cache, or a negative value when empty.</param>
+    /// <param name="cacheCount">The number of cached on-runs.</param>
     internal static void DecodeLine(
         ReadOnlySpan<ulong> dots,
         ReadOnlySpan<ScanlineFlags> flags,
@@ -201,7 +208,11 @@ internal static class NtscHiResDecode
         Span<int> aboveStarts,
         Span<int> aboveEnds,
         Span<int> belowStarts,
-        Span<int> belowEnds)
+        Span<int> belowEnds,
+        Span<int> cacheStarts,
+        Span<int> cacheEnds,
+        ref int cacheLine,
+        ref int cacheCount)
     {
         int width = row.Length;
         if (width == 0)
@@ -211,7 +222,6 @@ internal static class NtscHiResDecode
 
         NtscYiqDecode.DecodeFilteredLine(lineWords, filtered);
         NtscWindowDecode.DecodeFourDotLine(lineWords, four);
-        solid.Clear();
         MarkSolid(four, solid);
         Recolor(lineWords, width, filtered, white, solid, row);
         RestoreTips(
@@ -229,28 +239,41 @@ internal static class NtscHiResDecode
             aboveStarts,
             aboveEnds,
             belowStarts,
-            belowEnds);
+            belowEnds,
+            cacheStarts,
+            cacheEnds,
+            ref cacheLine,
+            ref cacheCount);
     }
 
     private static void MarkSolid(ReadOnlySpan<uint> four, Span<byte> solid)
     {
         int width = four.Length;
+        solid.Clear();
         int start = 0;
-        for (int x = 1; x <= width; x++)
+        int vectorWidth = Vector256<uint>.Count;
+        while (start < width)
         {
-            if (x == width || four[x] != four[start])
+            uint color = four[start];
+            int end = start + 1;
+            Vector256<uint> needle = Vector256.Create(color);
+            while (end + vectorWidth <= width
+                && Vector256.EqualsAll(Vector256.Create(four.Slice(end, vectorWidth)), needle))
             {
-                int length = x - start;
-                if (length >= SolidRunDots && ChannelSpan(four[start]) > SolidChannelSpan)
-                {
-                    for (int fill = start; fill < x; fill++)
-                    {
-                        solid[fill] = 1;
-                    }
-                }
-
-                start = x;
+                end += vectorWidth;
             }
+
+            while (end < width && four[end] == color)
+            {
+                end++;
+            }
+
+            if (end - start >= SolidRunDots && ChannelSpan(color) > SolidChannelSpan)
+            {
+                solid.Slice(start, end - start).Fill(1);
+            }
+
+            start = end;
         }
     }
 
@@ -262,43 +285,80 @@ internal static class NtscHiResDecode
         ReadOnlySpan<byte> solid,
         Span<uint> row)
     {
+        ref uint filtered0 = ref MemoryMarshal.GetReference(filtered);
+        ref uint row0 = ref MemoryMarshal.GetReference(row);
+        ref byte white0 = ref MemoryMarshal.GetReference(white);
+        ref byte solid0 = ref MemoryMarshal.GetReference(solid);
         for (int x = 0; x < width; x++)
         {
-            white[x] = IsWhite(filtered[x]) ? (byte)1 : (byte)0;
+            Unsafe.Add(ref white0, x) = IsWhite(Unsafe.Add(ref filtered0, x)) ? (byte)1 : (byte)0;
         }
 
         int whiteNear = 0;
         int primed = width < WhiteRadius + 1 ? width : WhiteRadius + 1;
         for (int x = 0; x < primed; x++)
         {
-            whiteNear += white[x];
+            whiteNear += Unsafe.Add(ref white0, x);
         }
 
         uint[] table = AreaColour;
+        ref uint table0 = ref MemoryMarshal.GetArrayDataReference(table);
+        ref ulong word0 = ref MemoryMarshal.GetReference(words);
+        int wordCount = words.Length;
+        ulong window = PrimeWindow(words, width);
         for (int x = 0; x < width; x++)
         {
-            uint pixel = filtered[x];
-            if (white[x] != 0 || (solid[x] == 0 && whiteNear != 0))
+            uint pixel = Unsafe.Add(ref filtered0, x);
+            if (Unsafe.Add(ref white0, x) != 0 || (Unsafe.Add(ref solid0, x) == 0 && whiteNear != 0))
             {
-                row[x] = pixel;
+                Unsafe.Add(ref row0, x) = pixel;
             }
             else
             {
-                row[x] = table[((x & (PhaseCount - 1)) * AreaPatterns) + PackWindow(words, width, x)];
+                int packed = (int)window & (AreaPatterns - 1);
+                Unsafe.Add(ref row0, x) = Unsafe.Add(ref table0, ((x & (PhaseCount - 1)) * AreaPatterns) + packed);
+            }
+
+            int incoming = x + AreaRadius + 1;
+            window >>= 1;
+            if (incoming < width)
+            {
+                int wordIndex = incoming >> Composite560Signal.WordShift;
+                int bit = incoming & Composite560Signal.WordMask;
+                ulong source = wordIndex < wordCount ? Unsafe.Add(ref word0, wordIndex) : 0UL;
+                window |= ((source >> bit) & 1UL) << (AreaDots - 1);
             }
 
             int leave = x - WhiteRadius;
             if (leave >= 0)
             {
-                whiteNear -= white[leave];
+                whiteNear -= Unsafe.Add(ref white0, leave);
             }
 
             int enter = x + WhiteRadius + 1;
             if (enter < width)
             {
-                whiteNear += white[enter];
+                whiteNear += Unsafe.Add(ref white0, enter);
             }
         }
+    }
+
+    /// <summary>
+    /// Packs dots <c>x−6</c> through <c>x+6</c> for <c>x = 0</c>. Missing dots are off.
+    /// </summary>
+    /// <param name="words">The packed dots of one line.</param>
+    /// <param name="width">The number of active dots.</param>
+    /// <returns>The 13-dot window, oldest dot in bit 0.</returns>
+    private static ulong PrimeWindow(ReadOnlySpan<ulong> words, int width)
+    {
+        ulong window = 0;
+        int last = width < AreaRadius + 1 ? width : AreaRadius + 1;
+        for (int tap = 0; tap < last; tap++)
+        {
+            window |= (ulong)Dot(words, width, tap) << (AreaRadius + tap);
+        }
+
+        return window;
     }
 
     private static void RestoreTips(
@@ -316,7 +376,11 @@ internal static class NtscHiResDecode
         Span<int> aboveStarts,
         Span<int> aboveEnds,
         Span<int> belowStarts,
-        Span<int> belowEnds)
+        Span<int> belowEnds,
+        Span<int> cacheStarts,
+        Span<int> cacheEnds,
+        ref int cacheLine,
+        ref int cacheCount)
     {
         int count = CollectSegments(lineWords, width, starts, ends);
         bool needsNeighbors = false;
@@ -338,9 +402,24 @@ internal static class NtscHiResDecode
             }
         }
 
-        int aboveCount = needsNeighbors
-            ? NeighborSegments(dots, flags, strideWords, line - 1, lines, width, aboveStarts, aboveEnds)
-            : 0;
+        int aboveCount = 0;
+        if (needsNeighbors)
+        {
+            aboveCount = CachedNeighborSegments(
+                dots,
+                flags,
+                strideWords,
+                line - 1,
+                lines,
+                width,
+                cacheStarts,
+                cacheEnds,
+                ref cacheLine,
+                ref cacheCount,
+                aboveStarts,
+                aboveEnds);
+        }
+
         int belowCount = needsNeighbors
             ? NeighborSegments(dots, flags, strideWords, line + 1, lines, width, belowStarts, belowEnds)
             : 0;
@@ -378,6 +457,41 @@ internal static class NtscHiResDecode
 
             filtered.Slice(from, to - from).CopyTo(row.Slice(from, to - from));
         }
+
+        starts.Slice(0, count).CopyTo(cacheStarts);
+        ends.Slice(0, count).CopyTo(cacheEnds);
+        cacheLine = line;
+        cacheCount = count;
+    }
+
+    private static int CachedNeighborSegments(
+        ReadOnlySpan<ulong> dots,
+        ReadOnlySpan<ScanlineFlags> flags,
+        int strideWords,
+        int neighbor,
+        int lines,
+        int width,
+        Span<int> cacheStarts,
+        Span<int> cacheEnds,
+        ref int cacheLine,
+        ref int cacheCount,
+        Span<int> starts,
+        Span<int> ends)
+    {
+        if (neighbor < 0 || neighbor >= lines || !IsHiRes(flags[neighbor]))
+        {
+            return 0;
+        }
+
+        if (cacheLine != neighbor)
+        {
+            cacheCount = CollectSegments(dots.Slice(neighbor * strideWords, strideWords), width, cacheStarts, cacheEnds);
+            cacheLine = neighbor;
+        }
+
+        cacheStarts.Slice(0, cacheCount).CopyTo(starts);
+        cacheEnds.Slice(0, cacheCount).CopyTo(ends);
+        return cacheCount;
     }
 
     private static int NeighborSegments(
@@ -401,39 +515,71 @@ internal static class NtscHiResDecode
     private static int CollectSegments(ReadOnlySpan<ulong> words, int width, Span<int> starts, Span<int> ends)
     {
         int count = 0;
-        int start = -1;
+        int runStart = -1;
         int x = 0;
+        int wordIndex = 0;
         while (x < width)
         {
-            int wordIndex = x >> Composite560Signal.WordShift;
-            int bit = x & Composite560Signal.WordMask;
             ulong word = wordIndex < words.Length ? words[wordIndex] : 0UL;
-            int limit = bit + (width - x);
-            if (limit > Composite560Signal.BitsPerWord)
+            int bits = width - x;
+            if (bits > Composite560Signal.BitsPerWord)
             {
-                limit = Composite560Signal.BitsPerWord;
+                bits = Composite560Signal.BitsPerWord;
             }
 
-            for (int current = bit; current < limit; current++, x++)
+            if (bits < Composite560Signal.BitsPerWord)
             {
-                bool on = ((word >> current) & 1UL) != 0;
-                if (on && start < 0)
-                {
-                    start = x;
-                }
-                else if (!on && start >= 0)
-                {
-                    starts[count] = start;
-                    ends[count] = x;
-                    count++;
-                    start = -1;
-                }
+                word &= (1UL << bits) - 1UL;
             }
+
+            int bit = 0;
+            while (bit < bits)
+            {
+                if (runStart < 0)
+                {
+                    ulong rest = word >> bit;
+                    if (rest == 0)
+                    {
+                        break;
+                    }
+
+                    bit += BitOperations.TrailingZeroCount(rest);
+                    if (bit >= bits)
+                    {
+                        break;
+                    }
+
+                    runStart = x + bit;
+                }
+
+                ulong zeros = ~(word >> bit);
+                if (zeros == 0)
+                {
+                    bit = bits;
+                    break;
+                }
+
+                int run = BitOperations.TrailingZeroCount(zeros);
+                if (bit + run >= bits)
+                {
+                    bit = bits;
+                    break;
+                }
+
+                starts[count] = runStart;
+                ends[count] = x + bit + run;
+                count++;
+                runStart = -1;
+                bit += run;
+            }
+
+            x += bits;
+            wordIndex++;
         }
 
-        if (start >= 0)
+        if (runStart >= 0)
         {
-            starts[count] = start;
+            starts[count] = runStart;
             ends[count] = width;
             count++;
         }
@@ -596,7 +742,8 @@ internal static class NtscHiResDecode
     {
         int left = AreaDot(dots, AreaRadius - 1);
         int right = AreaDot(dots, AreaRadius + 1);
-        return (int)Math.Floor(LetteringBias + (LetteringScale * (left + (LetteringWeight * value) + right) / (double)LetteringDivisor));
+        int weighted = left + (LetteringWeight * value) + right;
+        return (int)Math.Floor(LetteringBias + (LetteringScale * (double)weighted / LetteringDivisor));
     }
 
     private static uint FourDotFromWindow(ReadOnlySpan<int> dots, int phase)
@@ -630,52 +777,16 @@ internal static class NtscHiResDecode
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int PackWindow(ReadOnlySpan<ulong> words, int width, int x)
-    {
-        int start = x - AreaRadius;
-        if (start >= 0 && start + AreaDots <= width)
-        {
-            int wordIndex = start >> Composite560Signal.WordShift;
-            int bit = start & Composite560Signal.WordMask;
-            ulong packed = words[wordIndex] >> bit;
-            if (bit + AreaDots > Composite560Signal.BitsPerWord && wordIndex + 1 < words.Length)
-            {
-                packed |= words[wordIndex + 1] << (Composite560Signal.BitsPerWord - bit);
-            }
-
-            return (int)packed & (AreaPatterns - 1);
-        }
-
-        int pattern = 0;
-        for (int tap = 0; tap < AreaDots; tap++)
-        {
-            pattern |= Dot(words, width, start + tap) << tap;
-        }
-
-        return pattern;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Dot(ReadOnlySpan<ulong> words, int width, int x) =>
         x < 0 || x >= width
             ? 0
             : (int)((words[x >> Composite560Signal.WordShift] >> (x & Composite560Signal.WordMask)) & 1UL);
-
-    private static int PhaseOf(int x) => x & (PhaseCount - 1);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsWhite(uint pixel) =>
         ((pixel >> 16) & 0xFF) >= WhiteChannel
         && ((pixel >> 8) & 0xFF) >= WhiteChannel
         && (pixel & 0xFF) >= WhiteChannel;
-
-    private static int MinChannel(uint pixel)
-    {
-        int red = (int)((pixel >> 16) & 0xFF);
-        int green = (int)((pixel >> 8) & 0xFF);
-        int blue = (int)(pixel & 0xFF);
-        return Math.Min(red, Math.Min(green, blue));
-    }
 
     private static int ChannelSpan(uint pixel)
     {
