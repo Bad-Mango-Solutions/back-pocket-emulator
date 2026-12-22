@@ -115,6 +115,7 @@
     <Project Path="src/BadMango.Emulator.Host.Contracts/BadMango.Emulator.Host.Contracts.csproj" />
     <Project Path="src/BadMango.Emulator.Host/BadMango.Emulator.Host.csproj" />
     <Project Path="src/BadMango.Emulator.Rendering/BadMango.Emulator.Rendering.csproj" />
+    <Project Path="src/BadMango.Emulator.Rendering.Avalonia/BadMango.Emulator.Rendering.Avalonia.csproj" />
     <Project Path="src/BadMango.Emulator.Storage/BadMango.Emulator.Storage.csproj" />
     <Project Path="src/BadMango.Emulator.TextEditor/BadMango.Emulator.TextEditor.csproj" />
   </Folder>

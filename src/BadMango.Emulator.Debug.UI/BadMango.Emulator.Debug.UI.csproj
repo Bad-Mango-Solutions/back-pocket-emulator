@@ -14,6 +14,7 @@
     <ProjectReference Include="..\BadMango.Emulator.Debug.Infrastructure\BadMango.Emulator.Debug.Infrastructure.csproj" />
     <ProjectReference Include="..\BadMango.Emulator.Devices\BadMango.Emulator.Devices.csproj" />
     <ProjectReference Include="..\BadMango.Emulator.Rendering\BadMango.Emulator.Rendering.csproj" />
+    <ProjectReference Include="..\BadMango.Emulator.Rendering.Avalonia\BadMango.Emulator.Rendering.Avalonia.csproj" />
     <ProjectReference Include="..\BadMango.Emulator.TextEditor\BadMango.Emulator.TextEditor.csproj" />
   </ItemGroup>
 

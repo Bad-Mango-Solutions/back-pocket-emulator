@@ -5,10 +5,10 @@
 namespace BadMango.Emulator.Debug.UI.Views;
 
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 
 using BadMango.Emulator.Bus;
@@ -16,6 +16,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
+using BadMango.Emulator.Rendering.Avalonia;
 
 using Serilog;
 
@@ -26,8 +27,9 @@ using EmulatorKeyboardDevice = BadMango.Emulator.Devices.Interfaces.IKeyboardDev
 /// </summary>
 /// <remarks>
 /// <para>
-/// This window displays the emulated Pocket2e video output using the
-/// <see cref="IVideoRenderer"/> to convert emulated video memory to pixels.
+/// This window presents frames leased from a machine <see cref="IVideoOutput"/> through a
+/// compatible frame provider. It keeps no references to the video device, character device,
+/// RAM, or character ROM.
 /// </para>
 /// <para>
 /// The window captures keyboard input and forwards it to the emulated
@@ -53,50 +55,47 @@ public partial class VideoWindow : Window
     /// </summary>
     private const int CanonicalHeight = 384;
 
-    /// <summary>
-    /// Number of frames between flash state toggles (~1.9 Hz at 60 fps).
-    /// </summary>
-    private const int FlashToggleFrames = 16;
+    private const int MinScale = 1;
+    private const int MaxScale = 4;
+    private const int DefaultScale = 2;
+    private const int WindowChromeWidth = 20;
+    private const int WindowChromeHeight = 40;
+    private const int MenuBarHeight = 28;
+    private const uint BlankPixel = DisplayColors.Black;
+    private const string GreenscaleMonitorId = "greenscale";
+    private const string AmberscaleMonitorId = "amberscale";
+    private const string GreyscaleMonitorId = "greyscale";
+    private const string NtscMonitorId = "ntsc";
 
     private readonly ILogger logger;
-    private readonly IVideoRenderer renderer;
-    private readonly PixelBuffer pixelBuffer;
     private readonly DispatcherTimer fpsTimer;
     private readonly Stopwatch fpsStopwatch;
     private readonly HashSet<KeyboardKey> heldHostKeys = [];
     private readonly HashSet<KeyboardKey> heldLegacyKeys = [];
+    private readonly Action<ulong> frameReadyHandler;
+    private readonly CompatibleMonitorsVisitor compatibleMonitorsVisitor = new();
+    private readonly AcquireFrameVisitor acquireFrameVisitor = new();
 
-    // Snapshot of display memory ($0400-$5FFF, main and aux) captured at VBlank start.
-    // Rendering reads only from this snapshot, so the image never depends on the
-    // CPU's MMU state (RAMRD/80STORE/PAGE2) or on half-updated memory.
-    private readonly DisplayMemorySnapshot displaySnapshot = new();
-    private readonly Lock snapshotLock = new();
-
+    private readonly IWriteableBitmapPresenter presenter;
     private IMachine? machine;
-    private IVideoDevice? videoDevice;
-    private ICharacterDevice? characterDevice;
-    private IExtended80ColumnDevice? extended80ColumnDevice;
+    private IVideoOutput[] outputs = [];
+    private VideoProfileDefaults? profileDefaults;
+    private IVideoOutput? selectedOutput;
     private IKeyboardInput? keyboardInput;
     private EmulatorKeyboardDevice? keyboardDevice;
-    private IMemoryBus? memoryBus;
-    private ReadOnlyMemory<byte> mainRam;
-    private Memory<byte> characterRom;
-    private bool characterRomUpdatePending;
-    private int vblankPending;
-    private volatile bool snapshotValid;
+    private string? selectedOutputName;
+    private string? selectedMonitorId;
+    private int presentPending;
     private volatile bool machineIsOff;
     private volatile bool isClosed;
+    private bool displayIsBlank = true;
 
-    private int scale = 2;
+    private int scale = DefaultScale;
     private bool showFps;
     private DisplayColorMode colorMode = DisplayColorMode.Color;
     private int frameCount;
-    private int vblankCount;
-    private int uiFrameCount;
-    private int flashFrameCounter;
-    private bool flashState;
+    private ulong lastPresentedSequence;
     private double lastFps;
-    private string attachmentDiagnostic = "ATT detached";
 
     // Track Left/Right Alt state separately since Avalonia's KeyModifiers.Alt doesn't distinguish
     private bool leftAltPressed;
@@ -119,24 +118,22 @@ public partial class VideoWindow : Window
     public VideoWindow(ILogger? logger)
     {
         this.logger = logger ?? Serilog.Core.Logger.None;
+        frameReadyHandler = OnFrameReady;
 
         InitializeComponent();
 
-        renderer = new Pocket2VideoRenderer();
-        pixelBuffer = new PixelBuffer(CanonicalWidth, CanonicalHeight);
+        presenter = new WriteableBitmapPresenter(CanonicalWidth, CanonicalHeight);
         fpsStopwatch = new Stopwatch();
 
-        // Set initial bitmap from PixelBuffer
-        VideoImage.Source = pixelBuffer.Bitmap;
+        VideoImage.Source = presenter.Bitmap;
+        presenter.Clear(BlankPixel);
 
-        // Initialize FPS timer at 1 Hz for FPS counter updates only
         fpsTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromSeconds(1),
         };
         fpsTimer.Tick += OnFpsTimer;
 
-        // Subscribe to window events
         Opened += OnWindowOpened;
         Closed += OnWindowClosed;
         Activated += OnWindowActivated;
@@ -154,7 +151,7 @@ public partial class VideoWindow : Window
         get => scale;
         set
         {
-            if (value < 1 || value > 4)
+            if (value < MinScale || value > MaxScale)
             {
                 throw new ArgumentOutOfRangeException(nameof(value), "Scale must be between 1 and 4.");
             }
@@ -182,107 +179,136 @@ public partial class VideoWindow : Window
     /// Gets or sets the display color mode.
     /// </summary>
     /// <value>The color mode (Green, Amber, White, or Color). Default is Color.</value>
+    /// <remarks>
+    /// Setting this value selects the matching monitor: green → greenscale, amber → amberscale,
+    /// white → greyscale, color → ntsc.
+    /// </remarks>
     public DisplayColorMode ColorMode
     {
         get => colorMode;
         set
         {
             colorMode = value;
-            ForceRedraw();
+            SelectMonitor(MonitorIdForColorMode(value));
         }
     }
 
     /// <summary>
-    /// Dispatcher priority used to marshal VBlank frames onto the UI thread.
+    /// Dispatcher priority used to marshal FrameReady presents onto the UI thread.
     /// </summary>
     /// <remarks>
     /// Avalonia 12.1.5 introduced a dedicated render-priority band
     /// (<c>UiThreadRender</c> / <c>AfterRender</c> / <c>BeforeRender</c>).
     /// Posting at <see cref="DispatcherPriority.Render"/> was observed to leave
-    /// <c>ProcessVBlankFrame</c> unrun (FPS overlay stuck at 0.0 from the Background
+    /// <c>PresentPendingFrame</c> unrun (FPS overlay stuck at 0.0 from the Background
     /// timer) while the CPU, disk, and speaker kept running. <see cref="DispatcherPriority.Normal"/>
     /// is processed on a regular dispatcher pump. The frame still presents via
-    /// <c>InvalidateVisual</c> after <see cref="PixelBuffer.Commit"/>.
+    /// <c>InvalidateVisual</c> after the presenter copies the frame.
     /// </remarks>
     internal static DispatcherPriority VBlankUiPriority { get; } = DispatcherPriority.Normal;
+
+    /// <summary>
+    /// Gets the selected output name, or <see langword="null"/> when none is selected.
+    /// </summary>
+    internal string? SelectedOutputName => selectedOutputName;
+
+    /// <summary>
+    /// Gets the selected monitor id, or <see langword="null"/> when none is selected.
+    /// </summary>
+    internal string? SelectedMonitorId => selectedMonitorId;
+
+    /// <summary>
+    /// Gets the output names currently listed in the Output menu.
+    /// </summary>
+    internal IReadOnlyList<string> OutputMenuNames => ReadMenuHeaders(OutputMenu);
+
+    /// <summary>
+    /// Gets the monitor ids currently listed in the Monitor menu.
+    /// </summary>
+    internal IReadOnlyList<string> MonitorMenuIds => ReadMenuTags(MonitorMenu);
+
+    /// <summary>
+    /// Gets the width of the last presented or blanked frame.
+    /// </summary>
+    internal int PresentedWidth => presenter.Width;
+
+    /// <summary>
+    /// Gets the height of the last presented or blanked frame.
+    /// </summary>
+    internal int PresentedHeight => presenter.Height;
+
+    /// <summary>
+    /// Gets the sequence of the last presented frame, or 0 when the display is blank.
+    /// </summary>
+    internal ulong LastPresentedSequence => lastPresentedSequence;
+
+    /// <summary>
+    /// Gets a value indicating whether the display is currently blank.
+    /// </summary>
+    internal bool IsDisplayBlank => displayIsBlank;
 
     /// <summary>
     /// Attaches the video window to a machine instance.
     /// </summary>
     /// <param name="machine">The machine to attach to.</param>
     /// <remarks>
-    /// <para>
-    /// Extracts the video device, character device, keyboard device, extended 80-column
-    /// device, and memory bus from the machine for rendering and input handling.
-    /// </para>
-    /// <para>
-    /// If no <see cref="ICharacterRomProvider"/> is found, falls back to the default ROM.
-    /// </para>
+    /// Resolves the machine's outputs and profile defaults, then attaches keyboard input.
+    /// A reload keeps the previously selected output and monitor when they remain available.
     /// </remarks>
     public void AttachMachine(IMachine machine)
     {
         ArgumentNullException.ThrowIfNull(machine);
+        IVideoOutput[] machineOutputs = machine.GetComponents<IVideoOutput>() is { } found
+            ? [.. found]
+            : [];
+        AttachMachine(machine, machineOutputs, machine.GetComponent<VideoProfileDefaults>());
+    }
+
+    /// <summary>
+    /// Attaches the video window to a machine and the outputs the window manager resolved.
+    /// </summary>
+    /// <param name="machine">The machine to attach to.</param>
+    /// <param name="machineOutputs">The machine's video outputs.</param>
+    /// <param name="defaults">The profile defaults, or <see langword="null"/> when the machine has no video device.</param>
+    public void AttachMachine(
+        IMachine machine,
+        IReadOnlyList<IVideoOutput> machineOutputs,
+        VideoProfileDefaults? defaults)
+    {
+        ArgumentNullException.ThrowIfNull(machine);
+        ArgumentNullException.ThrowIfNull(machineOutputs);
         if (isClosed)
         {
             return;
         }
 
-        var previousVideoDevice = videoDevice;
+        string? keptOutputName = selectedOutputName;
+        string? keptMonitorId = selectedMonitorId;
+        bool keepSelection = keptOutputName is not null || keptMonitorId is not null;
 
-        // Always detach first so reattachment is idempotent and cannot duplicate handlers.
         DetachMachine();
 
         this.machine = machine;
-        this.memoryBus = machine.Bus;
-        this.videoDevice = machine.GetComponent<IVideoDevice>();
-        this.keyboardInput = machine.GetComponent<IKeyboardInput>();
-        this.keyboardDevice = machine.GetComponent<EmulatorKeyboardDevice>();
-        this.extended80ColumnDevice = machine.GetComponent<IExtended80ColumnDevice>();
+        outputs = [.. machineOutputs];
+        profileDefaults = defaults;
+        keyboardInput = machine.GetComponent<IKeyboardInput>();
+        keyboardDevice = machine.GetComponent<EmulatorKeyboardDevice>();
 
-        // Get direct physical main RAM reference for snapshot capture.
-        // This bypasses all soft switch mapping (80STORE, PAGE2, RAMRD) to ensure
-        // the video snapshot always reads from the correct physical memory.
-        var mainMemoryProvider = machine.GetComponent<IMainMemoryProvider>();
-        this.mainRam = mainMemoryProvider?.MainRam ?? ReadOnlyMemory<byte>.Empty;
-
-        // Look for CharacterDevice (preferred) or any ICharacterRomProvider
-        this.characterDevice = machine.GetComponent<ICharacterDevice>();
-        ICharacterRomProvider? charProvider = characterDevice ?? machine.GetComponent<ICharacterRomProvider>();
-
-        // Get character ROM data from character provider, or use default ROM
-        if (charProvider != null && charProvider.IsCharacterRomLoaded)
-        {
-            characterRom = charProvider.GetCharacterRomData();
-        }
-        else
-        {
-            // Fall back to default ROM
-            characterRom = DefaultCharacterRom.RomData.ToArray();
-        }
-
-        // Subscribe to CharacterRomChanged event if available
-        if (characterDevice != null)
-        {
-            characterDevice.CharacterRomChanged += OnCharacterRomChanged;
-        }
-
-        // Track power state before wiring VBlank so a VBlank raised during attach
-        // can never render memory while the machine is Off.
         this.machine.StateChanged += OnMachineStateChanged;
         machineIsOff = this.machine.State == MachineState.Off;
 
-        // Subscribe to VBlank event for frame-accurate rendering
-        if (videoDevice != null)
-        {
-            videoDevice.VBlankOccurred += OnVBlankOccurred;
-        }
+        ResolveSelection(keepSelection, keptOutputName, keptMonitorId);
+        RebuildMenus();
+        SubscribeSelectedOutput();
 
-        attachmentDiagnostic = CreateAttachmentDiagnostic(previousVideoDevice, videoDevice);
-
-        if (machineIsOff)
+        if (machineIsOff || selectedOutput is null)
         {
             BlankDisplay();
+            return;
         }
+
+        selectedOutput.RequestFrame();
+        PresentLatestFrame();
     }
 
     /// <summary>
@@ -290,16 +316,7 @@ public partial class VideoWindow : Window
     /// </summary>
     public void DetachMachine()
     {
-        // Unsubscribe from events
-        if (characterDevice != null)
-        {
-            characterDevice.CharacterRomChanged -= OnCharacterRomChanged;
-        }
-
-        if (videoDevice != null)
-        {
-            videoDevice.VBlankOccurred -= OnVBlankOccurred;
-        }
+        UnsubscribeSelectedOutput();
 
         if (machine is not null)
         {
@@ -307,26 +324,16 @@ public partial class VideoWindow : Window
         }
 
         machine = null;
-        memoryBus = null;
-        videoDevice = null;
-        characterDevice = null;
-        extended80ColumnDevice = null;
+        outputs = [];
+        profileDefaults = null;
+        selectedOutput = null;
         keyboardInput = null;
         keyboardDevice = null;
         heldHostKeys.Clear();
         heldLegacyKeys.Clear();
-        mainRam = ReadOnlyMemory<byte>.Empty;
-        characterRom = Memory<byte>.Empty;
-        snapshotValid = false;
         machineIsOff = false;
-        Interlocked.Exchange(ref vblankPending, 0);
-        characterRomUpdatePending = false;
-        attachmentDiagnostic = "ATT detached";
-
-        lock (snapshotLock)
-        {
-            displaySnapshot.Clear();
-        }
+        Interlocked.Exchange(ref presentPending, 0);
+        RebuildMenus();
     }
 
     /// <summary>
@@ -334,16 +341,14 @@ public partial class VideoWindow : Window
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A fresh display memory snapshot is captured from physical RAM before rendering,
-    /// so the redraw reflects current memory even if no VBlank has occurred recently.
+    /// Calls <see cref="IVideoOutput.RequestFrame"/> on the selected output, then presents
+    /// the latest frame.
     /// </para>
     /// <para>
     /// When already on the UI thread (for example <c>video refresh</c>, which calls
-    /// this from inside <c>Dispatcher.UIThread.InvokeAsync</c>), the capture and
-    /// render run inline. Off the UI thread the work is marshaled with
-    /// <c>InvokeAsync</c>; failures are surfaced through the dispatcher and logged
-    /// by the window logger. This method does not return a <c>Task</c>, so callers
-    /// cannot await or catch exceptions from the marshaled path.
+    /// this from inside <c>Dispatcher.UIThread.InvokeAsync</c>), the request and
+    /// present run inline. Off the UI thread the work is marshaled with
+    /// <c>InvokeAsync</c>.
     /// </para>
     /// </remarks>
     public void ForceRedraw()
@@ -361,11 +366,65 @@ public partial class VideoWindow : Window
 
         if (Dispatcher.UIThread.CheckAccess())
         {
-            RedrawFromCurrentMemory();
+            RequestAndPresent();
             return;
         }
 
-        _ = Dispatcher.UIThread.InvokeAsync(RedrawFromCurrentMemory);
+        _ = Dispatcher.UIThread.InvokeAsync(RequestAndPresent);
+    }
+
+    /// <summary>
+    /// Selects an output by name and re-presents the latest frame.
+    /// </summary>
+    /// <param name="outputName">The output <see cref="IVideoOutput.Name"/>.</param>
+    internal void SelectOutput(string outputName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(outputName);
+        if (isClosed)
+        {
+            return;
+        }
+
+        IVideoOutput? match = FindOutput(outputName);
+        if (match is null)
+        {
+            return;
+        }
+
+        if (!ReferenceEquals(selectedOutput, match))
+        {
+            UnsubscribeSelectedOutput();
+            selectedOutput = match;
+            selectedOutputName = match.Name;
+            SubscribeSelectedOutput();
+        }
+
+        EnsureCompatibleMonitor();
+        RebuildMenus();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Selects a monitor by provider id and re-presents the latest frame.
+    /// </summary>
+    /// <param name="monitorId">The provider id, such as <c>ntsc</c>.</param>
+    internal void SelectMonitor(string monitorId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(monitorId);
+        if (isClosed)
+        {
+            return;
+        }
+
+        if (!IsMonitorCompatible(monitorId))
+        {
+            return;
+        }
+
+        selectedMonitorId = monitorId;
+        colorMode = ColorModeForMonitor(monitorId);
+        RebuildMenus();
+        PresentLatestFrame();
     }
 
     /// <inheritdoc/>
@@ -382,6 +441,52 @@ public partial class VideoWindow : Window
         base.OnKeyUp(e);
         HandleHostKeyUp(e.Key, e.KeyModifiers, out bool handled);
         e.Handled = handled;
+    }
+
+    private static DisplayColorMode ColorModeForMonitor(string monitorId) =>
+        monitorId switch
+        {
+            GreenscaleMonitorId => DisplayColorMode.Green,
+            AmberscaleMonitorId => DisplayColorMode.Amber,
+            GreyscaleMonitorId => DisplayColorMode.White,
+            _ => DisplayColorMode.Color,
+        };
+
+    private static string MonitorIdForColorMode(DisplayColorMode mode) =>
+        mode switch
+        {
+            DisplayColorMode.Green => GreenscaleMonitorId,
+            DisplayColorMode.Amber => AmberscaleMonitorId,
+            DisplayColorMode.White => GreyscaleMonitorId,
+            _ => NtscMonitorId,
+        };
+
+    private static IReadOnlyList<string> ReadMenuHeaders(MenuItem menu)
+    {
+        List<string> names = [];
+        foreach (object? item in menu.Items)
+        {
+            if (item is MenuItem menuItem && menuItem.Header is string header)
+            {
+                names.Add(header);
+            }
+        }
+
+        return names;
+    }
+
+    private static IReadOnlyList<string> ReadMenuTags(MenuItem menu)
+    {
+        List<string> ids = [];
+        foreach (object? item in menu.Items)
+        {
+            if (item is MenuItem menuItem && menuItem.Tag is string id)
+            {
+                ids.Add(id);
+            }
+        }
+
+        return ids;
     }
 
     private void HandleHostKeyDown(Key key, KeyModifiers modifiers, out bool handled)
@@ -588,24 +693,6 @@ public partial class VideoWindow : Window
         return keyboardDevice.Translator.Translate(keyboardKey, keyboardModifiers);
     }
 
-    /// <summary>
-    /// Called when the character ROM configuration changes.
-    /// </summary>
-    /// <remarks>
-    /// This is called from the CharacterDevice at VBLANK to signal that the
-    /// character table has changed and should be reloaded.
-    /// </remarks>
-    private void OnCharacterRomChanged()
-    {
-        if (isClosed)
-        {
-            return;
-        }
-
-        // Mark that we need to update the character ROM on the next render
-        characterRomUpdatePending = true;
-    }
-
     private void OnWindowOpened(object? sender, EventArgs e)
     {
         UpdateWindowSize();
@@ -616,122 +703,36 @@ public partial class VideoWindow : Window
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         isClosed = true;
-        DetachMachine();
+        UnsubscribeSelectedOutput();
         fpsTimer.Stop();
         fpsStopwatch.Stop();
-        pixelBuffer.Dispose();
+        presenter.Dispose();
     }
 
     /// <summary>
-    /// Called when the video device fires a VBlank event.
-    /// Captures a display memory snapshot and marshals the rendering call to the UI thread.
+    /// Coalesces <see cref="IVideoOutput.FrameReady"/> onto the UI thread.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This callback runs on the emulator thread during the scheduler dispatch,
-    /// meaning the CPU is NOT executing instructions at this point. We capture
-    /// a snapshot of the display memory (text and hi-res pages) here to prevent the
-    /// renderer from seeing half-updated data or the CPU's MMU-mapped view of memory.
-    /// </para>
-    /// <para>
-    /// The snapshot is captured synchronously before queuing the UI render, ensuring
-    /// the renderer always sees a consistent view of the display memory from the
-    /// exact moment of VBlank start.
-    /// </para>
-    /// </remarks>
-    private void OnVBlankOccurred()
+    /// <param name="sequence">The published sequence. Unused; the present path acquires the latest frame.</param>
+    private void OnFrameReady(ulong sequence)
     {
+        _ = sequence;
         if (isClosed || machineIsOff)
         {
             return;
         }
 
-        Interlocked.Increment(ref vblankCount);
-
-        // Capture display memory snapshot on the emulator thread while CPU is paused.
-        // This is the key to preventing 80-column flicker: the firmware modifies
-        // PAGE1/PAGE2 buffers between VBlanks, but we capture a stable copy here.
-        // Swallow snapshot failures so they cannot unwind VideoDevice.OnVBlankStart
-        // and tear down the CPU run loop.
-        try
+        if (Interlocked.CompareExchange(ref presentPending, 1, 0) == 0)
         {
-            CaptureDisplaySnapshot();
-        }
-        catch (Exception ex) when (!IsCriticalException(ex))
-        {
-            logger.Error(ex, "Video window failed to capture display snapshot");
-        }
-
-        // Only queue a UI render if one isn't already pending.
-        // Use Normal rather than Render: see VBlankUiPriority remarks.
-        if (Interlocked.CompareExchange(ref vblankPending, 1, 0) == 0)
-        {
-            Dispatcher.UIThread.InvokeAsync(ProcessVBlankFrame, VBlankUiPriority);
+            Dispatcher.UIThread.InvokeAsync(PresentPendingFrame, VBlankUiPriority);
         }
     }
 
     /// <summary>
-    /// Captures a snapshot of the display memory from both main and auxiliary RAM.
+    /// Presents the latest leased frame on the UI thread.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method captures <c>$0400-$5FFF</c> (text/lo-res pages 1 and 2 and hi-res
-    /// pages 1 and 2) from both main and auxiliary memory. The snapshot is taken at
-    /// VBlank start when the CPU is not actively modifying video memory, ensuring the
-    /// renderer sees a consistent frame.
-    /// </para>
-    /// <para>
-    /// Both main and auxiliary memory are copied directly from their physical RAM backing
-    /// stores, bypassing all soft switch mapping (RAMRD, 80STORE, PAGE2, HIRES). Real IIe
-    /// video hardware fetches display data from physical RAM without going through the
-    /// MMU: main RAM always, plus auxiliary RAM for 80-column text and double hi-res.
-    /// Reading through the memory bus instead would, for example, show auxiliary
-    /// <c>$2000-$5FFF</c> whenever a program runs with RAMRD on.
-    /// </para>
-    /// <para>
-    /// Machines that do not expose physical main RAM fall back to side-effect-free bus reads.
-    /// </para>
-    /// </remarks>
-    private void CaptureDisplaySnapshot()
+    private void PresentPendingFrame()
     {
-        lock (snapshotLock)
-        {
-            if (mainRam.Length >= DisplayMemorySnapshot.EndAddress)
-            {
-                displaySnapshot.CaptureMain(mainRam.Span);
-            }
-            else if (memoryBus is not null)
-            {
-                displaySnapshot.CaptureMain(ReadMemoryByte);
-            }
-            else
-            {
-                return;
-            }
-
-            if (extended80ColumnDevice is not null)
-            {
-                var auxRam = extended80ColumnDevice.AuxiliaryRam;
-                if (auxRam.Length >= DisplayMemorySnapshot.EndAddress)
-                {
-                    displaySnapshot.CaptureAux(auxRam);
-                }
-                else
-                {
-                    displaySnapshot.CaptureAux(extended80ColumnDevice.ReadAuxRam);
-                }
-            }
-
-            snapshotValid = true;
-        }
-    }
-
-    /// <summary>
-    /// Processes a VBlank-triggered frame redraw on the UI thread.
-    /// </summary>
-    private void ProcessVBlankFrame()
-    {
-        Interlocked.Exchange(ref vblankPending, 0);
+        Interlocked.Exchange(ref presentPending, 0);
         if (isClosed)
         {
             return;
@@ -743,43 +744,17 @@ public partial class VideoWindow : Window
             return;
         }
 
-        // Update flash state
-        flashFrameCounter++;
-        if (flashFrameCounter >= FlashToggleFrames)
-        {
-            flashFrameCounter = 0;
-            flashState = !flashState;
-        }
-
-        // Process pending character ROM update (happens at VBLANK)
-        if (characterRomUpdatePending)
-        {
-            characterRomUpdatePending = false;
-            ReloadCharacterRom();
-        }
-
-        // Render the frame, but keep the counters moving even when rendering throws.
-        // This preserves a non-zero FPS and makes a stale image look like a render
-        // issue instead of a stopped VBlank signal.
         try
         {
-            RenderFrame();
+            PresentLatestFrame();
         }
         catch (Exception ex) when (!IsCriticalException(ex))
         {
-            logger.Error(ex, "Video window failed to render VBlank frame");
-        }
-        finally
-        {
-            frameCount++;
-            uiFrameCount++;
+            logger.Error(ex, "Video window failed to present a FrameReady frame");
         }
     }
 
-    /// <summary>
-    /// Captures a fresh snapshot and renders it, logging and rethrowing on failure.
-    /// </summary>
-    private void RedrawFromCurrentMemory()
+    private void RequestAndPresent()
     {
         if (isClosed)
         {
@@ -788,8 +763,8 @@ public partial class VideoWindow : Window
 
         try
         {
-            CaptureDisplaySnapshot();
-            RenderFrame();
+            selectedOutput?.RequestFrame();
+            PresentLatestFrame();
         }
         catch (Exception ex)
         {
@@ -808,7 +783,7 @@ public partial class VideoWindow : Window
     }
 
     /// <summary>
-    /// Updates FPS overlay values using per-second rates for FPS, VBlank callbacks, and UI frames.
+    /// Updates FPS overlay values using presented sequences.
     /// </summary>
     /// <param name="elapsedSeconds">The elapsed interval in seconds.</param>
     private void UpdateFpsDisplay(double elapsedSeconds)
@@ -819,82 +794,39 @@ public partial class VideoWindow : Window
         }
 
         lastFps = frameCount / elapsedSeconds;
-        var vblankFrames = Interlocked.Exchange(ref vblankCount, 0);
-        var vblankRate = (int)Math.Round(vblankFrames / elapsedSeconds, MidpointRounding.AwayFromZero);
-        var uiFrameRate = (int)Math.Round(uiFrameCount / elapsedSeconds, MidpointRounding.AwayFromZero);
-        FpsDisplay.Text = $"{lastFps:F1} FPS  vb:{vblankRate} ui:{uiFrameRate} {attachmentDiagnostic}";
+        FpsDisplay.Text = $"{lastFps:F1} FPS";
         frameCount = 0;
-        uiFrameCount = 0;
     }
 
-    /// <summary>
-    /// Reloads the character ROM data from the character device.
-    /// </summary>
-    private void ReloadCharacterRom()
-    {
-        if (characterDevice != null && characterDevice.IsCharacterRomLoaded)
-        {
-            characterRom = characterDevice.GetCharacterRomData();
-        }
-    }
-
-    private void RenderFrame()
+    private void PresentLatestFrame()
     {
         if (isClosed)
         {
             return;
         }
 
-        var pixels = pixelBuffer.GetPixels();
-
-        if (memoryBus is null || videoDevice is null)
+        if (machineIsOff || selectedOutput is null || selectedMonitorId is null)
         {
-            // No machine attached - render blank screen
-            renderer.Clear(pixels);
-            pixelBuffer.Commit();
-            VideoImage.InvalidateVisual();
+            RenderBlankFrame();
             return;
         }
 
-        // Determine current video mode
-        VideoMode mode = videoDevice.CurrentMode;
-
-        // Get ALTCHAR state from CharacterDevice if available, otherwise assume false
-        bool useAltCharSet = characterDevice?.IsAltCharSet ?? false;
-
-        // Get NOFLASH states from CharacterDevice if available
-        // Default: Bank 1 = flashing enabled (noFlash = false), Bank 2 = flashing disabled (noFlash = true)
-        bool noFlash1 = characterDevice?.IsNoFlash1Enabled ?? false;
-        bool noFlash2 = characterDevice?.IsNoFlash2Enabled ?? true;
-
-        if (!snapshotValid)
+        acquireFrameVisitor.MonitorId = selectedMonitorId;
+        if (!selectedOutput.Accept(acquireFrameVisitor))
         {
-            // No VBlank has been captured yet — take a snapshot now so that
-            // rendering never reads display memory through the MMU-mapped bus.
-            CaptureDisplaySnapshot();
+            return;
         }
 
-        // Lock to prevent a concurrent VBlank from overwriting the snapshot
-        // while the renderer is reading from it.
-        lock (snapshotLock)
-        {
-            renderer.RenderFrame(
-                pixels,
-                mode,
-                displaySnapshot.ReadMain,
-                characterRom.Span,
-                useAltCharSet,
-                videoDevice.IsPage2,
-                flashState,
-                noFlash1,
-                noFlash2,
-                colorMode,
-                extended80ColumnDevice is not null ? displaySnapshot.ReadAux : null);
-        }
-
-        // Commit pixel buffer to bitmap
-        pixelBuffer.Commit();
+        using VideoFrame frame = acquireFrameVisitor.Frame;
+        EnsurePresenterSize(frame.Info.Width, frame.Info.Height);
+        presenter.Present(frame);
         VideoImage.InvalidateVisual();
+        displayIsBlank = false;
+        if (frame.Info.Sequence != lastPresentedSequence)
+        {
+            lastPresentedSequence = frame.Info.Sequence;
+            frameCount++;
+        }
     }
 
     private void OnMachineStateChanged(MachineState newState)
@@ -908,7 +840,10 @@ public partial class VideoWindow : Window
         if (machineIsOff)
         {
             BlankDisplay();
+            return;
         }
+
+        ForceRedraw();
     }
 
     private void BlankDisplay()
@@ -934,38 +869,10 @@ public partial class VideoWindow : Window
             return;
         }
 
-        lock (snapshotLock)
-        {
-            displaySnapshot.Clear();
-            snapshotValid = false;
-        }
-
-        var pixels = pixelBuffer.GetPixels();
-        renderer.Clear(pixels);
-        pixelBuffer.Commit();
+        presenter.Clear(BlankPixel);
         VideoImage.InvalidateVisual();
-    }
-
-    private byte ReadMemoryByte(ushort address)
-    {
-        if (memoryBus is null)
-        {
-            return 0;
-        }
-
-        // Use side-effect-free DMA-style read
-        var access = new BusAccess(
-            Address: address,
-            Value: 0,
-            WidthBits: 8,
-            Mode: BusAccessMode.Atomic,
-            EmulationFlag: true,
-            Intent: AccessIntent.DmaRead,
-            SourceId: 0,
-            Cycle: 0,
-            Flags: AccessFlags.NoSideEffects);
-
-        return memoryBus.Read8(access);
+        lastPresentedSequence = 0;
+        displayIsBlank = true;
     }
 
     private void UpdateWindowSize()
@@ -973,10 +880,9 @@ public partial class VideoWindow : Window
         int width = CanonicalWidth * scale;
         int height = CanonicalHeight * scale;
 
-        Width = width + 20; // Add padding for window chrome
-        Height = height + 40;
+        Width = width + WindowChromeWidth;
+        Height = height + WindowChromeHeight + MenuBarHeight;
 
-        // Update Image control size
         VideoImage.Width = width;
         VideoImage.Height = height;
     }
@@ -1081,12 +987,231 @@ public partial class VideoWindow : Window
         }
     }
 
-    private string CreateAttachmentDiagnostic(IVideoDevice? previousDevice, IVideoDevice? currentDevice)
+    private void ResolveSelection(bool keepSelection, string? keptOutputName, string? keptMonitorId)
     {
-        int windowId = RuntimeHelpers.GetHashCode(this);
-        int deviceId = currentDevice is null ? 0 : RuntimeHelpers.GetHashCode(currentDevice);
-        bool hasVideoDevice = currentDevice is not null;
-        bool replacedDevice = previousDevice is not null && !ReferenceEquals(previousDevice, currentDevice);
-        return $"ATT vw:{windowId} vd:{deviceId} hasvd:{hasVideoDevice} replaced:{replacedDevice}";
+        selectedOutput = null;
+        selectedOutputName = null;
+        selectedMonitorId = null;
+
+        if (outputs.Length == 0)
+        {
+            return;
+        }
+
+        IVideoOutput? output = keepSelection ? FindOutput(keptOutputName) : null;
+        output ??= FindOutput(profileDefaults?.DefaultOutput);
+        output ??= outputs[0];
+        selectedOutput = output;
+        selectedOutputName = output.Name;
+
+        string? monitor = keepSelection ? keptMonitorId : null;
+        if (monitor is not null && IsMonitorCompatible(monitor))
+        {
+            selectedMonitorId = monitor;
+        }
+        else if (profileDefaults is { } defaults && IsMonitorCompatible(defaults.DefaultMonitor))
+        {
+            selectedMonitorId = defaults.DefaultMonitor;
+        }
+        else
+        {
+            IReadOnlyList<(string Id, string DisplayName)> compatible = CompatibleMonitors();
+            selectedMonitorId = compatible.Count > 0 ? compatible[0].Id : null;
+        }
+
+        if (selectedMonitorId is not null)
+        {
+            colorMode = ColorModeForMonitor(selectedMonitorId);
+        }
+    }
+
+    private void EnsureCompatibleMonitor()
+    {
+        if (selectedMonitorId is not null && IsMonitorCompatible(selectedMonitorId))
+        {
+            return;
+        }
+
+        if (profileDefaults is { } defaults && IsMonitorCompatible(defaults.DefaultMonitor))
+        {
+            selectedMonitorId = defaults.DefaultMonitor;
+        }
+        else
+        {
+            IReadOnlyList<(string Id, string DisplayName)> compatible = CompatibleMonitors();
+            selectedMonitorId = compatible.Count > 0 ? compatible[0].Id : null;
+        }
+
+        if (selectedMonitorId is not null)
+        {
+            colorMode = ColorModeForMonitor(selectedMonitorId);
+        }
+    }
+
+    private IVideoOutput? FindOutput(string? name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return null;
+        }
+
+        for (int index = 0; index < outputs.Length; index++)
+        {
+            if (string.Equals(outputs[index].Name, name, StringComparison.Ordinal))
+            {
+                return outputs[index];
+            }
+        }
+
+        return null;
+    }
+
+    private bool IsMonitorCompatible(string monitorId)
+    {
+        IReadOnlyList<(string Id, string DisplayName)> compatible = CompatibleMonitors();
+        for (int index = 0; index < compatible.Count; index++)
+        {
+            if (string.Equals(compatible[index].Id, monitorId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private IReadOnlyList<(string Id, string DisplayName)> CompatibleMonitors()
+    {
+        return selectedOutput is null
+            ? []
+            : selectedOutput.Accept(compatibleMonitorsVisitor);
+    }
+
+    private void SubscribeSelectedOutput()
+    {
+        if (selectedOutput is not null)
+        {
+            selectedOutput.FrameReady += frameReadyHandler;
+        }
+    }
+
+    private void UnsubscribeSelectedOutput()
+    {
+        if (selectedOutput is not null)
+        {
+            selectedOutput.FrameReady -= frameReadyHandler;
+        }
+    }
+
+    private void RebuildMenus()
+    {
+        OutputMenu.Items.Clear();
+        for (int index = 0; index < outputs.Length; index++)
+        {
+            IVideoOutput output = outputs[index];
+            var item = new MenuItem
+            {
+                Header = output.Name,
+                Tag = output.Name,
+                ToggleType = MenuItemToggleType.Radio,
+                IsChecked = string.Equals(output.Name, selectedOutputName, StringComparison.Ordinal),
+            };
+            item.Click += OnOutputMenuClick;
+            OutputMenu.Items.Add(item);
+        }
+
+        MonitorMenu.Items.Clear();
+        IReadOnlyList<(string Id, string DisplayName)> monitors = CompatibleMonitors();
+        for (int index = 0; index < monitors.Count; index++)
+        {
+            (string id, string displayName) = monitors[index];
+            var item = new MenuItem
+            {
+                Header = displayName,
+                Tag = id,
+                ToggleType = MenuItemToggleType.Radio,
+                IsChecked = string.Equals(id, selectedMonitorId, StringComparison.Ordinal),
+            };
+            item.Click += OnMonitorMenuClick;
+            MonitorMenu.Items.Add(item);
+        }
+    }
+
+    private void OnOutputMenuClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string outputName })
+        {
+            SelectOutput(outputName);
+        }
+    }
+
+    private void OnMonitorMenuClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string monitorId })
+        {
+            SelectMonitor(monitorId);
+        }
+    }
+
+    private void EnsurePresenterSize(int width, int height)
+    {
+        if (presenter.Width == width && presenter.Height == height)
+        {
+            return;
+        }
+
+        presenter.Resize(width, height);
+        VideoImage.Source = presenter.Bitmap;
+    }
+
+    private sealed class CompatibleMonitorsVisitor : IVideoOutputVisitor<IReadOnlyList<(string Id, string DisplayName)>>
+    {
+        /// <inheritdoc />
+        public IReadOnlyList<(string Id, string DisplayName)> Visit<TSignal>(IVideoSignalSource<TSignal> output)
+            where TSignal : class, IVideoSignal
+        {
+            _ = output;
+            IReadOnlyList<IFrameProvider<TSignal>> providers = FrameProviders.For<TSignal>();
+            var monitors = new (string Id, string DisplayName)[providers.Count];
+            for (int index = 0; index < providers.Count; index++)
+            {
+                IFrameProvider<TSignal> provider = providers[index];
+                monitors[index] = (provider.Id, provider.DisplayName);
+            }
+
+            return monitors;
+        }
+    }
+
+    private sealed class AcquireFrameVisitor : IVideoOutputVisitor<bool>
+    {
+        /// <summary>
+        /// Gets or sets the provider id to acquire.
+        /// </summary>
+        public string? MonitorId { get; set; }
+
+        /// <summary>
+        /// Gets the leased frame when <see cref="Visit{TSignal}"/> returns <see langword="true"/>.
+        /// </summary>
+        public VideoFrame Frame { get; private set; }
+
+        /// <inheritdoc />
+        public bool Visit<TSignal>(IVideoSignalSource<TSignal> output)
+            where TSignal : class, IVideoSignal
+        {
+            Frame = default;
+            if (MonitorId is null || !FrameProviders.TryGet(MonitorId, out IFrameProvider<TSignal>? provider))
+            {
+                return false;
+            }
+
+            return output.TryAcquireLatestFrame(provider, out VideoFrame frame) && Assign(frame);
+        }
+
+        private bool Assign(VideoFrame frame)
+        {
+            Frame = frame;
+            return true;
+        }
     }
 }

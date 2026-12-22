@@ -12,6 +12,7 @@ using Devices;
 using Devices.Interfaces;
 
 using Rendering;
+using Rendering.Avalonia;
 
 /// <summary>
 /// Character preview window displaying the Apple II character set as a visual grid.
@@ -27,8 +28,9 @@ using Rendering;
 /// bitmap patterns for each character code from 0x00 to 0xFF.
 /// </para>
 /// <para>
-/// Uses the shared <see cref="PixelBuffer"/> and <see cref="CharacterRenderer"/>
-/// infrastructure for efficient rendering.
+/// Draws into a <see cref="PixelBufferPresenter"/> with <see cref="CharacterRenderer"/>
+/// and <see cref="ScaledPixelWriter"/>, then presents that buffer with a
+/// <see cref="WriteableBitmapPresenter"/>.
 /// </para>
 /// </remarks>
 public partial class CharacterPreviewWindow : Window
@@ -44,7 +46,8 @@ public partial class CharacterPreviewWindow : Window
     private byte[]? characterRomData;
     private ICharacterRomProvider? characterRomProvider;
     private int currentSetOffset = PrimarySetOffset;
-    private PixelBuffer? pixelBuffer;
+    private PixelBufferPresenter? canvas;
+    private WriteableBitmapPresenter? display;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CharacterPreviewWindow"/> class.
@@ -84,9 +87,10 @@ public partial class CharacterPreviewWindow : Window
     {
         base.OnClosed(e);
 
-        // Clean up pixel buffer
-        pixelBuffer?.Dispose();
-        pixelBuffer = null;
+        canvas?.Dispose();
+        canvas = null;
+        display?.Dispose();
+        display = null;
     }
 
     private void OnWindowOpened(object? sender, EventArgs e)
@@ -153,20 +157,18 @@ public partial class CharacterPreviewWindow : Window
         CharacterCanvas.Width = totalWidth;
         CharacterCanvas.Height = totalHeight;
 
-        // Create or reuse PixelBuffer
-        if (pixelBuffer == null ||
-            pixelBuffer.Width != totalWidth ||
-            pixelBuffer.Height != totalHeight)
+        if (canvas == null ||
+            canvas.Width != totalWidth ||
+            canvas.Height != totalHeight)
         {
-            pixelBuffer?.Dispose();
-            pixelBuffer = new PixelBuffer(totalWidth, totalHeight);
+            canvas?.Dispose();
+            display?.Dispose();
+            canvas = new PixelBufferPresenter(totalWidth, totalHeight);
+            display = new WriteableBitmapPresenter(totalWidth, totalHeight);
         }
 
-        // Fill with background color
-        pixelBuffer.Fill(DisplayColors.DarkGray);
-
-        // Get pixel span for rendering
-        var pixels = pixelBuffer.GetPixels();
+        canvas.Fill(DisplayColors.DarkGray);
+        var pixels = canvas.GetPixels();
 
         // Render each character
         for (int charIndex = 0; charIndex < 256; charIndex++)
@@ -200,13 +202,11 @@ public partial class CharacterPreviewWindow : Window
                 Scale);
         }
 
-        // Commit pixel buffer to bitmap
-        pixelBuffer.Commit();
+        display!.Present(canvas.GetPixels(), canvas.Stride);
 
-        // Add the bitmap as an Image control
         var image = new Image
         {
-            Source = pixelBuffer.Bitmap,
+            Source = display.Bitmap,
             Width = totalWidth,
             Height = totalHeight,
         };

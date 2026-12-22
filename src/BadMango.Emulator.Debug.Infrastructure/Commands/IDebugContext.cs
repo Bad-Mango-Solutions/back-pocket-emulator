@@ -23,6 +23,15 @@ using Core.Interfaces.Cpu;
 public interface IDebugContext : ICommandContext
 {
     /// <summary>
+    /// Raised after <see cref="Machine"/> is replaced, including when it becomes <see langword="null"/>.
+    /// </summary>
+    /// <remarks>
+    /// Profile reload disposes the previous machine and then attaches the new one.
+    /// Open video windows subscribe so they can reattach to the new outputs.
+    /// </remarks>
+    event Action<IMachine?>? MachineChanged;
+
+    /// <summary>
     /// Gets the CPU instance for the debug session.
     /// </summary>
     /// <remarks>
