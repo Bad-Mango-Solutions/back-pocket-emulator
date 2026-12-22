@@ -15,27 +15,50 @@ public sealed class NtscMonochromeTextTests
 {
     private static readonly NtscOptions[] ColorDecoders =
     [
-        new NtscOptions(),
-        new NtscOptions { Decoder = NtscDecoder.FilteredYiq },
+        new NtscOptions
+        {
+            Decoder = NtscDecoder.FourDotWindow,
+            MonochromeTextLines = false,
+            CrispLoRes = false,
+        },
+        new NtscOptions
+        {
+            Decoder = NtscDecoder.FilteredYiq,
+            MonochromeTextLines = false,
+            CrispLoRes = false,
+        },
     ];
 
     /// <summary>
-    /// A burst-on line flagged as text matches the same line without that flag when the option is off.
+    /// With the option off, a four-dot text line matches the same line without that flag.
+    /// A filtered text line keeps the plain filtered decode.
     /// </summary>
     [Test]
-    public void TextFlag_DoesNotChangePixels_WhenTheOptionIsOff()
+    public void TextFlag_KeepsThePlainFilteredDecode_WhenTheOptionIsOff()
     {
         int width = Composite560Signal.ActiveDotsPerLine;
         ulong[] words = Pattern(width);
         GoldenCompositeSignal plain = Line(width, words, ScanlineFlags.ColorBurst);
         GoldenCompositeSignal marked = Line(width, words, ScanlineFlags.ColorBurst | ScanlineFlags.Text);
+        var plainFiltered = new uint[width];
+        NtscYiqDecode.DecodeFilteredLine(words, plainFiltered);
 
         Assert.Multiple(() =>
         {
             foreach (NtscOptions options in ColorDecoders)
             {
                 var provider = new NtscFrameProvider(options);
-                Assert.That(Provide(provider, marked), Is.EqualTo(Provide(provider, plain)), options.Decoder.ToString());
+                uint[] markedPixels = Provide(provider, marked);
+                uint[] plainPixels = Provide(provider, plain);
+                if (options.Decoder == NtscDecoder.FourDotWindow)
+                {
+                    Assert.That(markedPixels, Is.EqualTo(plainPixels), options.Decoder.ToString());
+                }
+                else
+                {
+                    Assert.That(markedPixels.AsSpan(0, width).ToArray(), Is.EqualTo(plainFiltered), options.Decoder.ToString());
+                    Assert.That(markedPixels.AsSpan(width, width).ToArray(), Is.EqualTo(plainFiltered), options.Decoder.ToString());
+                }
             }
         });
     }

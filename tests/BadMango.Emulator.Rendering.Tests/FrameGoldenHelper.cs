@@ -35,6 +35,21 @@ public static class FrameGoldenHelper
     /// </summary>
     public const string NtscYiqMonoTextFileId = "ntsc_yiq_monotext";
 
+    /// <summary>
+    /// File id for the default NTSC options.
+    /// </summary>
+    public const string NtscDefaultFileId = "ntsc_default";
+
+    /// <summary>
+    /// File id for four-dot frames with crisp lo-res.
+    /// </summary>
+    public const string NtscCrispLoResFileId = "ntsc_crisp_lores";
+
+    /// <summary>
+    /// File id for filtered-YIQ frames with crisp lo-res.
+    /// </summary>
+    public const string NtscYiqCrispLoResFileId = "ntsc_yiq_crisp_lores";
+
     private const string SignalSuffix = ".signal.gz";
 
     /// <summary>
@@ -56,32 +71,106 @@ public static class FrameGoldenHelper
     ];
 
     /// <summary>
-    /// Gets the NTSC provider pinned to the exact options. Frame goldens use this instance.
+    /// Gets the plain four-dot options that the original <c>ntsc</c> goldens pin.
     /// </summary>
-    /// <value>An <see cref="NtscFrameProvider"/> constructed with <see cref="NtscOptions"/>.</value>
-    public static NtscFrameProvider Ntsc { get; } = new();
+    public static NtscOptions FourDotPlain { get; } = new()
+    {
+        Decoder = NtscDecoder.FourDotWindow,
+        MonochromeTextLines = false,
+        CrispLoRes = false,
+    };
 
     /// <summary>
-    /// Gets the NTSC provider pinned to <see cref="NtscDecoder.FilteredYiq"/>.
+    /// Gets the plain filtered-YIQ options that the <c>ntsc_yiq</c> goldens pin.
     /// </summary>
-    /// <value>An <see cref="NtscFrameProvider"/> whose decoder is filtered YIQ.</value>
-    public static NtscFrameProvider NtscYiq { get; } = new(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
+    public static NtscOptions FilteredPlain { get; } = new()
+    {
+        Decoder = NtscDecoder.FilteredYiq,
+        MonochromeTextLines = false,
+        CrispLoRes = false,
+    };
+
+    /// <summary>
+    /// Gets the four-dot options with crisp text and plain lo-res.
+    /// </summary>
+    public static NtscOptions FourDotMonoText { get; } = new()
+    {
+        Decoder = NtscDecoder.FourDotWindow,
+        MonochromeTextLines = true,
+        CrispLoRes = false,
+    };
+
+    /// <summary>
+    /// Gets the filtered-YIQ options with crisp text and plain lo-res.
+    /// </summary>
+    public static NtscOptions FilteredMonoText { get; } = new()
+    {
+        Decoder = NtscDecoder.FilteredYiq,
+        MonochromeTextLines = true,
+        CrispLoRes = false,
+    };
+
+    /// <summary>
+    /// Gets the four-dot options with crisp lo-res and plain text.
+    /// </summary>
+    public static NtscOptions FourDotCrispLoRes { get; } = new()
+    {
+        Decoder = NtscDecoder.FourDotWindow,
+        MonochromeTextLines = false,
+        CrispLoRes = true,
+    };
+
+    /// <summary>
+    /// Gets the filtered-YIQ options with crisp lo-res and plain text.
+    /// </summary>
+    public static NtscOptions FilteredCrispLoRes { get; } = new()
+    {
+        Decoder = NtscDecoder.FilteredYiq,
+        MonochromeTextLines = false,
+        CrispLoRes = true,
+    };
+
+    /// <summary>
+    /// Gets the NTSC provider pinned to the plain four-dot options. Frame goldens use this instance.
+    /// </summary>
+    /// <value>An <see cref="NtscFrameProvider"/> constructed with <see cref="FourDotPlain"/>.</value>
+    public static NtscFrameProvider Ntsc { get; } = new(FourDotPlain);
+
+    /// <summary>
+    /// Gets the NTSC provider pinned to plain <see cref="NtscDecoder.FilteredYiq"/>.
+    /// </summary>
+    /// <value>An <see cref="NtscFrameProvider"/> whose decoder is filtered YIQ and whose crisp options are off.</value>
+    public static NtscFrameProvider NtscYiq { get; } = new(FilteredPlain);
 
     /// <summary>
     /// Gets the four-dot NTSC provider that draws text lines in white.
     /// </summary>
-    /// <value>An <see cref="NtscFrameProvider"/> with <see cref="NtscOptions.MonochromeTextLines"/> set.</value>
-    public static NtscFrameProvider NtscMonoText { get; } = new(new NtscOptions { MonochromeTextLines = true });
+    /// <value>An <see cref="NtscFrameProvider"/> with crisp text and plain lo-res.</value>
+    public static NtscFrameProvider NtscMonoText { get; } = new(FourDotMonoText);
 
     /// <summary>
     /// Gets the filtered-YIQ provider that draws text lines in white.
     /// </summary>
     /// <value>
-    /// An <see cref="NtscFrameProvider"/> with <see cref="NtscDecoder.FilteredYiq"/> and
-    /// <see cref="NtscOptions.MonochromeTextLines"/> set.
+    /// An <see cref="NtscFrameProvider"/> with <see cref="NtscDecoder.FilteredYiq"/>,
+    /// crisp text, and plain lo-res.
     /// </value>
-    public static NtscFrameProvider NtscYiqMonoText { get; } =
-        new(new NtscOptions { Decoder = NtscDecoder.FilteredYiq, MonochromeTextLines = true });
+    public static NtscFrameProvider NtscYiqMonoText { get; } = new(FilteredMonoText);
+
+    /// <summary>
+    /// Gets the NTSC provider pinned to the default options.
+    /// </summary>
+    public static NtscFrameProvider NtscDefault { get; } = new();
+
+    /// <summary>
+    /// Gets the four-dot provider with crisp lo-res.
+    /// </summary>
+    public static NtscFrameProvider NtscCrispLoRes { get; } = new(FourDotCrispLoRes);
+
+    /// <summary>
+    /// Gets the filtered-YIQ provider with crisp lo-res.
+    /// </summary>
+    public static NtscFrameProvider NtscYiqCrispLoRes { get; } = new(FilteredCrispLoRes);
 
     /// <summary>
     /// Enumerates the signal-golden matrix. Graphics-only modes do not vary ALTCHAR or flash.
@@ -344,6 +433,15 @@ public static class FrameGoldenHelper
                 yiqMonoGeometry.Stride);
         }
 
+        foreach (string path in ListSignalGoldenPaths())
+        {
+            GoldenCompositeSignal signal = LoadSignal(path);
+            string stem = SignalStem(path);
+            WriteProviderFrame(stem, NtscDefault, NtscDefaultFileId, signal);
+            WriteProviderFrame(stem, NtscCrispLoRes, NtscCrispLoResFileId, signal);
+            WriteProviderFrame(stem, NtscYiqCrispLoRes, NtscYiqCrispLoResFileId, signal);
+        }
+
         var rgb = new RgbFrameProvider();
         foreach ((string name, HandBuiltRgbSignal signal) in HandBuiltRgbSignal.Samples())
         {
@@ -399,6 +497,18 @@ public static class FrameGoldenHelper
                 Assert.Fail($"{name} differs at {x},{y} (index {i}): actual 0x{actual[i]:X8}, expected 0x{expected[i]:X8}.");
             }
         }
+    }
+
+    private static void WriteProviderFrame(
+        string stem,
+        NtscFrameProvider provider,
+        string fileId,
+        GoldenCompositeSignal signal)
+    {
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        uint[] pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        WriteFrame(FrameFileName(stem, fileId), pixels, geometry.Width, geometry.Height, geometry.Stride);
     }
 
     private static void WriteFrame(string fileName, ReadOnlySpan<uint> pixels, int width, int height, int stride)

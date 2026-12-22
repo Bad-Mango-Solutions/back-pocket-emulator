@@ -16,36 +16,17 @@ public sealed class NtscFilteredYiqTests
 {
     private const int WindowDots = 9;
 
+    private const int WindowBits = 4;
+
     private const int Radius = 4;
 
     private const int PhaseCount = 4;
 
     private static readonly int[] QuadratureWeights = [1, 2, 3, 4, 4, 4, 3, 2, 1];
 
-    private static readonly NtscFrameProvider Provider = new(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
+    private static readonly NtscFrameProvider Provider = new(FrameGoldenHelper.FilteredPlain);
 
-    /// <summary>
-    /// Ripple-free BGRA8888 for solid lo-res colors 0 through 15, identical at every phase.
-    /// </summary>
-    private static readonly uint[] SolidLoRes =
-    [
-        0xFF000000,
-        0xFFBE007C,
-        0xFF1E25FF,
-        0xFFDC19FF,
-        0xFF008C03,
-        0xFF808080,
-        0xFF00B1FF,
-        0xFF9DA5FF,
-        0xFF625A00,
-        0xFFFF4E00,
-        0xFF808080,
-        0xFFFF73FC,
-        0xFF23E600,
-        0xFFE1DA00,
-        0xFF41FF83,
-        0xFFFFFFFF,
-    ];
+    private static readonly NtscFrameProvider FourDot = new(FrameGoldenHelper.FourDotPlain);
 
     /// <summary>
     /// Pinned BGRA values for the boundary pattern on a 560-dot line.
@@ -62,7 +43,7 @@ public sealed class NtscFilteredYiqTests
         (66, 0xFFEFDDBF),
         (67, 0xFF545334),
         (68, 0xFF808080),
-        (559, 0xFFE5E4BA),
+        (559, 0xFF808080),
     ];
 
     /// <summary>
@@ -116,7 +97,7 @@ public sealed class NtscFilteredYiqTests
     {
         foreach (int width in new[] { 9, 15, 16, 17, 63, 64, 65, 70, 127, 128, 129 })
         {
-            for (int colorIndex = 0; colorIndex < SolidLoRes.Length; colorIndex++)
+            for (int colorIndex = 0; colorIndex < 16; colorIndex++)
             {
                 AssertInterior(colorIndex, width);
             }
@@ -207,7 +188,7 @@ public sealed class NtscFilteredYiqTests
         SetDot(words, dot);
         GoldenCompositeSignal signal = FromWords(width, words, ScanlineFlags.ColorBurst);
         uint[] yiq = Provide(signal);
-        uint[] window = Provide(new NtscFrameProvider(), signal);
+        uint[] window = Provide(FourDot, signal);
         int center = Luma(yiq[dot]);
         int left = Luma(yiq[dot - 1]);
         int right = Luma(yiq[dot + 1]);
@@ -237,10 +218,12 @@ public sealed class NtscFilteredYiqTests
 
     private static void AssertInterior(int colorIndex, int width)
     {
-        uint expected = SolidLoRes[colorIndex];
-        uint[] pixels = Provide(FromWords(width, SolidWords(colorIndex, width), ScanlineFlags.ColorBurst));
-        int last = width - Radius - 1;
-        for (int x = Radius; x <= last; x++)
+        uint expected = DisplayColors.GetLoResColor(colorIndex);
+        uint[] pixels = Provide(FromWords(width, SolidWords(colorIndex, width), ScanlineFlags.ColorBurst | ScanlineFlags.LoRes));
+        uint[] four = Provide(FourDot, FromWords(width, SolidWords(colorIndex, width), ScanlineFlags.ColorBurst | ScanlineFlags.LoRes));
+        Assert.That(pixels, Is.EqualTo(four), $"lo-res {colorIndex} width {width}");
+        int last = width - WindowBits;
+        for (int x = WindowBits - 1; x <= last; x++)
         {
             if (pixels[x] != expected || pixels[width + x] != expected)
             {
@@ -266,7 +249,7 @@ public sealed class NtscFilteredYiqTests
                 for (int x = 0; x < width; x++)
                 {
                     uint expected = burst
-                        ? ReferenceColor(words, width, x)
+                        ? HiResReference.Color(name, x)
                         : Dot(words, width, x) != 0 ? GreyscaleFrameProvider.Phosphor : GreyscaleFrameProvider.Background;
                     if (pixels[(row * width) + x] != expected)
                     {

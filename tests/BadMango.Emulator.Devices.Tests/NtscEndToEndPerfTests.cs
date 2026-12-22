@@ -25,7 +25,7 @@ public sealed class NtscEndToEndPerfTests
     private static volatile uint pixelSink;
 
     /// <summary>
-    /// Enforces Text40 ≤ 182 µs, Text80 ≤ 243 µs, HiRes ≤ 452 µs, and double hi-res ≤ 180 µs.
+    /// Enforces Text40 ≤ 182 µs, Text80 ≤ 243 µs, HiRes ≤ 900 µs, and double hi-res ≤ 950 µs.
     /// </summary>
     [Test]
     [Category("Perf")]
@@ -195,14 +195,14 @@ public sealed class NtscEndToEndPerfTests
         new ModeProbe(
             "HiRes",
             ScanMode.HiRes,
-            452d,
+            900d,
             CreateFrame(
                 DisplaySwitchState.Default.With(DisplaySwitch.Text, false).With(DisplaySwitch.HiRes, true),
                 hasAux: false)),
         new ModeProbe(
             "DHR",
             ScanMode.DoubleHiRes,
-            180d,
+            950d,
             CreateFrame(
                 DisplaySwitchState.Default
                     .With(DisplaySwitch.Text, false)

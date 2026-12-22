@@ -48,7 +48,7 @@ internal static class ExactFrameProviderOptions
     }
 
     /// <summary>
-    /// Returns <paramref name="selection"/> when it is the exact NTSC options.
+    /// Returns <paramref name="selection"/> when it uses only implemented NTSC options.
     /// </summary>
     /// <param name="selection">The options an NTSC provider was given.</param>
     /// <returns>The same instance when it is exact.</returns>

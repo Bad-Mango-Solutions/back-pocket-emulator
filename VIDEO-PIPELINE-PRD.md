@@ -276,7 +276,7 @@ public interface IVideoScanner<TState> where TState : class
 - For each fetch it records the bits that leave the character generator or the graphics shifter: 7 video bits (glyph row after inverse, flash, ALTCHAR, and ALTGLYPH for text; memory bits for graphics), bit 7 (for the hi-res delay), the aux bits when 80-column or double-width modes are active, and the mode in effect. For each line it records whether the color burst gate was open, which comes from TEXT at the burst point in horizontal blanking (§8.1.5).
 - It uses `ScannerAddress` (§8.1.6), the same pure address function the floating bus uses, so the scan and the floating bus always agree.
 - It never touches the machine. Its only input is the captured frame, and that is enforced by its signature.
-- **`ScanFrame`** is a sealed class preallocated once per hub and reused for every scan. It is backed by fixed arrays: a `ScanFetch[]` of 192 × 40 fetch records (`readonly record struct ScanFetch(byte MainBits, byte AuxBits, bool Bit7, ScanMode Mode)`) and a `ScanlineFlags[]` of 192 per-line flags (burst gate). It exposes them as `ReadOnlySpan<ScanFetch> Line(int y)` and `ReadOnlySpan<ScanlineFlags> LineFlags` for the outputs, which read it synchronously under the hub lock. It is never handed to consumers.
+- **`ScanFrame`** is a sealed class preallocated once per hub and reused for every scan. It is backed by fixed arrays: a `ScanFetch[]` of 192 × 40 fetch records (`readonly record struct ScanFetch(byte MainBits, byte AuxBits, bool Bit7, ScanMode Mode)`) and a `ScanlineFlags[]` of 192 per-line flags (burst gate, text, and lo-res). It exposes them as `ReadOnlySpan<ScanFetch> Line(int y)` and `ReadOnlySpan<ScanlineFlags> LineFlags` for the outputs, which read it synchronously under the hub lock. It is never handed to consumers.
 - It merges `SwitchLog` and `WriteLog` by `CycleInFrame` during replay. In v1 the write log is empty, so this is a no-op branch, but the merge is implemented and tested from the start (§14.27) so the beam-racing upgrade (§7.2.1) needs no scanner rework.
 
 ### 7.4 Layer 2: output connectors and signals
@@ -307,7 +307,7 @@ public interface IRgbSignal : IVideoSignal
 }
 
 [Flags]
-public enum ScanlineFlags : byte { None = 0, ColorBurst = 1 }
+public enum ScanlineFlags : byte { None = 0, ColorBurst = 1, Text = 2, LoRes = 4 }
 
 // Outputs.
 public interface IVideoOutput : IDisposable
@@ -366,7 +366,8 @@ public interface IFrameProvider<in TSignal> where TSignal : class, IVideoSignal
     string Id { get; }                        // "greyscale", "greenscale", "amberscale", "ntsc", "rgb"
     string DisplayName { get; }
 
-    /// Immutable. Every provider's default is its exact options; goldens are pinned to them.
+    /// Immutable. Phosphor and RGB defaults are exact. NTSC defaults are the filtered picture
+    /// with crisp text and crisp lo-res. Goldens pin each option set they name.
     FrameProviderOptions Options { get; }
 
     VideoFrameGeometry GetOutputGeometry(TSignal signal);
@@ -390,8 +391,10 @@ public sealed record MonochromeOptions : FrameProviderOptions { /* v1: no extra 
 
 public sealed record NtscOptions : FrameProviderOptions
 {
-    public NtscDecoder Decoder { get; init; } = NtscDecoder.FourDotWindow;   // exact
-    public int ColorKillerLagLines { get; init; }                             // 0 = exact
+    public NtscDecoder Decoder { get; init; } = NtscDecoder.FilteredYiq;
+    public int ColorKillerLagLines { get; init; }                             // 0 = no lag
+    public bool MonochromeTextLines { get; init; } = true;
+    public bool CrispLoRes { get; init; } = true;
 }
 
 public sealed record RgbOptions : FrameProviderOptions
@@ -399,7 +402,7 @@ public sealed record RgbOptions : FrameProviderOptions
     public float Brightness { get; init; } = 1.0f;                            // 1.0 = exact pass-through
 }
 
-public enum NtscDecoder : byte { FourDotWindow /* , FilteredYiq: reserved */ }
+public enum NtscDecoder : byte { FourDotWindow, FilteredYiq }
 
 public sealed class GreyscaleFrameProvider : IFrameProvider<ICompositeSignal> { /* ... */ }
 public sealed class GreenscaleFrameProvider : IFrameProvider<ICompositeSignal> { /* ... */ }
@@ -420,7 +423,8 @@ public static class FrameProviders
 - **Providers are physical.** The greyscale family and NTSC accept composite only; RGB accepts RGB only. A future HDMI or DisplayPort output implements `IRgbSignal` if it is a plain digital RGB frame, or a new marker if its semantics differ.
 - `IFrameProvider<in TSignal>` is contravariant, so a hypothetical provider written against `IVideoSignal` would accept any signal. None is planned. The `class` constraint matches `IVideoSignalSource<TSignal>` and keeps variance meaningful (variance applies only to reference type arguments). Signals are never ref structs: they are pooled, cached, and shared across threads, so `allows ref struct` is deliberately not used anywhere in these contracts.
 - Providers are stateless, immutable, and shared by every output and machine in the process.
-- **Options (reserved for fidelity work, decided Q8).** Each provider takes its options record in its constructor (`new NtscFrameProvider(new NtscOptions { ColorKillerLagLines = 3 })`), defaulting to the exact options, and exposes `With(options)` returning a new instance. `FrameProviders.For<TSignal>()` returns the exact instances. The hub's frame cache key is (sequence, output, provider `Id`, `Options`), so two windows with equal options share one frame. v1 implements only the exact values; non-exact values are accepted by the type system but rejected with `NotSupportedException` at construction until implemented. Fidelity work then either adds option values (when the effect is a variant of the same monitor) or adds a provider (when it is a different monitor). Temporal effects that need earlier frames (phosphor persistence) don't fit a stateless shared provider; they are a consumer-side post-pass or a later stateful-provider contract, not part of v1.
+- **Options (reserved for fidelity work, decided Q8).** Each provider takes its options record in its constructor (`new NtscFrameProvider(new NtscOptions { ColorKillerLagLines = 3 })`), defaulting to that provider's default options, and exposes `With(options)` returning a new instance. `FrameProviders.For<TSignal>()` returns the default instances. The hub's frame cache key is (sequence, output, provider `Id`, `Options`), so two windows with equal options share one frame. Unimplemented values are accepted by the type system but rejected with `NotSupportedException` at construction. Fidelity work then either adds option values (when the effect is a variant of the same monitor) or adds a provider (when it is a different monitor). Temporal effects that need earlier frames (phosphor persistence) don't fit a stateless shared provider; they are a consumer-side post-pass or a later stateful-provider contract, not part of v1.
+- **NTSC defaults and row decode.** `NtscOptions` defaults to `FilteredYiq` with `MonochromeTextLines` and `CrispLoRes` both on. Turning both crisp options off gives the plain composite picture. `FourDotWindow` stays available. `FilteredYiq` picks a decode per row: burst off, or `Text` with `MonochromeTextLines` on, is white monochrome; `Text` otherwise is the current filtered decode; `LoRes` is exactly what `FourDotWindow` draws with the same options, including crisp lo-res; anything else (hi-res and double hi-res) keeps the filtered white and recolors dots away from white. When `CrispLoRes` is on, a burst-on `LoRes` row is drawn from the 4-dot output of the same row, with each dot's color taken from inside its own 7-dot cell. Cells start at dot 0. For dot `x` with `r = x % 7`, the color is the 4-dot color at `x` when `r >= 3`, and the 4-dot color at `x - r + 3` when `r < 3`. That rule covers lo-res and double lo-res with either decoder.
 
 ### 7.6 `VideoFrame` and `SignalLease<TSignal>` (the leases)
 
@@ -578,7 +582,7 @@ On a real IIe, the color burst is a 14-cycle sample of the color reference. The 
 
 - **TEXT set (all-text display):** no burst on that line. A color monitor's color killer turns color decoding off, so text appears as clean white dots with no color fringing.
 - **TEXT clear (graphics, including mixed mode):** burst on that line, *including* the four text rows at the bottom of a mixed display. A color monitor therefore shows those text rows with green and violet fringes (and white where dots run together). This is real IIe behavior, not a bug [Sather ch. 8].
-- The scanner evaluates TEXT from the replayed log at each line's burst point, so a program that flips TEXT mid-frame gets burst on exactly the right lines. `Composite560Out` copies the result into `ScanlineFlags.ColorBurst`.
+- The scanner evaluates TEXT from the replayed log at each line's burst point, so a program that flips TEXT mid-frame gets burst on exactly the right lines. `Composite560Out` copies the result into `ScanlineFlags.ColorBurst`. The same burst-sample switches set `ScanlineFlags.Text` on a full text line or a mixed text row, and `ScanlineFlags.LoRes` on a graphics row with `HIRES` off. The flag describes the whole row.
 
 #### 8.1.6 Floating bus
 
@@ -630,7 +634,7 @@ The 65832's video hardware isn't defined yet. It plugs in with its own captured 
 - This reproduces lo-res, double lo-res, and DHR colors exactly; hi-res yields its 6 colors, with white where adjacent dots are on.
 - Edges get the natural one- to three-dot color fringes of a composite display.
 - Palette and phosphor values move from `DisplayColors` into the providers.
-- A filtered YIQ decoder and color-killer lag are later fidelity work, reserved as `NtscOptions` values (§7.5). The exact options are the v1 behavior and the golden reference.
+- The default NTSC picture is `FilteredYiq` with crisp text and crisp lo-res (§7.5). `FourDotWindow` remains available. Color-killer lag is still reserved.
 
 **Output geometry:** composite input becomes 560×384, with each scanline doubled, the same frame size the window shows today. RGB input is passed through at its own size.
 
@@ -764,11 +768,12 @@ Measured 2026-11-11 on the box (Release, `Pocket2VideoRenderer` as on `main`, ra
 | Scan with switch replay (`Pocket2VideoScanner`) | — (new) | ≤ 40 µs (target, measured in step 5) | Consumer, once per sequence |
 | `Composite560Out` signal | — (new) | ≤ 40 µs | Consumer, once per (sequence, output) |
 | Greyscale/greenscale/amberscale provide (560×384) | — (new) | ≤ 120 µs | Consumer, once per (sequence, output, provider) |
-| NTSC provide (560×384) | — (new) | ≤ 400 µs | Consumer |
+| NTSC provide (560×384), four-dot | — (new) | ≤ 400 µs | Consumer |
+| NTSC provide (560×384), filtered | — (new) | ≤ 1350 µs; many lone pieces ≤ 1250 µs | Consumer |
 | End to end (scan + signal + provide), Text40 | 182 µs (render) | ≤ 182 µs | Consumer |
 | End to end, Text80 | 243 µs | ≤ 243 µs | Consumer |
-| End to end, HiRes | 452 µs | ≤ 452 µs | Consumer |
-| End to end, Double Hi-Res | 129 µs (render) | ≤ 180 µs (NTSC does real decode work that today's DHR path skips) | Consumer |
+| End to end, HiRes | 452 µs | ≤ 900 µs | Consumer |
+| End to end, Double Hi-Res | 129 µs (render) | ≤ 950 µs (filtered NTSC does the hi-res recolor) | Consumer |
 | Allocations per frame | 128 B (two delegates) | 0 B | All |
 | Copies from frame to bitmap | 2 full-frame copies (#377) | 1 (lease → framebuffer, ~25 µs) | Consumer |
 | Work with no consumers | 1 render per VBlank (#377) | 0 scans, 0 signals, 0 provides | — |
@@ -827,7 +832,7 @@ All tests run without Avalonia except the `VideoWindow` ones. Each test runs on 
 25. **Profile.** `defaultMonitor` and `defaultOutput` parse, default, and validate compatibility. The four updated profiles load with `ntsc`. An `rgb-card` entry adds `RgbOut`.
 26. **Layering.** An architecture test asserts that `BadMango.Emulator.Rendering` and `BadMango.Emulator.Devices` don't reference any `Avalonia*` assembly.
 27. **Write-log hook (reserved).** In v1, `CapturedFrame.WriteLog` is always empty and capture cost is unchanged. A test hands the scanner a captured frame with a synthetic write log (a line rewritten mid-frame) and asserts the lines above the write show the old bytes and the lines below show the new ones, so the merge in §7.3 works before any capture records writes.
-28. **Provider options.** Each provider's default `Options` equals its exact options, and every frame golden is pinned to them. Two consumers with equal options share one provided frame; different options get separate cache entries. Constructing a provider with a not-yet-implemented non-exact option throws `NotSupportedException`.
+28. **Provider options.** Each phosphor and RGB provider's default `Options` equals its exact options. The default NTSC options are filtered YIQ with crisp text and crisp lo-res. Frame goldens are pinned to the option set they name. Two consumers with equal options share one provided frame; different options get separate cache entries. Constructing a provider with a not-yet-implemented option throws `NotSupportedException`.
 29. **RGB outputs emit finished BGRA.** `RgbOut` maps each Video-7 RGBI color number through the card's fixed table (golden per mode once the table is verified, §8.2), and `RgbFrameProvider` with exact `RgbOptions` returns those pixels bit-for-bit.
 30. **Recorder.** With the recorder on and a deliberately slow drain, every published sequence is either recorded or counted in `RecorderDroppedFrames`, none twice, and the emulator thread never blocks or allocates. With it off, no slot is ever pinned.
 31. **Lease safety.**

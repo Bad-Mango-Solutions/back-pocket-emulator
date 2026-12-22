@@ -58,6 +58,16 @@ internal static class NtscWindowDecode
     private const int NewestHistoryBit = WindowBits - 2;
 
     /// <summary>
+    /// Dots in one lo-res or double lo-res cell.
+    /// </summary>
+    private const int LoResCellDots = 7;
+
+    /// <summary>
+    /// First dot inside a cell whose 4-dot window sits inside that cell.
+    /// </summary>
+    private const int LoResCellSample = 3;
+
+    /// <summary>
     /// The 16 Apple II colors, index 0 through 15. Copied from <see cref="DisplayColors"/>.
     /// </summary>
     private static readonly uint[] Palette = CreatePalette();
@@ -89,11 +99,19 @@ internal static class NtscWindowDecode
     /// <param name="monochromeTextLines">
     /// When <see langword="true"/>, a burst-on line flagged <see cref="ScanlineFlags.Text"/> is white monochrome.
     /// </param>
+    /// <param name="crispLoRes">
+    /// When <see langword="true"/>, a burst-on line flagged <see cref="ScanlineFlags.LoRes"/> fills each
+    /// 7-dot cell from the 4-dot color inside that cell.
+    /// </param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// Thrown when <paramref name="bgraOutput"/> is shorter than stride times height.
     /// </exception>
-    internal static void Provide(ICompositeSignal signal, Span<uint> bgraOutput, bool monochromeTextLines)
+    internal static void Provide(
+        ICompositeSignal signal,
+        Span<uint> bgraOutput,
+        bool monochromeTextLines,
+        bool crispLoRes)
     {
         ArgumentNullException.ThrowIfNull(signal);
         VideoFrameGeometry geometry = FrameOutput.CompositeGeometry(signal);
@@ -120,11 +138,41 @@ internal static class NtscWindowDecode
             else
             {
                 DecodeColorLine(lineWords, top, quartets, windowPhase);
+                if (crispLoRes && (lineFlags & ScanlineFlags.LoRes) != 0)
+                {
+                    ApplyCrispLoRes(top);
+                }
             }
 
             for (int repeat = 1; repeat < FrameOutput.CompositeScanlineRepeat; repeat++)
             {
                 top.CopyTo(FrameOutput.Row(bgraOutput, geometry, firstRow + repeat));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes the 4-dot color of every active dot. Dots before 0 are off.
+    /// </summary>
+    /// <param name="words">The packed dots of one line.</param>
+    /// <param name="row">The destination row. Its length is the active width.</param>
+    internal static void DecodeFourDotLine(ReadOnlySpan<ulong> words, Span<uint> row) =>
+        DecodeColorLine(words, row, Quartets, WindowPhase);
+
+    /// <summary>
+    /// Fills each 7-dot cell from the 4-dot color of dots 3 through 6 of that cell.
+    /// </summary>
+    /// <param name="row">A row already holding the plain 4-dot colors.</param>
+    internal static void ApplyCrispLoRes(Span<uint> row)
+    {
+        int width = row.Length;
+        for (int x = 0; x < width; x++)
+        {
+            int remainder = x % LoResCellDots;
+            if (remainder < LoResCellSample)
+            {
+                int sample = x - remainder + LoResCellSample;
+                row[x] = sample < width ? row[sample] : row[x];
             }
         }
     }

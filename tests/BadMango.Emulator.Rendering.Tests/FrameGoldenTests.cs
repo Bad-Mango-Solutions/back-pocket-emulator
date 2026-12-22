@@ -94,6 +94,42 @@ public sealed class FrameGoldenTests
     }
 
     /// <summary>
+    /// Gets every signal golden through the default NTSC options.
+    /// </summary>
+    /// <returns>One case per signal file.</returns>
+    public static IEnumerable<TestCaseData> NtscDefaultCells()
+    {
+        foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
+        {
+            yield return new TestCaseData(path).SetName($"{FrameGoldenHelper.SignalStem(path)}_ntsc_default");
+        }
+    }
+
+    /// <summary>
+    /// Gets every signal golden through four-dot NTSC with crisp lo-res.
+    /// </summary>
+    /// <returns>One case per signal file.</returns>
+    public static IEnumerable<TestCaseData> NtscCrispLoResCells()
+    {
+        foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
+        {
+            yield return new TestCaseData(path).SetName($"{FrameGoldenHelper.SignalStem(path)}_ntsc_crisp_lores");
+        }
+    }
+
+    /// <summary>
+    /// Gets every signal golden through filtered YIQ with crisp lo-res.
+    /// </summary>
+    /// <returns>One case per signal file.</returns>
+    public static IEnumerable<TestCaseData> NtscYiqCrispLoResCells()
+    {
+        foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
+        {
+            yield return new TestCaseData(path).SetName($"{FrameGoldenHelper.SignalStem(path)}_ntsc_yiq_crisp_lores");
+        }
+    }
+
+    /// <summary>
     /// Gets the hand-built RGB samples.
     /// </summary>
     /// <returns>One case per sample.</returns>
@@ -155,7 +191,7 @@ public sealed class FrameGoldenTests
     {
         GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
         NtscFrameProvider provider = FrameGoldenHelper.Ntsc;
-        Assert.That(provider.Options, Is.EqualTo(new NtscOptions()));
+        Assert.That(provider.Options, Is.EqualTo(FrameGoldenHelper.FourDotPlain));
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
@@ -172,7 +208,7 @@ public sealed class FrameGoldenTests
     {
         GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
         NtscFrameProvider provider = FrameGoldenHelper.NtscYiq;
-        Assert.That(provider.Options, Is.EqualTo(new NtscOptions { Decoder = NtscDecoder.FilteredYiq }));
+        Assert.That(provider.Options, Is.EqualTo(FrameGoldenHelper.FilteredPlain));
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
@@ -192,7 +228,7 @@ public sealed class FrameGoldenTests
         AssertNtscOptionsFrame(
             signalPath,
             FrameGoldenHelper.NtscMonoText,
-            new NtscOptions { MonochromeTextLines = true },
+            FrameGoldenHelper.FourDotMonoText,
             FrameGoldenHelper.NtscMonoTextFileId);
     }
 
@@ -206,8 +242,50 @@ public sealed class FrameGoldenTests
         AssertNtscOptionsFrame(
             signalPath,
             FrameGoldenHelper.NtscYiqMonoText,
-            new NtscOptions { Decoder = NtscDecoder.FilteredYiq, MonochromeTextLines = true },
+            FrameGoldenHelper.FilteredMonoText,
             FrameGoldenHelper.NtscYiqMonoTextFileId);
+    }
+
+    /// <summary>
+    /// Verifies one default-option NTSC frame matches its PNG golden.
+    /// </summary>
+    /// <param name="signalPath">The step-5b signal golden.</param>
+    [TestCaseSource(nameof(NtscDefaultCells))]
+    public void NtscDefaultFrame_MatchesStoredPng(string signalPath)
+    {
+        AssertNtscOptionsFrame(
+            signalPath,
+            FrameGoldenHelper.NtscDefault,
+            new NtscOptions(),
+            FrameGoldenHelper.NtscDefaultFileId);
+    }
+
+    /// <summary>
+    /// Verifies one four-dot frame with crisp lo-res matches its PNG golden.
+    /// </summary>
+    /// <param name="signalPath">The step-5b signal golden.</param>
+    [TestCaseSource(nameof(NtscCrispLoResCells))]
+    public void NtscCrispLoResFrame_MatchesStoredPng(string signalPath)
+    {
+        AssertNtscOptionsFrame(
+            signalPath,
+            FrameGoldenHelper.NtscCrispLoRes,
+            FrameGoldenHelper.FourDotCrispLoRes,
+            FrameGoldenHelper.NtscCrispLoResFileId);
+    }
+
+    /// <summary>
+    /// Verifies one filtered-YIQ frame with crisp lo-res matches its PNG golden.
+    /// </summary>
+    /// <param name="signalPath">The step-5b signal golden.</param>
+    [TestCaseSource(nameof(NtscYiqCrispLoResCells))]
+    public void NtscYiqCrispLoResFrame_MatchesStoredPng(string signalPath)
+    {
+        AssertNtscOptionsFrame(
+            signalPath,
+            FrameGoldenHelper.NtscYiqCrispLoRes,
+            FrameGoldenHelper.FilteredCrispLoRes,
+            FrameGoldenHelper.NtscYiqCrispLoResFileId);
     }
 
     /// <summary>

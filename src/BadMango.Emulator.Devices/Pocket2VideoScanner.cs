@@ -29,7 +29,8 @@ using BadMango.Emulator.Devices.Interfaces;
 /// <para>
 /// <see cref="ScanlineFlags.ColorBurst"/> follows <c>TEXT</c> at the burst sample and stays set on
 /// mixed text rows. <see cref="ScanlineFlags.Text"/> is set for a full text line and for a mixed
-/// text row, using that same switch snapshot.
+/// text row, using that same switch snapshot. <see cref="ScanlineFlags.LoRes"/> is set from that
+/// same snapshot on a row that is neither full text nor a mixed text row and has <c>HIRES</c> off.
 /// </para>
 /// </remarks>
 public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
@@ -106,6 +107,10 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
             if (switches[DisplaySwitch.Text] || (switches[DisplaySwitch.Mixed] && mixedTextRow))
             {
                 lineFlags |= ScanlineFlags.Text;
+            }
+            else if (!switches[DisplaySwitch.HiRes])
+            {
+                lineFlags |= ScanlineFlags.LoRes;
             }
 
             flags[y] = lineFlags;

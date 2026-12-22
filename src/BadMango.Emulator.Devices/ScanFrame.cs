@@ -17,7 +17,7 @@ public sealed class ScanFrame
     private readonly ScanlineFlags[] lineFlags = new ScanlineFlags[ScannerAddress.DisplayLines];
 
     /// <summary>
-    /// Gets the burst-gate flag for every displayed line.
+    /// Gets the line flags for every displayed line.
     /// </summary>
     /// <value>One flag per displayed line, in scan order. A new span on every read.</value>
     public ReadOnlySpan<ScanlineFlags> LineFlags => lineFlags;

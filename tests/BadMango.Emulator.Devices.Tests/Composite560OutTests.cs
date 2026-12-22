@@ -317,13 +317,13 @@ public sealed class Composite560OutTests
             Assert.That(copied.LineFlags.Span[0], Is.EqualTo(ScanlineFlags.ColorBurst));
             Assert.That(copied.LineFlags.Span[1], Is.EqualTo(ScanlineFlags.None));
             Assert.That(text.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.Text));
-            Assert.That(picture.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.ColorBurst));
+            Assert.That(picture.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.LoRes));
             AssertDots(mixedSignal, 159, 0, "00110000000000");
             AssertDots(mixedSignal, 160, 0, "11000000000000");
             Assert.That(flipped.LineFlags.Span[100], Is.EqualTo(ScanlineFlags.Text));
-            Assert.That(flipped.LineFlags.Span[101], Is.EqualTo(ScanlineFlags.ColorBurst));
+            Assert.That(flipped.LineFlags.Span[101], Is.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.LoRes));
             Assert.That(flippedInBlanking.LineFlags.Span[99], Is.EqualTo(ScanlineFlags.Text));
-            Assert.That(flippedInBlanking.LineFlags.Span[100], Is.EqualTo(ScanlineFlags.ColorBurst));
+            Assert.That(flippedInBlanking.LineFlags.Span[100], Is.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.LoRes));
             for (int y = 0; y < 160; y++)
             {
                 Assert.That(mixedSignal.LineFlags.Span[y], Is.EqualTo(ScanlineFlags.ColorBurst), $"mixed {y}");
@@ -340,7 +340,7 @@ public sealed class Composite560OutTests
 
         for (int y = 0; y < ScannerAddress.DisplayLines; y++)
         {
-            ScanlineFlags expected = y > 100 ? ScanlineFlags.ColorBurst : ScanlineFlags.Text;
+            ScanlineFlags expected = y > 100 ? ScanlineFlags.ColorBurst | ScanlineFlags.LoRes : ScanlineFlags.Text;
             Assert.That(flipped.LineFlags.Span[y], Is.EqualTo(expected), $"line {y}");
         }
     }
