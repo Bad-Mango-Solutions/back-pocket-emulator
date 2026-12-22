@@ -225,14 +225,14 @@ public sealed class Pocket2VideoScannerTests
         Assert.Multiple(() =>
         {
             Assert.That(text.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.Text));
-            Assert.That(graphics.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.ColorBurst));
+            Assert.That(graphics.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.LoRes));
             Assert.That(mixed.Line(159)[0].Mode, Is.EqualTo(ScanMode.HiRes));
             Assert.That(mixed.Line(160)[0].Mode, Is.EqualTo(ScanMode.Text40));
             Assert.That(mixed.Line(191)[0].Mode, Is.EqualTo(ScanMode.Text40));
             Assert.That(flipped.LineFlags[100], Is.EqualTo(ScanlineFlags.Text));
-            Assert.That(flipped.LineFlags[101], Is.EqualTo(ScanlineFlags.ColorBurst));
+            Assert.That(flipped.LineFlags[101], Is.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.LoRes));
             Assert.That(flippedInBlanking.LineFlags[99], Is.EqualTo(ScanlineFlags.Text));
-            Assert.That(flippedInBlanking.LineFlags[100], Is.EqualTo(ScanlineFlags.ColorBurst));
+            Assert.That(flippedInBlanking.LineFlags[100], Is.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.LoRes));
             for (int y = 0; y < 160; y++)
             {
                 Assert.That(mixed.LineFlags[y], Is.EqualTo(ScanlineFlags.ColorBurst), $"mixed {y}");
@@ -249,9 +249,62 @@ public sealed class Pocket2VideoScannerTests
 
         for (int y = 0; y < ScannerAddress.DisplayLines; y++)
         {
-            ScanlineFlags expected = y > 100 ? ScanlineFlags.ColorBurst : ScanlineFlags.Text;
+            ScanlineFlags expected = y > 100 ? ScanlineFlags.ColorBurst | ScanlineFlags.LoRes : ScanlineFlags.Text;
             Assert.That(flipped.LineFlags[y], Is.EqualTo(expected), $"line {y}");
         }
+    }
+
+    /// <summary>
+    /// <see cref="ScanlineFlags.LoRes"/> is set for lo-res and double lo-res rows and clear for
+    /// text, mixed text, hi-res, and double hi-res rows, including a HIRES change between rows.
+    /// </summary>
+    [Test]
+    public void LoResFlag_FollowsTheBurstSample_AndIgnoresTextAndHiResRows()
+    {
+        DisplaySwitchState graphics = DisplaySwitchState.Default.With(DisplaySwitch.Text, false);
+        ScanFrame loRes = Scan(CreateFrame(graphics));
+        ScanFrame doubleLoRes = Scan(CreateFrame(
+            graphics.With(DisplaySwitch.Col80, true),
+            hasAux: true));
+        ScanFrame hiRes = Scan(CreateFrame(graphics.With(DisplaySwitch.HiRes, true)));
+        ScanFrame doubleHiRes = Scan(CreateFrame(
+            graphics.With(DisplaySwitch.HiRes, true).With(DisplaySwitch.Col80, true),
+            hasAux: true));
+        ScanFrame text = Scan(CreateFrame(DisplaySwitchState.Default));
+        ScanFrame mixedLoRes = Scan(CreateFrame(graphics.With(DisplaySwitch.Mixed, true)));
+        ScanFrame mixedHiRes = Scan(CreateFrame(
+            graphics.With(DisplaySwitch.HiRes, true).With(DisplaySwitch.Mixed, true)));
+        ScanFrame flipped = Scan(CreateFrame(
+            graphics,
+            [new DisplaySwitchEvent(BurstCycle(50), DisplaySwitch.HiRes, true)]));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(loRes.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.LoRes));
+            Assert.That(doubleLoRes.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.LoRes));
+            Assert.That(hiRes.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.ColorBurst));
+            Assert.That(doubleHiRes.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.ColorBurst));
+            Assert.That(text.LineFlags.ToArray(), Is.All.EqualTo(ScanlineFlags.Text));
+            for (int y = 0; y < 160; y++)
+            {
+                Assert.That(mixedLoRes.LineFlags[y], Is.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.LoRes), $"mixed lo-res {y}");
+                Assert.That(mixedHiRes.LineFlags[y], Is.EqualTo(ScanlineFlags.ColorBurst), $"mixed hi-res {y}");
+            }
+
+            for (int y = 160; y < ScannerAddress.DisplayLines; y++)
+            {
+                Assert.That(mixedLoRes.LineFlags[y], Is.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.Text), $"mixed text {y}");
+                Assert.That(mixedHiRes.LineFlags[y], Is.EqualTo(ScanlineFlags.ColorBurst | ScanlineFlags.Text), $"mixed text {y}");
+            }
+
+            for (int y = 0; y < ScannerAddress.DisplayLines; y++)
+            {
+                ScanlineFlags expected = y >= 50
+                    ? ScanlineFlags.ColorBurst
+                    : ScanlineFlags.ColorBurst | ScanlineFlags.LoRes;
+                Assert.That(flipped.LineFlags[y], Is.EqualTo(expected), $"hires flip {y}");
+            }
+        });
     }
 
     /// <summary>

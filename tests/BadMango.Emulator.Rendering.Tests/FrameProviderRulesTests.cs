@@ -30,9 +30,11 @@ public sealed class FrameProviderRulesTests
         var explicitMonochrome = new GreyscaleFrameProvider(new MonochromeOptions { ScanlineGaps = false });
         var explicitNtsc = new NtscFrameProvider(new NtscOptions
         {
-            Decoder = NtscDecoder.FourDotWindow,
+            Decoder = NtscDecoder.FilteredYiq,
             ColorKillerLagLines = 0,
             ScanlineGaps = false,
+            MonochromeTextLines = true,
+            CrispLoRes = true,
         });
         var explicitRgb = new RgbFrameProvider(new RgbOptions { Brightness = 1.0f, ScanlineGaps = false });
 
@@ -140,8 +142,10 @@ public sealed class FrameProviderRulesTests
             Assert.That(monoText.Options, Is.EqualTo(new NtscOptions { MonochromeTextLines = true }));
             Assert.That(monoFromWith.Options, Is.EqualTo(monoText.Options));
             Assert.That(yiqMonoText.Options, Is.EqualTo(yiqMonoFromWith.Options));
-            Assert.That(((NtscOptions)ntsc.Options).MonochromeTextLines, Is.False);
-            Assert.That(((NtscOptions)yiq.Options).MonochromeTextLines, Is.False);
+            Assert.That(((NtscOptions)ntsc.Options).MonochromeTextLines, Is.True);
+            Assert.That(((NtscOptions)yiq.Options).MonochromeTextLines, Is.True);
+            Assert.That(((NtscOptions)ntsc.Options).CrispLoRes, Is.True);
+            Assert.That(((NtscOptions)yiq.Options).Decoder, Is.EqualTo(NtscDecoder.FilteredYiq));
             Assert.Throws<NotSupportedException>(() => ntsc.With(new NtscOptions { ColorKillerLagLines = 3, ScanlineGaps = true }));
             Assert.Throws<ArgumentNullException>(() => new NtscFrameProvider(null!));
             Assert.Throws<ArgumentNullException>(() => ntsc.With(null!));

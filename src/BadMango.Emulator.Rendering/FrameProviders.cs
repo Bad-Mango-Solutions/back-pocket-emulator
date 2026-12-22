@@ -9,7 +9,7 @@ using System.Diagnostics.CodeAnalysis;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
-/// Immutable catalog of the v1 frame providers, one exact-option instance of each.
+/// Immutable catalog of the v1 frame providers, one default-option instance of each.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -45,7 +45,7 @@ public static class FrameProviders
         Array.AsReadOnly(RgbInstances);
 
     /// <summary>
-    /// Lists every provider compatible with <typeparamref name="TSignal"/>, at the exact options.
+    /// Lists every provider compatible with <typeparamref name="TSignal"/>, at the default options.
     /// </summary>
     /// <typeparam name="TSignal">The signal marker the caller can supply.</typeparam>
     /// <returns>

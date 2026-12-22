@@ -97,11 +97,19 @@ internal static class NtscYiqDecode
     /// <param name="monochromeTextLines">
     /// When <see langword="true"/>, a burst-on line flagged <see cref="ScanlineFlags.Text"/> is white monochrome.
     /// </param>
+    /// <param name="crispLoRes">
+    /// When <see langword="true"/>, a burst-on line flagged <see cref="ScanlineFlags.LoRes"/> fills each
+    /// 7-dot cell from the 4-dot color inside that cell.
+    /// </param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// Thrown when <paramref name="bgraOutput"/> is shorter than stride times height.
     /// </exception>
-    internal static void Provide(ICompositeSignal signal, Span<uint> bgraOutput, bool monochromeTextLines)
+    internal static void Provide(
+        ICompositeSignal signal,
+        Span<uint> bgraOutput,
+        bool monochromeTextLines,
+        bool crispLoRes)
     {
         ArgumentNullException.ThrowIfNull(signal);
         VideoFrameGeometry geometry = FrameOutput.CompositeGeometry(signal);
@@ -115,6 +123,18 @@ internal static class NtscYiqDecode
         ReadOnlySpan<uint> monochrome = MonochromeDots;
         int strideWords = signal.StrideWords;
         int lines = signal.Lines;
+        int width = geometry.Width;
+        Span<uint> filteredScratch = width == 0 ? Span<uint>.Empty : stackalloc uint[width];
+        Span<uint> fourScratch = width == 0 ? Span<uint>.Empty : stackalloc uint[width];
+        Span<byte> whiteScratch = width == 0 ? Span<byte>.Empty : stackalloc byte[width];
+        Span<byte> solidScratch = width == 0 ? Span<byte>.Empty : stackalloc byte[width];
+        int segmentCapacity = width == 0 ? 0 : (width / 2) + 1;
+        Span<int> segmentStarts = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
+        Span<int> segmentEnds = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
+        Span<int> aboveStarts = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
+        Span<int> aboveEnds = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
+        Span<int> belowStarts = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
+        Span<int> belowEnds = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
         for (int line = 0; line < lines; line++)
         {
             int firstRow = line * FrameOutput.CompositeScanlineRepeat;
@@ -127,9 +147,38 @@ internal static class NtscYiqDecode
             {
                 MonochromeExpansion.ExpandLine(lineWords, top, monochrome);
             }
-            else
+            else if ((lineFlags & ScanlineFlags.Text) != 0)
             {
                 DecodeColorLine(lineWords, top, table0, table1, table2, table3);
+            }
+            else if ((lineFlags & ScanlineFlags.LoRes) != 0)
+            {
+                NtscWindowDecode.DecodeFourDotLine(lineWords, top);
+                if (crispLoRes)
+                {
+                    NtscWindowDecode.ApplyCrispLoRes(top);
+                }
+            }
+            else
+            {
+                NtscHiResDecode.DecodeLine(
+                    dots,
+                    flags,
+                    strideWords,
+                    line,
+                    lines,
+                    lineWords,
+                    top,
+                    filteredScratch,
+                    fourScratch,
+                    whiteScratch,
+                    solidScratch,
+                    segmentStarts,
+                    segmentEnds,
+                    aboveStarts,
+                    aboveEnds,
+                    belowStarts,
+                    belowEnds);
             }
 
             for (int repeat = 1; repeat < FrameOutput.CompositeScanlineRepeat; repeat++)
@@ -138,6 +187,29 @@ internal static class NtscYiqDecode
             }
         }
     }
+
+    /// <summary>
+    /// Writes the current 9-dot filtered color of every active dot.
+    /// </summary>
+    /// <param name="words">The packed dots of one line.</param>
+    /// <param name="row">The destination row. Its length is the active width.</param>
+    internal static void DecodeFilteredLine(ReadOnlySpan<ulong> words, Span<uint> row) =>
+        DecodeColorLine(words, row, Phase0, Phase1, Phase2, Phase3);
+
+    /// <summary>
+    /// Looks up one filtered color from a packed 9-dot window and phase.
+    /// </summary>
+    /// <param name="phase">The subcarrier phase, <c>x &amp; 3</c>.</param>
+    /// <param name="window">The packed window, oldest dot in bit 0.</param>
+    /// <returns>The BGRA8888 pixel.</returns>
+    internal static uint LookupFiltered(int phase, int window) =>
+        (phase & (PhaseCount - 1)) switch
+        {
+            0 => Phase0[window],
+            1 => Phase1[window],
+            2 => Phase2[window],
+            _ => Phase3[window],
+        };
 
     private static void DecodeColorLine(
         ReadOnlySpan<ulong> words,

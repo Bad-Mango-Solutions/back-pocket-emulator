@@ -15,12 +15,23 @@ public sealed class NtscMonochromeTextTests
 {
     private static readonly NtscOptions[] ColorDecoders =
     [
-        new NtscOptions(),
-        new NtscOptions { Decoder = NtscDecoder.FilteredYiq },
+        new NtscOptions
+        {
+            Decoder = NtscDecoder.FourDotWindow,
+            MonochromeTextLines = false,
+            CrispLoRes = false,
+        },
+        new NtscOptions
+        {
+            Decoder = NtscDecoder.FilteredYiq,
+            MonochromeTextLines = false,
+            CrispLoRes = false,
+        },
     ];
 
     /// <summary>
-    /// A burst-on line flagged as text matches the same line without that flag when the option is off.
+    /// With the option off, a four-dot text line matches the same line without that flag.
+    /// A filtered text line keeps the current filtered decode, which can differ from a hi-res row.
     /// </summary>
     [Test]
     public void TextFlag_DoesNotChangePixels_WhenTheOptionIsOff()
@@ -35,7 +46,18 @@ public sealed class NtscMonochromeTextTests
             foreach (NtscOptions options in ColorDecoders)
             {
                 var provider = new NtscFrameProvider(options);
-                Assert.That(Provide(provider, marked), Is.EqualTo(Provide(provider, plain)), options.Decoder.ToString());
+                uint[] markedPixels = Provide(provider, marked);
+                uint[] plainPixels = Provide(provider, plain);
+                if (options.Decoder == NtscDecoder.FourDotWindow)
+                {
+                    Assert.That(markedPixels, Is.EqualTo(plainPixels), options.Decoder.ToString());
+                }
+                else
+                {
+                    Assert.That(markedPixels, Is.Not.EqualTo(plainPixels), options.Decoder.ToString());
+                    var again = new NtscFrameProvider(options);
+                    Assert.That(Provide(again, marked), Is.EqualTo(markedPixels), options.Decoder.ToString());
+                }
             }
         });
     }

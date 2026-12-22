@@ -13,24 +13,30 @@ using BadMango.Emulator.Devices.Interfaces;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <see cref="NtscDecoder.FourDotWindow"/> is the exact default. For dot <c>x</c> on a
+/// <see cref="NtscDecoder.FourDotWindow"/> is the 4-dot sliding window. For dot <c>x</c> on a
 /// burst line, the window is dots <c>x−3</c> through <c>x</c> (dots before 0 are off).
 /// The oldest dot is bit 0. That nibble rotates left by <c>(x + 1) mod 4</c> and indexes
-/// the 16-color Apple II palette. A solid lo-res, double lo-res, or double hi-res area
+/// the 16-color lo-res palette. A solid lo-res, double lo-res, or double hi-res area
 /// therefore decodes to its own nibble. Hi-res yields its six colors, and adjacent on
 /// dots become white. Edges keep the natural one- to three-dot fringes. The palette
 /// copies live in <see cref="NtscWindowDecode"/>.
 /// </para>
 /// <para>
-/// <see cref="NtscDecoder.FilteredYiq"/> reads a centered 9-dot window through a phase
-/// lookup table. Solid 4-dot colors stay flat, and a narrow stroke keeps a bright center.
-/// The tables live in <see cref="NtscYiqDecode"/>.
+/// <see cref="NtscDecoder.FilteredYiq"/> is the default. Burst-off lines and, when
+/// <see cref="NtscOptions.MonochromeTextLines"/> is set, text lines are white monochrome.
+/// Other text lines keep the current 9-dot filtered decode. Lo-res and double lo-res rows
+/// match <see cref="NtscDecoder.FourDotWindow"/> with the same options. Hi-res and double
+/// hi-res start from the filtered output, keep every white dot, and recolor dots away from
+/// white. The tables live in <see cref="NtscYiqDecode"/> and <see cref="NtscHiResDecode"/>.
 /// </para>
 /// <para>
 /// A burst-off line uses the same white phosphor and background as
 /// <see cref="GreyscaleFrameProvider"/> for either decoder. When
 /// <see cref="NtscOptions.MonochromeTextLines"/> is set, a burst-on line flagged
-/// <see cref="ScanlineFlags.Text"/> uses that same white expansion. Each scanline is written twice.
+/// <see cref="ScanlineFlags.Text"/> uses that same white expansion. When
+/// <see cref="NtscOptions.CrispLoRes"/> is set, a burst-on line flagged
+/// <see cref="ScanlineFlags.LoRes"/> fills each 7-dot cell from the 4-dot color inside
+/// that cell. Each scanline is written twice.
 /// </para>
 /// </remarks>
 public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
@@ -39,7 +45,7 @@ public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
 
     /// <summary>
     /// Initializes a new instance of the <see cref="NtscFrameProvider"/> class
-    /// with the exact options.
+    /// with the default options.
     /// </summary>
     public NtscFrameProvider()
         : this(new NtscOptions())
@@ -49,9 +55,9 @@ public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
     /// <summary>
     /// Initializes a new instance of the <see cref="NtscFrameProvider"/> class.
     /// </summary>
-    /// <param name="selection">The NTSC options. Non-exact values are rejected.</param>
+    /// <param name="selection">The NTSC options. Unimplemented values are rejected.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
-    /// <exception cref="NotSupportedException">Thrown when <paramref name="selection"/> is not the exact options.</exception>
+    /// <exception cref="NotSupportedException">Thrown when <paramref name="selection"/> uses an unimplemented value.</exception>
     public NtscFrameProvider(NtscOptions selection)
     {
         configured = ExactFrameProviderOptions.Require(selection);
@@ -72,16 +78,16 @@ public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
     /// <summary>
     /// Gets the options this instance was constructed with.
     /// </summary>
-    /// <value>The exact NTSC options unless a caller passed another exact record.</value>
+    /// <value>The default NTSC options unless a caller passed another supported record.</value>
     public FrameProviderOptions Options => configured;
 
     /// <summary>
     /// Returns a new provider that uses <paramref name="selection"/>.
     /// </summary>
-    /// <param name="selection">The NTSC options. Non-exact values are rejected.</param>
+    /// <param name="selection">The NTSC options. Unimplemented values are rejected.</param>
     /// <returns>A new <see cref="NtscFrameProvider"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
-    /// <exception cref="NotSupportedException">Thrown when <paramref name="selection"/> is not the exact options.</exception>
+    /// <exception cref="NotSupportedException">Thrown when <paramref name="selection"/> uses an unimplemented value.</exception>
     public NtscFrameProvider With(NtscOptions selection) => new(selection);
 
     /// <summary>
@@ -115,10 +121,18 @@ public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
         switch (configured.Decoder)
         {
             case NtscDecoder.FourDotWindow:
-                NtscWindowDecode.Provide(signal, bgraOutput, configured.MonochromeTextLines);
+                NtscWindowDecode.Provide(
+                    signal,
+                    bgraOutput,
+                    configured.MonochromeTextLines,
+                    configured.CrispLoRes);
                 return;
             case NtscDecoder.FilteredYiq:
-                NtscYiqDecode.Provide(signal, bgraOutput, configured.MonochromeTextLines);
+                NtscYiqDecode.Provide(
+                    signal,
+                    bgraOutput,
+                    configured.MonochromeTextLines,
+                    configured.CrispLoRes);
                 return;
             default:
                 throw new NotSupportedException(

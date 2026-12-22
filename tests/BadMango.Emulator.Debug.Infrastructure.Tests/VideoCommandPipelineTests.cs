@@ -134,7 +134,7 @@ public sealed class VideoCommandPipelineTests
             var command = new VideoCommand();
             CommandResult result = command.Execute(CreateContext(machine), ["screenshot", path]);
             byte[] written = File.ReadAllBytes(path);
-            byte[] golden = File.ReadAllBytes(LocateGolden("Frame", "HiRes_p1_altchar0_flash0_ntsc.png"));
+            byte[] golden = File.ReadAllBytes(LocateGolden("Frame", "HiRes_p1_altchar0_flash0_ntsc_default.png"));
             Assert.Multiple(() =>
             {
                 Assert.That(result.Success, Is.True);

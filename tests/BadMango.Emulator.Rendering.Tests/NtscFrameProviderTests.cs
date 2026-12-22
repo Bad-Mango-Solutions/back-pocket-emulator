@@ -15,6 +15,13 @@ public sealed class NtscFrameProviderTests
 {
     private const int WindowBits = 4;
 
+    private static readonly NtscFrameProvider FourDot = new(new NtscOptions
+    {
+        Decoder = NtscDecoder.FourDotWindow,
+        MonochromeTextLines = false,
+        CrispLoRes = false,
+    });
+
     /// <summary>
     /// A solid lo-res nibble decodes to that palette color once the window is inside the run.
     /// The leading dots are the natural fringe and follow the same window rule.
@@ -114,8 +121,8 @@ public sealed class NtscFrameProviderTests
                 [ScanlineFlags.ColorBurst, ScanlineFlags.None, ScanlineFlags.ColorBurst]);
             AssertMatchesSpec(mixed);
             var empty = new GoldenCompositeSignal(0, 0, 0, [], []);
-            new NtscFrameProvider().Provide(empty, []);
-            Assert.Throws<ArgumentNullException>(() => new NtscFrameProvider().Provide(null!, []));
+            FourDot.Provide(empty, []);
+            Assert.Throws<ArgumentNullException>(() => FourDot.Provide(null!, []));
         });
     }
 
@@ -179,7 +186,7 @@ public sealed class NtscFrameProviderTests
             ? 0
             : (int)((words[x >> Composite560Signal.WordShift] >> (x & Composite560Signal.WordMask)) & 1UL);
 
-    private static uint[] Provide(GoldenCompositeSignal signal) => Provide(new NtscFrameProvider(), signal);
+    private static uint[] Provide(GoldenCompositeSignal signal) => Provide(FourDot, signal);
 
     private static uint[] Provide(IFrameProvider<ICompositeSignal> provider, GoldenCompositeSignal signal)
     {

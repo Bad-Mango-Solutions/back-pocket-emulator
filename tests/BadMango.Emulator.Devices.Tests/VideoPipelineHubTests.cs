@@ -174,12 +174,22 @@ public sealed class VideoPipelineHubTests
         video.CaptureAndPublishForTest(3);
         var left = new NtscFrameProvider();
         var right = new NtscFrameProvider();
-        var mono = new NtscFrameProvider(new NtscOptions { MonochromeTextLines = true });
-        var yiq = new NtscFrameProvider(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
+        var fourDot = new NtscFrameProvider(new NtscOptions
+        {
+            Decoder = NtscDecoder.FourDotWindow,
+            MonochromeTextLines = false,
+            CrispLoRes = false,
+        });
+        var yiq = new NtscFrameProvider(new NtscOptions
+        {
+            Decoder = NtscDecoder.FilteredYiq,
+            MonochromeTextLines = false,
+            CrispLoRes = false,
+        });
 
         Assert.That(hub.TryAcquireFrame(composite, left, out VideoFrame first), Is.True);
         Assert.That(hub.TryAcquireFrame(composite, right, out VideoFrame second), Is.True);
-        Assert.That(hub.TryAcquireFrame(composite, mono, out VideoFrame monoFrame), Is.True);
+        Assert.That(hub.TryAcquireFrame(composite, fourDot, out VideoFrame fourDotFrame), Is.True);
         Assert.That(hub.TryAcquireFrame(composite, yiq, out VideoFrame yiqFrame), Is.True);
         VideoPipelineStats stats = hub.GetStats();
         Assert.Multiple(() =>
@@ -187,14 +197,14 @@ public sealed class VideoPipelineHubTests
             Assert.That(stats.FramesProvided, Is.EqualTo(3));
             Assert.That(stats.CacheHits, Is.EqualTo(1));
             Assert.That(SamePixels(first, second), Is.True);
-            Assert.That(SamePixels(first, monoFrame), Is.False);
+            Assert.That(SamePixels(first, fourDotFrame), Is.False);
             Assert.That(SamePixels(first, yiqFrame), Is.False);
-            Assert.That(SamePixels(monoFrame, yiqFrame), Is.False);
+            Assert.That(SamePixels(fourDotFrame, yiqFrame), Is.False);
         });
 
         first.Dispose();
         second.Dispose();
-        monoFrame.Dispose();
+        fourDotFrame.Dispose();
         yiqFrame.Dispose();
     }
 
