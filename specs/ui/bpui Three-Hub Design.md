@@ -25,7 +25,7 @@ No code and no XAML ship with this document. Mockups are static SVG under [`spec
 
 `bpui` today is a sidebar of six equal buttons, a stubbed Machine Manager, and four placeholder pages, drawn with the stock VS Code palette on filled rounded cards. It has never connected to a machine. The redesign makes it a client of the host API ([#733](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/733), contracts in [#734](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/734)) with one visual language shared by `bpui`, Debug.UI, and the browser head.
 
-The machine window is a monitor with a thin chrome. Speed and power are always at hand. Display mode, slots, and input are a menu away. The result should feel like a compact tool: warm, quiet, and specific. Regions are separated by hairlines and the spacing scale. Mango appears rarely enough that a running machine, the keyboard focus, and the single primary action are obvious at a glance.
+The machine window is the unified machine window: the running machine's main UI and control surface, the same window the debugger opens. Speed and power stay at hand on the control bars. Display port, monitor, scale, and monitor-specific options live in a full-height collapsible right Display Options panel. Debugger-specific control-bar buttons stay off in `bpui`. The result should feel like a compact tool: warm, quiet, and specific. Regions are separated by hairlines and the spacing scale. Mango appears rarely enough that a running machine, the keyboard focus, and the single primary action are obvious at a glance.
 
 ## 2. Decisions
 
@@ -35,13 +35,13 @@ The product still has three hubs. They are not tabs in one window.
 
 | Surface | Window | What it is |
 | --- | --- | --- |
-| Machine | One top-level window per running instance, built around that instance's monitor | Power, speed, the drives under the display, and the menus for everything else |
+| Machine | One top-level window per running instance, built around that instance's monitor | Power, speed, the drives under the display, and the Display Options panel |
 | Instance | The instance manager, a separate launcher window | Add an instance, configure it, see its state and connectivity, open its machine window, remove it |
 | Platform | Platform settings, a separate window | App configuration, host-service connections, the media library, About |
 
 Package management is a fourth window, opened from the same App menu. It is not a section inside Platform settings. Section 9 specifies it.
 
-A surface is a `UserControl`. On the desktop each one is hosted in its own `Window`. The [#737](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/737) browser head hosts the same controls and reaches them from the same menus. Section 15 lists what the browser reuses.
+A surface is a `UserControl`. On the desktop each one is hosted in its own `Window`. The [#737](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/737) browser head hosts the same controls. Other windows reach them from the App menu; the machine window uses its control bars and Display Options panel. Section 15 lists what the browser reuses.
 
 There is no hub switcher on the machine window. Machine, Instances, and Platform are not tabs.
 
@@ -55,9 +55,9 @@ A drive button picks an entry from the library (or a file the user supplies thro
 
 The library stores paths, display names, and the format and size the host reports. It does not store guest filesystem contents, and it does not bundle disk images.
 
-### 2.3 What is common, and what is a menu
+### 2.3 What is common, and what is elsewhere
 
-| Always in the machine chrome | In a menu or its own window |
+| Always in the machine chrome | In the Display Options panel or its own window |
 | --- | --- |
 | Speed throttle | Display mode (Mono, Green, Amber, NTSC, RGB) |
 | Power menu | Scaling |
@@ -65,7 +65,7 @@ The library stores paths, display names, and the format and size the host report
 | Drive buttons, one per drive, on the bottom chrome | Instance manager, Platform settings, package manager |
 | Open Pocket and Closed Pocket keycaps | Debugger and editor |
 
-Display mode is rare, so it has no segmented control in the chrome. Speed is common, so the throttle stays in the top chrome. The measured speed on the bottom strip is a reading, and the throttle is the control.
+Display mode is rare, so it has no segmented control in the main-column chrome. It lives in the Display Options panel. Speed is common, so the throttle stays in the top control bar. The measured speed on the bottom strip is a reading, and the throttle is the control.
 
 ### 2.4 Visual language
 
@@ -77,7 +77,7 @@ Hairlines (1px) and the spacing scale separate content. Controls use a 2px radiu
 
 Type is Inter for UI text and IBM Plex Mono for anything that is an address, a slot, a track, a block, a speed, or a stat. `bpui`, Debug.UI, and TextEditor share that one mono. Inter is supplied by `Avalonia.Fonts.Inter`. IBM Plex Mono is bundled with its OFL license by [#744](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/744).
 
-Period touches are limited to phosphor names in the View → Display menu, drive activity LEDs, monospace slot labels such as `S6 D1`, and the Open Pocket and Closed Pocket keycaps. CRT simulation, scanlines, and a bezel belong to the shader epic [#459](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/459), so this redesign draws the monitor as a flat field of the decoded signal.
+Period touches are limited to phosphor names in the Display Options panel's Monitor dropdown, drive activity LEDs, monospace slot labels such as `S6 D1`, and the Open Pocket and Closed Pocket keycaps. CRT simulation, scanlines, and a bezel belong to the shader epic [#459](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/459), so this redesign draws the monitor as a flat field of the decoded signal.
 
 ### 2.5 Brand
 
@@ -119,18 +119,20 @@ Chrome and mockups use the brand mark, the geometric keycap stand-in, hairlines,
 ## 3. Information architecture
 
 ```
-App menu (on every window)
+App menu (on every window except the machine window)
 ├── Instance manager
 ├── Platform settings
 ├── Packages
 └── About
 
-Machine window          one per running instance
-├── Menu bar            App, View, Tools
-├── Top chrome          name, keycaps, speed, power menu, Reset
-├── MonitorSurface
-└── Bottom chrome       measured speed, FPS, load, one button per drive
-    └── Drive panel     a small panel for the drive that was clicked
+Machine window          one per running instance; the same unified window the debugger opens
+├── Main column
+│   ├── Top control bar     name, keycaps, speed, power menu, Reset; monitor toggle at the right end
+│   ├── MonitorSurface
+│   └── Bottom chrome       measured speed, FPS, load, one button per drive; planned drive and machine controls
+│       └── Drive panel     a small panel for the drive that was clicked
+└── Display Options panel   full height on the right, collapsed by default
+                            Display port, Monitor, Scale, fold-down option groups
 
 Instance manager        launcher window
 ├── Instance list
@@ -154,24 +156,24 @@ Package manager         its own window
 ├── Search and the package list
 └── Details             description, versions, dependencies, actions
 
-Slots, Input, Status    their own windows, opened from the machine's View menu
+Slots, Input, Status    their own windows, opened from the machine window's control surface
 ```
 
-The six-item sidebar (Machine Manager, Storage, Display, Debug, Editor, Settings) goes away with [#751](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/751). Debug windows stay in Debug.UI. The editor stays the TextEditor control, opened from Tools, themed through the keys in section 12.
+The six-item sidebar (Machine Manager, Storage, Display, Debug, Editor, Settings) goes away with [#751](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/751). Debug windows stay in Debug.UI. The editor stays the TextEditor control, opened from the machine window, themed through the keys in section 12.
 
 Launching the app with no machine running opens the instance manager. Running does not require a window. An instance can be headless, or running with its window closed, and the details page still powers it, resets it, sets its speed, and changes its disks. Opening an instance does not open a window by itself. Open window creates the machine window. Show window focuses one that already exists. Closing a machine window leaves the instance running until the power menu powers it off. Closing the instance manager does not close machine windows and does not stop machines.
 
 ## 4. Navigation
 
-Every window has an App menu. The machine window adds View and Tools. Nothing in the chrome navigates between hubs.
+Every window except the machine window has an App menu. The machine window has no menu bar. Nothing in the chrome navigates between hubs.
 
-| Menu | Items |
+| Surface | Items |
 | --- | --- |
-| App | Instance manager, Platform settings, Packages, About. On a machine window, Close is the last item |
-| View | Display, Scaling, Slots, Input, Status, New window |
-| Tools | Attach debugger, Open editor |
+| App menu (instance manager, Platform settings, package manager) | Instance manager, Platform settings, Packages, About |
+| Machine window Display Options panel | Display port, Monitor, Scale, and fold-down option groups |
+| Machine window control surface | Slots, Input, Status, New window. Attach debugger and Open editor stay available; debugger-specific control-bar buttons stay off in `bpui` |
 
-Display is a submenu: Mono, Green, Amber, NTSC. A check marks the window's current choice. When the output is RGB, the submenu is the single item "RGB", checked and disabled. Scaling is Integer or Aspect. New window opens another machine window on the same instance, with its own display choice.
+The Monitor dropdown lists the compatible providers for the selected display port. A new window starts on the profile's `defaultMonitor`. When the output is RGB, the dropdown is the single item "RGB", selected and disabled. Scale is 1×–4×, default 2×. New window opens another machine window on the same instance, with its own display choice.
 
 Shortcuts, honored only while guest input is not captured:
 
@@ -187,24 +189,31 @@ The last set of open machine windows is an app-local setting. Drive-panel open s
 
 Built by [#747](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/747). The view is a `UserControl` hosted in a `Window` whose title is the instance name.
 
-### 5.1 Menu bar
+### 5.1 Machine-window layout
 
-A 32px bar on `ThemeBackgroundRaised`, with a hairline under it. The items are App, View, and Tools, Inter 13px, `ThemeForegroundMuted`. The open menu is a panel of `ThemeBackgroundRaised` with a 1px `ThemeHairlineStrong` border and a 4px radius. Menu rows are 28px. The row under the pointer uses `ThemeHover`. A checked row uses `ThemeAccentText`.
+This is the same unified machine window opened by the debugger. It has no menu bar. Debugger-specific control-bar buttons stay off in `bpui` and are available when the window is opened from the debugger.
 
-### 5.2 Top chrome
+The main column holds a top control bar scoped to that column, with the monitor-icon toggle (a vector `PathIcon`) at its right end; the display; and the planned bottom chrome with drive and machine controls (§5.6). The top control bar does not extend over the right panel.
 
-A 48px bar on `ThemeBackgroundRaised`, with a hairline under it. From leading to trailing:
+The Display Options panel is full height on the right, 270 px wide, and collapsed by default. Opening it widens the window so the picture keeps its size. At the top, in order: **Display port**, **Monitor**, and **Scale**. Below them is a scrollable area with a slim 8 px scrollbar (no arrow buttons) holding fold-down option groups. With `ntsc` selected, an **NTSC options** group holds the **Decoder** dropdown (Filtered / 4-dot) and the **Crisp text** and **Crisp lo-res** checkboxes.
+
+Panel and control-bar controls are non-focusable, so the emulated machine keeps keyboard input.
+
+### 5.2 Top control bar
+
+A 48px bar on `ThemeBackgroundRaised`, scoped to the main column, with a hairline under it. From leading to trailing:
 
 1. Instance name, Inter 15px.
 2. Open Pocket and Closed Pocket `KeyCap`s, reflecting PB0 and PB1.
 3. Speed throttle, a segmented control: `½×`, `1×`, `2×`, `Max`. This sets the host throttle. It is separate from the measured speed on the bottom strip.
 4. Power. A ghost button: a 6px dot, the state word, and a chevron. While running, the dot and the word "Running" use mango. While paused, the word is "Paused" in muted type and the dot is absent. While off, the word is "Off". Activating it opens the power menu under the button.
-5. Reset. A ghost button. It sends the same control-plane reset as the menu item. It stays in the chrome because reset is common. It is disabled while the machine is off.
+5. Reset. A ghost button. It sends the same control-plane reset as the power menu's Reset. It stays in the chrome because reset is common. It is disabled while the machine is off.
 6. Capture. Idle label "Capture". While captured, the label is "Captured · F10" in `ThemeAccentText`. F10 is the default host key that releases capture. The input window can change the key. The chip shows the current key.
+7. Monitor toggle. A vector `PathIcon` at the right end of the bar. It opens and closes the Display Options panel and is highlighted while the panel is open.
 
 Reset while Open Pocket is down is the cold-start chord. The keycap shows the down state for as long as the host reports the button held.
 
-There is no Pause button, Stop button, or display-mode control in this bar.
+There is no Pause button, Stop button, or display-mode control in this bar. Display port, monitor, and scale live in the Display Options panel.
 
 ### 5.3 Power menu
 
@@ -238,9 +247,9 @@ The instance manager's Power button opens this same menu for the selected instan
 
 ### 5.4 The monitor
 
-`MonitorSurface` ([#746](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/746)) fills the space between the top chrome and the bottom chrome. It is inset 16px on `ThemeBackground`. The field itself is `ThemeMonitor` (`#0C0B09`) in both themes, because the field is the signal, not chrome. A 1px `ThemeHairline` outlines the field. Integer or aspect-correct scaling, chosen in View → Scaling, letterboxes inside the field. Radius 0. No bezel, no scanlines, no drop shadow.
+`MonitorSurface` ([#746](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/746)) fills the space between the top control bar and the bottom chrome on the main column. It is inset 16px on `ThemeBackground`. The field itself is `ThemeMonitor` (`#0C0B09`) in both themes, because the field is the signal, not chrome. A 1px `ThemeHairline` outlines the field. Integer scaling from the Display Options panel's Scale dropdown (1×–4×, default 2×) letterboxes inside the field. Radius 0. No bezel, no scanlines, no drop shadow.
 
-A second window on the same instance (View → New window) has its own display choice and its own capture state, and subscribes to the same presentation stream. Two windows on one composite source may show Green and Amber at the same time. An RGB source passes the finished frame through and locks Display.
+A second window on the same instance has its own display choice and its own capture state, and subscribes to the same presentation stream. Two windows on one composite source may show Green and Amber at the same time. An RGB source passes the finished frame through and locks Monitor.
 
 A drag onto the monitor inserts into the drive the host marks as the boot drive. If the host marks none, the drop is refused and the bottom strip says "Choose a drive."
 
@@ -248,14 +257,14 @@ The light theme does not lighten the monitor field.
 
 ### 5.5 Display mode
 
-View → Display sends a monitor choice for this window. Where that choice is decoded is [#738](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/738). The chrome does not show Mono, Green, Amber, NTSC, or RGB.
+The Display Options panel's Display port and Monitor dropdowns send an output and a monitor choice for this window. Where that choice is decoded is [#738](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/738). The main-column chrome does not show Mono, Green, Amber, NTSC, or RGB.
 
-| Output the host reports | Display submenu |
+| Output the host reports | Monitor dropdown |
 | --- | --- |
-| Composite | Mono, Green, Amber, NTSC. One is checked |
-| RGB | "RGB", checked and disabled |
+| Composite | Mono, Green, Amber, NTSC. One is selected |
+| RGB | "RGB", selected and disabled |
 
-The phosphor values in section 9.1 are the menu's content colors. They are not chrome tokens.
+The phosphor values in section 9.1 are the Monitor dropdown's content colors. They are not chrome tokens. With `ntsc` selected, the NTSC options group holds Decoder (Filtered / 4-dot), Crisp text, and Crisp lo-res.
 
 ### 5.6 Bottom chrome
 
@@ -307,7 +316,7 @@ The drive does not own the catalog. Library reads the media library in Platform 
 
 ### 5.8 Slots, input, and status
 
-These open their own windows from the View menu. They are not buttons on the machine chrome and they do not slide over the monitor.
+These open their own windows from the machine window's control surface. They are not display options and they do not slide over the monitor.
 
 Slots ([#749](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/749)) is a slot strip for S1–S7 and aux, each row a slot label in IBM Plex Mono, the card name, and that card's settings. Below the strip: memory, CPU, and firmware source. Firmware choices the host may offer are clean-room and user-supplied upload. While the instance is running the window is read-only, and a faint line reads "Power the machine off to change slots." Edits that need a restart carry the faint line "Takes effect on the next power-on." Edits go through the control plane.
 
@@ -376,7 +385,7 @@ The editor is a section list and a detail column. Sections follow [`schemas/mach
 | Motherboard | `devices.motherboard[]`: `type`, `name`, `enabled`, `config` |
 | Slots | `devices.slots`: `enabled`, `internalC3Rom`, `internalCxRom`, `cards[]` (`slot`, `type`, `preset`, `config`), `defaultSet`, `sets`. Each card row includes the ROM its `config` references |
 | Drives | The slot cards whose type is a disk controller, and that card's `config` (for a Disk II compatible card, `drive1` and `drive2`). The running drive buttons in section 5.7 mount images. This section chooses the controller |
-| Video | The `video` motherboard device's `config` (`preset`, `defaultMonitor`, `defaultOutput`). `defaultOutput` is the output name (`composite` or `rgb`; omitted means `composite`). `defaultMonitor` is the monitor id (`greyscale`, `greenscale`, `amberscale`, `ntsc`, or `rgb`). When `defaultMonitor` is omitted it is `ntsc` for composite and `rgb` for RGB. Those keys are the defaults for a new machine window. View → Display on an open window overrides them for that window only |
+| Video | The `video` motherboard device's `config` (`preset`, `defaultMonitor`, `defaultOutput`). `defaultOutput` is the output name (`composite` or `rgb`; omitted means `composite`). `defaultMonitor` is the monitor id (`greyscale`, `greenscale`, `amberscale`, `ntsc`, or `rgb`). When `defaultMonitor` is omitted it is `ntsc` for composite and `rgb` for RGB. Those keys are the defaults for a new machine window. The Display Options panel on an open window overrides them for that window only |
 | Input | The `keyboard` device (`preset`, and the rest of its `config`) and the `gameio` device (`joystickDeadzone` and the rest of its `config`) |
 | Boot | `boot.autoStart`, `boot.powerOnMemory.pattern`, `boot.powerOnMemory.seed`. `boot.startupSlot` is shown and labeled as not applied: guest ROM autostart owns the boot slot |
 | Guest OS | `guestOs.detect`, `guestOs.bootLog`, `guestOs.callLog` |
@@ -444,7 +453,7 @@ An option with nothing behind it is omitted. Anonymous usage data and update che
 
 ### 7.1 App
 
-Theme (Dark, Light, System) as a segmented control. Library path, startup ("Reopen the last machine windows"), and logging level. Scanlines and CRT effects are [#459](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/459) and have no control here. Display mode and scaling live on the machine window's View menu.
+Theme (Dark, Light, System) as a segmented control. Library path, startup ("Reopen the last machine windows"), and logging level. Scanlines and CRT effects are [#459](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/459) and have no control here. Display mode and scaling live in the machine window's Display Options panel.
 
 A row "Packages" with a ghost button "Open package manager" is the way from this window to section 8. The row does not list packages.
 
@@ -538,7 +547,7 @@ FluentTheme stays the behavior base. The token dictionaries override Fluent's re
 | `ThemeSelection` | `#453117` | `#E2CFB6` | Solid selection fill, pre-blended so views do not use alpha |
 | `ThemeDanger` | `#E15A4A` | `#B83E32` | Error text and the destructive label. At least 4.5:1 |
 
-Phosphor colors are monitor-content values inside `MonitorSurface`, chosen from View → Display. They are not chrome tokens and not Fluent overrides:
+Phosphor colors are monitor-content values inside `MonitorSurface`, chosen from the Display Options panel's Monitor dropdown. They are not chrome tokens and not Fluent overrides:
 
 | Display | Field text |
 | --- | --- |
@@ -666,7 +675,7 @@ The debugger extension of the control plane (breakpoints, watches, memory, disas
 | `MachineSessionViewModel` | Machine window and instance details | The shared command set for one machine id: run state, `PowerMenuViewModel`, Reset, throttle, `DriveStripViewModel`, and whether a window is open. Both surfaces bind to this object. Closing the window does not dispose it |
 | `MachineWindowViewModel` | Machine | Binds to `MachineSessionViewModel`. Adds the monitor, capture, keycaps, and debugger attach. Display choice is delegated to `MonitorViewViewModel` |
 | `PowerMenuViewModel` | Owned by the session | Control: the actions in section 5.3, filtered by `PowerCapabilities` and run state |
-| `MonitorViewViewModel` | Machine | Presentation: frames or raw composite signal, the display choice from the View menu, frame timing. Input: keys, mouse, joystick and paddles while captured, capture and release. One window |
+| `MonitorViewViewModel` | Machine | Presentation: frames or raw composite signal, the display choice from the Display Options panel, frame timing. Input: keys, mouse, joystick and paddles while captured, capture and release. One window |
 | `DriveStripViewModel` | Owned by the session | Control: `ListDisks` topology, activity, boot-drive id |
 | `DriveBayViewModel` | Owned by the session | Control: `MountDisk`, `EjectDisk`, write-protect, create-blank capability, busy and error, for one drive. Insert and Library use `ContentSourceViewModel` |
 | `SlotsWindowViewModel` | Slots | Control: slot map, memory, CPU, firmware source. Writes only while the machine is off |
@@ -697,12 +706,12 @@ These are the view models in `src/BadMango.Emulator.UI/ViewModels` today, and wh
 | `MachineManagerViewModel` | Deleted ([#751](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/751)) | `InstanceManagerViewModel` |
 | `MachineInstanceViewModel` | Replaced | `InstanceRowViewModel` |
 | `MachineProfileViewModel` | Replaced | `ProfileEditorViewModel` |
-| `PopOutWindowViewModel` | Replaced | The Slots, Input, and Status windows, and View → New window |
+| `PopOutWindowViewModel` | Replaced | The Slots, Input, and Status windows, and New window |
 | `SettingsWindowViewModel` | Deleted | `PlatformSettingsViewModel` |
 | `SettingsPageViewModelBase` | Deleted | The section view models below |
 | `GeneralSettingsViewModel` | Replaced. Telemetry and update checks are dropped | `AppConfigViewModel` |
 | `LibrarySettingsViewModel` | Split | Paths on `AppConfigViewModel`, images on `MediaLibraryViewModel` |
-| `DisplaySettingsViewModel` | Replaced. Scanlines and CRT palette controls are not migrated | Display and scaling on `MonitorViewViewModel`, from the View menu |
+| `DisplaySettingsViewModel` | Replaced. Scanlines and CRT palette controls are not migrated | Display and scaling on `MonitorViewViewModel`, from the Display Options panel |
 | `InputSettingsViewModel` | Replaced. Becomes per instance | `InputWindowViewModel` |
 | `DebugSettingsViewModel` | Split | Attach on `MachineWindowViewModel`; log level on `AppConfigViewModel` |
 | `EditorSettingsViewModel` | Replaced by resource keys | Section 12. Host mapping is [#753](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/753) |
@@ -720,13 +729,13 @@ Reused as `UserControl`s, with the view models in section 13.1:
 - The profile editor and the source picker.
 - Platform settings, including App, Host services, Media library, and About.
 - The package manager.
-- TextEditor, when Tools opens it, themed through section 12.
+- TextEditor, when the machine window opens it, themed through section 12.
 
 On the desktop each of those controls is a `Window`. In the browser the App menu shows one of them at a time, and the drive panel and the power menu stay overlays on the machine view. The browser does not put the instance manager or Platform settings inside the machine view as tabs.
 
 Desktop only:
 
-- View → New window, and the Slots, Input, and Status windows. In the browser those are further views reached from the View menu, one at a time.
+- New window, and the Slots, Input, and Status windows. In the browser those are further views reached from the machine window, one at a time.
 - Debug.UI windows. The browser slice attaches, presents frames, plays the PCM stream, and sends keyboard, gameport, and mouse input. Debugger windows stay on the desktop ([#753](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/753)).
 
 Both hosts open files through `StorageProvider` and drag-and-drop. Media is user-supplied. The firmware rule from [#737](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/737) stands: the host does not serve Apple ROMs, and a remote machine boots clean-room firmware or firmware the user uploaded.
@@ -735,11 +744,11 @@ Input latency on the network path is the one [#737](https://github.com/Bad-Mango
 
 ## 15. Mockups
 
-Static SVG, drawn for this spec. They reference `back-pocket-logo.png` by relative path and do not copy it. The pocket marks on the keycaps are geometric stand-ins, described in section 2.6. Guest text on the monitor is original sample text so the phosphor and the mono face are visible. Display mode is absent from the machine chrome on purpose. It lives in View → Display, specified in section 5.5.
+Static SVG, drawn for this spec. They reference `back-pocket-logo.png` by relative path and do not copy it. The pocket marks on the keycaps are geometric stand-ins, described in section 2.6. Guest text on the monitor is original sample text so the phosphor and the mono face are visible. Display mode is absent from the main-column chrome on purpose. It lives in the Display Options panel, specified in section 5.5. The current SVG still draws the earlier menu-bar chrome; the layout this spec now records is the unified machine window in section 5.1.
 
 | File | What it shows |
 | --- | --- |
-| [`mockups/machine-window.svg`](mockups/machine-window.svg) | The machine window, dark. Menu bar, speed, power, Reset, drive buttons |
+| [`mockups/machine-window.svg`](mockups/machine-window.svg) | The machine window, dark. The SVG still shows the earlier menu-bar chrome. The specified layout is the main-column top control bar with the monitor toggle, the Display Options panel, speed, power, Reset, and drive buttons |
 | [`mockups/machine-window-light.svg`](mockups/machine-window-light.svg) | The same window in the light theme. The monitor field stays `#0C0B09` |
 | [`mockups/power-menu.svg`](mockups/power-menu.svg) | The power menu open for a machine that reports soft power, sleep, and hard reset |
 | [`mockups/drive-panel.svg`](mockups/drive-panel.svg) | One drive's panel slid up from its bottom-chrome button |

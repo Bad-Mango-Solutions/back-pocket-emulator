@@ -1,5 +1,7 @@
 # Pocket2e Debug Video Window (Avalonia) — Specification
 
+> **Superseded.** This specification is superseded by [`VIDEO-PIPELINE-PRD.md`](../../VIDEO-PIPELINE-PRD.md), and by [`KEYBOARD-SYSTEM-PRD.md`](../../KEYBOARD-SYSTEM-PRD.md) for keyboard input. It describes `IVideoSession`, `IVideoRenderer`, and direct `IKeyboardDevice.KeyDown(byte)` input.
+
 ## 1. Architectural Positioning
 
 ### Core principle
