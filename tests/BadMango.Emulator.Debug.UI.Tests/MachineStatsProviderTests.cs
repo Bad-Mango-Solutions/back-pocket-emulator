@@ -203,14 +203,17 @@ public class MachineStatsProviderTests
         using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
         IMachine machine = fixture.Machine;
         Pocket2eVideoMachine.PowerOn(machine);
-        machine.GetComponents<IVideoOutput>().Single().RequestFrame();
+        IVideoOutput output = machine.GetComponents<IVideoOutput>().Single();
+        output.RequestFrame();
         var provider = new MachineStatsProvider(machine);
-        VideoPipelineStats? stats = provider.VideoPipelineStats;
-        Assert.That(stats, Is.Not.Null);
-        IReadOnlyList<string> lines = BadMango.Emulator.Debug.Infrastructure.VideoPipelineStatsText.Format(stats!.Value);
+        VideoPipelineStats? providerStats = provider.VideoPipelineStats;
+        Assert.That(providerStats, Is.Not.Null);
+        VideoPipelineStats stats = providerStats.GetValueOrDefault();
+        IReadOnlyList<string> lines = BadMango.Emulator.Debug.Infrastructure.VideoPipelineStatsText.Format(stats);
         Assert.Multiple(() =>
         {
-            Assert.That(stats.Value.LatestSequence, Is.GreaterThan(0ul));
+            Assert.That(stats, Is.EqualTo(output.GetStats()));
+            Assert.That(stats.LatestSequence, Is.GreaterThan(0ul));
             Assert.That(lines, Has.Some.StartsWith("FramesCaptured:"));
             Assert.That(lines, Has.Some.StartsWith("RecorderDroppedFrames:"));
             Assert.That(lines, Has.Some.StartsWith("LatestSequence:"));
