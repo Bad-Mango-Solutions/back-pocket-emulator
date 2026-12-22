@@ -10,6 +10,7 @@ using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
 using BadMango.Emulator.Debug.Infrastructure.Status;
 using BadMango.Emulator.Debug.UI.StatusMonitor;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.GuestOs;
 using BadMango.Emulator.Devices.Interfaces;
 
@@ -190,6 +191,30 @@ public class MachineStatsProviderTests
         {
             Assert.That(provider.AnnunciatorStates, Has.Count.EqualTo(4));
             Assert.That(provider.AnnunciatorStates.All(a => !a), Is.True);
+        });
+    }
+
+    /// <summary>
+    /// The status provider exposes the same video pipeline counters as <c>video stats</c>.
+    /// </summary>
+    [Test]
+    public void VideoPipelineStats_MatchOutputCounters()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        IMachine machine = fixture.Machine;
+        Pocket2eVideoMachine.PowerOn(machine);
+        machine.GetComponents<IVideoOutput>().Single().RequestFrame();
+        var provider = new MachineStatsProvider(machine);
+        VideoPipelineStats? stats = provider.VideoPipelineStats;
+        Assert.That(stats, Is.Not.Null);
+        IReadOnlyList<string> lines = BadMango.Emulator.Debug.Infrastructure.VideoPipelineStatsText.Format(stats!.Value);
+        Assert.Multiple(() =>
+        {
+            Assert.That(stats.Value.LatestSequence, Is.GreaterThan(0ul));
+            Assert.That(lines, Has.Some.StartsWith("FramesCaptured:"));
+            Assert.That(lines, Has.Some.StartsWith("RecorderDroppedFrames:"));
+            Assert.That(lines, Has.Some.StartsWith("LatestSequence:"));
+            Assert.That(lines.Count, Is.EqualTo(16));
         });
     }
 

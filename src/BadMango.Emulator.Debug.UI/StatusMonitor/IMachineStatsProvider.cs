@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Debug.UI.StatusMonitor;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.GuestOs;
 
 /// <summary>
@@ -131,6 +132,12 @@ public interface IMachineStatsProvider
     /// </summary>
     /// <value>An array of 4 boolean values representing annunciator 0-3 states.</value>
     IReadOnlyList<bool> AnnunciatorStates { get; }
+
+    /// <summary>
+    /// Gets the video pipeline counters, or <see langword="null"/> when the machine has no video output.
+    /// </summary>
+    /// <value>The same counters <c>video stats</c> prints.</value>
+    VideoPipelineStats? VideoPipelineStats { get; }
 
     /// <summary>
     /// Gets the status window extensions registered with this provider.

@@ -10,6 +10,7 @@ using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Debug.Infrastructure.Status;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.GuestOs;
 using BadMango.Emulator.Devices.Interfaces;
 
@@ -200,6 +201,16 @@ public sealed class MachineStatsProvider : IMachineStatsProvider, IDisposable
             }
 
             return videoDevice.Annunciators;
+        }
+    }
+
+    /// <inheritdoc/>
+    public VideoPipelineStats? VideoPipelineStats
+    {
+        get
+        {
+            IVideoOutput? output = machine.GetComponents<IVideoOutput>()?.FirstOrDefault();
+            return output?.GetStats();
         }
     }
 

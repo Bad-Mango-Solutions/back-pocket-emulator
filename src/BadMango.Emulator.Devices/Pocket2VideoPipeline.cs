@@ -7,6 +7,8 @@ namespace BadMango.Emulator.Devices;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 
+using Interfaces;
+
 using Serilog;
 using Serilog.Core;
 
@@ -21,7 +23,8 @@ using Serilog.Core;
 /// <see langword="null"/>.
 /// </para>
 /// <para>
-/// The scanner and hub are added with <see cref="IEventContext.AddComponent{T}"/>. The returned
+/// The scanner and hub are added with <see cref="IEventContext.AddComponent{T}"/>. The hub
+/// is also the machine's <see cref="IVideoDebugSwitchLog"/>. The returned
 /// <see cref="Composite560Out"/> is left for the component factory to register, so
 /// machine disposal disposes the hub and the output with the rest of the machine.
 /// </para>

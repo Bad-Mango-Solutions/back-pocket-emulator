@@ -62,9 +62,6 @@ public partial class VideoWindow : Window
     private const int WindowChromeHeight = 40;
     private const int MenuBarHeight = 28;
     private const uint BlankPixel = DisplayColors.Black;
-    private const string GreenscaleMonitorId = "greenscale";
-    private const string AmberscaleMonitorId = "amberscale";
-    private const string GreyscaleMonitorId = "greyscale";
     private const string NtscMonitorId = "ntsc";
 
     private readonly ILogger logger;
@@ -92,7 +89,6 @@ public partial class VideoWindow : Window
 
     private int scale = DefaultScale;
     private bool showFps;
-    private DisplayColorMode colorMode = DisplayColorMode.Color;
     private int frameCount;
     private ulong lastPresentedSequence;
     private double lastFps;
@@ -176,20 +172,20 @@ public partial class VideoWindow : Window
     }
 
     /// <summary>
-    /// Gets or sets the display color mode.
+    /// Gets or sets the selected monitor id.
     /// </summary>
-    /// <value>The color mode (Green, Amber, White, or Color). Default is Color.</value>
+    /// <value>A provider id such as <c>greenscale</c>, <c>amberscale</c>, <c>greyscale</c>, or <c>ntsc</c>.</value>
     /// <remarks>
-    /// Setting this value selects the matching monitor: green → greenscale, amber → amberscale,
-    /// white → greyscale, color → ntsc.
+    /// Setting this value selects the matching monitor. <c>video color</c> maps green, amber,
+    /// white, and color onto those ids.
     /// </remarks>
-    public DisplayColorMode ColorMode
+    public string ColorMode
     {
-        get => colorMode;
+        get => selectedMonitorId ?? NtscMonitorId;
         set
         {
-            colorMode = value;
-            SelectMonitor(MonitorIdForColorMode(value));
+            ArgumentException.ThrowIfNullOrEmpty(value);
+            SelectMonitor(value);
         }
     }
 
@@ -422,7 +418,6 @@ public partial class VideoWindow : Window
         }
 
         selectedMonitorId = monitorId;
-        colorMode = ColorModeForMonitor(monitorId);
         RebuildMenus();
         PresentLatestFrame();
     }
@@ -442,24 +437,6 @@ public partial class VideoWindow : Window
         HandleHostKeyUp(e.Key, e.KeyModifiers, out bool handled);
         e.Handled = handled;
     }
-
-    private static DisplayColorMode ColorModeForMonitor(string monitorId) =>
-        monitorId switch
-        {
-            GreenscaleMonitorId => DisplayColorMode.Green,
-            AmberscaleMonitorId => DisplayColorMode.Amber,
-            GreyscaleMonitorId => DisplayColorMode.White,
-            _ => DisplayColorMode.Color,
-        };
-
-    private static string MonitorIdForColorMode(DisplayColorMode mode) =>
-        mode switch
-        {
-            DisplayColorMode.Green => GreenscaleMonitorId,
-            DisplayColorMode.Amber => AmberscaleMonitorId,
-            DisplayColorMode.White => GreyscaleMonitorId,
-            _ => NtscMonitorId,
-        };
 
     private static IReadOnlyList<string> ReadMenuHeaders(MenuItem menu)
     {
@@ -1018,11 +995,6 @@ public partial class VideoWindow : Window
             IReadOnlyList<(string Id, string DisplayName)> compatible = CompatibleMonitors();
             selectedMonitorId = compatible.Count > 0 ? compatible[0].Id : null;
         }
-
-        if (selectedMonitorId is not null)
-        {
-            colorMode = ColorModeForMonitor(selectedMonitorId);
-        }
     }
 
     private void EnsureCompatibleMonitor()
@@ -1040,11 +1012,6 @@ public partial class VideoWindow : Window
         {
             IReadOnlyList<(string Id, string DisplayName)> compatible = CompatibleMonitors();
             selectedMonitorId = compatible.Count > 0 ? compatible[0].Id : null;
-        }
-
-        if (selectedMonitorId is not null)
-        {
-            colorMode = ColorModeForMonitor(selectedMonitorId);
         }
     }
 
