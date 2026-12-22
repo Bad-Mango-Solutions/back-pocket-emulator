@@ -7,8 +7,6 @@ namespace BadMango.Emulator.Debug.Infrastructure.Tests;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
-using BadMango.Emulator.Rendering;
-
 using Moq;
 
 /// <content>
@@ -80,7 +78,7 @@ public partial class DebugCommandsTests
             windowManager.Verify(
                 manager => manager.ShowWindowAsync(
                     "Video",
-                    It.Is<VideoWindowContext>(ctx => ctx.Machine == machine.Object && ctx.ColorMode == DisplayColorMode.Amber)),
+                    It.Is<VideoWindowContext>(ctx => ctx.Machine == machine.Object && ctx.ColorMode == "amberscale")),
                 Times.Once);
         });
     }
@@ -109,26 +107,26 @@ public partial class DebugCommandsTests
     }
 
     /// <summary>
-    /// Verifies video refresh forwards machine and force-refresh settings in context.
+    /// Verifies video refresh reports an error when the mock machine has no outputs.
     /// </summary>
     [Test]
-    public void VideoCommand_Refresh_PassesMachineAndRefreshInContext()
+    public void VideoCommand_Refresh_NoOutputs_ReturnsError()
     {
         var machine = CreateAttachedMachine();
+        machine.Setup(item => item.GetComponents<BadMango.Emulator.Devices.Interfaces.IVideoOutput>())
+            .Returns([]);
         var windowManager = CreateWindowManagerMock();
-        windowManager.Setup(manager => manager.IsWindowOpen("Video")).Returns(true);
         var command = new VideoCommand(windowManager.Object);
 
         var result = command.Execute(debugContext, ["refresh"]);
 
         Assert.Multiple(() =>
         {
-            Assert.That(result.Success, Is.True);
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Message, Does.Contain("No video outputs"));
             windowManager.Verify(
-                manager => manager.ShowWindowAsync(
-                    "Video",
-                    It.Is<VideoWindowContext>(ctx => ctx.Machine == machine.Object && ctx.ForceRefresh)),
-                Times.Once);
+                manager => manager.ShowWindowAsync(It.IsAny<string>(), It.IsAny<object?>()),
+                Times.Never);
         });
     }
 

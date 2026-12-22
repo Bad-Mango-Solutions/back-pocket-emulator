@@ -7,7 +7,7 @@ namespace BadMango.Emulator.Devices;
 /// <summary>
 /// Captured Pocket2 video state for one published frame slot.
 /// </summary>
-public sealed class Pocket2CapturedState
+public sealed class Pocket2CapturedState : ICapturedStartSwitches
 {
     /// <summary>
     /// First captured display-memory address.

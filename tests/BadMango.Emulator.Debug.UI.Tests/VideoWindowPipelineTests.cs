@@ -276,7 +276,7 @@ public sealed class VideoWindowPipelineTests
             Assert.That(output.LatestSequence, Is.EqualTo(sequence));
             Assert.That(window.LastPresentedSequence, Is.EqualTo(sequence));
             Assert.That(window.SelectedMonitorId, Is.EqualTo("greenscale"));
-            Assert.That(window.ColorMode, Is.EqualTo(DisplayColorMode.Green));
+            Assert.That(window.ColorMode, Is.EqualTo("greenscale"));
             Assert.That(window.IsDisplayBlank, Is.False);
         });
     }
@@ -284,21 +284,20 @@ public sealed class VideoWindowPipelineTests
     /// <summary>
     /// <c>video color</c> keeps working by selecting the matching monitor.
     /// </summary>
-    /// <param name="mode">The display color mode.</param>
-    /// <param name="monitorId">The expected monitor id.</param>
+    /// <param name="monitorId">The monitor id to select.</param>
     [AvaloniaTest]
-    [TestCase(DisplayColorMode.Green, "greenscale")]
-    [TestCase(DisplayColorMode.Amber, "amberscale")]
-    [TestCase(DisplayColorMode.White, "greyscale")]
-    [TestCase(DisplayColorMode.Color, "ntsc")]
-    public void ColorMode_SelectsMatchingMonitor(DisplayColorMode mode, string monitorId)
+    [TestCase("greenscale")]
+    [TestCase("amberscale")]
+    [TestCase("greyscale")]
+    [TestCase("ntsc")]
+    public void ColorMode_SelectsMatchingMonitor(string monitorId)
     {
         using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
         IMachine machine = fixture.Machine;
         Pocket2eVideoMachine.PowerOn(machine);
         var window = new VideoWindow();
         window.AttachMachine(machine);
-        window.ColorMode = mode;
+        window.ColorMode = monitorId;
         Assert.That(window.SelectedMonitorId, Is.EqualTo(monitorId));
     }
 

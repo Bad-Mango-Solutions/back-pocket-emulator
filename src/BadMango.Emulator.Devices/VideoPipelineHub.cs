@@ -29,7 +29,7 @@ using Serilog;
 /// cache is left unchanged so the next request retries. Critical exceptions propagate.
 /// </para>
 /// </remarks>
-internal sealed class VideoPipelineHub<TState> : IDisposable
+internal sealed class VideoPipelineHub<TState> : IDisposable, IVideoDebugSwitchLog
     where TState : class
 {
     private const long ErrorLogIntervalMilliseconds = 5000;
@@ -149,6 +149,35 @@ internal sealed class VideoPipelineHub<TState> : IDisposable
                     entry.Cached = null;
                 }
             }
+        }
+    }
+
+    /// <inheritdoc />
+    public bool TryCopyLatestSwitchLog(out VideoDebugSwitchLog switchLog)
+    {
+        lock (gate)
+        {
+            if (disposed || !capture.TryConsumeFront(out CapturedFrame<TState> captured) || captured.Sequence == 0)
+            {
+                switchLog = null!;
+                return false;
+            }
+
+            ReadOnlySpan<DisplaySwitchEvent> live = captured.SwitchLog;
+            var copy = new DisplaySwitchEvent[live.Length];
+            live.CopyTo(copy);
+            DisplaySwitchState start = captured.State is ICapturedStartSwitches startState
+                ? startState.StartSwitches
+                : default;
+            switchLog = new VideoDebugSwitchLog(
+                captured.Sequence,
+                captured.Cycle,
+                start,
+                copy,
+                captured.LogOverflowed,
+                captured.EndSwitches,
+                captured.FirstDroppedCycleInFrame);
+            return true;
         }
     }
 

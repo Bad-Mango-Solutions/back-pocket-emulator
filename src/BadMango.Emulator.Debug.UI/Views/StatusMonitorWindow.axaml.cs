@@ -16,8 +16,10 @@ using Avalonia.Threading;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Core.Cpu;
+using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Status;
 using BadMango.Emulator.Debug.UI.StatusMonitor;
+using BadMango.Emulator.Devices;
 
 /// <summary>
 /// Status monitor window displaying active machine metrics and state.
@@ -176,6 +178,9 @@ public partial class StatusMonitorWindow : Window
 
         // Update annunciators
         UpdateAnnunciators();
+
+        // Update video pipeline counters
+        UpdateVideoPipelineStats();
 
         // Update extensions
         UpdateExtensions();
@@ -379,6 +384,19 @@ public partial class StatusMonitorWindow : Window
         }
 
         extensionsInitialized = true;
+    }
+
+    private void UpdateVideoPipelineStats()
+    {
+        if (statsProvider == null)
+        {
+            return;
+        }
+
+        VideoPipelineStats? stats = statsProvider.VideoPipelineStats;
+        VideoPipelineStatsText.Text = stats is null
+            ? "No video output"
+            : string.Join(Environment.NewLine, BadMango.Emulator.Debug.Infrastructure.VideoPipelineStatsText.Format(stats.Value));
     }
 
     private void UpdateExtensions()

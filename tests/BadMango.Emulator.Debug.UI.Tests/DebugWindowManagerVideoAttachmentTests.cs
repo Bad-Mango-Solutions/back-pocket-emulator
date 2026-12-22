@@ -15,7 +15,6 @@ using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Debug.UI.Services;
 using BadMango.Emulator.Debug.UI.Views;
 using BadMango.Emulator.Devices.Interfaces;
-using BadMango.Emulator.Rendering;
 
 /// <summary>
 /// Tests video window machine attachment through DebugWindowManager context application paths.
@@ -153,7 +152,7 @@ public class DebugWindowManagerVideoAttachmentTests
         Pocket2eVideoMachine.PowerOn(machine);
         var window = (VideoWindow)CreateVideoWindowMethod.Invoke(
             WindowManager,
-            [new VideoWindowContext { Machine = machine, ColorMode = DisplayColorMode.Amber }])!;
+            [new VideoWindowContext { Machine = machine, ColorMode = "amberscale" }])!;
 
         Assert.That(window.SelectedMonitorId, Is.EqualTo("amberscale"));
     }

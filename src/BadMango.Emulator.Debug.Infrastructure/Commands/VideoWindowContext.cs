@@ -5,7 +5,6 @@
 namespace BadMango.Emulator.Debug.Infrastructure.Commands;
 
 using BadMango.Emulator.Bus.Interfaces;
-using BadMango.Emulator.Rendering;
 
 /// <summary>
 /// Context data for video window operations.
@@ -38,7 +37,7 @@ public sealed class VideoWindowContext
     public bool ForceRefresh { get; set; }
 
     /// <summary>
-    /// Gets or sets the display color mode.
+    /// Gets or sets the monitor id to select, such as <c>greenscale</c> or <c>ntsc</c>.
     /// </summary>
-    public DisplayColorMode? ColorMode { get; set; }
+    public string? ColorMode { get; set; }
 }

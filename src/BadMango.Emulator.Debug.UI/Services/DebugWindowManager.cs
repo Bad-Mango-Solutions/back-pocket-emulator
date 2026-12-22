@@ -344,10 +344,10 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
             window.Scale = videoContext.Scale.Value;
         }
 
-        // Apply color mode if specified
-        if (videoContext.ColorMode.HasValue)
+        // Apply monitor id if specified
+        if (!string.IsNullOrEmpty(videoContext.ColorMode))
         {
-            window.ColorMode = videoContext.ColorMode.Value;
+            window.ColorMode = videoContext.ColorMode;
         }
 
         // Toggle or set FPS display
