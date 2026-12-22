@@ -5,7 +5,6 @@
 namespace BadMango.Emulator.Debug.UI.Views;
 
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -17,6 +16,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
+using BadMango.Emulator.Rendering.Avalonia;
 
 using Serilog;
 
@@ -76,7 +76,7 @@ public partial class VideoWindow : Window
     private readonly CompatibleMonitorsVisitor compatibleMonitorsVisitor = new();
     private readonly AcquireFrameVisitor acquireFrameVisitor = new();
 
-    private PixelBuffer pixelBuffer;
+    private readonly IWriteableBitmapPresenter presenter;
     private IMachine? machine;
     private IVideoOutput[] outputs = [];
     private VideoProfileDefaults? profileDefaults;
@@ -88,16 +88,14 @@ public partial class VideoWindow : Window
     private int presentPending;
     private volatile bool machineIsOff;
     private volatile bool isClosed;
+    private bool displayIsBlank = true;
 
     private int scale = DefaultScale;
     private bool showFps;
     private DisplayColorMode colorMode = DisplayColorMode.Color;
     private int frameCount;
-    private int frameReadyCount;
-    private int uiFrameCount;
     private ulong lastPresentedSequence;
     private double lastFps;
-    private string attachmentDiagnostic = "ATT detached";
 
     // Track Left/Right Alt state separately since Avalonia's KeyModifiers.Alt doesn't distinguish
     private bool leftAltPressed;
@@ -124,10 +122,11 @@ public partial class VideoWindow : Window
 
         InitializeComponent();
 
-        pixelBuffer = new PixelBuffer(CanonicalWidth, CanonicalHeight);
+        presenter = new WriteableBitmapPresenter(CanonicalWidth, CanonicalHeight);
         fpsStopwatch = new Stopwatch();
 
-        VideoImage.Source = pixelBuffer.Bitmap;
+        VideoImage.Source = presenter.Bitmap;
+        presenter.Clear(BlankPixel);
 
         fpsTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -204,7 +203,7 @@ public partial class VideoWindow : Window
     /// <c>PresentPendingFrame</c> unrun (FPS overlay stuck at 0.0 from the Background
     /// timer) while the CPU, disk, and speaker kept running. <see cref="DispatcherPriority.Normal"/>
     /// is processed on a regular dispatcher pump. The frame still presents via
-    /// <c>InvalidateVisual</c> after <see cref="PixelBuffer.CopyFrom"/>.
+    /// <c>InvalidateVisual</c> after the presenter copies the frame.
     /// </remarks>
     internal static DispatcherPriority VBlankUiPriority { get; } = DispatcherPriority.Normal;
 
@@ -227,6 +226,26 @@ public partial class VideoWindow : Window
     /// Gets the monitor ids currently listed in the Monitor menu.
     /// </summary>
     internal IReadOnlyList<string> MonitorMenuIds => ReadMenuTags(MonitorMenu);
+
+    /// <summary>
+    /// Gets the width of the last presented or blanked frame.
+    /// </summary>
+    internal int PresentedWidth => presenter.Width;
+
+    /// <summary>
+    /// Gets the height of the last presented or blanked frame.
+    /// </summary>
+    internal int PresentedHeight => presenter.Height;
+
+    /// <summary>
+    /// Gets the sequence of the last presented frame, or 0 when the display is blank.
+    /// </summary>
+    internal ulong LastPresentedSequence => lastPresentedSequence;
+
+    /// <summary>
+    /// Gets a value indicating whether the display is currently blank.
+    /// </summary>
+    internal bool IsDisplayBlank => displayIsBlank;
 
     /// <summary>
     /// Attaches the video window to a machine instance.
@@ -263,7 +282,6 @@ public partial class VideoWindow : Window
             return;
         }
 
-        IVideoOutput? previousOutput = selectedOutput;
         string? keptOutputName = selectedOutputName;
         string? keptMonitorId = selectedMonitorId;
         bool keepSelection = keptOutputName is not null || keptMonitorId is not null;
@@ -282,8 +300,6 @@ public partial class VideoWindow : Window
         ResolveSelection(keepSelection, keptOutputName, keptMonitorId);
         RebuildMenus();
         SubscribeSelectedOutput();
-
-        attachmentDiagnostic = CreateAttachmentDiagnostic(previousOutput, selectedOutput);
 
         if (machineIsOff || selectedOutput is null)
         {
@@ -317,7 +333,6 @@ public partial class VideoWindow : Window
         heldLegacyKeys.Clear();
         machineIsOff = false;
         Interlocked.Exchange(ref presentPending, 0);
-        attachmentDiagnostic = "ATT detached";
         RebuildMenus();
     }
 
@@ -689,10 +704,9 @@ public partial class VideoWindow : Window
     {
         isClosed = true;
         UnsubscribeSelectedOutput();
-        DetachMachine();
         fpsTimer.Stop();
         fpsStopwatch.Stop();
-        pixelBuffer.Dispose();
+        presenter.Dispose();
     }
 
     /// <summary>
@@ -706,8 +720,6 @@ public partial class VideoWindow : Window
         {
             return;
         }
-
-        Interlocked.Increment(ref frameReadyCount);
 
         if (Interlocked.CompareExchange(ref presentPending, 1, 0) == 0)
         {
@@ -740,10 +752,6 @@ public partial class VideoWindow : Window
         {
             logger.Error(ex, "Video window failed to present a FrameReady frame");
         }
-        finally
-        {
-            uiFrameCount++;
-        }
     }
 
     private void RequestAndPresent()
@@ -775,7 +783,7 @@ public partial class VideoWindow : Window
     }
 
     /// <summary>
-    /// Updates FPS overlay values using presented sequences and FrameReady/UI counters.
+    /// Updates FPS overlay values using presented sequences.
     /// </summary>
     /// <param name="elapsedSeconds">The elapsed interval in seconds.</param>
     private void UpdateFpsDisplay(double elapsedSeconds)
@@ -786,12 +794,8 @@ public partial class VideoWindow : Window
         }
 
         lastFps = frameCount / elapsedSeconds;
-        var readyFrames = Interlocked.Exchange(ref frameReadyCount, 0);
-        var readyRate = (int)Math.Round(readyFrames / elapsedSeconds, MidpointRounding.AwayFromZero);
-        var uiFrameRate = (int)Math.Round(uiFrameCount / elapsedSeconds, MidpointRounding.AwayFromZero);
-        FpsDisplay.Text = $"{lastFps:F1} FPS  vb:{readyRate} ui:{uiFrameRate} {attachmentDiagnostic}";
+        FpsDisplay.Text = $"{lastFps:F1} FPS";
         frameCount = 0;
-        uiFrameCount = 0;
     }
 
     private void PresentLatestFrame()
@@ -814,9 +818,10 @@ public partial class VideoWindow : Window
         }
 
         using VideoFrame frame = acquireFrameVisitor.Frame;
-        EnsurePixelBuffer(frame.Info.Width, frame.Info.Height);
-        pixelBuffer.CopyFrom(frame);
+        EnsurePresenterSize(frame.Info.Width, frame.Info.Height);
+        presenter.Present(frame);
         VideoImage.InvalidateVisual();
+        displayIsBlank = false;
         if (frame.Info.Sequence != lastPresentedSequence)
         {
             lastPresentedSequence = frame.Info.Sequence;
@@ -864,10 +869,10 @@ public partial class VideoWindow : Window
             return;
         }
 
-        pixelBuffer.Fill(BlankPixel);
-        pixelBuffer.Commit();
+        presenter.Clear(BlankPixel);
         VideoImage.InvalidateVisual();
         lastPresentedSequence = 0;
+        displayIsBlank = true;
     }
 
     private void UpdateWindowSize()
@@ -980,15 +985,6 @@ public partial class VideoWindow : Window
             keyboardDevice?.KeyUp();
             heldLegacyKeys.Clear();
         }
-    }
-
-    private string CreateAttachmentDiagnostic(IVideoOutput? previousOutput, IVideoOutput? currentOutput)
-    {
-        int windowId = RuntimeHelpers.GetHashCode(this);
-        int outputId = currentOutput is null ? 0 : RuntimeHelpers.GetHashCode(currentOutput);
-        bool hasOutput = currentOutput is not null;
-        bool replacedOutput = previousOutput is not null && !ReferenceEquals(previousOutput, currentOutput);
-        return $"ATT vw:{windowId} vo:{outputId} hasvo:{hasOutput} replaced:{replacedOutput}";
     }
 
     private void ResolveSelection(bool keepSelection, string? keptOutputName, string? keptMonitorId)
@@ -1157,16 +1153,15 @@ public partial class VideoWindow : Window
         }
     }
 
-    private void EnsurePixelBuffer(int width, int height)
+    private void EnsurePresenterSize(int width, int height)
     {
-        if (pixelBuffer.Width == width && pixelBuffer.Height == height)
+        if (presenter.Width == width && presenter.Height == height)
         {
             return;
         }
 
-        pixelBuffer.Dispose();
-        pixelBuffer = new PixelBuffer(width, height);
-        VideoImage.Source = pixelBuffer.Bitmap;
+        presenter.Resize(width, height);
+        VideoImage.Source = presenter.Bitmap;
     }
 
     private sealed class CompatibleMonitorsVisitor : IVideoOutputVisitor<IReadOnlyList<(string Id, string DisplayName)>>

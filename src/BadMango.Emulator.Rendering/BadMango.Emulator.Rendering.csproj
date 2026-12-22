@@ -5,14 +5,9 @@
 
     <!-- Package Metadata -->
     <Product>BackPocket Emulator - Rendering Infrastructure</Product>
-    <Description>Shared rendering infrastructure for pixel buffer management, character rendering, and bitmap operations. Provides efficient zero-copy patterns for emulator display rendering using Memory&lt;T&gt; and WriteableBitmap.</Description>
+    <Description>Shared rendering infrastructure for frame providers, pixel presenters, character rendering, and PNG export. Provides efficient pooled BGRA buffers for emulator display rendering using Memory&lt;T&gt;.</Description>
     <PackageTags>emulator;rendering;bitmap;pixel;framebuffer;apple2;6502</PackageTags>
   </PropertyGroup>
-
-  <ItemGroup>
-    <!-- Avalonia for WriteableBitmap support -->
-    <PackageReference Include="Avalonia" />
-  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\BadMango.Emulator.Core\BadMango.Emulator.Core.csproj" />

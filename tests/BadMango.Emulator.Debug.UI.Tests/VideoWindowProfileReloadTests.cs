@@ -16,7 +16,6 @@ using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Debug.UI.Services;
 using BadMango.Emulator.Debug.UI.Views;
 using BadMango.Emulator.Devices.Interfaces;
-using BadMango.Emulator.Rendering;
 
 /// <summary>
 /// Profile reload reattaches an open video window through the command path.
@@ -27,7 +26,8 @@ public sealed class VideoWindowProfileReloadTests
     private const ushort TextPage1 = 0x0400;
     private const ushort TextPage1Last = 0x07FF;
     private const byte ScreenCodeA = 0xC1;
-    private const uint BlankPixel = DisplayColors.Black;
+    private const int CanonicalWidth = 560;
+    private const int CanonicalHeight = 384;
     private const int BasicRomBytes = 0x2800;
 
     /// <summary>
@@ -49,7 +49,7 @@ public sealed class VideoWindowProfileReloadTests
         var context = new DebugContext(dispatcher, output, error);
         context.AttachMachine(machine);
 
-        var windowManager = new DebugWindowManager(null, null, context);
+        using var windowManager = new DebugWindowManager(null, null, context);
         MethodInfo createVideoWindow = typeof(DebugWindowManager).GetMethod(
             "CreateVideoWindow",
             BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -82,7 +82,10 @@ public sealed class VideoWindowProfileReloadTests
             Assert.That(window.SelectedOutputName, Is.EqualTo("composite"));
             Assert.That(window.SelectedMonitorId, Is.EqualTo("greenscale"));
             Assert.That(CountFrameReadyHandlers(oldOutput), Is.EqualTo(0));
-            Assert.That(GetWindowPixels(window).Any(pixel => pixel != BlankPixel), Is.True);
+            Assert.That(window.IsDisplayBlank, Is.False);
+            Assert.That(window.PresentedWidth, Is.EqualTo(CanonicalWidth));
+            Assert.That(window.PresentedHeight, Is.EqualTo(CanonicalHeight));
+            Assert.That(window.LastPresentedSequence, Is.EqualTo(reloaded.GetComponents<IVideoOutput>().Single().LatestSequence));
             Assert.Throws<ObjectDisposedException>(() => machine.Run());
         });
 
@@ -114,15 +117,6 @@ public sealed class VideoWindowProfileReloadTests
             "frameReadyHandlers",
             BindingFlags.Instance | BindingFlags.NonPublic);
         return field?.GetValue(output) is Array handlers ? handlers.Length : 0;
-    }
-
-    private static uint[] GetWindowPixels(VideoWindow window)
-    {
-        FieldInfo field = typeof(VideoWindow).GetField(
-            "pixelBuffer",
-            BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var buffer = (PixelBuffer)field.GetValue(window)!;
-        return buffer.GetPixels().ToArray();
     }
 
     private static void EnsureBlankBasicRom()

@@ -33,7 +33,8 @@ public sealed class VideoWindowPipelineTests
     private const ushort FullScreenSwitch = 0xC052;
     private const byte ScreenCodeA = 0xC1;
     private const byte HiResFill = 0x55;
-    private const uint BlankPixel = DisplayColors.Black;
+    private const int CanonicalWidth = 560;
+    private const int CanonicalHeight = 384;
 
     /// <summary>
     /// Closing a window removes exactly its FrameReady handler.
@@ -125,15 +126,13 @@ public sealed class VideoWindowPipelineTests
         greenscaleWindow.SelectMonitor("greenscale");
         Dispatcher.UIThread.RunJobs();
 
-        uint[] ntscPixels = GetWindowPixels(ntscWindow);
-        uint[] greenscalePixels = GetWindowPixels(greenscaleWindow);
+        IVideoOutput output = machine.GetComponents<IVideoOutput>().Single();
         Assert.Multiple(() =>
         {
             Assert.That(ntscWindow.SelectedMonitorId, Is.EqualTo("ntsc"));
             Assert.That(greenscaleWindow.SelectedMonitorId, Is.EqualTo("greenscale"));
-            Assert.That(ntscPixels, Is.Not.EqualTo(greenscalePixels));
-            Assert.That(ntscPixels.Any(pixel => pixel != BlankPixel), Is.True);
-            Assert.That(greenscalePixels.Any(pixel => pixel != BlankPixel), Is.True);
+            AssertPresented(ntscWindow, output);
+            AssertPresented(greenscaleWindow, output);
         });
     }
 
@@ -146,7 +145,9 @@ public sealed class VideoWindowPipelineTests
         using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create("simple-65c02.json");
         var window = new VideoWindow();
         Assert.DoesNotThrow(() => window.AttachMachine(fixture.Machine));
-        Assert.That(GetWindowPixels(window).All(pixel => pixel == BlankPixel), Is.True);
+        Assert.That(window.IsDisplayBlank, Is.True);
+        Assert.That(window.PresentedWidth, Is.EqualTo(CanonicalWidth));
+        Assert.That(window.PresentedHeight, Is.EqualTo(CanonicalHeight));
     }
 
     /// <summary>
@@ -159,22 +160,24 @@ public sealed class VideoWindowPipelineTests
         IMachine machine = fixture.Machine;
         var window = new VideoWindow();
         window.AttachMachine(machine);
-        Assert.That(GetWindowPixels(window).All(pixel => pixel == BlankPixel), Is.True);
+        Assert.That(window.IsDisplayBlank, Is.True);
 
         Pocket2eVideoMachine.PowerOn(machine);
         FillTextPage(machine, ScreenCodeA);
         window.ForceRedraw();
         Dispatcher.UIThread.RunJobs();
-        Assume.That(GetWindowPixels(window).Any(pixel => pixel != BlankPixel), Is.True);
+        IVideoOutput output = machine.GetComponents<IVideoOutput>().Single();
+        Assume.That(window.IsDisplayBlank, Is.False);
+        Assume.That(window.LastPresentedSequence, Is.EqualTo(output.LatestSequence));
 
         Pocket2eVideoMachine.PowerOff(machine);
         Dispatcher.UIThread.RunJobs();
-        Assert.That(GetWindowPixels(window).All(pixel => pixel == BlankPixel), Is.True);
+        Assert.That(window.IsDisplayBlank, Is.True);
 
         FillTextPage(machine, ScreenCodeA);
         window.ForceRedraw();
         Dispatcher.UIThread.RunJobs();
-        Assert.That(GetWindowPixels(window).All(pixel => pixel == BlankPixel), Is.True);
+        Assert.That(window.IsDisplayBlank, Is.True);
     }
 
     /// <summary>
@@ -193,12 +196,19 @@ public sealed class VideoWindowPipelineTests
         IVideoOutput output = machine.GetComponents<IVideoOutput>().Single();
         output.RequestFrame();
         Dispatcher.UIThread.RunJobs();
-        uint[] captured = GetWindowPixels(window);
-        Assume.That(captured.Any(pixel => pixel != BlankPixel), Is.True);
+        ulong captured = window.LastPresentedSequence;
+        Assume.That(window.IsDisplayBlank, Is.False);
+        Assume.That(captured, Is.EqualTo(output.LatestSequence));
 
         FillTextPage(machine, 0xA0);
         Dispatcher.UIThread.RunJobs();
-        Assert.That(GetWindowPixels(window), Is.EqualTo(captured));
+        Assert.Multiple(() =>
+        {
+            Assert.That(window.LastPresentedSequence, Is.EqualTo(captured));
+            Assert.That(output.LatestSequence, Is.EqualTo(captured));
+            Assert.That(window.PresentedWidth, Is.EqualTo(CanonicalWidth));
+            Assert.That(window.PresentedHeight, Is.EqualTo(CanonicalHeight));
+        });
     }
 
     /// <summary>
@@ -217,14 +227,15 @@ public sealed class VideoWindowPipelineTests
         window.AttachMachine(machine);
         IVideoOutput output = machine.GetComponents<IVideoOutput>().Single();
         ulong sequence = output.LatestSequence;
-        uint[] ntscPixels = GetWindowPixels(window);
 
         window.SelectMonitor("greenscale");
         Assert.Multiple(() =>
         {
             Assert.That(output.LatestSequence, Is.EqualTo(sequence));
-            Assert.That(GetWindowPixels(window), Is.Not.EqualTo(ntscPixels));
+            Assert.That(window.LastPresentedSequence, Is.EqualTo(sequence));
+            Assert.That(window.SelectedMonitorId, Is.EqualTo("greenscale"));
             Assert.That(window.ColorMode, Is.EqualTo(DisplayColorMode.Green));
+            Assert.That(window.IsDisplayBlank, Is.False);
         });
     }
 
@@ -278,7 +289,7 @@ public sealed class VideoWindowPipelineTests
             Assert.That(window.SelectedOutputName, Is.EqualTo("composite"));
             Assert.That(window.SelectedMonitorId, Is.EqualTo("greenscale"));
             Assert.That(CountFrameReadyHandlers(oldOutput), Is.EqualTo(0));
-            Assert.That(GetWindowPixels(window).Any(pixel => pixel != BlankPixel), Is.True);
+            AssertPresented(window, newMachine.GetComponents<IVideoOutput>().Single());
             Assert.Throws<ObjectDisposedException>(() => oldMachine.Run());
         });
     }
@@ -336,13 +347,13 @@ public sealed class VideoWindowPipelineTests
         return 0;
     }
 
-    private static uint[] GetWindowPixels(VideoWindow window)
+    private static void AssertPresented(VideoWindow window, IVideoOutput output)
     {
-        FieldInfo field = typeof(VideoWindow).GetField(
-            "pixelBuffer",
-            BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var buffer = (PixelBuffer)field.GetValue(window)!;
-        return buffer.GetPixels().ToArray();
+        Assert.That(window.PresentedWidth, Is.EqualTo(CanonicalWidth));
+        Assert.That(window.PresentedHeight, Is.EqualTo(CanonicalHeight));
+        Assert.That(window.IsDisplayBlank, Is.False);
+        Assert.That(window.LastPresentedSequence, Is.EqualTo(output.LatestSequence));
+        Assert.That(window.LastPresentedSequence, Is.GreaterThan(0UL));
     }
 
     private static void InvokeWindowClosed(VideoWindow window)

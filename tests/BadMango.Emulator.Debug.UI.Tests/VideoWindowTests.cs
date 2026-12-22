@@ -93,29 +93,21 @@ public class VideoWindowTests
     }
 
     /// <summary>
-    /// Verifies FPS overlay includes per-second VBlank and UI frame counters.
+    /// Verifies FPS overlay shows only the presented-sequence rate.
     /// </summary>
     [AvaloniaTest]
-    public void UpdateFpsDisplay_ShowsVBlankAndUiCountersPerSecond()
+    public void UpdateFpsDisplay_ShowsPresentedSequenceRateOnly()
     {
         var window = new VideoWindow();
 
         var frameCountField = typeof(VideoWindow).GetField(
             "frameCount",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-        var frameReadyCountField = typeof(VideoWindow).GetField(
-            "frameReadyCount",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-        var uiFrameCountField = typeof(VideoWindow).GetField(
-            "uiFrameCount",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
         var updateMethod = typeof(VideoWindow).GetMethod(
             "UpdateFpsDisplay",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
         frameCountField!.SetValue(window, 30);
-        frameReadyCountField!.SetValue(window, 60);
-        uiFrameCountField!.SetValue(window, 25);
 
         updateMethod!.Invoke(window, [1.0d]);
 
@@ -124,11 +116,8 @@ public class VideoWindowTests
         Assert.Multiple(() =>
         {
             Assert.That(fpsDisplay, Is.Not.Null);
-            Assert.That(fpsDisplay!.Text, Does.StartWith("30.0 FPS  vb:60 ui:25"));
-            Assert.That(fpsDisplay.Text, Does.Contain("ATT "));
+            Assert.That(fpsDisplay!.Text, Is.EqualTo("30.0 FPS"));
             Assert.That((int)frameCountField.GetValue(window)!, Is.EqualTo(0));
-            Assert.That((int)frameReadyCountField.GetValue(window)!, Is.EqualTo(0));
-            Assert.That((int)uiFrameCountField.GetValue(window)!, Is.EqualTo(0));
         });
     }
 

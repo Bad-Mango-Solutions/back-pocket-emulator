@@ -45,7 +45,7 @@ using Serilog;
 /// <seealso href="https://github.com/Bad-Mango-Solutions/back-pocket-emulator/blob/main/specs/video/Pocket2e%20Debug%20Video%20Window%20(Avalonia)%20%E2%80%94%20Specification.md#8-threading-model">
 /// Threading Model Specification
 /// </seealso>
-public class DebugWindowManager : IDebugWindowManager
+public class DebugWindowManager : IDebugWindowManager, IDisposable
 {
     private static readonly string[] AvailableTypes =
     [
@@ -65,6 +65,7 @@ public class DebugWindowManager : IDebugWindowManager
     private readonly ConcurrentDictionary<string, Window> openWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly ILogger logger;
     private int textEditorCounter;
+    private bool disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DebugWindowManager"/> class.
@@ -123,6 +124,22 @@ public class DebugWindowManager : IDebugWindowManager
 
     /// <inheritdoc />
     public bool IsAvaloniaRunning => AvaloniaBootstrapper.IsRunning;
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (disposed)
+        {
+            return;
+        }
+
+        if (this.debugContext is not null)
+        {
+            this.debugContext.MachineChanged -= OnDebugMachineChanged;
+        }
+
+        disposed = true;
+    }
 
     /// <inheritdoc />
     public Task<bool> ShowWindowAsync(string windowType)
@@ -415,6 +432,11 @@ public class DebugWindowManager : IDebugWindowManager
 
     private void OnDebugMachineChanged(IMachine? machine)
     {
+        if (disposed)
+        {
+            return;
+        }
+
         if (!this.openWindows.TryGetValue("Video", out Window? window) || window is not VideoWindow videoWindow)
         {
             return;

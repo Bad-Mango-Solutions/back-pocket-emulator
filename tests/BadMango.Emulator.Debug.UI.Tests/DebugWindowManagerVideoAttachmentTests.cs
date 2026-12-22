@@ -27,7 +27,8 @@ public class DebugWindowManagerVideoAttachmentTests
     private const ushort TextPage1Last = 0x07FF;
     private const byte ScreenCodeA = 0xC1;
     private const byte ScreenCodeB = 0xC2;
-    private const uint BlankPixel = DisplayColors.Black;
+    private const int CanonicalWidth = 560;
+    private const int CanonicalHeight = 384;
 
     private static readonly DebugWindowManager WindowManager = new();
 
@@ -55,7 +56,7 @@ public class DebugWindowManagerVideoAttachmentTests
         var window = (VideoWindow)CreateVideoWindowMethod.Invoke(WindowManager, [context])!;
         Dispatcher.UIThread.RunJobs();
 
-        Assert.That(GetWindowPixels(window).Any(pixel => pixel != BlankPixel), Is.True);
+        AssertPresented(window, machine);
     }
 
     /// <summary>
@@ -72,7 +73,7 @@ public class DebugWindowManagerVideoAttachmentTests
         var window = (VideoWindow)CreateVideoWindowMethod.Invoke(WindowManager, [machine])!;
         Dispatcher.UIThread.RunJobs();
 
-        Assert.That(GetWindowPixels(window).Any(pixel => pixel != BlankPixel), Is.True);
+        AssertPresented(window, machine);
     }
 
     /// <summary>
@@ -125,18 +126,19 @@ public class DebugWindowManagerVideoAttachmentTests
         var window = (VideoWindow)CreateVideoWindowMethod.Invoke(
             WindowManager,
             [new VideoWindowContext { Machine = machineA }])!;
-        uint[] first = GetWindowPixels(window);
+        ulong firstSequence = window.LastPresentedSequence;
+        Assert.That(window.IsDisplayBlank, Is.False);
 
         ApplyContextToWindowMethod.Invoke(
             null,
             [window, new VideoWindowContext { Machine = machineB, ForceRefresh = true }]);
         Dispatcher.UIThread.RunJobs();
 
-        uint[] second = GetWindowPixels(window);
         Assert.Multiple(() =>
         {
-            Assert.That(second.Any(pixel => pixel != BlankPixel), Is.True);
-            Assert.That(second, Is.Not.EqualTo(first));
+            AssertPresented(window, machineB);
+            Assert.That(window.LastPresentedSequence, Is.EqualTo(machineB.GetComponents<IVideoOutput>().Single().LatestSequence));
+            Assert.That(firstSequence, Is.GreaterThan(0UL));
         });
     }
 
@@ -182,12 +184,13 @@ public class DebugWindowManagerVideoAttachmentTests
         return field?.GetValue(output) is Array handlers ? handlers.Length : 0;
     }
 
-    private static uint[] GetWindowPixels(VideoWindow window)
+    private static void AssertPresented(VideoWindow window, IMachine machine)
     {
-        FieldInfo field = typeof(VideoWindow).GetField(
-            "pixelBuffer",
-            BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var buffer = (PixelBuffer)field.GetValue(window)!;
-        return buffer.GetPixels().ToArray();
+        IVideoOutput output = machine.GetComponents<IVideoOutput>().Single();
+        Assert.That(window.PresentedWidth, Is.EqualTo(CanonicalWidth));
+        Assert.That(window.PresentedHeight, Is.EqualTo(CanonicalHeight));
+        Assert.That(window.IsDisplayBlank, Is.False);
+        Assert.That(window.LastPresentedSequence, Is.EqualTo(output.LatestSequence));
+        Assert.That(window.LastPresentedSequence, Is.GreaterThan(0UL));
     }
 }

@@ -5,7 +5,6 @@
 namespace BadMango.Emulator.Debug.UI.Editor.Services;
 
 using Avalonia.Controls;
-using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 
 using Models;
@@ -144,10 +143,10 @@ public sealed class GlyphFileService : IGlyphFileService
         int totalWidth = gridSize * cellWidth;
         int totalHeight = gridSize * cellHeight;
 
-        using var pixelBuffer = new PixelBuffer(totalWidth, totalHeight);
-        pixelBuffer.Fill(DisplayColors.DarkGray);
+        using var canvas = new PixelBufferPresenter(totalWidth, totalHeight);
+        canvas.Fill(DisplayColors.DarkGray);
 
-        var pixels = pixelBuffer.GetPixels();
+        var pixels = canvas.GetPixels();
         var glyphData = glyphFile.ToByteArray();
         int romOffset = useAlternateSet ? GlyphFile.CharacterSetSize : 0;
 
@@ -171,11 +170,8 @@ public sealed class GlyphFileService : IGlyphFileService
                 scale);
         }
 
-        pixelBuffer.Commit();
-
-        // Save bitmap to file
         using var stream = File.Create(path);
-        pixelBuffer.Bitmap.Save(stream, options: PngBitmapEncoderOptions.Default);
+        PngWriter.Write(stream, canvas.GetPixels(), totalWidth, totalHeight, canvas.Stride);
 
         return Task.CompletedTask;
     }

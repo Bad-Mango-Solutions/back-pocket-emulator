@@ -52,7 +52,7 @@ Today `VideoWindow` owns the whole pipeline: the VBlank subscription, the snapsh
 - **Silent failures.** An empty `catch` swallows production errors, which repeats the "FPS 0 with an empty log" problem from #316–#318. One throwing `FrameReady` subscriber stops the others.
 - **Per-byte delegates.** `IVideoRenderer.RenderFrame` reads memory through `Func<ushort, byte>`. That costs a delegate call per display byte and two delegate allocations (128 B) per frame.
 - **Glyph RAM is ignored.** The renderer only reads `GetCharacterRomData()`. Custom glyph banks (`ALTGLYPH1`/`ALTGLYPH2`, glyph RAM at `$C042`–`$C04D`) never reach the screen.
-- **The headless assembly isn't headless.** `BadMango.Emulator.Rendering` references Avalonia because of `PixelBuffer`.
+- **The headless assembly isn't headless.** `BadMango.Emulator.Rendering` referenced Avalonia because of `PixelBuffer`.
 
 ## 3. Goals
 
@@ -670,7 +670,7 @@ Text modes through `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, and `Amb
 - **Present path:** in `FrameReady`, the handler coalesces with the existing `vblankPending` flag (renamed `presentPending`) and posts to the UI thread at the existing `VBlankUiPriority` (Normal; the #316 decision). On the UI thread it calls `TryAcquireLatestFrame(provider)` on the typed output, copies `frame.Pixels.Span` straight into the `WriteableBitmap` framebuffer (one copy), and disposes the lease.
 - **`ForceRedraw()`** calls `RequestFrame()`, then presents the latest frame.
 - **Close** unsubscribes `FrameReady` and nothing else.
-- `PixelBuffer` moves to `BadMango.Emulator.Debug.UI` (its only user) and gains `CopyFrom(VideoFrame)`, which writes into the locked framebuffer.
+- **Frame presenters.** `IFramePresenter` lives in `Rendering` with no Avalonia dependency: `Width`, `Height`, `Present(VideoFrame)`, `Present(ReadOnlySpan<uint>, stride)`, `Clear`, and `Resize`. Strides are in pixels. The caller keeps ownership of a `VideoFrame` and disposes it. `PixelBufferPresenter` is the old `PixelBuffer` without a `WriteableBitmap`: a pooled BGRA buffer with `GetPixels()`, `Fill`, and `SetPixel`. `IWriteableBitmapPresenter` and `WriteableBitmapPresenter` live in `Rendering.Avalonia`. The bitmap presenter owns and disposes the `WriteableBitmap`, copies once row by row into the locked framebuffer (honoring source stride and `RowBytes`), and keeps no CPU-side canvas. `VideoWindow` holds an `IWriteableBitmapPresenter`, presents with `Present(frame)`, blanks with `Clear`, and reassigns `Image.Source` when the bitmap is recreated. `CharacterPreviewWindow` draws into a `PixelBufferPresenter` and presents it with a `WriteableBitmapPresenter`. Glyph export saves through the PNG writer.
 
 ### 11.2 Debugger REPL
 
@@ -715,12 +715,13 @@ Video recording and frame-exact agent traces need every frame. The main API stay
 | Assembly | Contains after this spec | References |
 |---|---|---|
 | `BadMango.Emulator.Devices` | Layer 1 and 2: refactored `VideoDevice`, `IDisplaySwitchLog` and its implementation, `CapturedFrame<TState>`, `Pocket2CapturedState`, `IVideoScanner<TState>`, `Pocket2VideoScanner`, `ScanFrame`, `ScannerAddress`, `IVideoOutput`, `IVideoSignalSource<TSignal>`, the signal markers and `Composite560Signal`/`RgbSignal`, `Composite560Out`, the RGB card and `RgbOut`, `VideoPipelineHub`, `VideoFrame`, `SignalLease<TSignal>`, `VideoPipelineStats`, the `IFrameProvider<TSignal>` contract and `FrameProviderOptions` records, `VideoWriteEvent`/`IVideoWriteLog` (reserved), `VideoRecorder` (opt-in); `ICharacterDevice.GlyphVersion`/`CopyEffectiveGlyphs` | Bus (unchanged) |
-| `BadMango.Emulator.Rendering` | Layer 3: `FrameProviders`, the five providers, `WithVideoPipeline` builder extension, PNG writer | Devices, Bus. **No Avalonia.** |
-| `BadMango.Emulator.Debug.UI` | Layer 4: `VideoWindow` (output and monitor menus), `PixelBuffer` (moved), `CharacterPreviewWindow` | Rendering, Avalonia |
+| `BadMango.Emulator.Rendering` | Layer 3: `FrameProviders`, the five providers, `WithVideoPipeline` builder extension, PNG writer, `IFramePresenter`, `PixelBufferPresenter` | Devices, Bus. **No Avalonia.** |
+| `BadMango.Emulator.Rendering.Avalonia` | Layer 4: `IWriteableBitmapPresenter`, `WriteableBitmapPresenter` | Rendering, Avalonia |
+| `BadMango.Emulator.Debug.UI` | Layer 4: `VideoWindow` (output and monitor menus), `CharacterPreviewWindow` | Rendering, Rendering.Avalonia, Avalonia |
 
 - `IFrameProvider<TSignal>` itself is declared in `Devices` (next to the signal markers) so that `IVideoSignalSource<TSignal>.TryAcquireLatestFrame` can name it; the implementations live in `Rendering`.
-- Deleted: `IVideoRenderer`, `Pocket2VideoRenderer`, `IVideoSession`, `DisplayColorMode`, `DisplayMemorySnapshot` (folded into `Pocket2CapturedState`), and from #377 `MachineVideoFrameSourceRegistry` and `MachineVideoFrameProducer`. `DisplayColors`, `CharacterRenderer`, and `ScaledPixelWriter` are folded into the scanner, output, and providers, or deleted if unused.
-- `BadMango.Emulator.Rendering.csproj` drops `<PackageReference Include="Avalonia" />`. An architecture test fails if Avalonia comes back.
+- Deleted: `IVideoRenderer`, `Pocket2VideoRenderer`, `IVideoSession`, `DisplayColorMode`, `DisplayMemorySnapshot` (folded into `Pocket2CapturedState`), and from #377 `MachineVideoFrameSourceRegistry` and `MachineVideoFrameProducer`. `DisplayColors`, `CharacterRenderer`, and `ScaledPixelWriter` stay in `Rendering` as drawing helpers for `CharacterPreviewWindow` and the glyph editor.
+- `BadMango.Emulator.Rendering.csproj` drops `<PackageReference Include="Avalonia" />` in 8a. The architecture test that fails if Avalonia comes back is added in 8c.
 
 ## 13. Performance budgets
 
@@ -833,7 +834,7 @@ Each step builds and tests green on its own (`dotnet build BackPocketEmulator.sl
    - Tests §14.12–§14.16 and §14.18–§14.22, plus §14.25 without the RGB card and §14.31 against the real hub.
 8. **Window, REPL, and layering.**
    - Switch `VideoWindow` and `DebugWindowManager` to outputs plus providers, with the Output and Monitor menus (§11.1).
-   - Move `PixelBuffer` to `Debug.UI` and drop Avalonia from `Rendering`.
+   - Split `PixelBuffer` into `IFramePresenter` / `PixelBufferPresenter` in `Rendering` and `IWriteableBitmapPresenter` / `WriteableBitmapPresenter` in `Rendering.Avalonia`, delete `PixelBuffer`, and drop Avalonia from `Rendering`.
    - Add `video stats`, `video screenshot`, `video signal`, and `video switches`.
    - Delete `Pocket2VideoRenderer`, `IVideoRenderer`, `IVideoSession`, `DisplayColorMode`, and `DisplayMemorySnapshot`.
    - Tests §14.24 and §14.26. **This step completes #325.**
