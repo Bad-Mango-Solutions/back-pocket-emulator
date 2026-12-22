@@ -35,6 +35,7 @@ public sealed class VideoWindowPipelineTests
     private const byte HiResFill = 0x55;
     private const int CanonicalWidth = 560;
     private const int CanonicalHeight = 384;
+    private const uint BlankPixel = DisplayColors.Black;
 
     /// <summary>
     /// Closing a window removes exactly its FrameReady handler.
@@ -58,6 +59,42 @@ public sealed class VideoWindowPipelineTests
 
         InvokeWindowClosed(second);
         Assert.That(CountFrameReadyHandlers(output), Is.EqualTo(0));
+    }
+
+    /// <summary>
+    /// A closed window stays subscribed to <see cref="IMachine.StateChanged"/> until it is detached,
+    /// and state changes after close neither throw nor present through the disposed presenter.
+    /// </summary>
+    [AvaloniaTest]
+    public void CloseWindow_ThenMachineStateChanges_DoesNotThrowOrPresent()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        IMachine machine = fixture.Machine;
+        Pocket2eVideoMachine.PowerOn(machine);
+        FillTextPage(machine, ScreenCodeA);
+
+        var window = new VideoWindow();
+        window.AttachMachine(machine);
+        Dispatcher.UIThread.RunJobs();
+        Assume.That(window.IsDisplayBlank, Is.False);
+        ulong presentedBeforeClose = window.LastPresentedSequence;
+
+        InvokeWindowClosed(window);
+        Assert.That(CountStateChangedHandlers(machine), Is.EqualTo(1));
+
+        Assert.DoesNotThrow(() =>
+        {
+            Pocket2eVideoMachine.PowerOff(machine);
+            Dispatcher.UIThread.RunJobs();
+            Pocket2eVideoMachine.PowerOn(machine);
+            FillTextPage(machine, ScreenCodeA);
+            window.ForceRedraw();
+            Dispatcher.UIThread.RunJobs();
+        });
+        Assert.That(window.LastPresentedSequence, Is.EqualTo(presentedBeforeClose));
+
+        window.DetachMachine();
+        Assert.That(CountStateChangedHandlers(machine), Is.EqualTo(0));
     }
 
     /// <summary>
@@ -127,10 +164,15 @@ public sealed class VideoWindowPipelineTests
         Dispatcher.UIThread.RunJobs();
 
         IVideoOutput output = machine.GetComponents<IVideoOutput>().Single();
+        uint[] ntscPixels = GetMonitorPixels(output, ntscWindow.SelectedMonitorId);
+        uint[] greenscalePixels = GetMonitorPixels(output, greenscaleWindow.SelectedMonitorId);
         Assert.Multiple(() =>
         {
             Assert.That(ntscWindow.SelectedMonitorId, Is.EqualTo("ntsc"));
             Assert.That(greenscaleWindow.SelectedMonitorId, Is.EqualTo("greenscale"));
+            Assert.That(ntscPixels, Is.Not.EqualTo(greenscalePixels));
+            Assert.That(ntscPixels.Any(pixel => pixel != BlankPixel), Is.True);
+            Assert.That(greenscalePixels.Any(pixel => pixel != BlankPixel), Is.True);
             AssertPresented(ntscWindow, output);
             AssertPresented(greenscaleWindow, output);
         });
@@ -345,6 +387,33 @@ public sealed class VideoWindowPipelineTests
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// Copies the latest frame of the given composite monitor into a CPU presenter and returns its pixels.
+    /// The headless bitmap does not keep written pixels, so the pixels each window's selected monitor produces are checked instead.
+    /// </summary>
+    private static uint[] GetMonitorPixels(IVideoOutput output, string? monitorId)
+    {
+        Assert.That(monitorId, Is.Not.Null);
+        IFrameProvider<ICompositeSignal> provider = FrameProviders.For<ICompositeSignal>()
+            .Single(candidate => candidate.Id == monitorId);
+        var composite = (IVideoSignalSource<ICompositeSignal>)output;
+        Assert.That(composite.TryAcquireLatestFrame(provider, out VideoFrame frame), Is.True);
+        using (frame)
+        using (var presenter = new PixelBufferPresenter(frame.Info.Width, frame.Info.Height))
+        {
+            presenter.Present(frame);
+            return presenter.GetPixels().ToArray();
+        }
+    }
+
+    private static int CountStateChangedHandlers(IMachine machine)
+    {
+        FieldInfo? field = machine.GetType().GetField(
+            "StateChanged",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        return field?.GetValue(machine) is Delegate handlers ? handlers.GetInvocationList().Length : 0;
     }
 
     private static void AssertPresented(VideoWindow window, IVideoOutput output)
