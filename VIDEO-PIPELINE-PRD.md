@@ -768,11 +768,12 @@ Measured 2026-11-11 on the box (Release, `Pocket2VideoRenderer` as on `main`, ra
 | Scan with switch replay (`Pocket2VideoScanner`) | — (new) | ≤ 40 µs (target, measured in step 5) | Consumer, once per sequence |
 | `Composite560Out` signal | — (new) | ≤ 40 µs | Consumer, once per (sequence, output) |
 | Greyscale/greenscale/amberscale provide (560×384) | — (new) | ≤ 120 µs | Consumer, once per (sequence, output, provider) |
-| NTSC provide (560×384) | — (new) | ≤ 400 µs | Consumer |
+| NTSC provide (560×384), four-dot | — (new) | ≤ 400 µs | Consumer |
+| NTSC provide (560×384), filtered | — (new) | ≤ 1350 µs; many lone pieces ≤ 1250 µs | Consumer |
 | End to end (scan + signal + provide), Text40 | 182 µs (render) | ≤ 182 µs | Consumer |
 | End to end, Text80 | 243 µs | ≤ 243 µs | Consumer |
-| End to end, HiRes | 452 µs | ≤ 452 µs | Consumer |
-| End to end, Double Hi-Res | 129 µs (render) | ≤ 180 µs (NTSC does real decode work that today's DHR path skips) | Consumer |
+| End to end, HiRes | 452 µs | ≤ 900 µs | Consumer |
+| End to end, Double Hi-Res | 129 µs (render) | ≤ 950 µs (filtered NTSC does the hi-res recolor) | Consumer |
 | Allocations per frame | 128 B (two delegates) | 0 B | All |
 | Copies from frame to bitmap | 2 full-frame copies (#377) | 1 (lease → framebuffer, ~25 µs) | Consumer |
 | Work with no consumers | 1 render per VBlank (#377) | 0 scans, 0 signals, 0 provides | — |

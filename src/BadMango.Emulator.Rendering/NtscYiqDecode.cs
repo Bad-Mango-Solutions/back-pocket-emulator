@@ -126,19 +126,10 @@ internal static class NtscYiqDecode
         int width = geometry.Width;
         Span<uint> filteredScratch = width == 0 ? Span<uint>.Empty : stackalloc uint[width];
         Span<uint> fourScratch = width == 0 ? Span<uint>.Empty : stackalloc uint[width];
-        Span<byte> whiteScratch = width == 0 ? Span<byte>.Empty : stackalloc byte[width];
-        Span<byte> solidScratch = width == 0 ? Span<byte>.Empty : stackalloc byte[width];
-        int segmentCapacity = width == 0 ? 0 : (width / 2) + 1;
-        Span<int> segmentStarts = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
-        Span<int> segmentEnds = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
-        Span<int> aboveStarts = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
-        Span<int> aboveEnds = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
-        Span<int> belowStarts = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
-        Span<int> belowEnds = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
-        Span<int> cacheStarts = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
-        Span<int> cacheEnds = segmentCapacity == 0 ? Span<int>.Empty : stackalloc int[segmentCapacity];
-        int cacheLine = -1;
-        int cacheCount = 0;
+        int bitWords = NtscHiResDecode.BitWordCount(width);
+        Span<ulong> wideCache = lines == 0 || bitWords == 0 ? Span<ulong>.Empty : stackalloc ulong[lines * bitWords];
+        Span<int> wideCacheState = lines == 0 ? Span<int>.Empty : stackalloc int[lines];
+        wideCacheState.Clear();
         for (int line = 0; line < lines; line++)
         {
             int firstRow = line * FrameOutput.CompositeScanlineRepeat;
@@ -175,18 +166,8 @@ internal static class NtscYiqDecode
                     top,
                     filteredScratch,
                     fourScratch,
-                    whiteScratch,
-                    solidScratch,
-                    segmentStarts,
-                    segmentEnds,
-                    aboveStarts,
-                    aboveEnds,
-                    belowStarts,
-                    belowEnds,
-                    cacheStarts,
-                    cacheEnds,
-                    ref cacheLine,
-                    ref cacheCount);
+                    wideCache,
+                    wideCacheState);
             }
 
             for (int repeat = 1; repeat < FrameOutput.CompositeScanlineRepeat; repeat++)

@@ -233,8 +233,7 @@ public sealed class NtscSlice8eTests
             Repeat(ends, 2),
             [ScanlineFlags.ColorBurst, ScanlineFlags.ColorBurst]);
         uint[] endPixels = Provide(filtered, firstLast);
-        Assert.That(endPixels[0], Is.Not.EqualTo(0u));
-        Assert.That(endPixels[width + 559], Is.EqualTo(endPixels[559]));
+        AssertMatchesScalar(firstLast, endPixels, "row ends");
     }
 
     /// <summary>
@@ -358,4 +357,58 @@ public sealed class NtscSlice8eTests
 
     private static void SetDot(ulong[] words, int x) =>
         words[x >> Composite560Signal.WordShift] |= 1UL << (x & Composite560Signal.WordMask);
+
+    private static void AssertMatchesScalar(GoldenCompositeSignal signal, uint[] actual, string name)
+    {
+        int width = signal.DotsPerLine;
+        int stride = signal.StrideWords;
+        ReadOnlySpan<ulong> dots = signal.Dots.Span;
+        ReadOnlySpan<ScanlineFlags> flags = signal.LineFlags.Span;
+        var filtered = new uint[width];
+        var four = new uint[width];
+        var white = new byte[width];
+        var solid = new byte[width];
+        int capacity = (width / 2) + 1;
+        var starts = new int[capacity];
+        var ends = new int[capacity];
+        var aboveStarts = new int[capacity];
+        var aboveEnds = new int[capacity];
+        var belowStarts = new int[capacity];
+        var belowEnds = new int[capacity];
+        var cacheStarts = new int[capacity];
+        var cacheEnds = new int[capacity];
+        int cacheLine = -1;
+        int cacheCount = 0;
+        var expected = new uint[width];
+        for (int line = 0; line < signal.Lines; line++)
+        {
+            ScalarHiResDecode.DecodeLine(
+                dots,
+                flags,
+                stride,
+                line,
+                signal.Lines,
+                dots.Slice(line * stride, stride),
+                expected,
+                filtered,
+                four,
+                white,
+                solid,
+                starts,
+                ends,
+                aboveStarts,
+                aboveEnds,
+                belowStarts,
+                belowEnds,
+                cacheStarts,
+                cacheEnds,
+                ref cacheLine,
+                ref cacheCount);
+            int row = line * FrameOutput.CompositeScanlineRepeat;
+            foreach (int x in new[] { 0, 63, 64, width - 1 })
+            {
+                Assert.That(actual[(row * width) + x], Is.EqualTo(expected[x]), $"{name} line {line} x {x}");
+            }
+        }
+    }
 }

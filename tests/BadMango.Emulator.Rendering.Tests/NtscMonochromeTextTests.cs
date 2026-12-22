@@ -31,15 +31,17 @@ public sealed class NtscMonochromeTextTests
 
     /// <summary>
     /// With the option off, a four-dot text line matches the same line without that flag.
-    /// A filtered text line keeps the current filtered decode, which can differ from a hi-res row.
+    /// A filtered text line keeps the plain filtered decode.
     /// </summary>
     [Test]
-    public void TextFlag_DoesNotChangePixels_WhenTheOptionIsOff()
+    public void TextFlag_KeepsThePlainFilteredDecode_WhenTheOptionIsOff()
     {
         int width = Composite560Signal.ActiveDotsPerLine;
         ulong[] words = Pattern(width);
         GoldenCompositeSignal plain = Line(width, words, ScanlineFlags.ColorBurst);
         GoldenCompositeSignal marked = Line(width, words, ScanlineFlags.ColorBurst | ScanlineFlags.Text);
+        var plainFiltered = new uint[width];
+        NtscYiqDecode.DecodeFilteredLine(words, plainFiltered);
 
         Assert.Multiple(() =>
         {
@@ -54,9 +56,8 @@ public sealed class NtscMonochromeTextTests
                 }
                 else
                 {
-                    Assert.That(markedPixels, Is.Not.EqualTo(plainPixels), options.Decoder.ToString());
-                    var again = new NtscFrameProvider(options);
-                    Assert.That(Provide(again, marked), Is.EqualTo(markedPixels), options.Decoder.ToString());
+                    Assert.That(markedPixels.AsSpan(0, width).ToArray(), Is.EqualTo(plainFiltered), options.Decoder.ToString());
+                    Assert.That(markedPixels.AsSpan(width, width).ToArray(), Is.EqualTo(plainFiltered), options.Decoder.ToString());
                 }
             }
         });
