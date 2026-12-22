@@ -100,7 +100,8 @@ back-pocket-emulator/
 │   ├── BadMango.Emulator.Host/                 # Real in-process host transport bound to live machines
 │   ├── BadMango.Emulator.Devices/              # Peripherals (video, keyboard, speaker, Disk II, cards)
 │   ├── BadMango.Emulator.Storage/              # Disk images, block media, GCR nibblizing
-│   ├── BadMango.Emulator.Rendering/            # Pixel buffers and character rendering
+│   ├── BadMango.Emulator.Rendering/            # Frame providers and presenters; no Avalonia
+│   ├── BadMango.Emulator.Rendering.Avalonia/   # Avalonia bitmap presenters
 │   ├── BadMango.Emulator.Systems/              # Pocket2e machine composition
 │   ├── BadMango.Emulator.UI/                   # Avalonia host (bpui); event aggregator, settings, UI contracts
 │   ├── BadMango.Emulator.TextEditor/           # Avalonia editor with syntax highlighting
@@ -144,7 +145,8 @@ Editor and analyzer settings live in `.editorconfig`, `StyleCop.json`, and `Back
 | `BadMango.Emulator.Storage` | Storage backends, sector and block media, disk-image factory, GCR 6-and-2 nibblizer | none |
 | `BadMango.Emulator.TextEditor` | Reusable Avalonia text editor (assembly source and other file types) | none |
 | `BadMango.Emulator.Devices` | Keyboard, video, speaker, language card, 80-column card, game I/O, Disk II, Thunderclock, and PocketWatch | Core, Storage |
-| `BadMango.Emulator.Rendering` | Pixel buffers, character renderer, and Pocket2e video renderer | Devices |
+| `BadMango.Emulator.Rendering` | Frame providers and presenters. Does not reference Avalonia | Devices |
+| `BadMango.Emulator.Rendering.Avalonia` | Avalonia bitmap presenters | Rendering |
 | `BadMango.Emulator.Systems` | Pocket2e (Apple IIe-class 65C02) machine builder extensions | Core, Devices |
 | `BadMango.Emulator.Debug.Infrastructure` | Debug REPL, command modules, breakpoints, watchpoints, tracing, and debug session contracts (`IDebugSession`, `IMachineIoSession`). Namespace `BadMango.Emulator.Debug.Abstractions` stays | Core, Devices, Rendering, Storage, Systems |
 | `BadMango.Emulator.Debug.UI` | Avalonia popup windows (video, glyph editor, status monitors) used by the console debugger. Library, not an executable | Core, Debug.Infrastructure, Devices, Rendering, TextEditor |

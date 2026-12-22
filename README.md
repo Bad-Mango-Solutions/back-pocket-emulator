@@ -56,7 +56,8 @@ back-pocket-emulator/
 │   │   └── Cpu/
 │   ├── BadMango.Emulator.Devices/              # Peripherals (video, keyboard, speaker, Disk II, cards)
 │   ├── BadMango.Emulator.Storage/              # Disk images, block media, GCR nibblizing
-│   ├── BadMango.Emulator.Rendering/            # Pixel buffers and character rendering
+│   ├── BadMango.Emulator.Rendering/            # Frame providers and presenters; no Avalonia
+│   ├── BadMango.Emulator.Rendering.Avalonia/   # Avalonia bitmap presenters
 │   ├── BadMango.Emulator.Systems/              # Pocket2e machine composition
 │   ├── BadMango.Emulator.UI/                   # Avalonia host (bpui); event aggregator, settings, UI contracts
 │   ├── BadMango.Emulator.TextEditor/           # Avalonia editor

@@ -20,7 +20,7 @@ The stub loopback is test support: `tests/BadMango.Emulator.Host.Contracts.Testi
 - Devices holds the video device, `IAudioOutput`, `IHostKeyboardSink`, and `IGamePortDevice`.
 - Debug session contracts live in Debug.Infrastructure (namespace `BadMango.Emulator.Debug.Abstractions`, under `src/BadMango.Emulator.Debug.Infrastructure`). That project references the machine.
 - UI is the `bpui` shell. If the contracts lived there, `emudbg` and a later browser client would reference that executable.
-- Rendering holds `IVideoSession` and Avalonia.
+- Rendering holds the frame providers and presenters without Avalonia. Avalonia bitmap presenters live in `Rendering.Avalonia`.
 
 [#733](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/733) asks for a new host-contracts surface so #477 does not have to move it. One leaf with zero project references is that surface. It is not a fold target, and it does not undo a fold. Clients of the contract do not reference `IMachine`, `VideoDevice`, or `IAudioOutput`.
 
