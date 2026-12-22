@@ -680,6 +680,31 @@ Text modes through `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, and `Amb
 - New: `video signal <path> [output]` dumps the raw signal (dots plus line flags, or pixels).
 - New: `video switches` prints the last captured frame's switch log with line and column for each event.
 
+Decisions for the REPL commands (Josh, 2026-12-21):
+
+- **`video refresh`.** It calls `RequestFrame()` on the machine's outputs directly, so it works with the window closed and headless. While the machine is `Off`, `RequestFrame()` still captures, because the hub skips the request only while the machine is `Running` (§7.7). So `video refresh` while `Off` captures and succeeds; an open window stays blank while `Off`.
+- **`video stats`.** One `Name: value` line per `VideoPipelineStats` counter, in declaration order.
+- **Defaults.** Paths go through the debugger's path resolver (relative to the working directory), and an existing file is overwritten. Arguments are positional in the order shown, so a single extra argument to `video screenshot` is the output. If the profile's `defaultOutput` is not on the machine, the first output is used; if the defaulted `defaultMonitor` is not compatible with the chosen output, that output's natural default is used (`ntsc` for composite, `rgb` for RGB). `video screenshot`, `video signal` and `video switches` read the latest published frame and do not call `RequestFrame()` first. With no frame published yet, or no video outputs, the command prints an error and writes no file.
+- **`video switches` reads the log through a debug-only surface.** `IVideoDebugSwitchLog` (in `Devices`) is registered as a machine component alongside the pipeline, and debuggers find it with `machine.GetComponent<IVideoDebugSwitchLog>()`. `IVideoOutput` and `IVideoSignalSource<TSignal>` do not expose it, so normal consumers do not see it; like the memory bus's debug reads and writes, it lets debug tools look at internals the normal path should not. `TryCopyLatestSwitchLog(out VideoDebugSwitchLog switchLog)` copies, under the hub lock, the latest captured frame's sequence, cycle, start switches, events, overflow flag, end switches and first dropped cycle into a `sealed class` the caller owns. It returns false when nothing has been published or the pipeline is disposed, and it does not scan, generate a signal or provide a frame.
+- **`video switches` line and column** use scanner coordinates. `CycleInFrame` counts from the VBlank start: `line = CycleInFrame / 65 − 70` (−70…−1 is vertical blanking, 0…191 visible) and `column = CycleInFrame % 65` (0…24 is horizontal blanking, 25…64 fetches 0…39). Each event prints its raw `CycleInFrame`, line, column, switch and new value. The output starts with the sequence and event count, then the switches on at the window start, and ends with the overflow details when the log overflowed. The log belongs to the captured frame all outputs share, so the command takes no output argument.
+- **`video signal` file format, version 1.** Uncompressed binary, little-endian multi-byte integers:
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0 | 8 | bytes | Magic `BPEVSIG1` (ASCII) |
+| 8 | 2 | `uint16` | Format version, 1 |
+| 10 | 2 | `uint16` | Signal kind: 1 = composite dots and line flags, 2 = RGB BGRA pixels |
+| 12 | 4 | `uint32` | Header size in bytes, 48 |
+| 16 | 8 | `uint64` | `Sequence` |
+| 24 | 8 | `uint64` | `Cycle` |
+| 32 | 4 | `uint32` | Width: `DotsPerLine` (composite) or `Width` (RGB) |
+| 36 | 4 | `uint32` | Height: `Lines` (composite) or `Height` (RGB) |
+| 40 | 4 | `uint32` | Stride: `StrideWords` in 64-bit words (composite) or `Stride` in pixels (RGB) |
+| 44 | 4 | `uint32` | Payload size in bytes |
+
+  The payload starts at offset 48. Kind 1: `Height` lines, each `Stride` `uint64` dot words followed by one `ScanlineFlags` byte, the same line layout as the composite signal goldens; payload size `Height × (Stride × 8 + 1)`. Kind 2: `Height` rows of `Stride` `uint32` BGRA8888 pixels; payload size `Height × Stride × 4`.
+- **`video color <green|amber|white|color>`** stays and selects a monitor by id: `green` → `greenscale`, `amber` → `amberscale`, `white` → `greyscale`, `color` → `ntsc`. Step 8b moves it, `VideoWindowContext.ColorMode` and `VideoWindow.ColorMode` off `DisplayColorMode`, so step 8c can delete `DisplayColorMode`.
+
 ### 11.3 MCP / agent host (#333, #337)
 
 The headless host uses the same outputs, providers, and PNG writer as `video screenshot`. No Avalonia is loaded.
@@ -812,6 +837,7 @@ All tests run without Avalonia except the `VideoWindow` ones. Each test runs on 
     - In Debug, a `ReadOnlyMemory<uint>` kept past dispose reads `0xDEADBEEF` once the buffer is freed.
 32. **Recorder pin race.** A consumer thread hammers `TryAcquireLatestFrame` while the recorder pins on every `FrameReady`. Every pinned lease's `Sequence` equals the `FrameReady` sequence (both `ulong`); mismatches are swapped back and counted, never recorded.
 33. **Length rules.** `Provide` with a destination shorter than `Stride × Height` and `CopyEffectiveGlyphs` with fewer than 4,096 bytes throw `ArgumentException`. `DefaultCharacterRom.RomData` copies into two machines' character devices independently (writing one doesn't change the other).
+34. **REPL video commands.** `video refresh` calls `RequestFrame()` with the window closed and headless, and while `Off` captures and succeeds. `video stats` prints every `VideoPipelineStats` counter. `video screenshot` writes a valid PNG matching the frame golden for the same RAM, using the profile defaults when output and monitor are omitted. `video signal` writes the version 1 format of §11.2 field by field, and its composite payload equals the signal golden for the same RAM. `video switches` prints each event's raw cycle, scanner line and column, including blanking, and the overflow details for an overflowed log. `IVideoDebugSwitchLog.TryCopyLatestSwitchLog` copies under the hub lock, stays valid after later captures, returns false before the first frame, and leaves `Scans`, `SignalsGenerated` and `FramesProvided` unchanged. `video color` selects the matching monitor, and `Debug.Infrastructure` and `Debug.UI` no longer use `DisplayColorMode`. Unknown output or monitor names, an incompatible output/monitor pair, no frame yet and no video outputs print a clear message and write no file. The status monitor shows the stats.
 
 ## 15. Migration plan
 
