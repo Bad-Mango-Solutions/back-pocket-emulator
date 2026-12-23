@@ -8,7 +8,7 @@ using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
-/// RGB monitor. Copies the signal's finished BGRA at the signal's own size.
+/// RGB monitor. Copies the signal's finished BGRA and doubles each scanline.
 /// </summary>
 /// <remarks>
 /// The output has already mapped hardware colors with the default selective-fill
@@ -16,10 +16,17 @@ using BadMango.Emulator.Devices.Interfaces;
 /// <see cref="RgbOptions.HiResDecode"/> is not the default, it recolors 6-color
 /// hi-res fetches from the bits the output stored. Other modes on the same line keep
 /// the pixels the output already wrote. Text fetches then soften pure black and
-/// pure white to the composite text values. Padding past the width is left untouched.
+/// pure white to the composite text values. Each source scanline is written to two
+/// consecutive output rows, including that softening. Padding past the width is left
+/// untouched. The source height is not assumed to be 192.
 /// </remarks>
 public sealed class RgbFrameProvider : IFrameProvider<IRgbSignal>
 {
+    /// <summary>
+    /// How many output rows each RGB scanline becomes.
+    /// </summary>
+    internal const int ScanlineRepeat = 2;
+
     private readonly RgbOptions configured;
 
     /// <summary>
@@ -70,19 +77,19 @@ public sealed class RgbFrameProvider : IFrameProvider<IRgbSignal>
     public RgbFrameProvider With(RgbOptions selection) => new(selection);
 
     /// <summary>
-    /// Gets the signal's own width, height, and stride.
+    /// Gets the doubled-scanline geometry for <paramref name="signal"/>.
     /// </summary>
     /// <param name="signal">The RGB signal being measured.</param>
-    /// <returns>The signal's geometry, unchanged.</returns>
+    /// <returns>The signal width, doubled height, and the signal stride.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     public VideoFrameGeometry GetOutputGeometry(IRgbSignal signal)
     {
         ArgumentNullException.ThrowIfNull(signal);
-        return new VideoFrameGeometry(signal.Width, signal.Height, signal.Stride);
+        return new VideoFrameGeometry(signal.Width, checked(signal.Height * ScanlineRepeat), signal.Stride);
     }
 
     /// <summary>
-    /// Copies <paramref name="signal"/> into <paramref name="bgraOutput"/>.
+    /// Copies <paramref name="signal"/> into <paramref name="bgraOutput"/>, doubling each scanline.
     /// </summary>
     /// <param name="signal">The finished BGRA signal. Its pixels are not remapped.</param>
     /// <param name="bgraOutput">The destination pixels.</param>
@@ -99,9 +106,10 @@ public sealed class RgbFrameProvider : IFrameProvider<IRgbSignal>
         int width = geometry.Width;
         bool recolor = signal is RgbSignal;
         RgbSignal? rgb = recolor ? (RgbSignal)signal : null;
-        for (int y = 0; y < geometry.Height; y++)
+        for (int y = 0; y < signal.Height; y++)
         {
-            Span<uint> row = FrameOutput.Row(bgraOutput, geometry, y);
+            int firstRow = y * ScanlineRepeat;
+            Span<uint> row = FrameOutput.Row(bgraOutput, geometry, firstRow);
             source.Slice(y * sourceStride, width).CopyTo(row);
             if (rgb is not null)
             {
@@ -114,6 +122,10 @@ public sealed class RgbFrameProvider : IFrameProvider<IRgbSignal>
             }
 
             SoftenText(signal, y, row, width);
+            for (int repeat = 1; repeat < ScanlineRepeat; repeat++)
+            {
+                row.CopyTo(FrameOutput.Row(bgraOutput, geometry, firstRow + repeat));
+            }
         }
     }
 

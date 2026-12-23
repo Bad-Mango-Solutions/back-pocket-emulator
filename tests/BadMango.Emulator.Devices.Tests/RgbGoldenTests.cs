@@ -44,8 +44,11 @@ public sealed class RgbGoldenTests
         uint[] actual = RgbGoldenHelper.Render(mode);
         uint[] expected = RgbGoldenHelper.Load(mode);
         uint[] signal = RgbGoldenHelper.RenderSignal(mode);
+        Assert.That(signal, Has.Length.EqualTo(RgbSignal.ActiveWidth * ScannerAddress.DisplayLines));
+        Assert.That(actual, Has.Length.EqualTo(RgbSignal.ActiveWidth * ScannerAddress.DisplayLines * 2));
         Assert.That(actual, Is.EqualTo(expected), $"RGB golden mismatch for {mode}");
         Assert.That(actual, Has.All.Matches<uint>(pixel => (pixel >> 24) == 0xFF));
+        AssertDoubledRows(actual, RgbSignal.ActiveWidth, ScannerAddress.DisplayLines);
         if (mode is "text" or "fb_text")
         {
             Assert.That(signal, Has.Some.EqualTo(0xFF000000u).Or.EqualTo(0xFFFFFFFFu));
@@ -59,6 +62,31 @@ public sealed class RgbGoldenTests
             return;
         }
 
-        Assert.That(actual, Is.EqualTo(signal), $"Graphics mode {mode} must stay bit for bit.");
+        Assert.That(actual, Is.EqualTo(DoubleScanlines(signal, RgbSignal.ActiveWidth, ScannerAddress.DisplayLines)), $"Graphics mode {mode} must stay bit for bit on both copies.");
+    }
+
+    private static void AssertDoubledRows(uint[] pixels, int width, int sourceHeight)
+    {
+        for (int y = 0; y < sourceHeight; y++)
+        {
+            int first = y * 2 * width;
+            int second = ((y * 2) + 1) * width;
+            for (int x = 0; x < width; x++)
+            {
+                Assert.That(pixels[second + x], Is.EqualTo(pixels[first + x]), $"line {y} pixel {x}");
+            }
+        }
+    }
+
+    private static uint[] DoubleScanlines(uint[] source, int stride, int height)
+    {
+        var doubled = new uint[stride * height * 2];
+        for (int y = 0; y < height; y++)
+        {
+            Array.Copy(source, y * stride, doubled, y * 2 * stride, stride);
+            Array.Copy(source, y * stride, doubled, ((y * 2) + 1) * stride, stride);
+        }
+
+        return doubled;
     }
 }
