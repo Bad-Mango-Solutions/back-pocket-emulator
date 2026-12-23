@@ -12,8 +12,9 @@ namespace BadMango.Emulator.Devices;
 /// dot). Hi-res and double hi-res store memory bits 0–6. Lo-res stores the full byte.
 /// </param>
 /// <param name="AuxBits">
-/// Video bits from auxiliary memory when a double-width mode is active. Same packing as
-/// <paramref name="MainBits"/>. Zero for 40-column modes.
+/// Video bits from auxiliary memory. Double-width modes use the same packing as
+/// <paramref name="MainBits"/>. Foreground/background 40-column text and foreground/background
+/// hi-res carry the raw auxiliary color byte, both nibbles. Other 40-column modes store zero.
 /// </param>
 /// <param name="Bit7">The hi-res delay bit from main memory. <see langword="false"/> for text and lo-res.</param>
 /// <param name="Mode">The mode in effect for this fetch.</param>

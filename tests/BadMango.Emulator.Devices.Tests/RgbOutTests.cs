@@ -1,0 +1,303 @@
+// <copyright file="RgbOutTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Devices.Tests;
+
+using BadMango.Emulator.Devices.Interfaces;
+
+/// <summary>
+/// RGB coloring rules, geometry, identity, and generation cost.
+/// </summary>
+[TestFixture]
+public sealed class RgbOutTests
+{
+    private static volatile uint pixelSink;
+
+    /// <summary>
+    /// The RGB signal is 560×192 finished BGRA.
+    /// </summary>
+    [Test]
+    public void Signal_Is560By192()
+    {
+        var signal = new RgbSignal();
+        Assert.Multiple(() =>
+        {
+            Assert.That(signal.Width, Is.EqualTo(560));
+            Assert.That(signal.Height, Is.EqualTo(192));
+            Assert.That(signal.Stride, Is.EqualTo(560));
+            Assert.That(signal.Pixels.Length, Is.EqualTo(560 * 192));
+            Assert.That(signal.Sequence, Is.Zero);
+            Assert.That(signal.Cycle, Is.Zero);
+        });
+    }
+
+    /// <summary>
+    /// The output reports its connector identity and visitor dispatch.
+    /// </summary>
+    [Test]
+    public void RgbOut_ReportsIdentityAndAccept()
+    {
+        var output = new RgbOut();
+        var visitor = new SignalTypeVisitor();
+        Assert.Multiple(() =>
+        {
+            Assert.That(output.Name, Is.EqualTo("rgb"));
+            Assert.That(output.SignalType, Is.EqualTo(typeof(IRgbSignal)));
+            Assert.That(output.Accept(visitor), Is.EqualTo(typeof(IRgbSignal)));
+            Assert.That(output.LatestSequence, Is.Zero);
+        });
+    }
+
+    /// <summary>
+    /// AN3-on 40-column text uses white for a set glyph bit, bit 6 leftmost, and inverse is black on white.
+    /// </summary>
+    [Test]
+    public void Text40_An3On_UsesWhiteAndKeepsGlyphBitOrder()
+    {
+        RgbSignal signal = Generate(TextFrame(an3On: true, glyph: 0x40, aux: 0x00));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(signal, 0, 0), Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(Pixel(signal, 1, 0), Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(Pixel(signal, 2, 0), Is.EqualTo(0xFF000000u));
+        });
+
+        RgbSignal inverse = Generate(TextFrame(an3On: true, glyph: 0x3F, aux: 0x00));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(inverse, 0, 0), Is.EqualTo(0xFF000000u));
+            Assert.That(Pixel(inverse, 2, 0), Is.EqualTo(0xFFFFFFFFu));
+        });
+    }
+
+    /// <summary>
+    /// Foreground/background 40-column text colors a set glyph bit with the aux high nibble.
+    /// </summary>
+    [Test]
+    public void Text40_ForegroundBackground_UsesAuxNibbles()
+    {
+        RgbSignal signal = Generate(TextFrame(an3On: false, glyph: 0x40, aux: 0xC1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(signal, 0, 0), Is.EqualTo(0xFF11DD00u));
+            Assert.That(Pixel(signal, 2, 0), Is.EqualTo(0xFFDD0033u));
+        });
+    }
+
+    /// <summary>
+    /// Lo-res uses the low nibble on lines where <c>(y &amp; 4) == 0</c> and the high nibble otherwise.
+    /// </summary>
+    [Test]
+    public void LoRes_UsesStackedNibbles()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, false)
+            .With(DisplaySwitch.DoubleHiRes, false);
+        RgbSignal signal = Generate(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state => state.MainBuffer[0] = 0xA3));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(signal, 0, 0), Is.EqualTo(0xFFDD22DDu));
+            Assert.That(Pixel(signal, 0, 4), Is.EqualTo(0xFFAAAAAAu));
+        });
+    }
+
+    /// <summary>
+    /// Double lo-res rotates the auxiliary nibble and places aux then main.
+    /// </summary>
+    [Test]
+    public void DoubleLoRes_RotatesAuxNibble_AndPlacesAuxThenMain()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, false)
+            .With(DisplaySwitch.Col80, true)
+            .With(DisplaySwitch.DoubleHiRes, true);
+        RgbSignal signal = Generate(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state =>
+            {
+                state.AuxBuffer[0] = 0x01;
+                state.MainBuffer[0] = 0x02;
+            }));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(signal, 0, 0), Is.EqualTo(0xFF000099u));
+            Assert.That(Pixel(signal, 7, 0), Is.EqualTo(0xFF000099u));
+        });
+    }
+
+    /// <summary>
+    /// Six-color hi-res colors an isolated bit and paints a set neighbor pair white.
+    /// </summary>
+    [Test]
+    public void HiRes_SixColor_IsolatedBitIsColored_AdjacentBitsAreWhite()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true)
+            .With(DisplaySwitch.DoubleHiRes, false);
+        RgbSignal isolated = Generate(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state => state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x01));
+        RgbSignal adjacent = Generate(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state => state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x03));
+        RgbSignal palette = Generate(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state => state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x81));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(isolated, 0, 0), Is.EqualTo(0xFFDD22DDu));
+            Assert.That(Pixel(isolated, 1, 0), Is.EqualTo(0xFFDD22DDu));
+            Assert.That(Pixel(adjacent, 0, 0), Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(Pixel(adjacent, 2, 0), Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(Pixel(palette, 0, 0), Is.EqualTo(0xFF2222FFu));
+        });
+    }
+
+    /// <summary>
+    /// Foreground/background hi-res uses main bits as the picture and aux nibbles as colors.
+    /// </summary>
+    [Test]
+    public void HiRes_ForegroundBackground_UsesAuxNibbles()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true);
+        RgbSignal signal = Generate(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state =>
+            {
+                state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x55;
+                state.AuxBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x12;
+            }));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(signal, 0, 0), Is.EqualTo(0xFFDD0033u));
+            Assert.That(Pixel(signal, 2, 0), Is.EqualTo(0xFF000099u));
+            Assert.That(Pixel(signal, 4, 0), Is.EqualTo(0xFFDD0033u));
+        });
+    }
+
+    /// <summary>
+    /// Until 9d lands, double hi-res is the power-on 560×192 monochrome placeholder.
+    /// </summary>
+    [Test]
+    public void DoubleHiRes_Placeholder_Is560Monochrome()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true)
+            .With(DisplaySwitch.Col80, true)
+            .With(DisplaySwitch.DoubleHiRes, true);
+        RgbSignal signal = Generate(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state =>
+            {
+                state.AuxBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x01;
+                state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x02;
+            }));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(signal, 0, 0), Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(Pixel(signal, 1, 0), Is.EqualTo(0xFF000000u));
+            Assert.That(Pixel(signal, 7, 0), Is.EqualTo(0xFF000000u));
+            Assert.That(Pixel(signal, 8, 0), Is.EqualTo(0xFFFFFFFFu));
+        });
+    }
+
+    /// <summary>
+    /// Signal generation allocates nothing over 1,000 iterations after warm-up.
+    /// </summary>
+    [Test]
+    public void GenerateSignal_AllocatesZeroBytes_For1000IterationsAfterWarmup()
+    {
+        ScanFrame scan = Scan(RgbGoldenHelper.CreateFrame("hires"));
+        var output = new RgbOut();
+        var destination = new RgbSignal();
+        for (int i = 0; i < 32; i++)
+        {
+            output.GenerateSignal(scan, destination);
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++)
+        {
+            output.GenerateSignal(scan, destination);
+        }
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        pixelSink = destination.PixelBuffer[0];
+        Assert.That(allocated, Is.Zero);
+    }
+
+    private static RgbSignal Generate(CapturedFrame<Pocket2CapturedState> frame)
+    {
+        var signal = new RgbSignal();
+        new RgbOut().GenerateSignal(Scan(frame), signal);
+        return signal;
+    }
+
+    private static ScanFrame Scan(CapturedFrame<Pocket2CapturedState> frame)
+    {
+        var scan = new ScanFrame();
+        new Pocket2VideoScanner().Scan(frame, scan);
+        return scan;
+    }
+
+    private static uint Pixel(RgbSignal signal, int x, int y) => signal.Pixels.Span[(y * signal.Stride) + x];
+
+    private static CapturedFrame<Pocket2CapturedState> TextFrame(bool an3On, byte glyph, byte aux)
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default.With(DisplaySwitch.DoubleHiRes, !an3On);
+        return CreateFrame(
+            start,
+            hasAux: true,
+            fill: state =>
+            {
+                state.MainBuffer[0] = 0xC1;
+                state.AuxBuffer[0] = aux;
+                for (int row = 0; row < 8; row++)
+                {
+                    state.GlyphBuffer[(0xC1 * 8) + row] = glyph;
+                }
+            });
+    }
+
+    private static CapturedFrame<Pocket2CapturedState> CreateFrame(
+        DisplaySwitchState start,
+        bool hasAux,
+        Action<Pocket2CapturedState> fill)
+    {
+        var slot = new DisplaySwitchLogSlot(1);
+        slot.Reset(start);
+        slot.CapturedState.HasAux = hasAux;
+        fill(slot.CapturedState);
+        return new CapturedFrame<Pocket2CapturedState>(
+            1,
+            1,
+            0,
+            slot.CapturedState,
+            slot.Events,
+            0,
+            false);
+    }
+
+    private sealed class SignalTypeVisitor : IVideoOutputVisitor<Type>
+    {
+        public Type Visit<TSignal>(IVideoSignalSource<TSignal> output)
+            where TSignal : class, IVideoSignal =>
+            typeof(TSignal);
+    }
+}

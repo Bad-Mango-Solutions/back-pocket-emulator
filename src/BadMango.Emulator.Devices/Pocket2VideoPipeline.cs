@@ -27,6 +27,8 @@ using Serilog.Core;
 /// is also the machine's <see cref="IVideoDebugSwitchLog"/>. The returned
 /// <see cref="Composite560Out"/> is left for the component factory to register, so
 /// machine disposal disposes the hub and the output with the rest of the machine.
+/// When the machine has an <see cref="IRgbCardDevice"/>, this method also registers
+/// <see cref="RgbOut"/> on the same hub. Composite stays live beside it.
 /// </para>
 /// </remarks>
 public static class Pocket2VideoPipeline
@@ -53,16 +55,29 @@ public static class Pocket2VideoPipeline
         var scanner = new Pocket2VideoScanner();
         var output = new Composite560Out();
         var hubOutput = new Composite560HubOutput(output);
+        IHubOutput[] hubOutputs = [hubOutput];
+        RgbOut? rgbOutput = null;
+        if (machine.GetComponent<IRgbCardDevice>() is not null)
+        {
+            rgbOutput = new RgbOut();
+            hubOutputs = [hubOutput, new RgbHubOutput(rgbOutput)];
+        }
+
         ILogger logger = machine.GetComponent<MachineLogger>()?.Logger ?? Logger.None;
         var hub = new VideoPipelineHub<Pocket2CapturedState>(
             video,
             scanner,
-            [hubOutput],
+            hubOutputs,
             logger,
             readMachineState: () => machine.State,
             machineDispatcher: machine);
         machine.AddComponent(scanner);
         machine.AddComponent(hub);
+        if (rgbOutput is not null)
+        {
+            machine.AddComponent(rgbOutput);
+        }
+
         return output;
     }
 }

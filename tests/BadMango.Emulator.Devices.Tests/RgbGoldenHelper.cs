@@ -1,0 +1,341 @@
+// <copyright file="RgbGoldenHelper.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Devices.Tests;
+
+using System.IO.Compression;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+using BadMango.Emulator.Devices.Interfaces;
+using BadMango.Emulator.Rendering;
+
+/// <summary>
+/// Builds the RGB mode goldens and the frames those goldens pin.
+/// </summary>
+public static class RgbGoldenHelper
+{
+    /// <summary>
+    /// Environment variable that rewrites the checked-in RGB goldens.
+    /// </summary>
+    public const string UpdateGoldenEnvironmentVariable = "BPE_UPDATE_RGB_GOLDENS";
+
+    /// <summary>
+    /// Mode names that each have one RGB golden.
+    /// </summary>
+    public static readonly string[] Modes =
+    [
+        "hires",
+        "fb_hires",
+        "lores",
+        "double_lores",
+        "text",
+        "fb_text",
+    ];
+
+    /// <summary>
+    /// Gets a value indicating whether the goldens should be rewritten.
+    /// </summary>
+    public static bool UpdateRequested =>
+        string.Equals(Environment.GetEnvironmentVariable(UpdateGoldenEnvironmentVariable), "1", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Renders one mode through <see cref="RgbOut"/> and <see cref="RgbFrameProvider"/>.
+    /// </summary>
+    /// <param name="mode">A name from <see cref="Modes"/>.</param>
+    /// <returns>The 560×192 finished BGRA pixels.</returns>
+    public static uint[] Render(string mode)
+    {
+        ScanFrame scan = Scan(CreateFrame(mode));
+        var signal = new RgbSignal();
+        new RgbOut().GenerateSignal(scan, signal);
+        var provider = new RgbFrameProvider();
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        return pixels;
+    }
+
+    /// <summary>
+    /// Writes the raw pixels and a PNG for one mode.
+    /// </summary>
+    /// <param name="mode">A name from <see cref="Modes"/>.</param>
+    /// <param name="pixels">The finished BGRA pixels.</param>
+    public static void Write(string mode, uint[] pixels)
+    {
+        WriteCompressed(Path.Join(GetSourceGoldenDirectory(), mode + ".bgra.gz"), MemoryMarshal.AsBytes(pixels.AsSpan()));
+        File.WriteAllBytes(Path.Join(GetSourceGoldenDirectory(), mode + ".png"), PngWriter.Encode(pixels, RgbSignal.ActiveWidth, ScannerAddress.DisplayLines));
+        string outputDirectory = Path.Join(AppContext.BaseDirectory, "Goldens", "Rgb");
+        Directory.CreateDirectory(outputDirectory);
+        WriteCompressed(Path.Join(outputDirectory, mode + ".bgra.gz"), MemoryMarshal.AsBytes(pixels.AsSpan()));
+        File.WriteAllBytes(Path.Join(outputDirectory, mode + ".png"), PngWriter.Encode(pixels, RgbSignal.ActiveWidth, ScannerAddress.DisplayLines));
+    }
+
+    /// <summary>
+    /// Loads the checked-in raw pixels for one mode.
+    /// </summary>
+    /// <param name="mode">A name from <see cref="Modes"/>.</param>
+    /// <returns>The golden pixels.</returns>
+    public static uint[] Load(string mode)
+    {
+        string path = GetGoldenPath(mode + ".bgra.gz");
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException($"RGB golden not found: {path}", path);
+        }
+
+        using var input = File.OpenRead(path);
+        using var gzip = new GZipStream(input, CompressionMode.Decompress);
+        using var memory = new MemoryStream();
+        gzip.CopyTo(memory);
+        byte[] bytes = memory.ToArray();
+        var pixels = new uint[bytes.Length / sizeof(uint)];
+        MemoryMarshal.Cast<byte, uint>(bytes).CopyTo(pixels);
+        return pixels;
+    }
+
+    /// <summary>
+    /// Creates the captured frame for one golden mode.
+    /// </summary>
+    /// <param name="mode">A name from <see cref="Modes"/>.</param>
+    /// <returns>The captured frame.</returns>
+    public static CapturedFrame<Pocket2CapturedState> CreateFrame(string mode) =>
+        mode switch
+        {
+            "hires" => CreateHiResFrame(),
+            "fb_hires" => CreateForegroundBackgroundHiResFrame(),
+            "lores" => CreateLoResFrame(),
+            "double_lores" => CreateDoubleLoResFrame(),
+            "text" => CreateTextFrame(an3On: true, foregroundBackground: false),
+            "fb_text" => CreateTextFrame(an3On: false, foregroundBackground: true),
+            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown RGB golden mode."),
+        };
+
+    private static ScanFrame Scan(CapturedFrame<Pocket2CapturedState> frame)
+    {
+        var scan = new ScanFrame();
+        new Pocket2VideoScanner().Scan(frame, scan);
+        return scan;
+    }
+
+    private static CapturedFrame<Pocket2CapturedState> CreateHiResFrame()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true)
+            .With(DisplaySwitch.DoubleHiRes, false);
+        return CreateCaptured(
+            start,
+            hasAux: true,
+            fill: state =>
+            {
+                for (int y = 0; y < ScannerAddress.DisplayLines; y++)
+                {
+                    for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
+                    {
+                        ushort address = ScannerAddress.Compute(y, ScannerAddress.HorizontalBlankCycles + column, start);
+                        int index = address - Pocket2CapturedState.BaseAddress;
+                        bool isolated = (column & 1) == 0;
+                        byte bits = isolated ? (byte)0x11 : (byte)0x03;
+                        if (((column + y) & 2) != 0)
+                        {
+                            bits |= 0x80;
+                        }
+
+                        state.MainBuffer[index] = bits;
+                    }
+                }
+            });
+    }
+
+    private static CapturedFrame<Pocket2CapturedState> CreateForegroundBackgroundHiResFrame()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true);
+        return CreateCaptured(
+            start,
+            hasAux: true,
+            fill: state =>
+            {
+                for (int y = 0; y < ScannerAddress.DisplayLines; y++)
+                {
+                    for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
+                    {
+                        ushort address = ScannerAddress.Compute(y, ScannerAddress.HorizontalBlankCycles + column, start);
+                        int index = address - Pocket2CapturedState.BaseAddress;
+                        state.MainBuffer[index] = 0x55;
+                        state.AuxBuffer[index] = (byte)(0x12 + ((column + (y / 16)) & 0x0F));
+                    }
+                }
+            });
+    }
+
+    private static CapturedFrame<Pocket2CapturedState> CreateLoResFrame()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, false)
+            .With(DisplaySwitch.DoubleHiRes, false);
+        return CreateCaptured(
+            start,
+            hasAux: true,
+            fill: state =>
+            {
+                for (int y = 0; y < ScannerAddress.DisplayLines; y++)
+                {
+                    for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
+                    {
+                        ushort address = ScannerAddress.Compute(y, ScannerAddress.HorizontalBlankCycles + column, start);
+                        int index = address - Pocket2CapturedState.BaseAddress;
+                        int low = column & 0x0F;
+                        int high = (column + 8) & 0x0F;
+                        state.MainBuffer[index] = (byte)((high << 4) | low);
+                    }
+                }
+            });
+    }
+
+    private static CapturedFrame<Pocket2CapturedState> CreateDoubleLoResFrame()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, false)
+            .With(DisplaySwitch.Col80, true)
+            .With(DisplaySwitch.DoubleHiRes, true);
+        return CreateCaptured(
+            start,
+            hasAux: true,
+            fill: state =>
+            {
+                for (int y = 0; y < ScannerAddress.DisplayLines; y++)
+                {
+                    for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
+                    {
+                        ushort address = ScannerAddress.Compute(y, ScannerAddress.HorizontalBlankCycles + column, start);
+                        int index = address - Pocket2CapturedState.BaseAddress;
+                        int auxLow = column & 0x0F;
+                        int auxHigh = (column + 3) & 0x0F;
+                        int mainLow = (column + 5) & 0x0F;
+                        int mainHigh = (column + 10) & 0x0F;
+                        state.AuxBuffer[index] = (byte)((auxHigh << 4) | auxLow);
+                        state.MainBuffer[index] = (byte)((mainHigh << 4) | mainLow);
+                    }
+                }
+            });
+    }
+
+    private static CapturedFrame<Pocket2CapturedState> CreateTextFrame(bool an3On, bool foregroundBackground)
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, true)
+            .With(DisplaySwitch.DoubleHiRes, !an3On)
+            .With(DisplaySwitch.NoFlash2, false);
+        return CreateCaptured(
+            start,
+            hasAux: true,
+            fill: state =>
+            {
+                DefaultCharacterRom.RomData.CopyTo(state.GlyphBuffer);
+                state.MainBuffer.Fill(0xA0);
+                state.AuxBuffer.Fill(foregroundBackground ? (byte)0xF0 : (byte)0x00);
+                WriteText(state.MainBuffer, 0, "POCKET2E RGB");
+                WriteText(state.MainBuffer, 2, an3On ? "40 COLUMN TEXT" : "F/B 40 COL TEXT");
+                WriteInverse(state.MainBuffer, 4, "INVERSE TEXT");
+                for (int row = 8; row < 24; row++)
+                {
+                    for (int column = 0; column < 40; column++)
+                    {
+                        int index = TextIndex(row, column);
+                        state.MainBuffer[index] = (byte)(0xC1 + ((row + column) % 26));
+                        if (foregroundBackground)
+                        {
+                            int foreground = (column % 15) + 1;
+                            int background = (row + column) & 0x0F;
+                            state.AuxBuffer[index] = (byte)((foreground << 4) | background);
+                        }
+                    }
+                }
+            });
+    }
+
+    private static void WriteText(Span<byte> main, int row, string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            byte code = ch == ' ' ? (byte)0xA0 : (byte)(0x80 + ch);
+            main[TextIndex(row, i + 2)] = code;
+        }
+    }
+
+    private static void WriteInverse(Span<byte> main, int row, string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            byte code = ch == ' ' ? (byte)0x20 : (byte)ch;
+            main[TextIndex(row, i + 2)] = code;
+        }
+    }
+
+    private static int TextIndex(int row, int column)
+    {
+        ushort address = ScannerAddress.Compute(row * 8, ScannerAddress.HorizontalBlankCycles + column, DisplaySwitchState.Default);
+        return address - Pocket2CapturedState.BaseAddress;
+    }
+
+    private static CapturedFrame<Pocket2CapturedState> CreateCaptured(
+        DisplaySwitchState start,
+        bool hasAux,
+        Action<Pocket2CapturedState> fill)
+    {
+        var slot = new DisplaySwitchLogSlot(1);
+        slot.Reset(start);
+        slot.CapturedState.HasAux = hasAux;
+        slot.CapturedState.FlashOn = false;
+        DefaultCharacterRom.RomData.CopyTo(slot.CapturedState.GlyphBuffer);
+        fill(slot.CapturedState);
+        return new CapturedFrame<Pocket2CapturedState>(
+            1,
+            1,
+            0,
+            slot.CapturedState,
+            slot.Events,
+            0,
+            false);
+    }
+
+    private static string GetGoldenPath(string fileName)
+    {
+        string outputDirectory = Path.Join(AppContext.BaseDirectory, "Goldens", "Rgb");
+        string outputPath = Path.Join(outputDirectory, fileName);
+        return File.Exists(outputPath) ? outputPath : Path.Join(GetSourceGoldenDirectory(), fileName);
+    }
+
+    private static string GetSourceGoldenDirectory([CallerFilePath] string helperSourcePath = "")
+    {
+        string? projectDirectory = Path.GetDirectoryName(helperSourcePath);
+        if (!string.IsNullOrEmpty(projectDirectory)
+            && File.Exists(Path.Join(projectDirectory, "BadMango.Emulator.Devices.Tests.csproj")))
+        {
+            return Path.Join(projectDirectory, "Goldens", "Rgb");
+        }
+
+        return Path.Join(Environment.CurrentDirectory, "tests", "BadMango.Emulator.Devices.Tests", "Goldens", "Rgb");
+    }
+
+    private static void WriteCompressed(string path, ReadOnlySpan<byte> payload)
+    {
+        string? directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        using var output = File.Create(path);
+        using var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true);
+        gzip.Write(payload);
+    }
+}

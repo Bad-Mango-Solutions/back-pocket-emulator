@@ -82,6 +82,34 @@ public class VideoPipelinePairingTests
         }
         """;
 
+    private const string NtscProviderOnRgbOutSource = """
+        using BadMango.Emulator.Devices;
+        using BadMango.Emulator.Rendering;
+
+        public static class Probe
+        {
+            public static void Run()
+            {
+                var rgbOut = new RgbOut();
+                rgbOut.TryAcquireLatestFrame(new NtscFrameProvider(), out _);
+            }
+        }
+        """;
+
+    private const string RgbProviderOnRgbOutSource = """
+        using BadMango.Emulator.Devices;
+        using BadMango.Emulator.Rendering;
+
+        public static class Probe
+        {
+            public static void Run()
+            {
+                var rgbOut = new RgbOut();
+                rgbOut.TryAcquireLatestFrame(new RgbFrameProvider(), out _);
+            }
+        }
+        """;
+
     private const string GreyscaleProviderOnComposite560OutSource = """
         using BadMango.Emulator.Devices;
         using BadMango.Emulator.Rendering;
@@ -153,6 +181,24 @@ public class VideoPipelinePairingTests
     public void CompositeProviders_OnComposite560Out_Compile()
     {
         AssertCompiles(GreyscaleProviderOnComposite560OutSource);
+    }
+
+    /// <summary>
+    /// An NTSC provider cannot be passed to the real RGB output.
+    /// </summary>
+    [Test]
+    public void NtscProvider_OnRgbOut_FailsWithCs1503()
+    {
+        AssertCs1503(NtscProviderOnRgbOutSource);
+    }
+
+    /// <summary>
+    /// The RGB provider compiles against the real RGB output.
+    /// </summary>
+    [Test]
+    public void RgbProvider_OnRgbOut_Compiles()
+    {
+        AssertCompiles(RgbProviderOnRgbOutSource);
     }
 
     private static void AssertCs1503(string source)

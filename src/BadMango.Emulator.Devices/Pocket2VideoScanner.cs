@@ -27,7 +27,9 @@ using BadMango.Emulator.Devices.Interfaces;
 /// back to the 40-column sibling, so a later output can render them from <see cref="ScanMode"/> alone.
 /// Each fetch also carries the replayed AN3 level and RGB mode-register bits, including on
 /// 40-column fetches, so a later RGB output can read both per fetch. Composite output ignores
-/// those fields.
+/// those fields. Foreground/background 40-column text and foreground/background hi-res run
+/// with 80COL off and AN3 off, so those fetches carry the raw auxiliary color byte, both
+/// nibbles, including bit 7 of a hi-res auxiliary byte. Composite output ignores that byte.
 /// </para>
 /// <para>
 /// <see cref="ScanlineFlags.ColorBurst"/> follows <c>TEXT</c> at the burst sample and stays set on
@@ -202,6 +204,7 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
     {
         bool text = switches[DisplaySwitch.Text] || (switches[DisplaySwitch.Mixed] && mixedTextRow);
         bool wide = hasAux && switches[DisplaySwitch.Col80] && (text || switches[DisplaySwitch.DoubleHiRes]);
+        bool foregroundBackground = CarryForegroundBackgroundAux(hasAux, switches);
         bool hires = !text && switches[DisplaySwitch.HiRes];
         ScanMode mode = text
             ? (wide ? ScanMode.Text80 : ScanMode.Text40)
@@ -228,7 +231,7 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
                 byte mainBits = GlyphFast(glyphs, bank, ReadAt(mainBank, address), glyphRow, invertFlash);
                 byte auxBits = wide
                     ? GlyphFast(glyphs, bank, ReadAt(auxBank, address), glyphRow, invertFlash)
-                    : (byte)0;
+                    : (foregroundBackground ? ReadAt(auxBank, address) : (byte)0);
                 fetches[index] = StampRgb(new ScanFetch(mainBits, auxBits, false, mode), switches);
             }
 
@@ -242,7 +245,9 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
                 int index = lineOffset + column;
                 ushort address = (ushort)(videoBase + offsets[index]);
                 byte mainByte = ReadAt(mainBank, address);
-                byte auxBits = wide ? (byte)(ReadAt(auxBank, address) & SevenBitMask) : (byte)0;
+                byte auxBits = wide
+                    ? (byte)(ReadAt(auxBank, address) & SevenBitMask)
+                    : (foregroundBackground ? ReadAt(auxBank, address) : (byte)0);
                 fetches[index] = StampRgb(
                     new ScanFetch((byte)(mainByte & SevenBitMask), auxBits, (mainByte & HiResDelayBit) != 0, mode),
                     switches);
@@ -402,6 +407,7 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
     {
         bool text = switches[DisplaySwitch.Text] || mixedTextLine;
         bool wide = hasAux && switches[DisplaySwitch.Col80] && (text || switches[DisplaySwitch.DoubleHiRes]);
+        bool foregroundBackground = CarryForegroundBackgroundAux(hasAux, switches);
         ScanMode mode = text
             ? (wide ? ScanMode.Text80 : ScanMode.Text40)
             : (switches[DisplaySwitch.HiRes]
@@ -415,7 +421,7 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
             byte mainBits = GlyphRow(glyphs, mainByte, glyphRow, altChar, flashOn, noFlash);
             byte auxBits = wide
                 ? GlyphRow(glyphs, ReadCaptured(address, workspaceReady, aux, auxWorkspace), glyphRow, altChar, flashOn, noFlash)
-                : (byte)0;
+                : (foregroundBackground ? ReadCaptured(address, workspaceReady, aux, auxWorkspace) : (byte)0);
             return StampRgb(new ScanFetch(mainBits, auxBits, false, mode), switches);
         }
 
@@ -423,7 +429,7 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
         {
             byte auxBits = wide
                 ? (byte)(ReadCaptured(address, workspaceReady, aux, auxWorkspace) & SevenBitMask)
-                : (byte)0;
+                : (foregroundBackground ? ReadCaptured(address, workspaceReady, aux, auxWorkspace) : (byte)0);
             return StampRgb(
                 new ScanFetch((byte)(mainByte & SevenBitMask), auxBits, (mainByte & HiResDelayBit) != 0, mode),
                 switches);
@@ -432,6 +438,9 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
         byte loResAux = wide ? ReadCaptured(address, workspaceReady, aux, auxWorkspace) : (byte)0;
         return StampRgb(new ScanFetch(mainByte, loResAux, false, mode), switches);
     }
+
+    private static bool CarryForegroundBackgroundAux(bool hasAux, DisplaySwitchState switches) =>
+        hasAux && !switches[DisplaySwitch.Col80] && switches[DisplaySwitch.DoubleHiRes];
 
     private static ScanFetch StampRgb(ScanFetch fetch, DisplaySwitchState switches) =>
         fetch with
