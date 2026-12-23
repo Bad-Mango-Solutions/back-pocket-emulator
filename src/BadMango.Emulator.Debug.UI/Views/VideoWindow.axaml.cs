@@ -70,6 +70,11 @@ public partial class VideoWindow : Window
     private const string SelectiveFillLabel = "Selective fill";
     private const string PairFillLabel = "Pair fill";
     private const string IsolatedBitLabel = "Isolated bit";
+    private const string GreyscaleMonitorId = "greyscale";
+    private const string GreenscaleMonitorId = "greenscale";
+    private const string AmberscaleMonitorId = "amberscale";
+    private const string RawDotsLabel = "Raw dots";
+    private const string ShadedLabel = "Shaded";
 
     private readonly ILogger logger;
     private readonly DispatcherTimer fpsTimer;
@@ -110,6 +115,11 @@ public partial class VideoWindow : Window
     private Video7HiResDecode rgbHiResDecode = Video7HiResDecode.SelectiveFill;
     private RgbOptions cachedRgbOptions = new();
     private RgbFrameProvider? cachedRgbProvider;
+    private MonochromeMode monochromeMode = MonochromeMode.RawDots;
+    private bool monochromeTextLines = true;
+    private MonochromeOptions cachedMonochromeOptions = new();
+    private IFrameProvider<ICompositeSignal>? cachedMonochromeProvider;
+    private string? cachedMonochromeMonitorId;
 
     // Track Left/Right Alt state separately since Avalonia's KeyModifiers.Alt doesn't distinguish
     private bool leftAltPressed;
@@ -262,6 +272,16 @@ public partial class VideoWindow : Window
     /// Gets a value indicating whether lo-res cells are drawn crisp.
     /// </summary>
     internal bool NtscCrispLoRes => ntscCrispLoRes;
+
+    /// <summary>
+    /// Gets the current monochrome rendering mode.
+    /// </summary>
+    internal MonochromeMode MonochromeMode => monochromeMode;
+
+    /// <summary>
+    /// Gets a value indicating whether mixed-mode text lines are drawn crisp in shaded mode.
+    /// </summary>
+    internal bool MonochromeTextLines => monochromeTextLines;
 
     /// <summary>
     /// Gets the NTSC provider instance used for the current options, or <see langword="null"/>
@@ -549,6 +569,38 @@ public partial class VideoWindow : Window
     }
 
     /// <summary>
+    /// Sets the monochrome rendering mode and re-presents the latest frame.
+    /// </summary>
+    /// <param name="mode">The mode to use when a greyscale-family monitor is selected.</param>
+    internal void SetMonochromeMode(MonochromeMode mode)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        monochromeMode = mode;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets whether mixed-mode text lines are drawn crisp in shaded mode and re-presents the latest frame.
+    /// </summary>
+    /// <param name="crisp"><see langword="true"/> for crisp phosphor text lines.</param>
+    internal void SetMonochromeTextLines(bool crisp)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        monochromeTextLines = crisp;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
     /// Opens or closes the Display Options panel and resizes the window so the picture keeps its size.
     /// </summary>
     /// <param name="open"><see langword="true"/> to open the panel.</param>
@@ -598,6 +650,11 @@ public partial class VideoWindow : Window
             combo.SelectedIndex = selectedIndex;
         }
     }
+
+    private static bool IsMonochromeMonitor(string? monitorId) =>
+        string.Equals(monitorId, GreyscaleMonitorId, StringComparison.Ordinal)
+        || string.Equals(monitorId, GreenscaleMonitorId, StringComparison.Ordinal)
+        || string.Equals(monitorId, AmberscaleMonitorId, StringComparison.Ordinal);
 
     private static int IndexOfComboTag(ComboBox combo, string? tag)
     {
@@ -943,6 +1000,7 @@ public partial class VideoWindow : Window
         acquireFrameVisitor.MonitorId = selectedMonitorId;
         acquireFrameVisitor.NtscProvider = ResolveNtscProvider();
         acquireFrameVisitor.RgbProvider = ResolveRgbProvider();
+        acquireFrameVisitor.MonochromeProvider = ResolveMonochromeProvider();
         if (!selectedOutput.Accept(acquireFrameVisitor))
         {
             return;
@@ -1236,21 +1294,30 @@ public partial class VideoWindow : Window
         ScaleCombo.SelectionChanged += OnScaleChanged;
         NtscDecoderCombo.SelectionChanged += OnNtscDecoderChanged;
         RgbHiResDecodeCombo.SelectionChanged += OnRgbHiResDecodeChanged;
+        MonochromeModeCombo.SelectionChanged += OnMonochromeModeChanged;
         CrispTextCheckBox.IsCheckedChanged += OnCrispTextChanged;
         CrispLoResCheckBox.IsCheckedChanged += OnCrispLoResChanged;
+        MonochromeCrispTextCheckBox.IsCheckedChanged += OnMonochromeCrispTextChanged;
         DisplayPortCombo.DropDownClosed += OnPanelDropDownClosed;
         MonitorCombo.DropDownClosed += OnPanelDropDownClosed;
         ScaleCombo.DropDownClosed += OnPanelDropDownClosed;
         NtscDecoderCombo.DropDownClosed += OnPanelDropDownClosed;
         RgbHiResDecodeCombo.DropDownClosed += OnPanelDropDownClosed;
+        MonochromeModeCombo.DropDownClosed += OnPanelDropDownClosed;
         NtscOptionsExpander.Expanded += OnNtscOptionsExpanderToggled;
         NtscOptionsExpander.Collapsed += OnNtscOptionsExpanderToggled;
+        RgbOptionsExpander.Expanded += OnNtscOptionsExpanderToggled;
+        RgbOptionsExpander.Collapsed += OnNtscOptionsExpanderToggled;
+        MonochromeOptionsExpander.Expanded += OnNtscOptionsExpanderToggled;
+        MonochromeOptionsExpander.Collapsed += OnNtscOptionsExpanderToggled;
 
         NtscDecoderCombo.Items.Add(new ComboBoxItem { Content = FilteredDecoderLabel, Tag = NtscDecoder.FilteredYiq, Focusable = false });
         NtscDecoderCombo.Items.Add(new ComboBoxItem { Content = FourDotDecoderLabel, Tag = NtscDecoder.FourDotWindow, Focusable = false });
         RgbHiResDecodeCombo.Items.Add(new ComboBoxItem { Content = SelectiveFillLabel, Tag = Video7HiResDecode.SelectiveFill, Focusable = false });
         RgbHiResDecodeCombo.Items.Add(new ComboBoxItem { Content = PairFillLabel, Tag = Video7HiResDecode.PairFill, Focusable = false });
         RgbHiResDecodeCombo.Items.Add(new ComboBoxItem { Content = IsolatedBitLabel, Tag = Video7HiResDecode.IsolatedBit, Focusable = false });
+        MonochromeModeCombo.Items.Add(new ComboBoxItem { Content = RawDotsLabel, Tag = MonochromeMode.RawDots, Focusable = false });
+        MonochromeModeCombo.Items.Add(new ComboBoxItem { Content = ShadedLabel, Tag = MonochromeMode.Shaded, Focusable = false });
 
         for (int value = MinScale; value <= MaxScale; value++)
         {
@@ -1335,6 +1402,7 @@ public partial class VideoWindow : Window
             SyncSelectedIndex(ScaleCombo, scale - MinScale);
             SyncNtscControls();
             SyncRgbControls();
+            SyncMonochromeControls();
         }
         finally
         {
@@ -1360,8 +1428,9 @@ public partial class VideoWindow : Window
     {
         bool ntscSelected = string.Equals(selectedMonitorId, NtscMonitorId, StringComparison.Ordinal);
         bool rgbSelected = string.Equals(selectedMonitorId, RgbMonitorId, StringComparison.Ordinal);
+        bool monochromeSelected = IsMonochromeMonitor(selectedMonitorId);
         NtscOptionsExpander.IsVisible = ntscSelected;
-        NoMonitorOptionsNote.IsVisible = !ntscSelected && !rgbSelected;
+        NoMonitorOptionsNote.IsVisible = !ntscSelected && !rgbSelected && !monochromeSelected;
         SyncSelectedIndex(NtscDecoderCombo, ntscDecoder == NtscDecoder.FourDotWindow ? 1 : 0);
         CrispTextCheckBox.IsChecked = ntscMonochromeTextLines;
         CrispLoResCheckBox.IsChecked = ntscCrispLoRes;
@@ -1410,6 +1479,46 @@ public partial class VideoWindow : Window
         cachedRgbOptions = options;
         cachedRgbProvider = new RgbFrameProvider(options);
         return cachedRgbProvider;
+    }
+
+    private void SyncMonochromeControls()
+    {
+        bool monochromeSelected = IsMonochromeMonitor(selectedMonitorId);
+        MonochromeOptionsExpander.IsVisible = monochromeSelected;
+        SyncSelectedIndex(MonochromeModeCombo, monochromeMode == MonochromeMode.Shaded ? 1 : 0);
+        MonochromeCrispTextCheckBox.IsChecked = monochromeTextLines;
+        MonochromeCrispTextCheckBox.IsEnabled = monochromeMode == MonochromeMode.Shaded;
+    }
+
+    private IFrameProvider<ICompositeSignal>? ResolveMonochromeProvider()
+    {
+        if (!IsMonochromeMonitor(selectedMonitorId))
+        {
+            return cachedMonochromeProvider;
+        }
+
+        var options = new MonochromeOptions
+        {
+            Mode = monochromeMode,
+            MonochromeTextLines = monochromeTextLines,
+        };
+
+        if (cachedMonochromeProvider is not null
+            && cachedMonochromeOptions.Equals(options)
+            && string.Equals(cachedMonochromeMonitorId, selectedMonitorId, StringComparison.Ordinal))
+        {
+            return cachedMonochromeProvider;
+        }
+
+        cachedMonochromeOptions = options;
+        cachedMonochromeMonitorId = selectedMonitorId;
+        cachedMonochromeProvider = selectedMonitorId switch
+        {
+            GreenscaleMonitorId => new GreenscaleFrameProvider(options),
+            AmberscaleMonitorId => new AmberscaleFrameProvider(options),
+            _ => new GreyscaleFrameProvider(options),
+        };
+        return cachedMonochromeProvider;
     }
 
     private void OnDisplayOptionsToggleClick(object? sender, RoutedEventArgs e)
@@ -1511,6 +1620,23 @@ public partial class VideoWindow : Window
         ReturnFocusToWindow();
     }
 
+    private void OnMonochromeModeChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        if (MonochromeModeCombo.SelectedItem is ComboBoxItem { Tag: MonochromeMode mode })
+        {
+            SetMonochromeMode(mode);
+        }
+
+        ReturnFocusToWindow();
+    }
+
     private void OnCrispTextChanged(object? sender, RoutedEventArgs e)
     {
         _ = sender;
@@ -1534,6 +1660,19 @@ public partial class VideoWindow : Window
         }
 
         SetNtscCrispLoRes(CrispLoResCheckBox.IsChecked == true);
+        ReturnFocusToWindow();
+    }
+
+    private void OnMonochromeCrispTextChanged(object? sender, RoutedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        SetMonochromeTextLines(MonochromeCrispTextCheckBox.IsChecked == true);
         ReturnFocusToWindow();
     }
 
@@ -1607,6 +1746,11 @@ public partial class VideoWindow : Window
         public RgbFrameProvider? RgbProvider { get; set; }
 
         /// <summary>
+        /// Gets or sets the configured monochrome provider used when <see cref="MonitorId"/> is a greyscale-family monitor.
+        /// </summary>
+        public IFrameProvider<ICompositeSignal>? MonochromeProvider { get; set; }
+
+        /// <summary>
         /// Gets the leased frame when <see cref="Visit{TSignal}"/> returns <see langword="true"/>.
         /// </summary>
         public VideoFrame Frame { get; private set; }
@@ -1631,6 +1775,12 @@ public partial class VideoWindow : Window
                 && RgbProvider is IFrameProvider<TSignal> rgbProvider)
             {
                 return output.TryAcquireLatestFrame(rgbProvider, out VideoFrame rgbFrame) && Assign(rgbFrame);
+            }
+
+            if (IsMonochromeMonitor(MonitorId)
+                && MonochromeProvider is IFrameProvider<TSignal> monochromeProvider)
+            {
+                return output.TryAcquireLatestFrame(monochromeProvider, out VideoFrame monochromeFrame) && Assign(monochromeFrame);
             }
 
             if (!FrameProviders.TryGet(MonitorId, out IFrameProvider<TSignal>? provider))

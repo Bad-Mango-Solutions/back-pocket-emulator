@@ -11,9 +11,11 @@ using BadMango.Emulator.Devices.Interfaces;
 /// White-phosphor composite monitor.
 /// </summary>
 /// <remarks>
-/// An on dot is <see cref="Phosphor"/> and an off dot is <see cref="Background"/>. Burst is
-/// ignored. Lo-res and hi-res show as their dot patterns. Eight dots expand to eight pixels
-/// through a 256-entry table, and each scanline is written twice.
+/// In <see cref="MonochromeMode.RawDots"/>, an on dot is <see cref="Phosphor"/> and an off
+/// dot is <see cref="Background"/>. Burst is ignored. In <see cref="MonochromeMode.Shaded"/>,
+/// color-burst rows decode through filtered YIQ luminance and interpolate between those
+/// colors; burst-off rows stay raw dots. Eight dots expand to eight pixels through a
+/// 256-entry table, and each scanline is written twice.
 /// </remarks>
 public sealed class GreyscaleFrameProvider : IFrameProvider<ICompositeSignal>
 {
@@ -29,6 +31,8 @@ public sealed class GreyscaleFrameProvider : IFrameProvider<ICompositeSignal>
 
     private static readonly uint[] Expansion = MonochromeExpansion.CreateTable(Phosphor, Background);
 
+    private static readonly uint[][] ShadeTables = ShadedMonochrome.CreateShadeTables(Phosphor, Background);
+
     private readonly MonochromeOptions configured;
 
     /// <summary>
@@ -43,9 +47,9 @@ public sealed class GreyscaleFrameProvider : IFrameProvider<ICompositeSignal>
     /// <summary>
     /// Initializes a new instance of the <see cref="GreyscaleFrameProvider"/> class.
     /// </summary>
-    /// <param name="selection">The monochrome options. Non-exact values are rejected.</param>
+    /// <param name="selection">The monochrome options. Unimplemented values are rejected.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
-    /// <exception cref="NotSupportedException">Thrown when <paramref name="selection"/> is not the exact options.</exception>
+    /// <exception cref="NotSupportedException">Thrown when <paramref name="selection"/> uses an unimplemented value.</exception>
     public GreyscaleFrameProvider(MonochromeOptions selection)
     {
         configured = ExactFrameProviderOptions.Require(selection);
@@ -66,16 +70,16 @@ public sealed class GreyscaleFrameProvider : IFrameProvider<ICompositeSignal>
     /// <summary>
     /// Gets the options this instance was constructed with.
     /// </summary>
-    /// <value>The exact monochrome options unless a caller passed another exact record.</value>
+    /// <value>The default monochrome options unless a caller passed another supported record.</value>
     public FrameProviderOptions Options => configured;
 
     /// <summary>
     /// Returns a new provider that uses <paramref name="selection"/>.
     /// </summary>
-    /// <param name="selection">The monochrome options. Non-exact values are rejected.</param>
+    /// <param name="selection">The monochrome options. Unimplemented values are rejected.</param>
     /// <returns>A new <see cref="GreyscaleFrameProvider"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
-    /// <exception cref="NotSupportedException">Thrown when <paramref name="selection"/> is not the exact options.</exception>
+    /// <exception cref="NotSupportedException">Thrown when <paramref name="selection"/> uses an unimplemented value.</exception>
     public GreyscaleFrameProvider With(MonochromeOptions selection) => new(selection);
 
     /// <summary>
@@ -90,12 +94,25 @@ public sealed class GreyscaleFrameProvider : IFrameProvider<ICompositeSignal>
     /// <summary>
     /// Writes the white-phosphor frame for <paramref name="signal"/>.
     /// </summary>
-    /// <param name="signal">The composite signal. Burst is ignored.</param>
+    /// <param name="signal">The composite signal. Burst is ignored in raw-dots mode.</param>
     /// <param name="bgraOutput">The destination pixels.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// Thrown when <paramref name="bgraOutput"/> is shorter than stride times height.
     /// </exception>
-    public void Provide(ICompositeSignal signal, Span<uint> bgraOutput) =>
+    public void Provide(ICompositeSignal signal, Span<uint> bgraOutput)
+    {
+        if (configured.Mode == MonochromeMode.Shaded)
+        {
+            ShadedMonochrome.Provide(
+                signal,
+                bgraOutput,
+                Expansion,
+                ShadeTables,
+                configured.MonochromeTextLines);
+            return;
+        }
+
         MonochromeExpansion.Provide(signal, bgraOutput, Expansion);
+    }
 }

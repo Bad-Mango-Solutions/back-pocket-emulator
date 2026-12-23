@@ -186,6 +186,23 @@
                                 </StackPanel>
                             </StackPanel>
                         </Expander>
+                        <Expander x:Name="MonochromeOptionsExpander"
+                                  Header="Monochrome options"
+                                  IsExpanded="True"
+                                  Focusable="False"
+                                  IsVisible="False">
+                            <StackPanel Spacing="8" Margin="4,8,4,4">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Mode" Foreground="#B0B0B0" FontSize="12" />
+                                    <ComboBox x:Name="MonochromeModeCombo" Focusable="False" />
+                                </StackPanel>
+                                <CheckBox x:Name="MonochromeCrispTextCheckBox"
+                                          Content="Crisp text"
+                                          IsChecked="True"
+                                          IsEnabled="False"
+                                          Focusable="False" />
+                            </StackPanel>
+                        </Expander>
                         <TextBlock x:Name="NoMonitorOptionsNote"
                                    Text="No options for this monitor"
                                    Foreground="#888888"

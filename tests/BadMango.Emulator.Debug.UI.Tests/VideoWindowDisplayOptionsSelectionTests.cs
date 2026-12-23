@@ -37,7 +37,7 @@ public sealed class VideoWindowDisplayOptionsSelectionTests
 
     /// <summary>
     /// Changing MonitorCombo through NTSC, Greenscale, Amberscale, Greyscale, and back to NTSC
-    /// updates the monitor, NTSC options visibility, and presented frame without throwing or stealing focus.
+    /// updates the monitor, options visibility, and presented frame without throwing or stealing focus.
     /// </summary>
     [AvaloniaTest]
     public void MonitorCombo_SelectionChanges_SwitchMonitorsWithoutThrowing()
@@ -51,6 +51,7 @@ public sealed class VideoWindowDisplayOptionsSelectionTests
         var window = ShowWindowWithPanel(machine);
         ComboBox monitorCombo = window.FindControl<ComboBox>("MonitorCombo")!;
         Expander ntsc = window.FindControl<Expander>("NtscOptionsExpander")!;
+        Expander monochrome = window.FindControl<Expander>("MonochromeOptionsExpander")!;
         TextBlock note = window.FindControl<TextBlock>("NoMonitorOptionsNote")!;
         RecordingPresenter recorder = RecordingPresenter.Install(window);
 
@@ -59,19 +60,19 @@ public sealed class VideoWindowDisplayOptionsSelectionTests
 
         uint[] ntscPixels = PresentAndCapture(window, recorder);
         SelectComboByTag(monitorCombo, "greenscale");
-        AssertMonitorSwitch(window, monitorCombo, ntsc, note, recorder, "greenscale", ntscSelected: false, ntscPixels);
+        AssertMonitorSwitch(window, monitorCombo, ntsc, monochrome, note, recorder, "greenscale", ntscSelected: false, ntscPixels);
 
         uint[] greenscalePixels = recorder.LastPixels;
         SelectComboByTag(monitorCombo, "amberscale");
-        AssertMonitorSwitch(window, monitorCombo, ntsc, note, recorder, "amberscale", ntscSelected: false, greenscalePixels);
+        AssertMonitorSwitch(window, monitorCombo, ntsc, monochrome, note, recorder, "amberscale", ntscSelected: false, greenscalePixels);
 
         uint[] amberscalePixels = recorder.LastPixels;
         SelectComboByTag(monitorCombo, "greyscale");
-        AssertMonitorSwitch(window, monitorCombo, ntsc, note, recorder, "greyscale", ntscSelected: false, amberscalePixels);
+        AssertMonitorSwitch(window, monitorCombo, ntsc, monochrome, note, recorder, "greyscale", ntscSelected: false, amberscalePixels);
 
         uint[] greyscalePixels = recorder.LastPixels;
         SelectComboByTag(monitorCombo, "ntsc");
-        AssertMonitorSwitch(window, monitorCombo, ntsc, note, recorder, "ntsc", ntscSelected: true, greyscalePixels);
+        AssertMonitorSwitch(window, monitorCombo, ntsc, monochrome, note, recorder, "ntsc", ntscSelected: true, greyscalePixels);
 
         window.Close();
     }
@@ -275,6 +276,72 @@ public sealed class VideoWindowDisplayOptionsSelectionTests
     }
 
     /// <summary>
+    /// Changing MonochromeModeCombo and the crisp-text checkbox updates options and the presented frame without throwing.
+    /// </summary>
+    [AvaloniaTest]
+    public void MonochromeControls_SwitchModeAndTextWithoutThrowing()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        IMachine machine = fixture.Machine;
+        Pocket2eVideoMachine.PowerOn(machine);
+        EnableHiRes(machine);
+        FillHiRes(machine, HiResFill);
+
+        var window = ShowWindowWithPanel(machine);
+        ComboBox monitorCombo = window.FindControl<ComboBox>("MonitorCombo")!;
+        ComboBox modeCombo = window.FindControl<ComboBox>("MonochromeModeCombo")!;
+        CheckBox crispText = window.FindControl<CheckBox>("MonochromeCrispTextCheckBox")!;
+        RecordingPresenter recorder = RecordingPresenter.Install(window);
+
+        SelectComboByTag(monitorCombo, "greyscale");
+        window.FindControl<Expander>("MonochromeOptionsExpander")!.IsExpanded = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert.That(window.MonochromeMode, Is.EqualTo(MonochromeMode.RawDots));
+        Assert.That(modeCombo.SelectedIndex, Is.EqualTo(0));
+        Assert.That(crispText.IsEnabled, Is.False);
+        uint[] rawPixels = PresentAndCapture(window, recorder);
+
+        Assert.DoesNotThrow(() => modeCombo.SelectedIndex = 1);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Multiple(() =>
+        {
+            Assert.That(window.MonochromeMode, Is.EqualTo(MonochromeMode.Shaded));
+            Assert.That(modeCombo.SelectedIndex, Is.EqualTo(1));
+            Assert.That(crispText.IsEnabled, Is.True);
+            Assert.That(window.IsDisplayBlank, Is.False);
+            Assert.That(recorder.LastPixels, Is.Not.EqualTo(rawPixels));
+            Assert.That(window.FocusManager?.GetFocusedElement(), Is.SameAs(window));
+        });
+
+        uint[] shadedPixels = recorder.LastPixels;
+        FillMixedHiRes(machine);
+        window.ForceRedraw();
+        Dispatcher.UIThread.RunJobs();
+        uint[] mixedCrisp = recorder.LastPixels;
+        crispText.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert.Multiple(() =>
+        {
+            Assert.That(window.MonochromeTextLines, Is.False);
+            Assert.That(crispText.IsChecked, Is.False);
+            Assert.That(recorder.LastPixels, Is.Not.EqualTo(mixedCrisp));
+            Assert.That(window.FocusManager?.GetFocusedElement(), Is.SameAs(window));
+        });
+
+        Assert.DoesNotThrow(() => modeCombo.SelectedIndex = 0);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Multiple(() =>
+        {
+            Assert.That(window.MonochromeMode, Is.EqualTo(MonochromeMode.RawDots));
+            Assert.That(crispText.IsEnabled, Is.False);
+            Assert.That(recorder.LastPixels, Is.Not.EqualTo(shadedPixels));
+            Assert.That(window.FocusManager?.GetFocusedElement(), Is.SameAs(window));
+        });
+
+        window.Close();
+    }
+
+    /// <summary>
     /// Programmatic monitor, decoder, and NTSC option changes keep the ComboBox selection and checkbox state in sync.
     /// </summary>
     [AvaloniaTest]
@@ -297,6 +364,8 @@ public sealed class VideoWindowDisplayOptionsSelectionTests
         window.SetNtscDecoder(NtscDecoder.FourDotWindow);
         window.SetNtscMonochromeTextLines(false);
         window.SetNtscCrispLoRes(false);
+        window.SetMonochromeMode(MonochromeMode.Shaded);
+        window.SetMonochromeTextLines(false);
         Dispatcher.UIThread.RunJobs();
 
         Assert.Multiple(() =>
@@ -310,12 +379,18 @@ public sealed class VideoWindowDisplayOptionsSelectionTests
             }
 
             Assert.That(ntsc.IsVisible, Is.False);
+            Assert.That(window.FindControl<Expander>("MonochromeOptionsExpander")!.IsVisible, Is.True);
             Assert.That(window.NtscDecoder, Is.EqualTo(NtscDecoder.FourDotWindow));
             Assert.That(decoderCombo.SelectedIndex, Is.EqualTo(1));
             Assert.That(window.NtscMonochromeTextLines, Is.False);
             Assert.That(crispText.IsChecked, Is.False);
             Assert.That(window.NtscCrispLoRes, Is.False);
             Assert.That(crispLoRes.IsChecked, Is.False);
+            Assert.That(window.MonochromeMode, Is.EqualTo(MonochromeMode.Shaded));
+            Assert.That(window.FindControl<ComboBox>("MonochromeModeCombo")!.SelectedIndex, Is.EqualTo(1));
+            Assert.That(window.MonochromeTextLines, Is.False);
+            Assert.That(window.FindControl<CheckBox>("MonochromeCrispTextCheckBox")!.IsChecked, Is.False);
+            Assert.That(window.FindControl<CheckBox>("MonochromeCrispTextCheckBox")!.IsEnabled, Is.True);
             Assert.That(window.FocusManager?.GetFocusedElement(), Is.SameAs(window));
         });
 
@@ -384,19 +459,22 @@ public sealed class VideoWindowDisplayOptionsSelectionTests
         VideoWindow window,
         ComboBox monitorCombo,
         Expander ntsc,
+        Expander monochrome,
         TextBlock note,
         RecordingPresenter recorder,
         string monitorId,
         bool ntscSelected,
         uint[] previousPixels)
     {
+        bool monochromeSelected = monitorId is "greyscale" or "greenscale" or "amberscale";
         Assert.Multiple(() =>
         {
             Assert.That(window.SelectedMonitorId, Is.EqualTo(monitorId));
             Assert.That(monitorCombo.SelectedIndex, Is.EqualTo(IndexOfTag(monitorCombo, monitorId)));
             Assert.That(window.MonitorDropdownIds, Is.EqualTo(new[] { "greyscale", "greenscale", "amberscale", "ntsc" }));
             Assert.That(ntsc.IsVisible, Is.EqualTo(ntscSelected));
-            Assert.That(note.IsVisible, Is.EqualTo(!ntscSelected));
+            Assert.That(monochrome.IsVisible, Is.EqualTo(monochromeSelected));
+            Assert.That(note.IsVisible, Is.False);
             Assert.That(window.LastPresentedSequence, Is.GreaterThan(0UL));
             Assert.That(window.IsDisplayBlank, Is.False);
             Assert.That(recorder.LastPixels, Is.Not.EqualTo(previousPixels));
@@ -409,6 +487,12 @@ public sealed class VideoWindowDisplayOptionsSelectionTests
         WriteIo(machine, GraphicsSwitch);
         WriteIo(machine, HiResSwitch);
         WriteIo(machine, FullScreenSwitch);
+        machine.GetComponents<IVideoOutput>().Single().RequestFrame();
+    }
+
+    private static void FillMixedHiRes(IMachine machine)
+    {
+        WriteIo(machine, MixedSwitch);
         machine.GetComponents<IVideoOutput>().Single().RequestFrame();
     }
 

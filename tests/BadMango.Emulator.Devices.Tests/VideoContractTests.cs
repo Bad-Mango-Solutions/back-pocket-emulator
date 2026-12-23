@@ -24,6 +24,8 @@ public class VideoContractTests
         Assert.Multiple(() =>
         {
             Assert.That(monochrome.ScanlineGaps, Is.False);
+            Assert.That(monochrome.Mode, Is.EqualTo(MonochromeMode.RawDots));
+            Assert.That(monochrome.MonochromeTextLines, Is.True);
             Assert.That(ntsc.ScanlineGaps, Is.False);
             Assert.That(ntsc.Decoder, Is.EqualTo(NtscDecoder.FilteredYiq));
             Assert.That(ntsc.ColorKillerLagLines, Is.EqualTo(0));
@@ -76,6 +78,13 @@ public class VideoContractTests
             }));
             Assert.That((byte)NtscDecoder.FourDotWindow, Is.Zero);
             Assert.That((byte)NtscDecoder.FilteredYiq, Is.EqualTo(1));
+            Assert.That(Enum.GetNames<MonochromeMode>(), Is.EqualTo(new[]
+            {
+                nameof(MonochromeMode.RawDots),
+                nameof(MonochromeMode.Shaded),
+            }));
+            Assert.That((byte)MonochromeMode.RawDots, Is.Zero);
+            Assert.That((byte)MonochromeMode.Shaded, Is.EqualTo(1));
             Assert.That(Enum.GetNames<VideoMemoryBank>(), Is.EqualTo(new[]
             {
                 nameof(VideoMemoryBank.Main),

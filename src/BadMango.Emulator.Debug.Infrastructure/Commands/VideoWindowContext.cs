@@ -61,4 +61,14 @@ public sealed class VideoWindowContext
     /// Gets or sets the Video-7 6-color hi-res decode to apply, or <see langword="null"/> to leave it unchanged.
     /// </summary>
     public Video7HiResDecode? RgbHiResDecode { get; set; }
+
+    /// <summary>
+    /// Gets or sets the monochrome rendering mode to apply, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public MonochromeMode? MonochromeMode { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether mixed-mode text lines are drawn crisp in shaded mode, or <see langword="null"/> to leave the setting unchanged.
+    /// </summary>
+    public bool? MonochromeTextLines { get; set; }
 }

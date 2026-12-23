@@ -103,6 +103,14 @@ public sealed class FrameProviderRulesTests
             Assert.Throws<NotSupportedException>(() => greyscale.With(gaps));
             Assert.Throws<NotSupportedException>(() => greenscale.With(gaps));
             Assert.Throws<NotSupportedException>(() => amberscale.With(gaps));
+            Assert.Throws<NotSupportedException>(() => new GreyscaleFrameProvider(new MonochromeOptions { Mode = (MonochromeMode)255 }));
+            Assert.DoesNotThrow(() => new GreyscaleFrameProvider(new MonochromeOptions { Mode = MonochromeMode.Shaded }));
+            Assert.DoesNotThrow(() => new GreenscaleFrameProvider(new MonochromeOptions
+            {
+                Mode = MonochromeMode.Shaded,
+                MonochromeTextLines = false,
+            }));
+            Assert.DoesNotThrow(() => new AmberscaleFrameProvider(new MonochromeOptions { Mode = MonochromeMode.Shaded }));
             Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ScanlineGaps = true }));
             Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ColorKillerLagLines = 3 }));
             Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ColorKillerLagLines = -1 }));
@@ -474,6 +482,13 @@ public sealed class FrameProviderRulesTests
             new GreyscaleFrameProvider(),
             new GreenscaleFrameProvider(),
             new AmberscaleFrameProvider(),
+            new GreyscaleFrameProvider(new MonochromeOptions { Mode = MonochromeMode.Shaded }),
+            new GreenscaleFrameProvider(new MonochromeOptions { Mode = MonochromeMode.Shaded }),
+            new AmberscaleFrameProvider(new MonochromeOptions
+            {
+                Mode = MonochromeMode.Shaded,
+                MonochromeTextLines = false,
+            }),
         ];
         var ntsc = new NtscFrameProvider();
         var yiq = new NtscFrameProvider(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
