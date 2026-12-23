@@ -231,12 +231,13 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
         Span<uint> pixels = destination.PixelBuffer;
         Span<byte> hiResBits = stackalloc byte[HiResColumns];
         Span<byte> hiResPalette = stackalloc byte[ScannerAddress.FetchesPerLine];
+        Span<bool> sixColorFetches = stackalloc bool[ScannerAddress.FetchesPerLine];
         for (int y = 0; y < ScannerAddress.DisplayLines; y++)
         {
             ReadOnlySpan<ScanFetch> line = scan.Line(y);
             int row = y * RgbSignal.ActiveWidth;
-            bool sixColor = CollectSixColorLine(line, hiResBits, hiResPalette);
-            destination.SetSixColorLine(y, sixColor, hiResBits, hiResPalette);
+            bool sixColor = CollectSixColorLine(line, hiResBits, hiResPalette, sixColorFetches);
+            destination.SetSixColorLine(y, sixColorFetches, hiResBits, hiResPalette);
             for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
             {
                 ColorFetch(
@@ -254,10 +255,12 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
     private static bool CollectSixColorLine(
         ReadOnlySpan<ScanFetch> line,
         Span<byte> bits,
-        Span<byte> palette)
+        Span<byte> palette,
+        Span<bool> sixColorFetches)
     {
         bits.Clear();
         palette.Clear();
+        sixColorFetches.Clear();
         bool any = false;
         for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
         {
@@ -268,6 +271,7 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
             }
 
             any = true;
+            sixColorFetches[column] = true;
             palette[column] = fetch.Bit7 ? (byte)1 : (byte)0;
             int origin = column * GlyphDots;
             for (int bit = 0; bit < GlyphDots; bit++)

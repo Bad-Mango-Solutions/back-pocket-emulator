@@ -34,7 +34,7 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     private readonly uint[] pixels = new uint[ScannerAddress.DisplayLines * ActiveWidth];
     private readonly byte[] hiResBits = new byte[ScannerAddress.DisplayLines * HiResColumns];
     private readonly byte[] hiResPalette = new byte[ScannerAddress.DisplayLines * ScannerAddress.FetchesPerLine];
-    private readonly bool[] sixColorLines = new bool[ScannerAddress.DisplayLines];
+    private readonly bool[] sixColorFetches = new bool[ScannerAddress.DisplayLines * ScannerAddress.FetchesPerLine];
     private ulong sequenceValue;
     private ulong cycleValue;
 
@@ -80,12 +80,12 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     internal Span<uint> PixelBuffer => pixels;
 
     /// <summary>
-    /// Returns whether <paramref name="y"/> is a 6-color hi-res line
-    /// whose bits were stored for a later decode choice.
+    /// Gets the 6-color hi-res fetch flags for line <paramref name="y"/>.
     /// </summary>
     /// <param name="y">Display-relative line.</param>
-    /// <returns><see langword="true"/> when the line can be re-decoded.</returns>
-    public bool IsSixColorLine(int y) => sixColorLines[y];
+    /// <returns>One flag per fetch. Only set fetches are 6-color hi-res.</returns>
+    public ReadOnlySpan<bool> SixColorFetches(int y) =>
+        sixColorFetches.AsSpan(y * ScannerAddress.FetchesPerLine, ScannerAddress.FetchesPerLine);
 
     /// <summary>
     /// Gets the 280 hi-res bits stored for line <paramref name="y"/>.
@@ -107,12 +107,12 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     /// Records the 6-color source for one line. Generation calls this for every line.
     /// </summary>
     /// <param name="y">Display-relative line.</param>
-    /// <param name="sixColor"><see langword="true"/> when the line has 6-color hi-res fetches.</param>
+    /// <param name="fetches">One flag per fetch. Only set fetches are 6-color hi-res.</param>
     /// <param name="bits">The 280 hi-res bits.</param>
     /// <param name="palette">The 40 palette bits.</param>
-    public void SetSixColorLine(int y, bool sixColor, ReadOnlySpan<byte> bits, ReadOnlySpan<byte> palette)
+    public void SetSixColorLine(int y, ReadOnlySpan<bool> fetches, ReadOnlySpan<byte> bits, ReadOnlySpan<byte> palette)
     {
-        sixColorLines[y] = sixColor;
+        fetches.CopyTo(sixColorFetches.AsSpan(y * ScannerAddress.FetchesPerLine, ScannerAddress.FetchesPerLine));
         bits.CopyTo(hiResBits.AsSpan(y * HiResColumns, HiResColumns));
         palette.CopyTo(hiResPalette.AsSpan(y * ScannerAddress.FetchesPerLine, ScannerAddress.FetchesPerLine));
     }
@@ -130,6 +130,6 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
         Array.Fill(pixels, VideoPoison.Pixel);
         Array.Clear(hiResBits);
         Array.Clear(hiResPalette);
-        Array.Clear(sixColorLines);
+        Array.Clear(sixColorFetches);
     }
 }

@@ -9,7 +9,6 @@ namespace BadMango.Emulator.Devices;
 /// </summary>
 internal static class Video7HiResDecoder
 {
-    private const int Columns = 280;
     private const int DotsPerFetch = 7;
 
     /// <summary>
@@ -19,18 +18,30 @@ internal static class Video7HiResDecoder
     /// <param name="bits">The 280 hi-res bits, bit 0 of each byte leftmost.</param>
     /// <param name="palette">One palette bit per fetch. Non-zero selects the bit-7-set colors.</param>
     /// <param name="destination">The 560-pixel destination row.</param>
+    /// <param name="sixColorFetches">One flag per fetch. Only 6-color hi-res fetches are rewritten.</param>
     internal static void ColorLine(
         Video7HiResDecode decode,
         ReadOnlySpan<byte> bits,
         ReadOnlySpan<byte> palette,
-        Span<uint> destination)
+        Span<uint> destination,
+        ReadOnlySpan<bool> sixColorFetches)
     {
-        for (int x = 0; x < Columns; x++)
+        for (int column = 0; column < sixColorFetches.Length; column++)
         {
-            uint color = Pixel(decode, x, bits, palette[x / DotsPerFetch] != 0);
-            int pixel = x * 2;
-            destination[pixel] = color;
-            destination[pixel + 1] = color;
+            if (!sixColorFetches[column])
+            {
+                continue;
+            }
+
+            int origin = column * DotsPerFetch;
+            for (int bit = 0; bit < DotsPerFetch; bit++)
+            {
+                int x = origin + bit;
+                uint color = Pixel(decode, x, bits, palette[column] != 0);
+                int pixel = x * 2;
+                destination[pixel] = color;
+                destination[pixel + 1] = color;
+            }
         }
     }
 
@@ -72,9 +83,7 @@ internal static class Video7HiResDecoder
             return left || right ? Video7RgbColors.White : Color(x, paletteBit);
         }
 
-        bool fill = x >= 2
-            && x + 2 < Columns
-            && !Bit(bits, x - 2)
+        bool fill = !Bit(bits, x - 2)
             && left
             && right
             && !Bit(bits, x + 2);

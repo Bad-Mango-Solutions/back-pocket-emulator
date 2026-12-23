@@ -207,6 +207,79 @@ public sealed class RgbOutTests
     }
 
     /// <summary>
+    /// Selective fill treats an off-screen neighbor as clear, so a leading <c>1 0 1 0</c> fills column 1.
+    /// </summary>
+    [Test]
+    public void HiRes_SelectiveFill_FillsLeadingGapWhenOffscreenNeighborIsClear()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true)
+            .With(DisplaySwitch.DoubleHiRes, false);
+        RgbSignal signal = Generate(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state => state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x05));
+        Assert.That(Pixel(signal, 2, 0), Is.EqualTo(0xFFDD22DDu));
+    }
+
+    /// <summary>
+    /// A mid-line switch out of 6-color hi-res redecodes only the hi-res fetches.
+    /// </summary>
+    /// <param name="decode">The 6-color decode under test.</param>
+    [TestCase(Video7HiResDecode.SelectiveFill)]
+    [TestCase(Video7HiResDecode.PairFill)]
+    [TestCase(Video7HiResDecode.IsolatedBit)]
+    public void HiRes_MidLineModeSwitch_LeavesOtherModesUnchanged(Video7HiResDecode decode)
+    {
+        var scan = new ScanFrame();
+        for (int column = 0; column < 20; column++)
+        {
+            scan.Fetches[column] = new ScanFetch(0x7F, 0, false, ScanMode.Text40, An3On: true);
+        }
+
+        for (int column = 20; column < ScannerAddress.FetchesPerLine; column++)
+        {
+            scan.Fetches[column] = new ScanFetch(0x0A, 0, false, ScanMode.HiRes, An3On: true);
+        }
+
+        var signal = new RgbSignal();
+        new RgbOut().GenerateSignal(scan, signal);
+        uint[] provided = Provide(signal, decode);
+        Assert.Multiple(() =>
+        {
+            for (int x = 0; x < 20 * RgbSignal.PixelsPerFetch; x++)
+            {
+                Assert.That(provided[x], Is.EqualTo(signal.Pixels.Span[x]), $"text pixel {x}");
+                Assert.That(provided[x], Is.EqualTo(0xFFFFFFFFu), $"text pixel {x}");
+            }
+
+            Assert.That(signal.SixColorFetches(0)[0], Is.False);
+            Assert.That(signal.SixColorFetches(0)[20], Is.True);
+        });
+    }
+
+    /// <summary>
+    /// A 6-color hi-res bit beside a different mode treats that neighbor as clear.
+    /// </summary>
+    [Test]
+    public void HiRes_NeighborAcrossModeBoundary_IsTreatedAsClear()
+    {
+        var scan = new ScanFrame();
+        scan.Fetches[0] = new ScanFetch(0x40, 0, false, ScanMode.HiRes, An3On: true);
+        scan.Fetches[1] = new ScanFetch(0x7F, 0, false, ScanMode.Text40, An3On: true);
+        var signal = new RgbSignal();
+        new RgbOut().GenerateSignal(scan, signal);
+        uint[] isolated = Provide(signal, Video7HiResDecode.IsolatedBit);
+        Assert.Multiple(() =>
+        {
+            Assert.That(isolated[12], Is.EqualTo(0xFFDD22DDu));
+            Assert.That(isolated[13], Is.EqualTo(0xFFDD22DDu));
+            Assert.That(isolated[14], Is.EqualTo(0xFFFFFFFFu));
+        });
+    }
+
+    /// <summary>
     /// Foreground/background hi-res uses main bits as the picture and aux nibbles as colors.
     /// </summary>
     [Test]
