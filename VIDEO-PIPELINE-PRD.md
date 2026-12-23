@@ -610,9 +610,9 @@ The modeled card is the Video-7 RGB-SL7 / AppleColor card. Its RGB-only modes ar
 
 | Mode | How it is selected | What it shows | Slice |
 |---|---|---|---|
-| 40-column text, switch color | TEXT on, 80COL off, AN3 on (AN3 = 1) | Glyph bits 0–6, LSB leftmost. A set bit is the text-switch color; a clear bit is black. Inverse and flash cells (character bit 7 clear, after the character generator) are black on white. | 9c |
-| 80-column text | TEXT on, 80COL on | Same coloring, 7 pixels per character, aux character then main character. Inverse is black on white. F/B color does not apply in 80-column text. | 9c |
-| F/B 40-column text | TEXT on, 80COL off, AN3 off | Main text page `$0400`–`$07FF` holds characters. Aux at the same address holds colors: high nibble foreground, low nibble background. A set glyph bit is foreground; a clear bit is background. | 9c |
+| 40-column text, switch color | TEXT on, 80COL off, AN3 on (AN3 = 1) | Glyph bits 0–6, bit 6 leftmost, matching `ScanFetch` and `Composite560Out`. A set bit is the text-switch color; a clear bit is black. Inverse and flash cells (character bit 7 clear, after the character generator) are black on white. | 9c |
+| 80-column text | TEXT on, 80COL on | Same coloring and the same glyph bit order, 7 pixels per character, aux character then main character. Inverse is black on white. F/B color does not apply in 80-column text. | 9c |
+| F/B 40-column text | TEXT on, 80COL off, AN3 off | Main text page `$0400`–`$07FF` holds characters. Glyph bit 6 is the leftmost dot. Aux at the same address holds colors: high nibble foreground, low nibble background. A set glyph bit is foreground; a clear bit is background. | 9c |
 | Lo-res | TEXT off, HIRES off, 80COL off, AN3 on | 40×48 blocks, low nibble on the top four lines of the cell and high nibble on the bottom four, each block a flat color from §8.2.6. | 9c |
 | Lo-res mixed with F/B text | TEXT off, HIRES off, MIXED on, 80COL off, AN3 off | Lines 0–159 are lo-res. Lines 160–191 are F/B 40-column text. | 9c |
 | Double lo-res (MERES) | TEXT off, HIRES off, 80COL on, AN3 off (DHIRES; AN3 off) | 80×48 blocks. Aux nibble is the even column, main nibble the odd column. Low nibble is the top half of the cell, high nibble the bottom half. Apply the same aux-nibble rotate as §8.1.3. | 9c |
@@ -629,7 +629,9 @@ Mixed graphics (MIXED on, TEXT off) use graphics on lines 0–159 and text on li
 
 **Text color switches.** Two switches on the card select the normal-text color: both on = green (color 12), switch 1 on and switch 2 off = blue (color 6), switch 1 off and switch 2 on = amber (color 9), both off = white (color 15). The first model uses white. Inverse text is always black on white, independent of the switches. Source: Video-7 RGB-SL7 manual §1.1.4 and p. 3; AppleColor manual ch. 1 and the SW1/SW2 chart.
 
-**What 9c must not treat as "clean hi-res" alone.** Q10's phrase "clean hi-res, lo-res, and text" is the AN3-on picture. With AN3 off and 80COL off, the same card shows F/B text and F/B hi-res. Those modes are part of this card, and 9c implements them. The scan must carry the aux byte on those fetches even though 80COL is off; `Pocket2CapturedState` already snapshots aux when the extended 80-column device is present.
+**What 9c must not treat as "clean hi-res" alone.** Q10's phrase "clean hi-res, lo-res, and text" is the AN3-on picture. With AN3 off and 80COL off, the same card shows F/B text and F/B hi-res. Those modes are part of this card, and 9c implements them.
+
+**Aux color bytes are not in the current scan.** `ScanFetch.AuxBits` is zero for 40-column modes: `Pocket2VideoScanner` fills aux bits only when 80COL is on and the fetch is text or double hi-res. F/B 40-column text and F/B hi-res both run with 80COL off, so the current scan does not carry their aux color byte. `Pocket2CapturedState` does capture aux when the extended 80-column device is present. 9c has to carry that raw aux byte, both nibbles, on those fetches. The hi-res scan also drops bit 7 of an aux byte, and F/B colors use the whole byte.
 
 #### 8.2.2 Mode-register protocol
 
@@ -695,7 +697,7 @@ The 160-mode 4+3 split is an emulation mapping. The patent says the card emits t
 
 #### 8.2.5 What each fetch shows
 
-Bit order inside a graphics or DHGR byte is LSB first: bit 0 is the leftmost dot. Text uses the glyph row after inverse, flash, ALTCHAR, and ALTGLYPH, also LSB leftmost. Color numbers index §8.2.6.
+Bit order inside a graphics or DHGR byte is LSB first: bit 0 is the leftmost dot. Text uses the glyph row after inverse, flash, ALTCHAR, and ALTGLYPH, and that row is stored the other way: bit 6 is the leftmost dot. `ScanFetch` and `Composite560Out` already use that text order. 9c reads text glyph bits the same way, so the glyphs are not mirrored. Color numbers index §8.2.6.
 
 **Lo-res.** One fetch is one cell, 14×4 pixels of one flat color. The low nibble colors scanlines `y` where `(y & 4) == 0`; the high nibble colors the other four lines of the cell. Same nibble rule as the IIe lo-res display.
 
@@ -703,7 +705,7 @@ Bit order inside a graphics or DHGR byte is LSB first: bit 0 is the leftmost dot
 
 **6-color hi-res (AN3 on).** Bits 0–6 are seven pixels, each drawn 2 pixels wide. There is no half-dot delay and no carry from the previous byte. Bit 7 selects the palette and does not shift the byte. A set bit with a set neighbor is white; an isolated set bit is colored; a clear bit is black. On an even 280-pixel column the bit-7-clear color is violet (color 3) and the bit-7-set color is blue (color 6). On an odd column those colors are green (color 12) and orange (color 9). AppleWin's RGB hi-res path uses bit 7 as the palette select, colors a pixel from its neighbors, and does not apply the composite half-dot delay. Follow that. The Video-7 IIc manual lists both 6-color hi-res and 2-color hi-res; on the SL7, AN3 off with 80COL off selects F/B hi-res rather than a plain monochrome hi-res.
 
-**F/B hi-res and F/B text.** Defined in §8.2.1. Video-7 manual §7.2 and §7.5; AAL August 1986 worked example (aux `$12`, main `$55` draws magenta, dark blue, magenta, …).
+**F/B hi-res and F/B text.** Defined in §8.2.1. Text glyph bit 6 is the leftmost dot. F/B hi-res uses graphics bit order, bit 0 leftmost, and ignores bit 7. The aux color byte is the raw byte from the captured aux bank; it is not in `ScanFetch.AuxBits` today (§8.2.1). Video-7 manual §7.2 and §7.5; AAL August 1986 worked example (aux `$12`, main `$55` draws magenta, dark blue, magenta, …).
 
 **DHGR 560×192.** Aux bits 0–6, then main bits 0–6, LSB first. A set bit is white (color 15); a clear bit is black (color 0). Bit 7 is ignored. Video-7 manual §7.6.1; patent, "The 560×192 video mode".
 
