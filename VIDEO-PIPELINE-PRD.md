@@ -601,13 +601,166 @@ On a real IIe, the color burst is a 14-cycle sample of the color reference. The 
 
 - **Modeled as an optional motherboard device**, not a slot card: `[DeviceType("rgb-card")]`, added and configured by the profile. This is an approved simplification. Real cards sat in the auxiliary slot or tapped the video signal, and nothing software-visible depends on the slot.
 - It contributes `RgbOut : IVideoSignalSource<IRgbSignal>`, which colors the shared scan the way the card does and emits finished BGRA (§7.4). `Composite560Out` stays live alongside it.
-- **First model: Video-7 RGB (decided Q10).**
-  - **Physical output:** digital RGBI. `RgbOut` maps the card's 4-bit RGBI color numbers to BGRA through the card's fixed 16-color table. The palette lives in the output, not the monitor.
-  - **Double hi-res modes (4):** 16-color 140×192; 160×192 color; 560×192 monochrome; and mixed (per-byte color/mono).
-  - **Other modes:** clean, fringe-free color for hi-res, lo-res, and text.
-  - **Mode selection:** the 80COL/AN3 toggle protocol that the Video-7 shares with Le Chat Mauve and similar cards: with DHIRES set, toggling AN3 clocks the current 80COL state into the card's 2-bit mode register. The card watches those switches on the hot thread, updates its register, and records register changes through `IDisplaySwitchLog` as new `DisplaySwitch` values (`RgbMode0`, `RgbMode1`, appended by the card), so `RgbOut` replays mode changes per fetch like any other switch.
-  - **Built to extend:** the protocol decoder and mode register are shared code; later cards (Le Chat Mauve Eve/Féline, etc.) add their modes and color tables incrementally on the same `RgbOut` shape.
-  - **To verify during the epic:** the exact protocol sequence and bit order, the mode-number-to-mode mapping, the 160×192 mode's semantics, the mixed mode's per-byte rule, and the RGBI color table, against the Video-7 documentation and AppleWin's Video-7 implementation. The list above is the intended scope, not a verified hardware description.
+- **First model: Video-7 RGB-SL7 (decided Q10).** Apple's Extended 80-Column Text/AppleColor card is the same design sold under license. AppleWin treats the two as one card (`Apple` is an alias of `Video7_SL7`). The facts below are the record 9b, 9c, and 9d implement and golden-test from. AppleWin was used only as a behavioral reference; none of its code is reproduced here.
+- **Built to extend:** the protocol decoder and mode register are shared code; later cards (Le Chat Mauve Eve/Féline, etc.) add their modes and color tables incrementally on the same `RgbOut` shape.
+
+#### 8.2.1 Card variant and which modes belong to the first model
+
+The modeled card is the Video-7 RGB-SL7 / AppleColor card. Its RGB-only modes are part of the card, including the foreground/background modes that Apple's manual omits and the Video-7 manual documents.
+
+| Mode | How it is selected | What it shows | Slice |
+|---|---|---|---|
+| 40-column text, switch color | TEXT on, 80COL off, AN3 on (AN3 = 1) | Glyph bits 0–6, bit 6 leftmost, matching `ScanFetch` and `Composite560Out`. A set bit is the text-switch color; a clear bit is black. Inverse and flash cells (character bit 7 clear, after the character generator) are black on white. | 9c |
+| 80-column text | TEXT on, 80COL on | Same coloring and the same glyph bit order, 7 pixels per character, aux character then main character. Inverse is black on white. F/B color does not apply in 80-column text. | 9c |
+| F/B 40-column text | TEXT on, 80COL off, AN3 off | Main text page `$0400`–`$07FF` holds characters. Glyph bit 6 is the leftmost dot. Aux at the same address holds colors: high nibble foreground, low nibble background. A set glyph bit is foreground; a clear bit is background. | 9c |
+| Lo-res | TEXT off, HIRES off, 80COL off, AN3 on | 40×48 blocks, low nibble on the top four lines of the cell and high nibble on the bottom four, each block a flat color from §8.2.6. | 9c |
+| Lo-res mixed with F/B text | TEXT off, HIRES off, MIXED on, 80COL off, AN3 off | Lines 0–159 are lo-res. Lines 160–191 are F/B 40-column text. | 9c |
+| Double lo-res (MERES) | TEXT off, HIRES off, 80COL on, AN3 off (DHIRES; AN3 off) | 80×48 blocks. Aux nibble is the even column, main nibble the odd column. Low nibble is the top half of the cell, high nibble the bottom half. Apply the same aux-nibble rotate as §8.1.3. | 9c |
+| 6-color hi-res | TEXT off, HIRES on, AN3 on, and not (80COL on and AN3 off) | 280×192. Bit 7 selects the palette pair and does **not** delay the byte. See §8.2.5. | 9c |
+| F/B hi-res | TEXT off, HIRES on, 80COL off, AN3 off | Main hi-res bits are the picture, bit 7 ignored, no half-dot delay. Aux at the same address: high nibble foreground, low nibble background. A set bit is foreground; a clear bit is background. | 9c |
+| DHGR 560×192 mono | DHGR fetch, mode register 3 | §8.2.5 | 9d |
+| DHGR 140×192 color | DHGR fetch, mode register 0 | §8.2.5 | 9d |
+| DHGR 160×192 color | DHGR fetch, mode register 1 | §8.2.5 | 9d |
+| DHGR mixed | DHGR fetch, mode register 2 | §8.2.5 | 9d |
+
+A DHGR fetch is TEXT off, HIRES on, 80COL on, and AN3 off. The four DHGR interpretations apply only then. The mode register itself can be programmed at any time (§8.2.2).
+
+Mixed graphics (MIXED on, TEXT off) use graphics on lines 0–159 and text on lines 160–191, with the text rule taken from 80COL and AN3 at those fetches: 80-column switch-color text when 80COL is on; F/B 40-column text when 80COL is off and AN3 is off; switch-color 40-column text when 80COL is off and AN3 is on. DHGR mixed-with-text uses 80-column switch-color text, because DHGR requires 80COL on.
+
+**Text color switches.** Two switches on the card select the normal-text color: both on = green (color 12), switch 1 on and switch 2 off = blue (color 6), switch 1 off and switch 2 on = amber (color 9), both off = white (color 15). The first model uses white. Inverse text is always black on white, independent of the switches. Source: Video-7 RGB-SL7 manual §1.1.4 and p. 3; AppleColor manual ch. 1 and the SW1/SW2 chart.
+
+**What 9c must not treat as "clean hi-res" alone.** Q10's phrase "clean hi-res, lo-res, and text" is the AN3-on picture. With AN3 off and 80COL off, the same card shows F/B text and F/B hi-res. Those modes are part of this card, and 9c implements them.
+
+**Aux color bytes are not in the current scan.** `ScanFetch.AuxBits` is zero for 40-column modes: `Pocket2VideoScanner` fills aux bits only when 80COL is on and the fetch is text or double hi-res. F/B 40-column text and F/B hi-res both run with 80COL off, so the current scan does not carry their aux color byte. `Pocket2CapturedState` does capture aux when the extended 80-column device is present. 9c has to carry that raw aux byte, both nibbles, on those fetches. The hi-res scan also drops bit 7 of an aux byte, and F/B colors use the whole byte.
+
+#### 8.2.2 Mode-register protocol
+
+The card has a 2-bit shift register. Call the bits F1 and F2. The register value used below is `mode = (F2 << 1) | F1`, so F1 is the low bit and F2 is the high bit.
+
+- **Clock edge.** AN3 changing from clear to set clocks the register. On the IIe that is an access to `$C05E` (AN3 off) followed later by an access to `$C05F` (AN3 on). The clock samples 80COL as it stands at the `$C05F` access. A `$C05F` that does not follow a `$C05E`, and a repeated access that does not change AN3, do not clock. A `$C05E` alone does not clock.
+- **Bit clocked in.** The bit shifted in is the inverse of 80COL: 1 when 80COL is off, 0 when 80COL is on. The auxiliary-slot signal the card sees is `~80COL`.
+- **Shift direction.** The new bit enters F1, and the previous F1 moves to F2. After two clocks the first bit clocked is in F2 and the second is in F1.
+- **Width.** Two bits. No other switch is an input to the register. TEXT, MIXED, HIRES, PAGE2, and 80STORE do not gate the clock. DHIRES does not gate the clock: DHIRES *is* AN3 off, and the manuals' driver sequences toggle AN3 while programming the register, so requiring DHIRES to be set would make the documented sequences impossible.
+- **Other switches.** 80COL (`$C00C` off, `$C00D` on) is the data input. AN3 (`$C05E` off, `$C05F` on) is the clock. Reads and writes both operate AN3; 80COL is write-only.
+- **Logging.** The card watches 80COL and AN3 on the emulator thread. When the register changes, it records `RgbMode0` (F1) and `RgbMode1` (F2) through `IDisplaySwitchLog`. `RgbMode0` is the low bit. A sequence that leaves the register unchanged logs nothing. `RgbOut` replays those events per fetch.
+
+Mode mapping, after the clocks:
+
+| F2 | F1 | `mode` | DHGR interpretation | AppleColor name |
+|---|---|---|---|---|
+| 0 | 0 | 0 | 140×192, 16 colors | Mode 2 |
+| 0 | 1 | 1 | 160×192, 16 colors | (undocumented in Apple's manual; present on the hardware) |
+| 1 | 0 | 2 | Mixed 560 and 140 | Mode 3 |
+| 1 | 1 | 3 | 560×192 monochrome | Mode 1 |
+
+Canonical sequences. Each "clock" is `$C05E` then `$C05F`. The final `$C05E` enables DHGR and does not clock. `$C00D` is 80COL on; `$C00C` is 80COL off.
+
+| Mode | Sequence | Register after the clocks |
+|---|---|---|
+| 140×192 | `$C00D`, clock, clock, `$C05E` | 0 (two 0 bits) |
+| 160×192 | `$C00D`, clock, `$C00C`, clock, `$C05E` | 1 |
+| Mixed | `$C00C`, clock, `$C00D`, clock, `$C05E` | 2 |
+| 560×192 | `$C00C`, clock, clock, `$C00D`, `$C05E` | 3 |
+
+The manuals also set HIRES, clear MIXED, and set 80STORE before these sequences. Those steps put the machine in full-screen hi-res so the new DHGR picture is visible. They are not conditions of the clock. AppleWin clocks on the `$C05E`→`$C05F` transition and shifts in `!80COL`, with no DHIRES precondition. That matches the patent and the Video-7 sequences. Follow that.
+
+**Sources.** US patent 4,631,692, "Detailed Description" and claims 5–6 (AN3 clocks, `~80COL` is the data, Table I sequences, F2/F1 map). Video-7 RGB-SL7 manual §6.4, §7.6.1–§7.6.3, and Appendix A (reset-then-set AN3; Flg1/Flg2; Appendix A bit columns). AppleColor manual ch. 6 (Mode 1, Mode 2, and Mode 3 sequences). AppleWin `RGB_SetVideoMode` behavior: clock only on `$C05E` then `$C05F`, shift in the inverse of 80COL, mode 0/1/2/3 = 140/160/mixed/560.
+
+**Disagreements.**
+
+- The earlier text of this section said the clock happens "with DHIRES set" and on "toggling AN3". The patent, the Video-7 sequences, and AppleWin clock on the AN3 clear-to-set edge, and they do not require DHIRES. This section follows the patent.
+- A 1986 AAL article says the register is clocked by lowering AN3. The patent, both card manuals' "reset and then set AN3" wording, and AppleWin clock on the following rise. This section follows the patent.
+- Video-7 RGB-SL7 manual §7.6.4 prints the mixed-mode sequence as two clocks with 80COL off, and says that sequence sets both flags to 1. That is the 560×192 sequence. The same manual's Appendix A lists mixed as F2=1, F1=0, and the patent and the AppleColor manual give the mixed sequence as 80COL off, clock, 80COL on, clock. This section follows Appendix A, the patent, and the AppleColor manual.
+- The patent's prose address list swaps some `$C05E`/`$C05F`/`$C00C` meanings. The IIe soft-switch addresses in the card manuals are the ones to implement: `$C05E` AN3 off, `$C05F` AN3 on, `$C00C` 80COL off, `$C00D` 80COL on.
+- AppleWin issue 850 records erratic clocking on one Le Chat Mauve IIc adapter. That adapter is out of scope. The IIe card follows the patent.
+
+#### 8.2.3 Power-on and reset
+
+- **Power-on.** F1 and F2 come up set, so the mode register is 3 (560×192 monochrome). Patent 4,631,692: the shift-register set inputs are tied to a power-on RC circuit, and the hardware powers on in 560×192. Video-7 RGB-SL7 manual §7.6.1: 560×192 is the default double hi-res mode at power-up. A program that enables DHGR without the AN3 clock sequence therefore shows monochrome DHGR. That is the hardware result reported for Neuromancer and the Wings of Fury title screen on an AppleColor card (AppleWin issue 1435 and the Reddit report it cites).
+- **Machine reset.** Reset does not change F1 or F2. The patent's set circuit is a power-on RC network, and the IIe RESET line is not the auxiliary-slot power-on event. AN3 itself comes up set (AN3 on) at power-up and at reset (Video-7 manual §6.4), which turns DHGR off, but the register keeps its value. The next DHGR enable shows whatever mode was last clocked in, or 560×192 if nothing has been clocked since power-on.
+- **AppleWin disagrees.** AppleWin initializes the mode to 0 (140×192) and `RGB_ResetState` sets it back to 0, including on machine reset. Issue 1435 is open against that default. This record follows the patent and the Video-7 manual, not AppleWin's default. 9b's power-on and reset tests use register value 3, and a reset leaves the register unchanged.
+
+#### 8.2.4 Output geometry
+
+Every mode emits one `RgbSignal` of **560×192**, stride 560, finished BGRA8888, alpha `0xFF`. The card's pixel clock is the IIe 14.318 MHz dot clock, and 560 is the active-line width already used by `Composite560Out`. Narrower modes are expanded onto that grid so every mode shares one frame size. `RgbFrameProvider` passes the signal through at 560×192 (§9.1). Scanlines are not doubled; doubling is a composite-provider choice.
+
+| Mode | Native layout | Expansion onto 560×192 |
+|---|---|---|
+| 40-column text, F/B text, lo-res, hi-res, F/B hi-res | 40 cells | 14 pixels per cell |
+| 80-column text, double lo-res | 80 cells | 7 pixels per cell |
+| DHGR 560 mono | 560 one-dot pixels | 1 pixel per dot |
+| DHGR 140 color | 140 color pixels | 4 pixels per color |
+| DHGR mixed | 560 dots, color runs in 4-dot groups | 1 pixel per dot |
+| DHGR 160 color | 160 color pixels, two per byte | Each byte occupies 7 pixels: low nibble 4 pixels, high nibble 3 pixels |
+
+The 160-mode 4+3 split is an emulation mapping. The patent says the card emits two 4-bit codes during each 7-dot byte time and allows either code to be first. It does not say how a digital framebuffer should divide 7 dots. 4+3 keeps the low nibble first, matching the memory order in §8.2.5, and fills the shared 560-wide line. AppleWin's RGB path instead NTSC-decodes 160-mode bytes and squashes or clips them into 560 pixels. That path is not a model of the card's chunky mode. Follow the chunky mapping above.
+
+#### 8.2.5 What each fetch shows
+
+Bit order inside a graphics or DHGR byte is LSB first: bit 0 is the leftmost dot. Text uses the glyph row after inverse, flash, ALTCHAR, and ALTGLYPH, and that row is stored the other way: bit 6 is the leftmost dot. `ScanFetch` and `Composite560Out` already use that text order. 9c reads text glyph bits the same way, so the glyphs are not mirrored. Color numbers index §8.2.6.
+
+**Lo-res.** One fetch is one cell, 14×4 pixels of one flat color. The low nibble colors scanlines `y` where `(y & 4) == 0`; the high nibble colors the other four lines of the cell. Same nibble rule as the IIe lo-res display.
+
+**Double lo-res.** Aux then main, 7 pixels each. Rotate each aux nibble left by one bit before using it as a color, as §8.1.3 requires for the IIe. The Video-7 manual §7.4 describes even columns from aux and odd columns from main, and does not mention the rotate. The rotate is IIe video timing, and AppleWin applies it on the RGB double lo-res path. Follow the IIe rule.
+
+**6-color hi-res (AN3 on).** Bits 0–6 are seven pixels, each drawn 2 pixels wide. There is no half-dot delay and no carry from the previous byte. Bit 7 selects the palette and does not shift the byte. A set bit with a set neighbor is white; an isolated set bit is colored; a clear bit is black. On an even 280-pixel column the bit-7-clear color is violet (color 3) and the bit-7-set color is blue (color 6). On an odd column those colors are green (color 12) and orange (color 9). AppleWin's RGB hi-res path uses bit 7 as the palette select, colors a pixel from its neighbors, and does not apply the composite half-dot delay. Follow that. The Video-7 IIc manual lists both 6-color hi-res and 2-color hi-res; on the SL7, AN3 off with 80COL off selects F/B hi-res rather than a plain monochrome hi-res.
+
+**F/B hi-res and F/B text.** Defined in §8.2.1. Text glyph bit 6 is the leftmost dot. F/B hi-res uses graphics bit order, bit 0 leftmost, and ignores bit 7. The aux color byte is the raw byte from the captured aux bank; it is not in `ScanFetch.AuxBits` today (§8.2.1). Video-7 manual §7.2 and §7.5; AAL August 1986 worked example (aux `$12`, main `$55` draws magenta, dark blue, magenta, …).
+
+**DHGR 560×192.** Aux bits 0–6, then main bits 0–6, LSB first. A set bit is white (color 15); a clear bit is black (color 0). Bit 7 is ignored. Video-7 manual §7.6.1; patent, "The 560×192 video mode".
+
+**DHGR 140×192.** Concatenate aux bits 0–6 and main bits 0–6 across the line, LSB first, bit 7 ignored. Color pixel *n* uses bits `4n` through `4n+3`. The 4-bit value has the earliest bit as its least-significant bit. The color number is that value rotated right by one bit. Each color pixel is 4 output pixels wide. Video-7 manual §7.6.2 Table 1 and the rotate-right sentence; patent, "The 140×192 video mode" (groups of four serial bits). AppleWin's comment says the DHGR color is rotated right one bit; the expression beside that comment rotates left. Follow the Video-7 manual.
+
+**DHGR 160×192.** Each byte is two pixels. The low nibble is the left pixel and the high nibble is the right pixel. The nibble value is the color number, with no rotate. Aux byte first, then main byte. Video-7 manual §7.6.3; AAL August 1986 (aux `$21`, main `$43` draws magenta, dark blue, purple, dark green). Expansion onto 560 pixels is §8.2.4.
+
+**DHGR mixed.** Bit 7 of each byte selects the interpretation of that byte's bits 0–6. Bit 7 clear: seven monochrome dots, white for 1 and black for 0. Bit 7 set: those seven bits are color bits in the 140-mode stream. Video-7 manual §7.6.4; patent, "The mix mode". AppleWin uses the same polarity (bit 7 set means color).
+
+Color cells are 4 bits wide and can cross a byte boundary. The patent does not specify the crossing. AppleWin PR 837 records the rule observed on a Video-7-licensed adapter, and 9d follows that rule so mixed pictures match the hardware:
+
+- While the current byte is a color byte, emit 140-mode color pixels from the continuous bit stream, 4 dots each, including a pixel that started in the previous byte.
+- When a color pixel runs into a monochrome byte, stop the color pixel at the byte boundary. The monochrome byte's dots are 1 pixel wide.
+- When a monochrome run enters a color byte, repeat the last monochrome dot until the next color pixel starts, then resume 4-dot color pixels.
+
+Until 9d lands, 9c's DHGR placeholder is the power-on mode: 560×192 monochrome, as §8.2.3. It is not 140×192 color.
+
+#### 8.2.6 Color table
+
+The card emits a 4-bit color number. The RGB monitor turns that number into light. AppleColor 100 does that with its own decoder, so a photographed monitor is not a single set of RGB bytes. `RgbOut` still has to emit concrete pixels. The table below is Apple IIgs Technical Note #63, "Master Color Values" (the 16 IIe color numbers, each 12-bit master value expanded by repeating each nibble). Those are Apple's published RGB values for these color numbers, black is `0xFF000000`, white is `0xFFFFFFFF`, and gray 1 differs from gray 2.
+
+Pixel values are `uint` `0xAARRGGBB`, the same convention as `DisplayColors` constants (magenta `0xFFDD0033` is RGB 221, 0, 51). On little-endian the bytes in memory are B, G, R, A.
+
+| Number | Name | R | G | B | BGRA8888 |
+|---|---|---|---|---|---|
+| 0 | Black | 0 | 0 | 0 | `0xFF000000` |
+| 1 | Magenta / deep red | 221 | 0 | 51 | `0xFFDD0033` |
+| 2 | Dark blue | 0 | 0 | 153 | `0xFF000099` |
+| 3 | Purple | 221 | 34 | 221 | `0xFFDD22DD` |
+| 4 | Dark green | 0 | 119 | 34 | `0xFF007722` |
+| 5 | Gray 1 | 85 | 85 | 85 | `0xFF555555` |
+| 6 | Medium blue | 34 | 34 | 255 | `0xFF2222FF` |
+| 7 | Light blue | 102 | 170 | 255 | `0xFF66AAFF` |
+| 8 | Brown | 136 | 85 | 0 | `0xFF885500` |
+| 9 | Orange / amber | 255 | 102 | 0 | `0xFFFF6600` |
+| 10 | Gray 2 | 170 | 170 | 170 | `0xFFAAAAAA` |
+| 11 | Pink | 255 | 153 | 136 | `0xFFFF9988` |
+| 12 | Green | 17 | 221 | 0 | `0xFF11DD00` |
+| 13 | Yellow | 255 | 255 | 0 | `0xFFFFFF00` |
+| 14 | Aquamarine | 68 | 255 | 153 | `0xFF44FF99` |
+| 15 | White | 255 | 255 | 255 | `0xFFFFFFFF` |
+
+Color names match the Video-7 manual §4.4.2 and the AppleColor manual Table 5-3 (Video-7 says Magenta, Grey 1, Med. Blue, Green; Apple says Magenta, Gray 1, Medium Blue, Light Green). Neither manual publishes RGB bytes.
+
+**Disagreements.** AppleWin's RGB-card path uses its NTSC-derived palette, not this table, and Le Chat Mauve Féline uses a third palette sampled from a capture. This repo's `DisplayColors` lo-res constants are the composite path: black is `0xFF101010`, white is `0xFFF0F0F0`, and both grays are `0xFF808080`. 9c goldens use the table in this section, not `DisplayColors` and not AppleWin's palette.
+
+#### 8.2.7 Sources checked
+
+- US patent 4,631,692, Video-7, "RGB interface": power-on 560×192, AN3 clock, inverted 80COL data, F2/F1 mode map, 140/160/560/mix implementations, mix bit-7 rule. <https://www.freepatentsonline.com/4631692.html>
+- Video-7, *64K RGB Interface Manual* for the Apple IIe (RGB-SL7): text switches, F/B text, F/B hi-res, MERES, DHGR modes, AN3 sequences, Appendix A. <https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/video/Video-7%20RGB-SL7.pdf>
+- Video-7, *RGB Interface Manual* for the Apple IIc: color names, inverse text always black on white, 560/140/mix driver modes. The IIc adapter has no 160×192 mode; it is not the modeled card. <https://www.mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/video/Video7%20for%20Apple%20IIc%20Manual.pdf>
+- Apple, *Extended 80-Column Text/AppleColor Card Manual*: Mode 1/2/3 sequences, text switches, color names. <https://mirrors.apple2.org.za/Apple%20II%20Documentation%20Project/Interface%20Cards/Apple%20IIe/Apple%20IIe%20Extended%2080%20Column%20RGB%20Card/Manuals/Apple%20Ext80ColumnAppleColorCardHR%20Manual.pdf>
+- David C. Johnson, "Convert Lo-Res Pictures to Double Hi-Res", AAL, August 1986: 160-mode nibble order and F/B hi-res example. <http://www.txbobsc.com/aal/1986/aal8608.html>
+- Apple IIgs Technical Note #63, "Master Color Values": the BGRA table. <https://apple2.gs/technotes/tn/iigs/TN.IIGS.063.txt>
+- AppleWin, behavioral reference only: `RGBMonitor.cpp` mode clock, mode numbers, mixed-mode boundary behavior, F/B selection, hi-res without half-dot delay, double lo-res aux rotate, reset-to-140; `NTSC.cpp` SL7 F/B mode selection; `Video.cpp` reset calling the RGB reset. Issues 819, 850, 851, 1435 and PRs 826 and 837. <https://github.com/AppleWin/AppleWin/blob/master/source/RGBMonitor.cpp>
 
 ### 8.3 Apple IIgs (placeholder)
 
@@ -844,7 +997,7 @@ All tests run without Avalonia except the `VideoWindow` ones. Each test runs on 
 26. **Layering.** An architecture test asserts that `BadMango.Emulator.Rendering` and `BadMango.Emulator.Devices` don't reference any `Avalonia*` assembly.
 27. **Write-log hook (reserved).** In v1, `CapturedFrame.WriteLog` is always empty and capture cost is unchanged. A test hands the scanner a captured frame with a synthetic write log (a line rewritten mid-frame) and asserts the lines above the write show the old bytes and the lines below show the new ones, so the merge in §7.3 works before any capture records writes.
 28. **Provider options.** Each phosphor and RGB provider's default `Options` equals its exact options. The default NTSC options are filtered YIQ with crisp text and crisp lo-res. Frame goldens are pinned to the option set they name. Two consumers with equal options share one provided frame; different options get separate cache entries. Constructing a provider with a not-yet-implemented option throws `NotSupportedException`.
-29. **RGB outputs emit finished BGRA.** `RgbOut` maps each Video-7 RGBI color number through the card's fixed table (golden per mode once the table is verified, §8.2), and `RgbFrameProvider` with exact `RgbOptions` returns those pixels bit-for-bit.
+29. **RGB outputs emit finished BGRA.** `RgbOut` maps each Video-7 color number through the table in §8.2.6 (golden per mode), and `RgbFrameProvider` with exact `RgbOptions` returns those pixels bit-for-bit.
 30. **Recorder.** With the recorder on and a deliberately slow drain, every published sequence is either recorded or counted in `RecorderDroppedFrames`, none twice, and the emulator thread never blocks or allocates. With it off, no slot is ever pinned.
 31. **Lease safety.**
     - Two consumers hold the same cached frame; one disposes its lease twice and also disposes a copy. The other's `Pixels` stays valid and the buffer isn't freed until it disposes.
@@ -880,7 +1033,7 @@ Each step builds and tests green on its own (`dotnet build BackPocketEmulator.sl
    - Add `video stats`, `video screenshot`, `video signal`, and `video switches`.
    - Delete `Pocket2VideoRenderer`, `IVideoRenderer`, `IVideoSession`, `DisplayColorMode`, and `DisplayMemorySnapshot`.
    - Tests §14.24 and §14.26. **This step completes #325.**
-9. **RGB card (separate epic): Video-7 RGB first.** Add the `rgb-card` motherboard device with the shared 80COL/AN3 mode-protocol decoder, its mode-register switch logging, and `RgbOut` with the Video-7 RGBI color table, covering the four DHGR modes plus clean hi-res, lo-res, and text color (§8.2). Verify the protocol, modes, and table against the Video-7 documentation and AppleWin first. Tests §14.11, §14.29, and the rest of §14.25. `RgbFrameProvider` already exists from step 6.
+9. **RGB card (separate epic): Video-7 RGB first.** Add the `rgb-card` motherboard device with the shared 80COL/AN3 mode-protocol decoder, its mode-register switch logging, and `RgbOut` with the Video-7 color table, covering the four DHGR modes plus hi-res, lo-res, text, and the card's foreground/background modes (§8.2). The protocol, modes, and table are recorded in §8.2. Tests §14.11, §14.29, and the rest of §14.25. `RgbFrameProvider` already exists from step 6.
 
 Later, independent of the steps above: the beam-racing write log (§7.2.1) and the every-frame recorder (§11.6), each as its own issue when wanted.
 
@@ -928,7 +1081,7 @@ None. Every question raised by this PRD so far is decided or deferred.
 | Q5 | **GPU frame providers are allowed in the UI redo.** They are still `IFrameProvider<ICompositeSignal>`; the CPU providers and their goldens remain the reference. | See §11.5. |
 | Q7 | **No idealized, fringe-free composite provider.** Providers stay physical; the RGB card is the real path to clean color. | See §7.5, §8.2. |
 | Q8 | **Monitor fidelity: phosphor and RGB stay exact; NTSC defaults to the filtered picture, with room reserved.** Every provider carries an immutable `FrameProviderOptions` record. Phosphor and RGB defaults are exact. NTSC defaults to `NtscDecoder.FilteredYiq` with crisp text and crisp lo-res. Goldens are pinned to the option set they name. Later fidelity work adds option values or additional providers. | See §7.5, §9.1, §14.28. |
-| Q10 | **Video-7 RGB is modeled first**: its four DHGR modes (16-color 140×192, 160×192 color, 560×192 mono, mixed) plus clean hi-res, lo-res, and text color, selected through the 80COL/AN3 toggle protocol shared with Le Chat Mauve and similar cards, so later cards add modes incrementally. | Details are to be verified against Video-7 documentation and AppleWin during the step-9 epic. See §8.2, §15 step 9. |
+| Q10 | **Video-7 RGB is modeled first**: its four DHGR modes (16-color 140×192, 160×192 color, 560×192 mono, mixed) plus hi-res, lo-res, and text color, selected through the 80COL/AN3 protocol shared with Le Chat Mauve and similar cards, so later cards add modes incrementally. The modeled card also has the foreground/background text and hi-res modes (§8.2.1). | Verified in §8.2 against the Video-7 manuals, the AppleColor manual, patent 4,631,692, and AppleWin's behavior. See §8.2, §15 step 9. |
 | RGB pixels | **RGB and newer outputs emit finished BGRA8888; palette mapping is the output's job.** `RgbOut` applies the Video-7's fixed 16-color RGBI table (the card physically output digital RGBI); `AppleIIgsRgbOut` applies the VGC's 12-bit palette; future HDMI/DisplayPort outputs likewise. `RgbFrameProvider` is a pass-through plus optional cosmetic options. Composite outputs emit dots and the monitor decodes color. | Mirrors the hardware: the card or chip did the color lookup, and an RGB monitor just displays it. See §7.4, §8.2, §8.3, §9.1. |
 
 ### Decided (Josh, 2026-12-22)
@@ -950,3 +1103,6 @@ None. Every question raised by this PRD so far is decided or deferred.
 - David Empson, "Color burst" (comp.sys.apple2): the Apple II does generate color burst for the text lines in mixed mode; the IIgs on an RGB monitor can show the text lines in fixed color. <https://www.mirrors.apple2.org.za/ground.icaen.uiowa.edu/MiscInfo/Empson/color.burst>
 - AppleWin issue #763, "PAL Color Monitor support": discussion of mixed-mode text fringing on NTSC versus PAL output, quoting Sather p. 8-16. <https://github.com/AppleWin/AppleWin/issues/763>
 - `specs/video/Apple II Video Display Specification.md` in this repository: mode memory layouts and timing.
+- US patent 4,631,692, Video-7 RGB interface: mode-register clock, power-on state, and the four DHGR interpretations. <https://www.freepatentsonline.com/4631692.html>
+- Video-7 RGB-SL7 manual and Apple Extended 80-Column Text/AppleColor Card manual: mode sequences, F/B modes, text switches, and color names. See §8.2.7.
+- Apple IIgs Technical Note #63, Master Color Values: the RGB values used for the Video-7 color numbers in §8.2.6. <https://apple2.gs/technotes/tn/iigs/TN.IIGS.063.txt>
