@@ -918,7 +918,7 @@
             "properties": {
                 "type": {
                     "type": "string",
-                    "description": "Device type identifier (e.g., 'speaker', 'keyboard', 'video', 'gameio', 'prodos-clock')"
+                    "description": "Device type identifier (e.g., 'speaker', 'keyboard', 'video', 'gameio', 'prodos-clock', 'rgb-card')"
                 },
                 "name": {
                     "type": "string",
@@ -955,7 +955,7 @@
                         },
                         "defaultOutput": {
                             "type": "string",
-                            "description": "Video device only. Output Name: composite or rgb. Defaults to composite. Compared ordinal-sensitively. rgb is accepted when the monitor pair is compatible; whether a given machine has an RGB output is a later step.",
+                            "description": "Video device only. Output Name: composite or rgb. Defaults to composite. Compared ordinal-sensitively. rgb is usable when the profile enables an rgb-card motherboard device and the monitor pair is compatible.",
                             "enum": ["composite", "rgb"],
                             "default": "composite"
                         }

@@ -205,6 +205,15 @@ public class MachineProfileSchemaTests
     }
 
     /// <summary>
+    /// The schema accepts an <c>rgb-card</c> motherboard entry.
+    /// </summary>
+    [Test]
+    public void RgbCardEntry_IsValid()
+    {
+        Assert.That(() => MachineProfileSchema.Validate(RgbCardProfile()), Throws.Nothing);
+    }
+
+    /// <summary>
     /// The schema rejects unknown video default values and a <c>colorMode</c> property.
     /// </summary>
     [Test]
@@ -632,6 +641,23 @@ public class MachineProfileSchemaTests
             + "\"memory\": { \"regions\": [ { \"name\": \"ram\", \"type\": \"ram\", \"start\": \"0x0000\", \"size\": \"0x1000\", \"permissions\": \"rwx\" } ] },"
             + "\"devices\": { \"motherboard\": [ { \"type\": \"video\", \"enabled\": true, \"config\": " + config + " } ] }"
             + "}";
+    }
+
+    private static string RgbCardProfile()
+    {
+        return """
+            {
+                "name": "schema-rgb-card",
+                "cpu": { "type": "65C02" },
+                "memory": { "regions": [ { "name": "ram", "type": "ram", "start": "0x0000", "size": "0x1000", "permissions": "rwx" } ] },
+                "devices": {
+                    "motherboard": [
+                        { "type": "video", "enabled": true },
+                        { "type": "rgb-card", "enabled": true }
+                    ]
+                }
+            }
+            """;
     }
 
     private static string SampleProfile()

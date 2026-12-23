@@ -201,6 +201,36 @@ public sealed class Pocket2VideoScannerTests
     }
 
     /// <summary>
+    /// Replayed RGB mode-register bits and AN3 appear on 40-column fetches. ScanMode stays
+    /// 40-column when AN3 changes, so composite output is unchanged.
+    /// </summary>
+    [Test]
+    public void Replay_RgbModeAndAn3_AreCarriedOnFortyColumnFetches()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default;
+        DisplaySwitchEvent[] events =
+        [
+            new(FetchCycle(10, 5), DisplaySwitch.RgbMode0, false),
+            new(FetchCycle(10, 8), DisplaySwitch.DoubleHiRes, false),
+        ];
+        ScanFrame scan = Scan(CreateFrame(start, events));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(scan.Line(10)[4].Mode, Is.EqualTo(ScanMode.Text40));
+            Assert.That(scan.Line(10)[4].RgbMode, Is.EqualTo(3));
+            Assert.That(scan.Line(10)[4].An3On, Is.False);
+            Assert.That(scan.Line(10)[5].RgbMode0, Is.False);
+            Assert.That(scan.Line(10)[5].RgbMode1, Is.True);
+            Assert.That(scan.Line(10)[5].RgbMode, Is.EqualTo(2));
+            Assert.That(scan.Line(10)[5].Mode, Is.EqualTo(ScanMode.Text40));
+            Assert.That(scan.Line(10)[8].An3On, Is.True);
+            Assert.That(scan.Line(10)[8].Mode, Is.EqualTo(ScanMode.Text40));
+            Assert.That(scan.Line(10)[8].RgbMode, Is.EqualTo(2));
+        });
+    }
+
+    /// <summary>
     /// TEXT at the burst sample suppresses the burst and marks the line as text. Graphics lines
     /// have burst only. Mixed text rows have burst and the text flag. A picture-time TEXT flip
     /// changes the following lines.

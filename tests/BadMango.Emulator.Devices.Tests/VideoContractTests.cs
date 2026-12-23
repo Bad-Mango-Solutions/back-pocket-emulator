@@ -56,6 +56,8 @@ public class VideoContractTests
                 nameof(DisplaySwitch.NoFlash2),
                 nameof(DisplaySwitch.AltGlyph1),
                 nameof(DisplaySwitch.AltGlyph2),
+                nameof(DisplaySwitch.RgbMode0),
+                nameof(DisplaySwitch.RgbMode1),
             }));
             Assert.That(Enum.GetNames<ScanlineFlags>(), Is.EqualTo(new[]
             {
