@@ -30,6 +30,8 @@ using BadMango.Emulator.Devices.Interfaces;
 /// those fields. Foreground/background 40-column text and foreground/background hi-res run
 /// with 80COL off and AN3 off, so those fetches carry the raw auxiliary color byte, both
 /// nibbles, including bit 7 of a hi-res auxiliary byte. Composite output ignores that byte.
+/// Double hi-res fetches keep the full auxiliary byte, including bit 7, so RGB mixed and
+/// 160-mode can read it. Composite output masks double hi-res aux bits with bits 0–6.
 /// </para>
 /// <para>
 /// <see cref="ScanlineFlags.ColorBurst"/> follows <c>TEXT</c> at the burst sample and stays set on
@@ -246,7 +248,7 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
                 ushort address = (ushort)(videoBase + offsets[index]);
                 byte mainByte = ReadAt(mainBank, address);
                 byte auxBits = wide
-                    ? (byte)(ReadAt(auxBank, address) & SevenBitMask)
+                    ? ReadAt(auxBank, address)
                     : (foregroundBackground ? ReadAt(auxBank, address) : (byte)0);
                 fetches[index] = StampRgb(
                     new ScanFetch((byte)(mainByte & SevenBitMask), auxBits, (mainByte & HiResDelayBit) != 0, mode),
@@ -428,7 +430,7 @@ public sealed class Pocket2VideoScanner : IVideoScanner<Pocket2CapturedState>
         if (switches[DisplaySwitch.HiRes])
         {
             byte auxBits = wide
-                ? (byte)(ReadCaptured(address, workspaceReady, aux, auxWorkspace) & SevenBitMask)
+                ? ReadCaptured(address, workspaceReady, aux, auxWorkspace)
                 : (foregroundBackground ? ReadCaptured(address, workspaceReady, aux, auxWorkspace) : (byte)0);
             return StampRgb(
                 new ScanFetch((byte)(mainByte & SevenBitMask), auxBits, (mainByte & HiResDelayBit) != 0, mode),
