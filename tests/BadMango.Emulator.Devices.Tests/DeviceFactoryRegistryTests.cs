@@ -48,6 +48,17 @@ public class DeviceFactoryRegistryTests
     }
 
     /// <summary>
+    /// Verifies that EnsureInitialized discovers the RGB card factory.
+    /// </summary>
+    [Test]
+    public void EnsureInitialized_DiscoversRgbCardFactory()
+    {
+        DeviceFactoryRegistry.EnsureInitialized();
+
+        Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("rgb-card"));
+    }
+
+    /// <summary>
     /// Verifies that EnsureInitialized discovers slot card factories.
     /// </summary>
     [Test]

@@ -44,12 +44,38 @@ public sealed class VideoProfileDefaultsParserTests
     [TestCase("""{"defaultMonitor":"greenscale"}""", "composite", "greenscale")]
     [TestCase("""{"defaultMonitor":"amberscale"}""", "composite", "amberscale")]
     [TestCase("""{"defaultOutput":"composite","defaultMonitor":"ntsc"}""", "composite", "ntsc")]
-    [TestCase("""{"defaultOutput":"rgb"}""", "rgb", "rgb")]
-    [TestCase("""{"defaultOutput":"rgb","defaultMonitor":"rgb"}""", "rgb", "rgb")]
     public void CompatiblePairs_Parse(string config, string output, string monitor)
     {
         VideoProfileDefaults defaults = VideoProfileDefaultsParser.Resolve(ProfileWithVideo(config));
         Assert.That(defaults, Is.EqualTo(new VideoProfileDefaults(output, monitor)));
+    }
+
+    /// <summary>
+    /// <c>defaultOutput: rgb</c> resolves when the profile enables the RGB card.
+    /// </summary>
+    /// <param name="config">The video device config object.</param>
+    [TestCase("""{"defaultOutput":"rgb"}""")]
+    [TestCase("""{"defaultOutput":"rgb","defaultMonitor":"rgb"}""")]
+    public void DefaultOutputRgb_WithRgbCard_ResolvesRgbRgb(string config)
+    {
+        VideoProfileDefaults defaults = VideoProfileDefaultsParser.Resolve(ProfileWithVideoAndRgbCard(config));
+        Assert.That(defaults, Is.EqualTo(new VideoProfileDefaults("rgb", "rgb")));
+    }
+
+    /// <summary>
+    /// <c>defaultOutput: rgb</c> without an enabled RGB card is a validation error.
+    /// </summary>
+    [Test]
+    public void DefaultOutputRgb_WithoutRgbCard_Throws()
+    {
+        InvalidOperationException? error = Assert.Throws<InvalidOperationException>(
+            () => VideoProfileDefaultsParser.Resolve(ProfileWithVideo("""{"defaultOutput":"rgb"}""")));
+        Assert.Multiple(() =>
+        {
+            Assert.That(error!.Message, Does.Contain("defaultOutput"));
+            Assert.That(error.Message, Does.Contain("rgb"));
+            Assert.That(error.Message, Does.Contain("rgb-card"));
+        });
     }
 
     /// <summary>
@@ -116,8 +142,13 @@ public sealed class VideoProfileDefaultsParserTests
     [TestCase("""{"defaultOutput":"rgb","defaultMonitor":"greyscale"}""", "greyscale")]
     public void IncompatiblePair_Throws(string config, string monitor)
     {
+        bool rgbOutput = config.Contains("defaultOutput", StringComparison.Ordinal)
+            && config.Contains("\"rgb\"", StringComparison.Ordinal);
+        MachineProfile profile = rgbOutput
+            ? ProfileWithVideoAndRgbCard(config)
+            : ProfileWithVideo(config);
         InvalidOperationException? error = Assert.Throws<InvalidOperationException>(
-            () => VideoProfileDefaultsParser.Resolve(ProfileWithVideo(config)));
+            () => VideoProfileDefaultsParser.Resolve(profile));
         Assert.Multiple(() =>
         {
             Assert.That(error!.Message, Does.Contain("defaultMonitor"));
@@ -176,6 +207,28 @@ public sealed class VideoProfileDefaultsParserTests
             Devices = new DevicesProfile
             {
                 Motherboard = [VideoEntry(config, enabled)],
+            },
+        };
+    }
+
+    private static MachineProfile ProfileWithVideoAndRgbCard(string? config)
+    {
+        return new MachineProfile
+        {
+            Name = "video-defaults-rgb",
+            Cpu = new CpuProfileSection { Type = "65C02" },
+            Memory = new MemoryProfileSection(),
+            Devices = new DevicesProfile
+            {
+                Motherboard =
+                [
+                    VideoEntry(config, enabled: true),
+                    new MotherboardDeviceEntry
+                    {
+                        Type = "rgb-card",
+                        Enabled = true,
+                    },
+                ],
             },
         };
     }

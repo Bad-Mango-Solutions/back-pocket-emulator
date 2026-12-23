@@ -121,6 +121,20 @@ public sealed class IOPageDispatcher
     }
 
     /// <summary>
+    /// Gets the read handler currently registered at <paramref name="offset"/>, if any.
+    /// </summary>
+    /// <param name="offset">Offset within $C000-$C0FF (0x00-0xFF).</param>
+    /// <returns>The registered read handler, or <see langword="null"/> when the offset is unhandled.</returns>
+    public SoftSwitchReadHandler? GetReadHandler(byte offset) => readHandlers[offset];
+
+    /// <summary>
+    /// Gets the write handler currently registered at <paramref name="offset"/>, if any.
+    /// </summary>
+    /// <param name="offset">Offset within $C000-$C0FF (0x00-0xFF).</param>
+    /// <returns>The registered write handler, or <see langword="null"/> when the offset is unhandled.</returns>
+    public SoftSwitchWriteHandler? GetWriteHandler(byte offset) => writeHandlers[offset];
+
+    /// <summary>
     /// Registers a read handler for a specific offset only when no handler is currently registered.
     /// </summary>
     /// <param name="offset">Offset within $C000-$C0FF (0x00-0xFF).</param>

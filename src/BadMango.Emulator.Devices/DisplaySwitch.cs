@@ -8,7 +8,7 @@ namespace BadMango.Emulator.Devices;
 /// A display-affecting switch that can change during a frame.
 /// </summary>
 /// <remarks>
-/// RGB-card and IIgs switches are appended by those devices' specs. They are not members yet.
+/// RGB-card switches are appended here. IIgs switches are appended by that device's spec.
 /// </remarks>
 public enum DisplaySwitch : byte
 {
@@ -71,4 +71,14 @@ public enum DisplaySwitch : byte
     /// ALTGLYPH for glyph bank 2. Owned by the character device.
     /// </summary>
     AltGlyph2,
+
+    /// <summary>
+    /// RGB card mode-register bit F1, the low bit. Owned by the RGB card.
+    /// </summary>
+    RgbMode0,
+
+    /// <summary>
+    /// RGB card mode-register bit F2, the high bit. Owned by the RGB card.
+    /// </summary>
+    RgbMode1,
 }

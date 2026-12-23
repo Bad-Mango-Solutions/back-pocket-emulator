@@ -40,9 +40,14 @@ internal static class VideoProfileDefaultsParser
     internal const string CompositeOutput = "composite";
 
     /// <summary>
-    /// RGB output name. Accepted before a machine grows an RGB connector.
+    /// RGB output name. Usable when the profile enables the RGB card.
     /// </summary>
     internal const string RgbOutput = "rgb";
+
+    /// <summary>
+    /// Motherboard device type for the optional RGB card.
+    /// </summary>
+    internal const string RgbCardDeviceType = "rgb-card";
 
     /// <summary>
     /// Default monitor for a composite output.
@@ -64,15 +69,16 @@ internal static class VideoProfileDefaultsParser
     /// </returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="profile"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when a present key is not a string, names an unknown output or monitor, or
-    /// names a monitor that is incompatible with the output.
+    /// Thrown when a present key is not a string, names an unknown output or monitor,
+    /// names a monitor that is incompatible with the output, or names <c>rgb</c> when
+    /// the profile has no enabled RGB card.
     /// </exception>
     internal static VideoProfileDefaults? TryResolve(MachineProfile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
         MotherboardDeviceEntry? video = FindFirstEnabledVideo(profile);
-        return video is null ? null : ResolveConfig(video.Config);
+        return video is null ? null : ResolveConfig(profile, video.Config);
     }
 
     /// <summary>
@@ -82,8 +88,9 @@ internal static class VideoProfileDefaultsParser
     /// <returns>The resolved pair. A missing video entry or config uses composite and ntsc.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="profile"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when a present key is not a string, names an unknown output or monitor, or
-    /// names a monitor that is incompatible with the output.
+    /// Thrown when a present key is not a string, names an unknown output or monitor,
+    /// names a monitor that is incompatible with the output, or names <c>rgb</c> when
+    /// the profile has no enabled RGB card.
     /// </exception>
     internal static VideoProfileDefaults Resolve(MachineProfile profile)
     {
@@ -103,12 +110,30 @@ internal static class VideoProfileDefaultsParser
             && string.Equals(entry.Type, VideoDeviceType, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static VideoProfileDefaults ResolveConfig(JsonElement? config)
+    private static bool HasEnabledRgbCard(MachineProfile profile)
+    {
+        if (profile.Devices?.Motherboard is not { } motherboard)
+        {
+            return false;
+        }
+
+        return motherboard.Any(entry =>
+            entry.Enabled
+            && string.Equals(entry.Type, RgbCardDeviceType, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static VideoProfileDefaults ResolveConfig(MachineProfile profile, JsonElement? config)
     {
         string output = ReadOptionalString(config, DefaultOutputKey) ?? CompositeOutput;
         if (!IsKnownOutput(output))
         {
             throw InvalidValue(DefaultOutputKey, output);
+        }
+
+        if (string.Equals(output, RgbOutput, StringComparison.Ordinal) && !HasEnabledRgbCard(profile))
+        {
+            throw new InvalidOperationException(
+                $"Video config '{DefaultOutputKey}' value '{RgbOutput}' requires an enabled '{RgbCardDeviceType}' motherboard device.");
         }
 
         string? monitorValue = ReadOptionalString(config, DefaultMonitorKey);

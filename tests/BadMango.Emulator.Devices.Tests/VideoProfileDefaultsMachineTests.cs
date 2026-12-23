@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
 
 /// <summary>
@@ -72,18 +73,47 @@ public sealed class VideoProfileDefaultsMachineTests
     }
 
     /// <summary>
-    /// <c>defaultOutput: rgb</c> with the monitor absent resolves to rgb and rgb, even though
-    /// this machine has no RGB connector yet.
+    /// <c>defaultOutput: rgb</c> with the monitor absent resolves to rgb and rgb when the
+    /// profile enables the RGB card.
     /// </summary>
     [Test]
     public void DefaultOutputRgb_WithoutMonitor_RegistersRgbRgb()
     {
         using ShippedMachine fixture = ShippedMachine.CreateMutated(
             "pocket2e-a2.json",
-            """{"preset":"enhanced","defaultOutput":"rgb"}""");
+            """{"preset":"enhanced","defaultOutput":"rgb"}""",
+            addRgbCard: true);
         Assert.That(
             fixture.Machine.GetComponent<VideoProfileDefaults>(),
             Is.EqualTo(new VideoProfileDefaults("rgb", "rgb")));
+        Assert.That(fixture.Machine.GetComponent<IRgbCardDevice>(), Is.Not.Null);
+    }
+
+    /// <summary>
+    /// <c>defaultOutput: rgb</c> without the RGB card fails machine creation.
+    /// </summary>
+    [Test]
+    public void DefaultOutputRgb_WithoutRgbCard_FailsMachineCreation()
+    {
+        InvalidOperationException? error = Assert.Throws<InvalidOperationException>(
+            () => ShippedMachine.CreateMutated(
+                "pocket2e-a2.json",
+                """{"preset":"enhanced","defaultOutput":"rgb"}"""));
+        Assert.Multiple(() =>
+        {
+            Assert.That(error!.Message, Does.Contain("defaultOutput"));
+            Assert.That(error.Message, Does.Contain("rgb-card"));
+        });
+    }
+
+    /// <summary>
+    /// A profile without an <c>rgb-card</c> entry has no RGB card.
+    /// </summary>
+    [Test]
+    public void ProfileWithoutRgbCard_HasNoCard()
+    {
+        using ShippedMachine fixture = ShippedMachine.Create("pocket2e-a2.json");
+        Assert.That(fixture.Machine.GetComponent<IRgbCardDevice>(), Is.Null);
     }
 
     /// <summary>
@@ -92,15 +122,16 @@ public sealed class VideoProfileDefaultsMachineTests
     /// <param name="config">The replacement video config object.</param>
     /// <param name="key">The key named in the error.</param>
     /// <param name="value">The bad value named in the error.</param>
-    [TestCase("""{"defaultMonitor":"rgb"}""", "defaultMonitor", "rgb")]
-    [TestCase("""{"defaultOutput":"rgb","defaultMonitor":"ntsc"}""", "defaultMonitor", "ntsc")]
-    [TestCase("""{"defaultMonitor":"NTSC"}""", "defaultMonitor", "NTSC")]
-    [TestCase("""{"defaultOutput":"hdmi"}""", "defaultOutput", "hdmi")]
-    [TestCase("""{"defaultMonitor":null}""", "defaultMonitor", "null")]
-    public void InvalidVideoDefaults_FailMachineCreation(string config, string key, string value)
+    /// <param name="addRgbCard">Whether to add an enabled <c>rgb-card</c> entry.</param>
+    [TestCase("""{"defaultMonitor":"rgb"}""", "defaultMonitor", "rgb", false)]
+    [TestCase("""{"defaultOutput":"rgb","defaultMonitor":"ntsc"}""", "defaultMonitor", "ntsc", true)]
+    [TestCase("""{"defaultMonitor":"NTSC"}""", "defaultMonitor", "NTSC", false)]
+    [TestCase("""{"defaultOutput":"hdmi"}""", "defaultOutput", "hdmi", false)]
+    [TestCase("""{"defaultMonitor":null}""", "defaultMonitor", "null", false)]
+    public void InvalidVideoDefaults_FailMachineCreation(string config, string key, string value, bool addRgbCard)
     {
         InvalidOperationException? error = Assert.Throws<InvalidOperationException>(
-            () => ShippedMachine.CreateMutated("pocket2e-a2.json", config));
+            () => ShippedMachine.CreateMutated("pocket2e-a2.json", config, addRgbCard));
         Assert.Multiple(() =>
         {
             Assert.That(error!.Message, Does.Contain(key));
@@ -124,10 +155,13 @@ public sealed class VideoProfileDefaultsMachineTests
         public IMachine Machine { get; }
 
         public static ShippedMachine Create(string profileFileName) =>
-            CreateFromPath(profileFileName, mutatedConfig: null);
+            CreateFromPath(profileFileName, mutatedConfig: null, addRgbCard: false);
 
-        public static ShippedMachine CreateMutated(string profileFileName, string videoConfigJson) =>
-            CreateFromPath(profileFileName, videoConfigJson);
+        public static ShippedMachine CreateMutated(
+            string profileFileName,
+            string videoConfigJson,
+            bool addRgbCard = false) =>
+            CreateFromPath(profileFileName, videoConfigJson, addRgbCard);
 
         public void Dispose()
         {
@@ -138,13 +172,16 @@ public sealed class VideoProfileDefaultsMachineTests
             }
         }
 
-        private static ShippedMachine CreateFromPath(string profileFileName, string? mutatedConfig)
+        private static ShippedMachine CreateFromPath(
+            string profileFileName,
+            string? mutatedConfig,
+            bool addRgbCard)
         {
             string profilesDirectory = Path.Join(LocateRepositoryRoot(), "profiles");
             string profilePath = Path.Join(profilesDirectory, profileFileName);
-            string loadPath = mutatedConfig is null
+            string loadPath = mutatedConfig is null && !addRgbCard
                 ? profilePath
-                : WriteMutatedProfile(profilePath, mutatedConfig);
+                : WriteMutatedProfile(profilePath, mutatedConfig, addRgbCard);
             try
             {
                 var loader = new MachineProfileLoader(profilesDirectory);
@@ -189,7 +226,7 @@ public sealed class VideoProfileDefaultsMachineTests
             }
         }
 
-        private static string WriteMutatedProfile(string profilePath, string videoConfigJson)
+        private static string WriteMutatedProfile(string profilePath, string? videoConfigJson, bool addRgbCard)
         {
             JsonNode root = JsonNode.Parse(File.ReadAllText(profilePath))
                 ?? throw new InvalidOperationException($"Profile '{profilePath}' is empty.");
@@ -212,7 +249,20 @@ public sealed class VideoProfileDefaultsMachineTests
                 throw new InvalidOperationException($"Profile '{profilePath}' has no enabled video device.");
             }
 
-            video["config"] = JsonNode.Parse(videoConfigJson);
+            if (videoConfigJson is not null)
+            {
+                video["config"] = JsonNode.Parse(videoConfigJson);
+            }
+
+            if (addRgbCard)
+            {
+                motherboard.Add(new JsonObject
+                {
+                    ["type"] = "rgb-card",
+                    ["enabled"] = true,
+                });
+            }
+
             string mutatedPath = Path.Join(
                 Path.GetTempPath(),
                 "bpe-video-defaults-profile-" + Guid.NewGuid().ToString("N") + ".json");

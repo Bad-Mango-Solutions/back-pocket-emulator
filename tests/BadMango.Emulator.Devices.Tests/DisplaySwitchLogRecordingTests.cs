@@ -280,7 +280,7 @@ public sealed class DisplaySwitchLogRecordingTests
 
     /// <summary>
     /// Power-on <see cref="DisplaySwitchLogSlot.StartSwitches"/> matches AN3 off: DoubleHiRes is set,
-    /// along with TEXT and NOFLASH2.
+    /// along with TEXT, NOFLASH2, and the RGB mode-register bits.
     /// </summary>
     [Test]
     public void PowerOn_StartSwitches_IncludeDoubleHiRes()
@@ -289,7 +289,9 @@ public sealed class DisplaySwitchLogRecordingTests
         const ushort expected =
             (ushort)((1 << (int)DisplaySwitch.Text)
                 | (1 << (int)DisplaySwitch.NoFlash2)
-                | (1 << (int)DisplaySwitch.DoubleHiRes));
+                | (1 << (int)DisplaySwitch.DoubleHiRes)
+                | (1 << (int)DisplaySwitch.RgbMode0)
+                | (1 << (int)DisplaySwitch.RgbMode1));
         DisplaySwitchState start = fixture.Video.GetBackSwitchLogSlot().StartSwitches;
 
         Assert.Multiple(() =>
@@ -308,6 +310,8 @@ public sealed class DisplaySwitchLogRecordingTests
             Assert.That(start[DisplaySwitch.NoFlash2], Is.True);
             Assert.That(start[DisplaySwitch.AltGlyph1], Is.False);
             Assert.That(start[DisplaySwitch.AltGlyph2], Is.False);
+            Assert.That(start[DisplaySwitch.RgbMode0], Is.True);
+            Assert.That(start[DisplaySwitch.RgbMode1], Is.True);
         });
     }
 
