@@ -32,13 +32,13 @@ public sealed class TextModeParityTests
                 continue;
             }
 
-            foreach ((DisplayColorMode colorMode, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
+            foreach ((string colorKey, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
             {
                 string page = isPage2 ? "p2" : "p1";
                 string alt = useAltCharSet ? "altchar1" : "altchar0";
                 string flash = flashOn ? "flash1" : "flash0";
                 yield return new TestCaseData(path, provider.Id)
-                    .SetName($"{mode}_{page}_{colorMode}_{alt}_{flash}_{provider.Id}");
+                    .SetName($"{mode}_{page}_{colorKey}_{alt}_{flash}_{provider.Id}");
             }
         }
     }
@@ -57,12 +57,12 @@ public sealed class TextModeParityTests
                 continue;
             }
 
-            foreach ((DisplayColorMode colorMode, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
+            foreach ((string colorKey, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
             {
                 string alt = useAltCharSet ? "altchar1" : "altchar0";
                 string flash = flashOn ? "flash1" : "flash0";
                 yield return new TestCaseData(path, provider.Id)
-                    .SetName($"Text80_p2_{colorMode}_{alt}_{flash}_{provider.Id}");
+                    .SetName($"Text80_p2_{colorKey}_{alt}_{flash}_{provider.Id}");
             }
         }
     }
@@ -76,13 +76,13 @@ public sealed class TextModeParityTests
     public void TextFrame_MatchesStep1Reference(string signalPath, string providerId)
     {
         FrameGoldenHelper.ParseSignalName(signalPath, out VideoMode mode, out bool isPage2, out bool useAltCharSet, out bool flashOn);
-        (DisplayColorMode colorMode, IFrameProvider<ICompositeSignal> provider) = FrameGoldenHelper.Phosphors.First(pair => pair.Provider.Id == providerId);
+        (string colorKey, IFrameProvider<ICompositeSignal> provider) = FrameGoldenHelper.Phosphors.First(pair => pair.Provider.Id == providerId);
         GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var actual = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, actual);
-        uint[] expected = ReferenceGoldenHelper.LoadReferenceFrame(mode, isPage2, colorMode, useAltCharSet, flashOn);
-        string name = $"{mode}_{(isPage2 ? "p2" : "p1")}_{colorMode}_{(useAltCharSet ? "altchar1" : "altchar0")}_{(flashOn ? "flash1" : "flash0")}_{provider.Id}";
+        uint[] expected = ReferenceGoldenHelper.LoadReferenceFrame(mode, isPage2, colorKey, useAltCharSet, flashOn);
+        string name = $"{mode}_{(isPage2 ? "p2" : "p1")}_{colorKey}_{(useAltCharSet ? "altchar1" : "altchar0")}_{(flashOn ? "flash1" : "flash0")}_{provider.Id}";
         FrameGoldenHelper.AssertSamePixels(actual, expected, geometry.Width, name);
     }
 
@@ -96,12 +96,12 @@ public sealed class TextModeParityTests
     {
         FrameGoldenHelper.ParseSignalName(signalPath, out VideoMode mode, out bool isPage2, out bool useAltCharSet, out bool flashOn);
         Assert.That(isPage2, Is.True);
-        (DisplayColorMode colorMode, IFrameProvider<ICompositeSignal> provider) = FrameGoldenHelper.Phosphors.First(pair => pair.Provider.Id == providerId);
+        (string colorKey, IFrameProvider<ICompositeSignal> provider) = FrameGoldenHelper.Phosphors.First(pair => pair.Provider.Id == providerId);
         GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var actual = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, actual);
-        uint[] reference = ReferenceGoldenHelper.LoadReferenceFrame(mode, isPage2, colorMode, useAltCharSet, flashOn);
+        uint[] reference = ReferenceGoldenHelper.LoadReferenceFrame(mode, isPage2, colorKey, useAltCharSet, flashOn);
         uint phosphor = provider.Id switch
         {
             "greyscale" => GreyscaleFrameProvider.Phosphor,

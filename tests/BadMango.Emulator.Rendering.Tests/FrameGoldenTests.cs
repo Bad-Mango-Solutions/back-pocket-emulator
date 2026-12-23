@@ -38,7 +38,7 @@ public sealed class FrameGoldenTests
         foreach (string path in FrameGoldenHelper.ListSignalGoldenPaths())
         {
             string stem = FrameGoldenHelper.SignalStem(path);
-            foreach ((DisplayColorMode _, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
+            foreach ((string _, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
             {
                 yield return new TestCaseData(path, provider.Id).SetName($"{stem}_{provider.Id}");
             }
