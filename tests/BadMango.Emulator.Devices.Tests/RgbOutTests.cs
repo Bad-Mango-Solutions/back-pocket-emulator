@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Devices.Tests;
 
 using BadMango.Emulator.Devices.Interfaces;
+using BadMango.Emulator.Rendering;
 
 /// <summary>
 /// RGB coloring rules, geometry, identity, and generation cost.
@@ -133,7 +134,8 @@ public sealed class RgbOutTests
     }
 
     /// <summary>
-    /// Six-color hi-res colors an isolated bit and paints a set neighbor pair white.
+    /// Default selective fill colors an isolated bit, paints a set neighbor pair white,
+    /// and fills the clear gap only for <c>0 1 0 1 0</c>.
     /// </summary>
     [Test]
     public void HiRes_SixColor_IsolatedBitIsColored_AdjacentBitsAreWhite()
@@ -161,6 +163,46 @@ public sealed class RgbOutTests
             Assert.That(Pixel(adjacent, 0, 0), Is.EqualTo(0xFFFFFFFFu));
             Assert.That(Pixel(adjacent, 2, 0), Is.EqualTo(0xFFFFFFFFu));
             Assert.That(Pixel(palette, 0, 0), Is.EqualTo(0xFF2222FFu));
+        });
+
+        RgbSignal selectiveGap = Generate(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state => state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x0A));
+        RgbSignal whiteGap = Generate(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state => state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x1B));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(selectiveGap, 4, 0), Is.EqualTo(0xFF11DD00u));
+            Assert.That(Pixel(whiteGap, 4, 0), Is.EqualTo(0xFF000000u));
+        });
+    }
+
+    /// <summary>
+    /// Pair fill colors <c>1 0 1</c> and <c>0 1 0</c>. Isolated-bit decode leaves every clear bit black.
+    /// </summary>
+    [Test]
+    public void HiRes_PairFillAndIsolatedBit_DifferOnClearGaps()
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true)
+            .With(DisplaySwitch.DoubleHiRes, false);
+        ScanFrame scan = Scan(CreateFrame(
+            start,
+            hasAux: true,
+            fill: state => state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x0A));
+        var signal = new RgbSignal();
+        new RgbOut().GenerateSignal(scan, signal);
+        uint[] pair = Provide(signal, Video7HiResDecode.PairFill);
+        uint[] isolated = Provide(signal, Video7HiResDecode.IsolatedBit);
+        Assert.Multiple(() =>
+        {
+            Assert.That(pair[4], Is.EqualTo(0xFF11DD00u));
+            Assert.That(isolated[4], Is.EqualTo(0xFF000000u));
+            Assert.That(isolated[2], Is.EqualTo(0xFF11DD00u));
         });
     }
 
@@ -257,6 +299,14 @@ public sealed class RgbOutTests
     }
 
     private static uint Pixel(RgbSignal signal, int x, int y) => signal.Pixels.Span[(y * signal.Stride) + x];
+
+    private static uint[] Provide(RgbSignal signal, Video7HiResDecode decode)
+    {
+        var provider = new RgbFrameProvider(new RgbOptions { HiResDecode = decode });
+        var pixels = new uint[signal.Stride * signal.Height];
+        provider.Provide(signal, pixels);
+        return pixels;
+    }
 
     private static CapturedFrame<Pocket2CapturedState> TextFrame(bool an3On, byte glyph, byte aux)
     {

@@ -11,8 +11,10 @@ using BadMango.Emulator.Devices.Interfaces;
 /// RGB monitor. Copies the signal's finished BGRA at the signal's own size.
 /// </summary>
 /// <remarks>
-/// The output has already mapped hardware colors. This provider never maps palettes.
-/// Padding past the width is left untouched.
+/// The output has already mapped hardware colors with the default selective-fill
+/// 6-color hi-res decode. This provider never maps the 16-color table. When
+/// <see cref="RgbOptions.HiResDecode"/> is not the default, it recolors 6-color
+/// hi-res lines from the bits the output stored. Padding past the width is left untouched.
 /// </remarks>
 public sealed class RgbFrameProvider : IFrameProvider<IRgbSignal>
 {
@@ -93,9 +95,21 @@ public sealed class RgbFrameProvider : IFrameProvider<IRgbSignal>
         ReadOnlySpan<uint> source = signal.Pixels.Span;
         int sourceStride = signal.Stride;
         int width = geometry.Width;
+        bool recolor = configured.HiResDecode != Video7HiResDecode.SelectiveFill
+            && signal is RgbSignal;
+        RgbSignal? rgb = recolor ? (RgbSignal)signal : null;
         for (int y = 0; y < geometry.Height; y++)
         {
-            source.Slice(y * sourceStride, width).CopyTo(FrameOutput.Row(bgraOutput, geometry, y));
+            Span<uint> row = FrameOutput.Row(bgraOutput, geometry, y);
+            source.Slice(y * sourceStride, width).CopyTo(row);
+            if (rgb is not null && rgb.IsSixColorLine(y))
+            {
+                Video7HiResDecoder.ColorLine(
+                    configured.HiResDecode,
+                    rgb.HiResBits(y),
+                    rgb.HiResPalette(y),
+                    row);
+            }
         }
     }
 }

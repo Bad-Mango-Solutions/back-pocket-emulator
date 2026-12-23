@@ -44,6 +44,14 @@ internal static class ExactFrameProviderOptions
             throw new NotSupportedException("Brightness other than 1.0 is not supported in v1.");
         }
 
+        if (selection.HiResDecode is not (
+            Video7HiResDecode.SelectiveFill
+            or Video7HiResDecode.PairFill
+            or Video7HiResDecode.IsolatedBit))
+        {
+            throw new NotSupportedException("Unknown Video-7 hi-res decode.");
+        }
+
         return selection;
     }
 

@@ -20,6 +20,7 @@ using Interfaces;
 /// Forty-column text and hi-res double each bit. Eighty-column text places seven auxiliary
 /// dots before seven main dots. Double lo-res rotates the auxiliary nibble one bit left.
 /// Six-color hi-res uses bit 7 as a palette select and does not delay the byte.
+/// The default 6-color decode is selective fill.
 /// </para>
 /// <para>
 /// Double hi-res fetches are colored as the power-on placeholder, 560×192 monochrome,
@@ -235,6 +236,7 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
             ReadOnlySpan<ScanFetch> line = scan.Line(y);
             int row = y * RgbSignal.ActiveWidth;
             bool sixColor = CollectSixColorLine(line, hiResBits, hiResPalette);
+            destination.SetSixColorLine(y, sixColor, hiResBits, hiResPalette);
             for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
             {
                 ColorFetch(
@@ -373,31 +375,15 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
         for (int bit = 0; bit < GlyphDots; bit++)
         {
             int x = origin + bit;
-            uint color = SixColorPixel(x, bits, palette[column] != 0);
+            uint color = Video7HiResDecoder.Pixel(
+                Video7HiResDecode.SelectiveFill,
+                x,
+                bits,
+                palette[column] != 0);
             int pixel = bit * 2;
             destination[pixel] = color;
             destination[pixel + 1] = color;
         }
-    }
-
-    private static uint SixColorPixel(int x, ReadOnlySpan<byte> bits, bool paletteBit)
-    {
-        if (bits[x] == 0)
-        {
-            return Video7RgbColors.Black;
-        }
-
-        bool left = x > 0 && bits[x - 1] != 0;
-        bool right = x < HiResColumns - 1 && bits[x + 1] != 0;
-        if (left || right)
-        {
-            return Video7RgbColors.White;
-        }
-
-        int color = (x & 1) == 0
-            ? (paletteBit ? 6 : 3)
-            : (paletteBit ? 9 : 12);
-        return Video7RgbColors.ToBgra(color);
     }
 
     private static void ColorForegroundBackgroundHiRes(ScanFetch fetch, Span<uint> destination)

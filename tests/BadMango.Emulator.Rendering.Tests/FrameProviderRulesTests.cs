@@ -151,6 +151,8 @@ public sealed class FrameProviderRulesTests
             Assert.Throws<ArgumentNullException>(() => ntsc.With(null!));
             Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { ScanlineGaps = true }));
             Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { Brightness = 0.5f }));
+            Assert.DoesNotThrow(() => new RgbFrameProvider(new RgbOptions { HiResDecode = Video7HiResDecode.PairFill }));
+            Assert.DoesNotThrow(() => new RgbFrameProvider(new RgbOptions { HiResDecode = Video7HiResDecode.IsolatedBit }));
             Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { Brightness = 1.5f, ScanlineGaps = true }));
             Assert.Throws<NotSupportedException>(() => rgb.With(new RgbOptions { Brightness = 0.25f }));
             Assert.That(greyscale.Options, Is.EqualTo(new MonochromeOptions()));

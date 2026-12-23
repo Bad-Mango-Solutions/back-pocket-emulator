@@ -64,8 +64,12 @@ public partial class VideoWindow : Window
     private const int DisplayOptionsPanelWidth = 270;
     private const uint BlankPixel = DisplayColors.Black;
     private const string NtscMonitorId = "ntsc";
+    private const string RgbMonitorId = "rgb";
     private const string FilteredDecoderLabel = "Filtered";
     private const string FourDotDecoderLabel = "4-dot";
+    private const string SelectiveFillLabel = "Selective fill";
+    private const string PairFillLabel = "Pair fill";
+    private const string IsolatedBitLabel = "Isolated bit";
 
     private readonly ILogger logger;
     private readonly DispatcherTimer fpsTimer;
@@ -103,6 +107,9 @@ public partial class VideoWindow : Window
     private bool ntscCrispLoRes = true;
     private NtscOptions cachedNtscOptions = new();
     private NtscFrameProvider? cachedNtscProvider;
+    private Video7HiResDecode rgbHiResDecode = Video7HiResDecode.SelectiveFill;
+    private RgbOptions cachedRgbOptions = new();
+    private RgbFrameProvider? cachedRgbProvider;
 
     // Track Left/Right Alt state separately since Avalonia's KeyModifiers.Alt doesn't distinguish
     private bool leftAltPressed;
@@ -473,6 +480,22 @@ public partial class VideoWindow : Window
         }
 
         selectedMonitorId = monitorId;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets the Video-7 6-color hi-res decode and re-presents the latest frame.
+    /// </summary>
+    /// <param name="decode">The decode to use when the RGB monitor is selected.</param>
+    internal void SetRgbHiResDecode(Video7HiResDecode decode)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        rgbHiResDecode = decode;
         SyncDisplayOptionsPanel();
         PresentLatestFrame();
     }
@@ -919,6 +942,7 @@ public partial class VideoWindow : Window
 
         acquireFrameVisitor.MonitorId = selectedMonitorId;
         acquireFrameVisitor.NtscProvider = ResolveNtscProvider();
+        acquireFrameVisitor.RgbProvider = ResolveRgbProvider();
         if (!selectedOutput.Accept(acquireFrameVisitor))
         {
             return;
@@ -1211,17 +1235,22 @@ public partial class VideoWindow : Window
         MonitorCombo.SelectionChanged += OnMonitorChanged;
         ScaleCombo.SelectionChanged += OnScaleChanged;
         NtscDecoderCombo.SelectionChanged += OnNtscDecoderChanged;
+        RgbHiResDecodeCombo.SelectionChanged += OnRgbHiResDecodeChanged;
         CrispTextCheckBox.IsCheckedChanged += OnCrispTextChanged;
         CrispLoResCheckBox.IsCheckedChanged += OnCrispLoResChanged;
         DisplayPortCombo.DropDownClosed += OnPanelDropDownClosed;
         MonitorCombo.DropDownClosed += OnPanelDropDownClosed;
         ScaleCombo.DropDownClosed += OnPanelDropDownClosed;
         NtscDecoderCombo.DropDownClosed += OnPanelDropDownClosed;
+        RgbHiResDecodeCombo.DropDownClosed += OnPanelDropDownClosed;
         NtscOptionsExpander.Expanded += OnNtscOptionsExpanderToggled;
         NtscOptionsExpander.Collapsed += OnNtscOptionsExpanderToggled;
 
         NtscDecoderCombo.Items.Add(new ComboBoxItem { Content = FilteredDecoderLabel, Tag = NtscDecoder.FilteredYiq, Focusable = false });
         NtscDecoderCombo.Items.Add(new ComboBoxItem { Content = FourDotDecoderLabel, Tag = NtscDecoder.FourDotWindow, Focusable = false });
+        RgbHiResDecodeCombo.Items.Add(new ComboBoxItem { Content = SelectiveFillLabel, Tag = Video7HiResDecode.SelectiveFill, Focusable = false });
+        RgbHiResDecodeCombo.Items.Add(new ComboBoxItem { Content = PairFillLabel, Tag = Video7HiResDecode.PairFill, Focusable = false });
+        RgbHiResDecodeCombo.Items.Add(new ComboBoxItem { Content = IsolatedBitLabel, Tag = Video7HiResDecode.IsolatedBit, Focusable = false });
 
         for (int value = MinScale; value <= MaxScale; value++)
         {
@@ -1305,6 +1334,7 @@ public partial class VideoWindow : Window
             SyncSelectedIndex(MonitorCombo, IndexOfComboTag(MonitorCombo, selectedMonitorId));
             SyncSelectedIndex(ScaleCombo, scale - MinScale);
             SyncNtscControls();
+            SyncRgbControls();
         }
         finally
         {
@@ -1329,8 +1359,9 @@ public partial class VideoWindow : Window
     private void SyncNtscControls()
     {
         bool ntscSelected = string.Equals(selectedMonitorId, NtscMonitorId, StringComparison.Ordinal);
+        bool rgbSelected = string.Equals(selectedMonitorId, RgbMonitorId, StringComparison.Ordinal);
         NtscOptionsExpander.IsVisible = ntscSelected;
-        NoMonitorOptionsNote.IsVisible = !ntscSelected;
+        NoMonitorOptionsNote.IsVisible = !ntscSelected && !rgbSelected;
         SyncSelectedIndex(NtscDecoderCombo, ntscDecoder == NtscDecoder.FourDotWindow ? 1 : 0);
         CrispTextCheckBox.IsChecked = ntscMonochromeTextLines;
         CrispLoResCheckBox.IsChecked = ntscCrispLoRes;
@@ -1353,6 +1384,32 @@ public partial class VideoWindow : Window
         cachedNtscOptions = options;
         cachedNtscProvider = defaultNtscProvider.With(options);
         return cachedNtscProvider;
+    }
+
+    private void SyncRgbControls()
+    {
+        bool rgbSelected = string.Equals(selectedMonitorId, RgbMonitorId, StringComparison.Ordinal);
+        RgbOptionsExpander.IsVisible = rgbSelected;
+        int index = rgbHiResDecode switch
+        {
+            Video7HiResDecode.PairFill => 1,
+            Video7HiResDecode.IsolatedBit => 2,
+            _ => 0,
+        };
+        SyncSelectedIndex(RgbHiResDecodeCombo, index);
+    }
+
+    private RgbFrameProvider ResolveRgbProvider()
+    {
+        var options = new RgbOptions { HiResDecode = rgbHiResDecode };
+        if (cachedRgbProvider is not null && cachedRgbOptions.Equals(options))
+        {
+            return cachedRgbProvider;
+        }
+
+        cachedRgbOptions = options;
+        cachedRgbProvider = new RgbFrameProvider(options);
+        return cachedRgbProvider;
     }
 
     private void OnDisplayOptionsToggleClick(object? sender, RoutedEventArgs e)
@@ -1415,6 +1472,23 @@ public partial class VideoWindow : Window
         if (ScaleCombo.SelectedItem is ComboBoxItem { Tag: int selectedScale } && selectedScale != scale)
         {
             Scale = selectedScale;
+        }
+
+        ReturnFocusToWindow();
+    }
+
+    private void OnRgbHiResDecodeChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        if (RgbHiResDecodeCombo.SelectedItem is ComboBoxItem { Tag: Video7HiResDecode decode })
+        {
+            SetRgbHiResDecode(decode);
         }
 
         ReturnFocusToWindow();
@@ -1528,6 +1602,11 @@ public partial class VideoWindow : Window
         public NtscFrameProvider? NtscProvider { get; set; }
 
         /// <summary>
+        /// Gets or sets the configured RGB provider used when <see cref="MonitorId"/> is <c>rgb</c>.
+        /// </summary>
+        public RgbFrameProvider? RgbProvider { get; set; }
+
+        /// <summary>
         /// Gets the leased frame when <see cref="Visit{TSignal}"/> returns <see langword="true"/>.
         /// </summary>
         public VideoFrame Frame { get; private set; }
@@ -1546,6 +1625,12 @@ public partial class VideoWindow : Window
                 && NtscProvider is IFrameProvider<TSignal> ntscProvider)
             {
                 return output.TryAcquireLatestFrame(ntscProvider, out VideoFrame ntscFrame) && Assign(ntscFrame);
+            }
+
+            if (string.Equals(MonitorId, RgbMonitorId, StringComparison.Ordinal)
+                && RgbProvider is IFrameProvider<TSignal> rgbProvider)
+            {
+                return output.TryAcquireLatestFrame(rgbProvider, out VideoFrame rgbFrame) && Assign(rgbFrame);
             }
 
             if (!FrameProviders.TryGet(MonitorId, out IFrameProvider<TSignal>? provider))

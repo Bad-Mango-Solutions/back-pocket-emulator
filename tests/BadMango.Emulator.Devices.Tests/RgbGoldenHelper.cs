@@ -27,6 +27,8 @@ public static class RgbGoldenHelper
     public static readonly string[] Modes =
     [
         "hires",
+        "hires_pair",
+        "hires_isolated",
         "fb_hires",
         "lores",
         "double_lores",
@@ -50,7 +52,7 @@ public static class RgbGoldenHelper
         ScanFrame scan = Scan(CreateFrame(mode));
         var signal = new RgbSignal();
         new RgbOut().GenerateSignal(scan, signal);
-        var provider = new RgbFrameProvider();
+        var provider = new RgbFrameProvider(new RgbOptions { HiResDecode = DecodeFor(mode) });
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
@@ -103,13 +105,21 @@ public static class RgbGoldenHelper
     public static CapturedFrame<Pocket2CapturedState> CreateFrame(string mode) =>
         mode switch
         {
-            "hires" => CreateHiResFrame(),
+            "hires" or "hires_pair" or "hires_isolated" => CreateHiResFrame(),
             "fb_hires" => CreateForegroundBackgroundHiResFrame(),
             "lores" => CreateLoResFrame(),
             "double_lores" => CreateDoubleLoResFrame(),
             "text" => CreateTextFrame(an3On: true, foregroundBackground: false),
             "fb_text" => CreateTextFrame(an3On: false, foregroundBackground: true),
             _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown RGB golden mode."),
+        };
+
+    private static Video7HiResDecode DecodeFor(string mode) =>
+        mode switch
+        {
+            "hires_pair" => Video7HiResDecode.PairFill,
+            "hires_isolated" => Video7HiResDecode.IsolatedBit,
+            _ => Video7HiResDecode.SelectiveFill,
         };
 
     private static ScanFrame Scan(CapturedFrame<Pocket2CapturedState> frame)
@@ -136,8 +146,13 @@ public static class RgbGoldenHelper
                     {
                         ushort address = ScannerAddress.Compute(y, ScannerAddress.HorizontalBlankCycles + column, start);
                         int index = address - Pocket2CapturedState.BaseAddress;
-                        bool isolated = (column & 1) == 0;
-                        byte bits = isolated ? (byte)0x11 : (byte)0x03;
+                        byte bits = (column % 4) switch
+                        {
+                            0 => 0x11,
+                            1 => 0x03,
+                            2 => 0x0A,
+                            _ => 0x1B,
+                        };
                         if (((column + y) & 2) != 0)
                         {
                             bits |= 0x80;

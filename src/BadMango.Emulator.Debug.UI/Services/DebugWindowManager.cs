@@ -395,6 +395,11 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
             window.SetNtscCrispLoRes(crispLoRes);
         }
 
+        if (videoContext.RgbHiResDecode is { } hiResDecode)
+        {
+            window.SetRgbHiResDecode(hiResDecode);
+        }
+
         // Toggle or set FPS display
         if (videoContext.ToggleFps)
         {

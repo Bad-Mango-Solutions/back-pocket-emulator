@@ -402,7 +402,10 @@ public sealed record NtscOptions : FrameProviderOptions
 public sealed record RgbOptions : FrameProviderOptions
 {
     public float Brightness { get; init; } = 1.0f;                            // 1.0 = exact pass-through
+    public Video7HiResDecode HiResDecode { get; init; } = Video7HiResDecode.SelectiveFill;
 }
+
+public enum Video7HiResDecode : byte { SelectiveFill, PairFill, IsolatedBit }
 
 public enum NtscDecoder : byte { FourDotWindow, FilteredYiq }
 
@@ -703,7 +706,13 @@ Bit order inside a graphics or DHGR byte is LSB first: bit 0 is the leftmost dot
 
 **Double lo-res.** Aux then main, 7 pixels each. Rotate each aux nibble left by one bit before using it as a color, as §8.1.3 requires for the IIe. The Video-7 manual §7.4 describes even columns from aux and odd columns from main, and does not mention the rotate. The rotate is IIe video timing, and AppleWin applies it on the RGB double lo-res path. Follow the IIe rule.
 
-**6-color hi-res (AN3 on).** Bits 0–6 are seven pixels, each drawn 2 pixels wide. There is no half-dot delay and no carry from the previous byte. Bit 7 selects the palette and does not shift the byte. A set bit with a set neighbor is white; an isolated set bit is colored; a clear bit is black. On an even 280-pixel column the bit-7-clear color is violet (color 3) and the bit-7-set color is blue (color 6). On an odd column those colors are green (color 12) and orange (color 9). AppleWin's RGB hi-res path uses bit 7 as the palette select, colors a pixel from its neighbors, and does not apply the composite half-dot delay. Follow that. The Video-7 IIc manual lists both 6-color hi-res and 2-color hi-res; on the SL7, AN3 off with 80COL off selects F/B hi-res rather than a plain monochrome hi-res.
+**6-color hi-res (AN3 on).** Bits 0–6 are seven pixels, each drawn 2 pixels wide. There is no half-dot delay and no carry from the previous byte. Bit 7 selects the palette and does not shift the byte. On an even 280-pixel column the bit-7-clear color is violet (color 3) and the bit-7-set color is blue (color 6). On an odd column those colors are green (color 12) and orange (color 9). Video-7 RGB decoding offers three 6-color hi-res choices on `RgbOptions.HiResDecode`. The default is selective fill. Text, lo-res, double lo-res, and foreground/background hi-res do not use this decode.
+
+- **Selective fill (default).** A set bit with a set neighbor is white. An isolated set bit is colored from its aligned 2-bit pair and the byte's palette bit. A clear bit takes that pair's color only when both of its neighbors are isolated set bits, the five-bit pattern `0 1 0 1 0`. A clear bit stays black when either neighbor is part of a white run, for example `1 1 0 1 1`, so white detail keeps its black gaps.
+- **Pair fill.** A pixel is colored when it forms a `1 0 1` or `0 1 0` pattern with its two neighbors, using the color of its aligned 2-bit pair. Otherwise a set bit is white and a clear bit is black. This is the AppleWin RGB hi-res rule. It fills color gaps, and it also colors the one-bit gaps inside white detail.
+- **Isolated-bit decode.** A set bit with a set neighbor is white, an isolated set bit is colored, and every clear bit is black.
+
+AppleWin's RGB hi-res path uses bit 7 as the palette select, colors a pixel from its neighbors, and does not apply the composite half-dot delay. The Video-7 IIc manual lists both 6-color hi-res and 2-color hi-res; on the SL7, AN3 off with 80COL off selects F/B hi-res rather than a plain monochrome hi-res.
 
 **F/B hi-res and F/B text.** Defined in §8.2.1. Text glyph bit 6 is the leftmost dot. F/B hi-res uses graphics bit order, bit 0 leftmost, and ignores bit 7. The aux color byte is the raw byte from the captured aux bank; it is not in `ScanFetch.AuxBits` today (§8.2.1). Video-7 manual §7.2 and §7.5; AAL August 1986 worked example (aux `$12`, main `$55` draws magenta, dark blue, magenta, …).
 
@@ -781,7 +790,7 @@ The 65832's video hardware isn't defined yet. It plugs in with its own captured 
 |---|---|---|
 | `GreyscaleFrameProvider` (white phosphor), `GreenscaleFrameProvider`, `AmberscaleFrameProvider` | `ICompositeSignal` | Each dot on → phosphor color, off → black. Burst is ignored, as on a real monochrome monitor. Lo-res and hi-res show as their dot patterns ("greenscale"), not as flat shades. |
 | `NtscFrameProvider` | `ICompositeSignal` | Default decoder is `NtscDecoder.FilteredYiq`. `NtscDecoder.FourDotWindow` stays available as an optional fast/legacy mode. Decode is per row, using the per-scanline mode signals `ScanlineFlags.Text` and `ScanlineFlags.LoRes`. Crisp text (`MonochromeTextLines`) and crisp lo-res (`CrispLoRes`) are both ON by default and can be turned OFF for a purist picture. Lines without burst: white monochrome, because the monitor's color killer disables chroma. |
-| `RgbFrameProvider` | `IRgbSignal` | Pass-through copy of the output's finished BGRA. Optional cosmetic options (`RgbOptions`: brightness, scanline gaps) default to exact pass-through. It never maps palettes. |
+| `RgbFrameProvider` | `IRgbSignal` | Pass-through copy of the output's finished BGRA. Optional cosmetic options (`RgbOptions`: brightness, scanline gaps) default to exact pass-through. `HiResDecode` defaults to selective fill and can recolor 6-color hi-res lines. It never maps the 16-color table. |
 
 **`NtscFrameProvider` v1 algorithm:**
 

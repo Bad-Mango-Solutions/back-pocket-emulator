@@ -31,6 +31,7 @@ public class VideoContractTests
             Assert.That(ntsc.CrispLoRes, Is.True);
             Assert.That(rgb.ScanlineGaps, Is.False);
             Assert.That(rgb.Brightness, Is.EqualTo(1.0f));
+            Assert.That(rgb.HiResDecode, Is.EqualTo(Video7HiResDecode.SelectiveFill));
         });
     }
 
