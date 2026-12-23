@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Debug.Infrastructure.Commands;
 
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Devices;
 
 /// <summary>
 /// Context data for video window operations.
@@ -40,4 +41,19 @@ public sealed class VideoWindowContext
     /// Gets or sets the monitor id to select, such as <c>greenscale</c> or <c>ntsc</c>.
     /// </summary>
     public string? ColorMode { get; set; }
+
+    /// <summary>
+    /// Gets or sets the NTSC decoder to apply, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public NtscDecoder? NtscDecoder { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether mixed-mode text lines are drawn crisp, or <see langword="null"/> to leave the setting unchanged.
+    /// </summary>
+    public bool? NtscMonochromeTextLines { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether lo-res cells are drawn crisp, or <see langword="null"/> to leave the setting unchanged.
+    /// </summary>
+    public bool? NtscCrispLoRes { get; set; }
 }

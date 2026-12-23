@@ -29,6 +29,7 @@ using BadMango.Emulator.Rendering;
 /// <item><description>close - Closes the video display window</description></item>
 /// <item><description>scale &lt;n&gt; - Sets the display scale (1-4)</description></item>
 /// <item><description>color &lt;mode&gt; - Sets the monitor (green, amber, white, color)</description></item>
+/// <item><description>ntsc decoder|text|lores - Sets an NTSC option on the open window</description></item>
 /// <item><description>fps [on|off] - Toggles FPS display overlay</description></item>
 /// <item><description>refresh - Captures a frame through <c>RequestFrame()</c></description></item>
 /// <item><description>stats - Prints the pipeline counters</description></item>
@@ -65,7 +66,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public string Synopsis =>
-        "video [open|close|scale <n>|color <mode>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor]|signal <path> [output]|switches]";
+        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>]|signal <path> [output]|switches]";
 
     /// <inheritdoc/>
     public string DetailedDescription =>
@@ -78,10 +79,13 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "  close    - Close the video display window\n" +
         "  scale n  - Set display scale (1=native, 2=2×, 3=3×, 4=4×)\n" +
         "  color m  - Set monitor: green, amber, white, or color\n" +
+        "  ntsc decoder <4dot|filtered> - Set the NTSC decoder on the open window\n" +
+        "  ntsc text <color|crisp> - Set mixed-mode text to color fringes or crisp white\n" +
+        "  ntsc lores <plain|crisp> - Set lo-res cells to plain or crisp\n" +
         "  fps      - Toggle FPS display, or 'fps on'/'fps off'\n" +
         "  refresh  - Request a frame capture (works with the window closed)\n" +
         "  stats    - Print video pipeline counters\n" +
-        "  screenshot <path.png> [output] [monitor] - Write the latest frame as PNG\n" +
+        "  screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] - Write the latest frame as PNG\n" +
         "  signal <path> [output] - Write the latest raw signal\n" +
         "  switches - Print the latest captured switch log";
 
@@ -92,10 +96,13 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         new("close", null, "subcommand", "Close the video display window", null),
         new("scale <n>", null, "subcommand", "Set display scale factor (1-4)", null),
         new("color <mode>", null, "subcommand", "Set monitor: green, amber, white, or color", null),
+        new("ntsc decoder <4dot|filtered>", null, "subcommand", "Set the NTSC decoder on the open window", null),
+        new("ntsc text <color|crisp>", null, "subcommand", "Set mixed-mode NTSC text to color or crisp", null),
+        new("ntsc lores <plain|crisp>", null, "subcommand", "Set NTSC lo-res cells to plain or crisp", null),
         new("fps [on|off]", null, "subcommand", "Toggle or set FPS display overlay", null),
         new("refresh", null, "subcommand", "Request a frame capture", null),
         new("stats", null, "subcommand", "Print video pipeline counters", null),
-        new("screenshot <path.png> [output] [monitor]", null, "subcommand", "Write the latest frame as a PNG", null),
+        new("screenshot <path.png> [output] [monitor] [decoder=] [text=] [lores=]", null, "subcommand", "Write the latest frame as a PNG", null),
         new("signal <path> [output]", null, "subcommand", "Write the latest raw signal", null),
         new("switches", null, "subcommand", "Print the latest captured switch log", null),
     ];
@@ -111,12 +118,16 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "video color amber       Set amber phosphor display",
         "video color white       Set white phosphor display",
         "video color color       Set full color mode for graphics",
+        "video ntsc decoder 4dot Set the 4-dot NTSC decoder",
+        "video ntsc text color   Draw mixed-mode text with color fringes",
+        "video ntsc lores plain  Draw lo-res cells without crisp fill",
         "video fps               Toggle FPS display",
         "video fps on            Enable FPS display",
         "video refresh           Capture a frame",
         "video stats             Print pipeline counters",
         "video screenshot frame.png",
         "video screenshot frame.png composite ntsc",
+        "video screenshot frame.png composite ntsc decoder=4dot text=color lores=plain",
         "video signal frame.sig",
         "video switches          Print the captured switch log",
     ];
@@ -147,6 +158,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             "close" => CloseWindow(context),
             "scale" => SetScale(context, subArgs),
             "color" => SetColorMode(context, subArgs),
+            "ntsc" => SetNtscOption(context, subArgs),
             "fps" => ToggleFps(context, subArgs),
             "refresh" => RefreshDisplay(context),
             "stats" => ShowStats(context),
@@ -264,6 +276,148 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
     private static int ScannerColumn(uint cycleInFrame) =>
         (int)cycleInFrame % ScannerAddress.CyclesPerLine;
 
+    private static bool TryParseScreenshotArguments(
+        string[] args,
+        out string? outputName,
+        out string? monitorName,
+        out NtscOptions options,
+        out bool hasNtscOptions,
+        out string? error)
+    {
+        outputName = null;
+        monitorName = null;
+        options = new NtscOptions();
+        hasNtscOptions = false;
+        error = null;
+
+        List<string> positional = [];
+        bool sawOption = false;
+        bool sawDecoder = false;
+        bool sawText = false;
+        bool sawLoRes = false;
+        NtscDecoder decoder = NtscDecoder.FilteredYiq;
+        bool crispText = true;
+        bool crispLoRes = true;
+
+        for (int index = 1; index < args.Length; index++)
+        {
+            string argument = args[index];
+            int separator = argument.IndexOf('=');
+            if (separator < 0)
+            {
+                if (sawOption)
+                {
+                    error = "Screenshot NTSC options must follow the positional arguments.";
+                    return false;
+                }
+
+                positional.Add(argument);
+                continue;
+            }
+
+            sawOption = true;
+            hasNtscOptions = true;
+            if (separator == 0 || separator == argument.Length - 1)
+            {
+                error = $"Malformed screenshot option '{argument}'.";
+                return false;
+            }
+
+            string key = argument[..separator];
+            string value = argument[(separator + 1)..];
+            if (key.Equals("decoder", StringComparison.OrdinalIgnoreCase))
+            {
+                if (sawDecoder)
+                {
+                    error = "Screenshot option 'decoder' was repeated.";
+                    return false;
+                }
+
+                sawDecoder = true;
+                if (value.Equals("4dot", StringComparison.OrdinalIgnoreCase))
+                {
+                    decoder = NtscDecoder.FourDotWindow;
+                }
+                else if (value.Equals("filtered", StringComparison.OrdinalIgnoreCase))
+                {
+                    decoder = NtscDecoder.FilteredYiq;
+                }
+                else
+                {
+                    error = "Screenshot decoder must be: 4dot or filtered.";
+                    return false;
+                }
+            }
+            else if (key.Equals("text", StringComparison.OrdinalIgnoreCase))
+            {
+                if (sawText)
+                {
+                    error = "Screenshot option 'text' was repeated.";
+                    return false;
+                }
+
+                sawText = true;
+                if (value.Equals("color", StringComparison.OrdinalIgnoreCase))
+                {
+                    crispText = false;
+                }
+                else if (value.Equals("crisp", StringComparison.OrdinalIgnoreCase))
+                {
+                    crispText = true;
+                }
+                else
+                {
+                    error = "Screenshot text must be: color or crisp.";
+                    return false;
+                }
+            }
+            else if (key.Equals("lores", StringComparison.OrdinalIgnoreCase))
+            {
+                if (sawLoRes)
+                {
+                    error = "Screenshot option 'lores' was repeated.";
+                    return false;
+                }
+
+                sawLoRes = true;
+                if (value.Equals("plain", StringComparison.OrdinalIgnoreCase))
+                {
+                    crispLoRes = false;
+                }
+                else if (value.Equals("crisp", StringComparison.OrdinalIgnoreCase))
+                {
+                    crispLoRes = true;
+                }
+                else
+                {
+                    error = "Screenshot lores must be: plain or crisp.";
+                    return false;
+                }
+            }
+            else
+            {
+                error = $"Unknown screenshot option '{key}'.";
+                return false;
+            }
+        }
+
+        if (positional.Count > 2)
+        {
+            error = "Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>]";
+            return false;
+        }
+
+        outputName = positional.Count > 0 ? positional[0] : null;
+        monitorName = positional.Count > 1 ? positional[1] : null;
+        options = new NtscOptions
+        {
+            Decoder = decoder,
+            MonochromeTextLines = crispText,
+            CrispLoRes = crispLoRes,
+        };
+        return true;
+    }
+
     private CommandResult ShowStatus(ICommandContext context)
     {
         if (windowManager is null)
@@ -363,6 +517,49 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         return CommandResult.Ok($"Setting color mode to {args[0]}...");
     }
 
+    private CommandResult SetNtscOption(ICommandContext context, string[] args)
+    {
+        if (args.Length != 2)
+        {
+            return CommandResult.Error("Usage: video ntsc decoder <4dot|filtered> | video ntsc text <color|crisp> | video ntsc lores <plain|crisp>");
+        }
+
+        if (windowManager is null)
+        {
+            return CommandResult.Error("Video window not available in headless mode.");
+        }
+
+        string option = args[0].ToLowerInvariant();
+        string value = args[1].ToLowerInvariant();
+        Action<VideoWindowContext>? configure = option switch
+        {
+            "decoder" when value == "4dot" => videoContext => videoContext.NtscDecoder = NtscDecoder.FourDotWindow,
+            "decoder" when value == "filtered" => videoContext => videoContext.NtscDecoder = NtscDecoder.FilteredYiq,
+            "text" when value == "color" => videoContext => videoContext.NtscMonochromeTextLines = false,
+            "text" when value == "crisp" => videoContext => videoContext.NtscMonochromeTextLines = true,
+            "lores" when value == "plain" => videoContext => videoContext.NtscCrispLoRes = false,
+            "lores" when value == "crisp" => videoContext => videoContext.NtscCrispLoRes = true,
+            "decoder" => null,
+            "text" => null,
+            "lores" => null,
+            _ => null,
+        };
+
+        if (configure is null)
+        {
+            return option switch
+            {
+                "decoder" => CommandResult.Error("NTSC decoder must be: 4dot or filtered."),
+                "text" => CommandResult.Error("NTSC text must be: color or crisp."),
+                "lores" => CommandResult.Error("NTSC lores must be: plain or crisp."),
+                _ => CommandResult.Error("Usage: video ntsc decoder <4dot|filtered> | video ntsc text <color|crisp> | video ntsc lores <plain|crisp>"),
+            };
+        }
+
+        _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, configure));
+        return CommandResult.Ok($"Setting NTSC {option} to {value}...");
+    }
+
     private CommandResult ToggleFps(ICommandContext context, string[] args)
     {
         if (windowManager is null)
@@ -438,9 +635,14 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
     private CommandResult WriteScreenshot(ICommandContext context, string[] args)
     {
-        if (args.Length == 0 || args.Length > 3)
+        if (args.Length == 0)
         {
-            return CommandResult.Error("Usage: video screenshot <path.png> [output] [monitor]");
+            return CommandResult.Error("Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>]");
+        }
+
+        if (!TryParseScreenshotArguments(args, out string? outputName, out string? monitorName, out NtscOptions screenshotOptions, out bool hasNtscOptions, out string? parseError))
+        {
+            return CommandResult.Error(parseError!);
         }
 
         CommandResult ready = RequirePublishedFrame(context, out IMachine machine, out IVideoOutput[] outputs);
@@ -454,8 +656,6 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error(pathError!);
         }
 
-        string? outputName = args.Length > 1 ? args[1] : null;
-        string? monitorName = args.Length > 2 ? args[2] : null;
         if (!TryChooseOutput(machine, outputs, outputName, out IVideoOutput output, out string? outputError))
         {
             return CommandResult.Error(outputError!);
@@ -466,11 +666,20 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error(monitorError!);
         }
 
+        if (hasNtscOptions && !string.Equals(monitorId, NtscMonitorId, StringComparison.Ordinal))
+        {
+            return CommandResult.Error("NTSC screenshot options require the ntsc monitor.");
+        }
+
         screenshotVisitor.MonitorId = monitorId;
+        screenshotVisitor.NtscOptions = screenshotOptions;
         if (!output.Accept(screenshotVisitor))
         {
+            screenshotVisitor.NtscOptions = null;
             return CommandResult.Error("Failed to acquire the latest video frame.");
         }
+
+        screenshotVisitor.NtscOptions = null;
 
         using VideoFrame frame = screenshotVisitor.Frame;
         byte[] png = PngWriter.Encode(frame.Pixels.Span, frame.Info.Width, frame.Info.Height, frame.Info.Stride);
@@ -775,6 +984,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         public string? MonitorId { get; set; }
 
         /// <summary>
+        /// Gets or sets the NTSC options used when the monitor is <c>ntsc</c>.
+        /// </summary>
+        public NtscOptions? NtscOptions { get; set; }
+
+        /// <summary>
         /// Gets the leased frame when <see cref="Visit{TSignal}"/> returns <see langword="true"/>.
         /// </summary>
         public VideoFrame Frame { get; private set; }
@@ -784,7 +998,19 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             where TSignal : class, IVideoSignal
         {
             Frame = default;
-            if (MonitorId is null || !FrameProviders.TryGet(MonitorId, out IFrameProvider<TSignal>? provider))
+            if (MonitorId is null)
+            {
+                return false;
+            }
+
+            if (string.Equals(MonitorId, "ntsc", StringComparison.Ordinal)
+                && typeof(TSignal) == typeof(ICompositeSignal))
+            {
+                var ntscProvider = (IFrameProvider<TSignal>)(object)new NtscFrameProvider(NtscOptions ?? new NtscOptions());
+                return output.TryAcquireLatestFrame(ntscProvider, out VideoFrame ntscFrame) && Assign(ntscFrame);
+            }
+
+            if (!FrameProviders.TryGet(MonitorId, out IFrameProvider<TSignal>? provider))
             {
                 return false;
             }
