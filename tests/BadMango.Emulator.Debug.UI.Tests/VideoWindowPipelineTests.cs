@@ -6,8 +6,15 @@ namespace BadMango.Emulator.Debug.UI.Tests;
 
 using System.Reflection;
 
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Headless;
+
 using Avalonia.Headless.NUnit;
+using Avalonia.Input;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
@@ -17,6 +24,8 @@ using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
 
 using Moq;
+
+using EmulatorKeyboardDevice = BadMango.Emulator.Devices.Interfaces.IKeyboardDevice;
 
 /// <summary>
 /// Window tests for the output and monitor present path.
@@ -131,7 +140,7 @@ public sealed class VideoWindowPipelineTests
         machine.Setup(m => m.GetComponent<VideoProfileDefaults>())
             .Returns(new VideoProfileDefaults("rgb", "rgb"));
         machine.Setup(m => m.GetComponent<IKeyboardInput>()).Returns((IKeyboardInput?)null);
-        machine.Setup(m => m.GetComponent<IKeyboardDevice>()).Returns((IKeyboardDevice?)null);
+        machine.Setup(m => m.GetComponent<EmulatorKeyboardDevice>()).Returns((EmulatorKeyboardDevice?)null);
 
         var window = new VideoWindow();
         window.AttachMachine(machine.Object);
@@ -335,6 +344,90 @@ public sealed class VideoWindowPipelineTests
         });
     }
 
+    /// <summary>
+    /// Real mouse clicks on the Display Options panel and top bar leave keyboard focus on the window,
+    /// keep a held Space down, and let the next Space press reach the emulated machine.
+    /// </summary>
+    [AvaloniaTest]
+    public void PanelClicks_KeepFocusOnWindow_AndDoNotReleaseOrSwallowSpace()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        IMachine machine = fixture.Machine;
+        Pocket2eVideoMachine.PowerOn(machine);
+
+        var keyboardInput = new Mock<IKeyboardInput>();
+        keyboardInput.SetupGet(k => k.IsTyping).Returns(false);
+        keyboardInput.SetupGet(k => k.Journal).Returns(Mock.Of<IKeyboardInputJournal>());
+        var machineMock = new Mock<IMachine>();
+        machineMock.SetupGet(m => m.State).Returns(machine.State);
+        machineMock.Setup(m => m.GetComponents<IVideoOutput>()).Returns(machine.GetComponents<IVideoOutput>());
+        machineMock.Setup(m => m.GetComponent<VideoProfileDefaults>()).Returns(machine.GetComponent<VideoProfileDefaults>());
+        machineMock.Setup(m => m.GetComponent<IKeyboardInput>()).Returns(keyboardInput.Object);
+        machineMock.Setup(m => m.GetComponent<EmulatorKeyboardDevice>()).Returns(machine.GetComponent<EmulatorKeyboardDevice>());
+
+        var window = new VideoWindow();
+        window.AttachMachine(machineMock.Object);
+        window.Show();
+        window.Focus();
+        window.SetDisplayOptionsOpen(true);
+        Dispatcher.UIThread.RunJobs();
+
+        var expander = window.FindControl<Expander>("NtscOptionsExpander")!;
+        ToggleButton header = expander.GetVisualDescendants().OfType<ToggleButton>().Single(t => t.Name == "ExpanderHeader");
+        (string Name, Control Target)[] targets =
+        [
+            ("NTSC options header", header),
+            ("Display port", window.FindControl<ComboBox>("DisplayPortCombo")!),
+            ("Monitor", window.FindControl<ComboBox>("MonitorCombo")!),
+            ("Scale", window.FindControl<ComboBox>("ScaleCombo")!),
+            ("Decoder", window.FindControl<ComboBox>("NtscDecoderCombo")!),
+            ("Crisp text", window.FindControl<CheckBox>("CrispTextCheckBox")!),
+            ("Crisp lo-res", window.FindControl<CheckBox>("CrispLoResCheckBox")!),
+            ("Display Options toggle", window.FindControl<Button>("DisplayOptionsToggle")!),
+        ];
+
+        Assert.Multiple(() =>
+        {
+            foreach ((string name, Control target) in targets)
+            {
+                window.SetDisplayOptionsOpen(true);
+                expander.IsExpanded = true;
+                window.Focus();
+                Dispatcher.UIThread.RunJobs();
+
+                window.KeyPress(Key.Space, RawInputModifiers.None, PhysicalKey.Space, " ");
+                Dispatcher.UIThread.RunJobs();
+                int downsBefore = CountKeyboardCalls(keyboardInput, "KeyDown");
+                int upsBefore = CountKeyboardCalls(keyboardInput, "KeyUp");
+
+                ClickCenter(window, target);
+                foreach (ComboBox combo in window.GetVisualDescendants().OfType<ComboBox>().Where(c => c.IsDropDownOpen))
+                {
+                    combo.IsDropDownOpen = false;
+                }
+
+                Dispatcher.UIThread.RunJobs();
+                IInputElement? focusedAfterClick = window.FocusManager?.GetFocusedElement();
+                int upsAfterClick = CountKeyboardCalls(keyboardInput, "KeyUp");
+                bool expandedAfterClick = expander.IsExpanded;
+
+                window.KeyRelease(Key.Space, RawInputModifiers.None, PhysicalKey.Space, " ");
+                Dispatcher.UIThread.RunJobs();
+                window.KeyPress(Key.Space, RawInputModifiers.None, PhysicalKey.Space, " ");
+                window.KeyRelease(Key.Space, RawInputModifiers.None, PhysicalKey.Space, " ");
+                Dispatcher.UIThread.RunJobs();
+                int downsAfterPress = CountKeyboardCalls(keyboardInput, "KeyDown");
+
+                Assert.That(focusedAfterClick, Is.SameAs(window), $"{name}: focus after click");
+                Assert.That(upsAfterClick, Is.EqualTo(upsBefore), $"{name}: held Space released by click");
+                Assert.That(downsAfterPress, Is.EqualTo(downsBefore + 1), $"{name}: next Space reaches the machine");
+                Assert.That(expander.IsExpanded, Is.EqualTo(expandedAfterClick), $"{name}: next Space toggled the fold-down");
+            }
+        });
+
+        window.Close();
+    }
+
     private static void EnableHiRes(IMachine machine)
     {
         WriteIo(machine, GraphicsSwitch);
@@ -413,6 +506,19 @@ public sealed class VideoWindowPipelineTests
             "StateChanged",
             BindingFlags.Instance | BindingFlags.NonPublic);
         return field?.GetValue(machine) is Delegate handlers ? handlers.GetInvocationList().Length : 0;
+    }
+
+    private static int CountKeyboardCalls(Mock<IKeyboardInput> keyboardInput, string methodName) =>
+        keyboardInput.Invocations.Count(invocation =>
+            invocation.Method.Name == methodName && Equals(invocation.Arguments[0], KeyboardKey.Space));
+
+    private static void ClickCenter(Window window, Control target)
+    {
+        Point? center = target.TranslatePoint(new Point(target.Bounds.Width / 2, target.Bounds.Height / 2), window);
+        Assert.That(center, Is.Not.Null);
+        window.MouseDown(center!.Value, MouseButton.Left);
+        window.MouseUp(center!.Value, MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
     }
 
     private static void AssertPresented(VideoWindow window, IVideoOutput output)

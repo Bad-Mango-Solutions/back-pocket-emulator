@@ -42,6 +42,18 @@
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Foreground" Value="#E6E6E6" />
         </Style>
+        <Style Selector="Expander /template/ ToggleButton#ExpanderHeader">
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style Selector="ScrollViewer#DisplayOptionsScroll ScrollBar">
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style Selector="ScrollViewer#DisplayOptionsScroll ScrollBar Thumb">
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style Selector="ScrollViewer#DisplayOptionsScroll ScrollBar RepeatButton">
+            <Setter Property="Focusable" Value="False" />
+        </Style>
     </Window.Styles>
 
     <Grid ColumnDefinitions="*,Auto">

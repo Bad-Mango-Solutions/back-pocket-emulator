@@ -4,9 +4,12 @@
 
 namespace BadMango.Emulator.Debug.UI.Tests;
 
+using System.Reflection;
+
 using Avalonia.Controls;
 using Avalonia.Headless.NUnit;
 using Avalonia.Input;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 
 using BadMango.Emulator.Bus;
@@ -15,6 +18,7 @@ using BadMango.Emulator.Debug.UI.Views;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
+using BadMango.Emulator.Rendering.Avalonia;
 
 using Moq;
 
@@ -156,7 +160,7 @@ public sealed class VideoWindowDisplayOptionsTests
     }
 
     /// <summary>
-    /// Each NTSC option combination presents the same pixels as a directly configured provider.
+    /// Each NTSC option combination presents the same pixels as an independent provider configured with those options.
     /// </summary>
     /// <param name="fourDot">Whether to use the 4-dot decoder.</param>
     /// <param name="crispText">Whether crisp text is on.</param>
@@ -182,7 +186,6 @@ public sealed class VideoWindowDisplayOptionsTests
         window.SetNtscDecoder(fourDot ? NtscDecoder.FourDotWindow : NtscDecoder.FilteredYiq);
         window.SetNtscMonochromeTextLines(crispText);
         window.SetNtscCrispLoRes(crispLoRes);
-        Dispatcher.UIThread.RunJobs();
 
         IVideoOutput output = machine.GetComponents<IVideoOutput>().Single();
         var options = new NtscOptions
@@ -191,10 +194,18 @@ public sealed class VideoWindowDisplayOptionsTests
             MonochromeTextLines = crispText,
             CrispLoRes = crispLoRes,
         };
-        Assert.That(window.CachedNtscProvider, Is.Not.Null);
-        Assert.That(window.CachedNtscProvider!.Options, Is.EqualTo(options));
-        Assert.That(AcquireNtscPixels(output, (NtscOptions)window.CachedNtscProvider.Options), Is.EqualTo(AcquireNtscPixels(output, options)));
-        Assert.That(window.LastPresentedSequence, Is.EqualTo(output.LatestSequence));
+        Dispatcher.UIThread.RunJobs();
+        RecordingPresenter recorder = RecordingPresenter.Install(window);
+        window.ForceRedraw();
+        Dispatcher.UIThread.RunJobs();
+
+        uint[] expected = AcquireProviderPixels(output, new NtscFrameProvider().With(options));
+        Assert.Multiple(() =>
+        {
+            Assert.That(recorder.PresentedFrames, Is.GreaterThan(0));
+            Assert.That(recorder.LastPixels, Is.EqualTo(expected));
+            Assert.That(window.LastPresentedSequence, Is.EqualTo(output.LatestSequence));
+        });
     }
 
     /// <summary>
@@ -382,9 +393,11 @@ public sealed class VideoWindowDisplayOptionsTests
         machine.GetComponents<IVideoOutput>().Single().RequestFrame();
     }
 
-    private static uint[] AcquireNtscPixels(IVideoOutput output, NtscOptions options)
+    private static uint[] AcquireNtscPixels(IVideoOutput output, NtscOptions options) =>
+        AcquireProviderPixels(output, new NtscFrameProvider(options));
+
+    private static uint[] AcquireProviderPixels(IVideoOutput output, NtscFrameProvider provider)
     {
-        var provider = new NtscFrameProvider(options);
         var composite = (IVideoSignalSource<ICompositeSignal>)output;
         Assert.That(composite.TryAcquireLatestFrame(provider, out VideoFrame frame), Is.True);
         using (frame)
@@ -428,5 +441,73 @@ public sealed class VideoWindowDisplayOptionsTests
         object[] args = [key, modifiers, false];
         method!.Invoke(window, args);
         return (bool)args[2];
+    }
+
+    /// <summary>
+    /// Wraps the window's presenter and records the pixels of every frame the window presents.
+    /// The headless bitmap does not keep written pixels, so the frames handed to the presenter are recorded instead.
+    /// </summary>
+    private sealed class RecordingPresenter : IWriteableBitmapPresenter
+    {
+        private readonly IWriteableBitmapPresenter inner;
+
+        private RecordingPresenter(IWriteableBitmapPresenter inner)
+        {
+            this.inner = inner;
+        }
+
+        public int PresentedFrames { get; private set; }
+
+        public uint[] LastPixels { get; private set; } = [];
+
+        public int Width => inner.Width;
+
+        public int Height => inner.Height;
+
+        public WriteableBitmap Bitmap => inner.Bitmap;
+
+        public static RecordingPresenter Install(VideoWindow window)
+        {
+            FieldInfo field = typeof(VideoWindow).GetField("presenter", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var recorder = new RecordingPresenter((IWriteableBitmapPresenter)field.GetValue(window)!);
+            field.SetValue(window, recorder);
+            return recorder;
+        }
+
+        public void Present(VideoFrame frame)
+        {
+            inner.Present(frame);
+            Record(frame.Pixels.Span, frame.Info.Width, frame.Info.Height, frame.Info.Stride);
+        }
+
+        public void Present(ReadOnlySpan<uint> pixels, int stride)
+        {
+            inner.Present(pixels, stride);
+            Record(pixels, inner.Width, inner.Height, stride);
+        }
+
+        public void Clear(uint color)
+        {
+            inner.Clear(color);
+            var pixels = new uint[inner.Width * inner.Height];
+            Array.Fill(pixels, color);
+            LastPixels = pixels;
+        }
+
+        public void Resize(int width, int height) => inner.Resize(width, height);
+
+        public void Dispose() => inner.Dispose();
+
+        private void Record(ReadOnlySpan<uint> source, int width, int height, int stride)
+        {
+            var pixels = new uint[width * height];
+            for (int y = 0; y < height; y++)
+            {
+                source.Slice(y * stride, width).CopyTo(pixels.AsSpan(y * width, width));
+            }
+
+            LastPixels = pixels;
+            PresentedFrames++;
+        }
     }
 }

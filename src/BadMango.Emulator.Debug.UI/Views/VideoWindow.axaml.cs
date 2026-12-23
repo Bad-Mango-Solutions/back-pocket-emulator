@@ -1184,6 +1184,8 @@ public partial class VideoWindow : Window
         MonitorCombo.DropDownClosed += OnPanelDropDownClosed;
         ScaleCombo.DropDownClosed += OnPanelDropDownClosed;
         NtscDecoderCombo.DropDownClosed += OnPanelDropDownClosed;
+        NtscOptionsExpander.Expanded += OnNtscOptionsExpanderToggled;
+        NtscOptionsExpander.Collapsed += OnNtscOptionsExpanderToggled;
 
         NtscDecoderCombo.Items.Add(new ComboBoxItem { Content = FilteredDecoderLabel, Tag = NtscDecoder.FilteredYiq, Focusable = false });
         NtscDecoderCombo.Items.Add(new ComboBoxItem { Content = FourDotDecoderLabel, Tag = NtscDecoder.FourDotWindow, Focusable = false });
@@ -1414,6 +1416,13 @@ public partial class VideoWindow : Window
         ReturnFocusToWindow();
     }
 
+    private void OnNtscOptionsExpanderToggled(object? sender, RoutedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        ReturnFocusToWindow();
+    }
+
     private void ReturnFocusToWindow()
     {
         if (!isClosed)
@@ -1479,7 +1488,7 @@ public partial class VideoWindow : Window
                 return false;
             }
 
-            if (string.Equals(MonitorId, "ntsc", StringComparison.Ordinal)
+            if (string.Equals(MonitorId, NtscMonitorId, StringComparison.Ordinal)
                 && NtscProvider is IFrameProvider<TSignal> ntscProvider)
             {
                 return output.TryAcquireLatestFrame(ntscProvider, out VideoFrame ntscFrame) && Assign(ntscFrame);
