@@ -252,7 +252,7 @@ public sealed class AvaloniaBootstrapper : IAvaloniaBootstrapper
             exception,
             "Avalonia UI thread crashed after startup: {Message}",
             exception.Message);
-        this.FlushLogs(this.logger);
+        this.FlushLogs();
         this.MarkFatalCrashState();
         this.processExit(FatalUiCrashExitCode);
     }
@@ -313,11 +313,11 @@ public sealed class AvaloniaBootstrapper : IAvaloniaBootstrapper
     private void ExitProcess(int exitCode)
         => Environment.Exit(exitCode);
 
-    private void FlushLogs(ILogger logger)
+    private void FlushLogs()
     {
         // Environment.Exit skips the host finally block that normally flushes Serilog.
         // Disposing a disposable logger flushes its sinks before the process terminates.
-        if (logger is IDisposable disposableLogger)
+        if (this.logger is IDisposable disposableLogger)
         {
             disposableLogger.Dispose();
         }
