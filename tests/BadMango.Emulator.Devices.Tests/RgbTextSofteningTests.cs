@@ -28,6 +28,8 @@ public sealed class RgbTextSofteningTests
             Assert.That(Pixel(signal, 2, 0), Is.EqualTo(0xFF000000u));
             Assert.That(provided[0], Is.EqualTo(DisplayColors.WhitePhosphor));
             Assert.That(provided[2], Is.EqualTo(DisplayColors.Black));
+            Assert.That(provided[signal.Stride], Is.EqualTo(DisplayColors.WhitePhosphor));
+            Assert.That(provided[signal.Stride + 2], Is.EqualTo(DisplayColors.Black));
             Assert.That(signal.TextFetches(0)[0], Is.True);
         });
 
@@ -39,6 +41,8 @@ public sealed class RgbTextSofteningTests
             Assert.That(Pixel(inverse, 2, 0), Is.EqualTo(0xFFFFFFFFu));
             Assert.That(inverseProvided[0], Is.EqualTo(DisplayColors.Black));
             Assert.That(inverseProvided[2], Is.EqualTo(DisplayColors.WhitePhosphor));
+            Assert.That(inverseProvided[inverse.Stride], Is.EqualTo(DisplayColors.Black));
+            Assert.That(inverseProvided[inverse.Stride + 2], Is.EqualTo(DisplayColors.WhitePhosphor));
         });
     }
 
@@ -58,6 +62,9 @@ public sealed class RgbTextSofteningTests
             Assert.That(provided[0], Is.EqualTo(DisplayColors.WhitePhosphor));
             Assert.That(provided[1], Is.EqualTo(DisplayColors.Black));
             Assert.That(provided[7], Is.EqualTo(DisplayColors.WhitePhosphor));
+            Assert.That(provided[signal.Stride], Is.EqualTo(DisplayColors.WhitePhosphor));
+            Assert.That(provided[signal.Stride + 1], Is.EqualTo(DisplayColors.Black));
+            Assert.That(provided[signal.Stride + 7], Is.EqualTo(DisplayColors.WhitePhosphor));
             Assert.That(signal.TextFetches(0)[0], Is.True);
         });
     }
@@ -78,10 +85,14 @@ public sealed class RgbTextSofteningTests
             Assert.That(Pixel(blackWhite, 2, 0), Is.EqualTo(0xFF000000u));
             Assert.That(blackWhiteProvided[0], Is.EqualTo(DisplayColors.WhitePhosphor));
             Assert.That(blackWhiteProvided[2], Is.EqualTo(DisplayColors.Black));
+            Assert.That(blackWhiteProvided[blackWhite.Stride], Is.EqualTo(DisplayColors.WhitePhosphor));
+            Assert.That(blackWhiteProvided[blackWhite.Stride + 2], Is.EqualTo(DisplayColors.Black));
             Assert.That(Pixel(colors, 0, 0), Is.EqualTo(0xFF11DD00u));
             Assert.That(Pixel(colors, 2, 0), Is.EqualTo(0xFFDD0033u));
             Assert.That(colorsProvided[0], Is.EqualTo(0xFF11DD00u));
             Assert.That(colorsProvided[2], Is.EqualTo(0xFFDD0033u));
+            Assert.That(colorsProvided[colors.Stride], Is.EqualTo(0xFF11DD00u));
+            Assert.That(colorsProvided[colors.Stride + 2], Is.EqualTo(0xFFDD0033u));
         });
     }
 
@@ -120,8 +131,13 @@ public sealed class RgbTextSofteningTests
             Assert.That(Pixel(signal, 0, 0), Is.EqualTo(0xFFFFFFFFu));
             Assert.That(provided[0], Is.EqualTo(0xFFFFFFFFu));
             Assert.That(Pixel(signal, 0, textY), Is.EqualTo(0xFFFFFFFFu));
-            Assert.That(provided[(textY * signal.Stride) + 0], Is.EqualTo(DisplayColors.WhitePhosphor));
-            Assert.That(provided[(textY * signal.Stride) + 2], Is.EqualTo(DisplayColors.Black));
+            Assert.That(provided[0], Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(provided[signal.Stride], Is.EqualTo(0xFFFFFFFFu));
+            int firstTextRow = textY * 2;
+            Assert.That(provided[(firstTextRow * signal.Stride) + 0], Is.EqualTo(DisplayColors.WhitePhosphor));
+            Assert.That(provided[(firstTextRow * signal.Stride) + 2], Is.EqualTo(DisplayColors.Black));
+            Assert.That(provided[((firstTextRow + 1) * signal.Stride) + 0], Is.EqualTo(DisplayColors.WhitePhosphor));
+            Assert.That(provided[((firstTextRow + 1) * signal.Stride) + 2], Is.EqualTo(DisplayColors.Black));
         });
     }
 
@@ -153,12 +169,14 @@ public sealed class RgbTextSofteningTests
             {
                 Assert.That(signal.Pixels.Span[x], Is.EqualTo(0xFFFFFFFFu), $"signal text pixel {x}");
                 Assert.That(provided[x], Is.EqualTo(DisplayColors.WhitePhosphor), $"text pixel {x}");
+                Assert.That(provided[signal.Stride + x], Is.EqualTo(DisplayColors.WhitePhosphor), $"second text pixel {x}");
             }
 
             for (int x = 20 * RgbSignal.PixelsPerFetch; x < signal.Width; x++)
             {
                 Assert.That(signal.Pixels.Span[x], Is.EqualTo(0xFFFFFFFFu), $"signal graphics pixel {x}");
                 Assert.That(provided[x], Is.EqualTo(0xFFFFFFFFu), $"graphics pixel {x}");
+                Assert.That(provided[signal.Stride + x], Is.EqualTo(0xFFFFFFFFu), $"second graphics pixel {x}");
             }
         });
     }
@@ -176,7 +194,16 @@ public sealed class RgbTextSofteningTests
     {
         uint[] signal = RgbGoldenHelper.RenderSignal(mode);
         uint[] provided = RgbGoldenHelper.Render(mode);
-        Assert.That(provided, Is.EqualTo(signal));
+        Assert.That(provided, Has.Length.EqualTo(signal.Length * 2));
+        for (int y = 0; y < ScannerAddress.DisplayLines; y++)
+        {
+            for (int x = 0; x < RgbSignal.ActiveWidth; x++)
+            {
+                uint expected = signal[(y * RgbSignal.ActiveWidth) + x];
+                Assert.That(provided[(y * 2 * RgbSignal.ActiveWidth) + x], Is.EqualTo(expected), $"{mode} first {x},{y}");
+                Assert.That(provided[(((y * 2) + 1) * RgbSignal.ActiveWidth) + x], Is.EqualTo(expected), $"{mode} second {x},{y}");
+            }
+        }
     }
 
     /// <summary>
@@ -206,6 +233,8 @@ public sealed class RgbTextSofteningTests
             Assert.That(Pixel(signal, 1, 0), Is.EqualTo(0xFF000000u));
             Assert.That(provided[0], Is.EqualTo(0xFFFFFFFFu));
             Assert.That(provided[1], Is.EqualTo(0xFF000000u));
+            Assert.That(provided[signal.Stride], Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(provided[signal.Stride + 1], Is.EqualTo(0xFF000000u));
         });
     }
 
@@ -228,7 +257,8 @@ public sealed class RgbTextSofteningTests
     private static uint[] Provide(RgbSignal signal)
     {
         var provider = new RgbFrameProvider();
-        var pixels = new uint[signal.Stride * signal.Height];
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
         return pixels;
     }

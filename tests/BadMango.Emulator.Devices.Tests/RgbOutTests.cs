@@ -34,6 +34,24 @@ public sealed class RgbOutTests
     }
 
     /// <summary>
+    /// The RGB monitor doubles the 560×192 signal to 560×384.
+    /// </summary>
+    [Test]
+    public void FrameProvider_DoublesSignalTo560By384()
+    {
+        var signal = new RgbSignal();
+        VideoFrameGeometry geometry = new RgbFrameProvider().GetOutputGeometry(signal);
+        Assert.Multiple(() =>
+        {
+            Assert.That(signal.Width, Is.EqualTo(560));
+            Assert.That(signal.Height, Is.EqualTo(192));
+            Assert.That(geometry.Width, Is.EqualTo(560));
+            Assert.That(geometry.Height, Is.EqualTo(384));
+            Assert.That(geometry.Stride, Is.EqualTo(560));
+        });
+    }
+
+    /// <summary>
     /// The output reports its connector identity and visitor dispatch.
     /// </summary>
     [Test]
@@ -376,7 +394,8 @@ public sealed class RgbOutTests
     private static uint[] Provide(RgbSignal signal, Video7HiResDecode decode)
     {
         var provider = new RgbFrameProvider(new RgbOptions { HiResDecode = decode });
-        var pixels = new uint[signal.Stride * signal.Height];
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
         return pixels;
     }

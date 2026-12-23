@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Debug.UI.Tests;
 
+using System.Text.Json.Nodes;
+
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 
@@ -13,12 +15,14 @@ using BadMango.Emulator.Core.Configuration;
 internal sealed class Pocket2eVideoMachine : IDisposable
 {
     private readonly string? libraryRoot;
+    private readonly string? mutatedPath;
     private bool disposed;
 
-    private Pocket2eVideoMachine(IMachine machine, string? libraryRoot)
+    private Pocket2eVideoMachine(IMachine machine, string? libraryRoot, string? mutatedPath)
     {
         Machine = machine;
         this.libraryRoot = libraryRoot;
+        this.mutatedPath = mutatedPath;
     }
 
     /// <summary>
@@ -55,10 +59,45 @@ internal sealed class Pocket2eVideoMachine : IDisposable
     /// </summary>
     /// <param name="profileFileName">The profile file name under <c>profiles/</c>.</param>
     /// <returns>The fixture that owns the machine.</returns>
-    public static Pocket2eVideoMachine Create(string profileFileName)
+    public static Pocket2eVideoMachine Create(string profileFileName) =>
+        CreateFromPath(Path.Join(LocateRepositoryRoot(), "profiles", profileFileName), mutatedPath: null);
+
+    /// <summary>
+    /// Builds <c>pocket2e-a2</c> with an enabled RGB card and blank library ROMs.
+    /// </summary>
+    /// <returns>The fixture that owns the machine.</returns>
+    public static Pocket2eVideoMachine CreateWithRgbCard()
     {
         string profilesDirectory = Path.Join(LocateRepositoryRoot(), "profiles");
-        string profilePath = Path.Join(profilesDirectory, profileFileName);
+        string profilePath = Path.Join(profilesDirectory, "pocket2e-a2.json");
+        string mutatedPath = WriteRgbCardProfile(profilePath);
+        return CreateFromPath(mutatedPath, mutatedPath);
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (disposed)
+        {
+            return;
+        }
+
+        disposed = true;
+        Machine.Dispose();
+        if (libraryRoot is not null && Directory.Exists(libraryRoot))
+        {
+            Directory.Delete(libraryRoot, recursive: true);
+        }
+
+        if (mutatedPath is not null && File.Exists(mutatedPath))
+        {
+            File.Delete(mutatedPath);
+        }
+    }
+
+    private static Pocket2eVideoMachine CreateFromPath(string profilePath, string? mutatedPath)
+    {
+        string profilesDirectory = Path.Join(LocateRepositoryRoot(), "profiles");
         var loader = new MachineProfileLoader(profilesDirectory);
         MachineProfile profile = loader.LoadProfileFromFile(profilePath);
         bool needsLibrary = profile.Memory?.RomImages?.Any(static rom =>
@@ -78,23 +117,25 @@ internal sealed class Pocket2eVideoMachine : IDisposable
         }
 
         IMachine machine = MachineFactory.CreateDebugSystem(profile, resolver).Machine;
-        return new Pocket2eVideoMachine(machine, libraryRoot);
+        return new Pocket2eVideoMachine(machine, libraryRoot, mutatedPath);
     }
 
-    /// <inheritdoc />
-    public void Dispose()
+    private static string WriteRgbCardProfile(string profilePath)
     {
-        if (disposed)
+        JsonNode root = JsonNode.Parse(File.ReadAllText(profilePath))
+            ?? throw new InvalidOperationException($"Profile '{profilePath}' is empty.");
+        JsonArray motherboard = root["devices"]?["motherboard"]?.AsArray()
+            ?? throw new InvalidOperationException($"Profile '{profilePath}' has no motherboard devices.");
+        motherboard.Add(new JsonObject
         {
-            return;
-        }
-
-        disposed = true;
-        Machine.Dispose();
-        if (libraryRoot is not null && Directory.Exists(libraryRoot))
-        {
-            Directory.Delete(libraryRoot, recursive: true);
-        }
+            ["type"] = "rgb-card",
+            ["enabled"] = true,
+        });
+        string mutatedPath = Path.Join(
+            Path.GetTempPath(),
+            "bpe-video-window-rgb-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(mutatedPath, root.ToJsonString());
+        return mutatedPath;
     }
 
     private static void WriteBlankLibraryRoms(MachineProfile profile, ProfilePathResolver resolver)

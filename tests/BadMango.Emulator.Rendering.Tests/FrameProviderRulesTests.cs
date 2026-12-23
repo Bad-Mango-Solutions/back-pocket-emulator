@@ -163,16 +163,20 @@ public sealed class FrameProviderRulesTests
 
     /// <summary>
     /// A composite signal is 560 dots wide and twice as tall, with stride equal to the width.
-    /// An RGB signal keeps its own size.
+    /// An RGB signal keeps its width and stride, and its height is doubled.
     /// </summary>
     [Test]
-    public void OutputGeometry_DoublesCompositeScanlines_AndPassesRgbThrough()
+    public void OutputGeometry_DoublesCompositeAndRgbScanlines()
     {
         GoldenCompositeSignal composite = GoldenCompositeSignal.ExerciseFrame();
         var greyscale = new GreyscaleFrameProvider();
         VideoFrameGeometry geometry = greyscale.GetOutputGeometry(composite);
         HandBuiltRgbSignal padded = HandBuiltRgbSignal.Padded();
         VideoFrameGeometry rgbGeometry = new RgbFrameProvider().GetOutputGeometry(padded);
+        HandBuiltRgbSignal pocket = PocketRgb();
+        VideoFrameGeometry pocketGeometry = new RgbFrameProvider().GetOutputGeometry(pocket);
+        HandBuiltRgbSignal superHiRes = SuperHiResRgb();
+        VideoFrameGeometry superGeometry = new RgbFrameProvider().GetOutputGeometry(superHiRes);
 
         Assert.Multiple(() =>
         {
@@ -180,9 +184,15 @@ public sealed class FrameProviderRulesTests
             Assert.That(geometry.Height, Is.EqualTo(ScannerAddress.DisplayLines * FrameOutput.CompositeScanlineRepeat));
             Assert.That(geometry.Stride, Is.EqualTo(geometry.Width));
             Assert.That(rgbGeometry.Width, Is.EqualTo(padded.Width));
-            Assert.That(rgbGeometry.Height, Is.EqualTo(padded.Height));
+            Assert.That(rgbGeometry.Height, Is.EqualTo(padded.Height * RgbFrameProvider.ScanlineRepeat));
             Assert.That(rgbGeometry.Stride, Is.EqualTo(padded.Stride));
             Assert.That(rgbGeometry.Stride, Is.GreaterThan(rgbGeometry.Width));
+            Assert.That(pocketGeometry.Width, Is.EqualTo(560));
+            Assert.That(pocketGeometry.Height, Is.EqualTo(384));
+            Assert.That(pocketGeometry.Stride, Is.EqualTo(560));
+            Assert.That(superGeometry.Width, Is.EqualTo(560));
+            Assert.That(superGeometry.Height, Is.EqualTo(400));
+            Assert.That(superGeometry.Stride, Is.EqualTo(560));
         });
     }
 
@@ -263,7 +273,7 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// RGB copies finished pixels and does not replace padding in the destination.
+    /// RGB copies finished pixels onto both doubled rows and does not replace padding in the destination.
     /// </summary>
     [Test]
     public void RgbProvider_CopiesActivePixels_AndLeavesPaddingUntouched()
@@ -280,10 +290,13 @@ public sealed class FrameProviderRulesTests
         {
             for (int y = 0; y < geometry.Height; y++)
             {
+                int sourceY = y / RgbFrameProvider.ScanlineRepeat;
                 for (int x = 0; x < geometry.Stride; x++)
                 {
                     int index = (y * geometry.Stride) + x;
-                    uint expected = x < geometry.Width ? source[index] : 0xAAAAAAAAu;
+                    uint expected = x < geometry.Width
+                        ? source[(sourceY * signal.Stride) + x]
+                        : 0xAAAAAAAAu;
                     Assert.That(destination[index], Is.EqualTo(expected), $"{x},{y}");
                 }
             }
@@ -291,18 +304,43 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// A patterned RGB frame is returned unchanged, including alpha and colors outside the Apple II palette.
+    /// A patterned RGB frame is returned unchanged on both copies of each scanline,
+    /// including alpha and colors outside the Apple II palette.
     /// </summary>
     [Test]
     public void RgbProvider_PassesPixelsThroughUnchanged()
     {
-        foreach (HandBuiltRgbSignal signal in new[] { HandBuiltRgbSignal.Solid(), HandBuiltRgbSignal.Pattern() })
+        foreach (HandBuiltRgbSignal signal in new[] { HandBuiltRgbSignal.Solid(), HandBuiltRgbSignal.Pattern(), SuperHiResRgb() })
         {
             var provider = new RgbFrameProvider();
             VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
             var destination = new uint[geometry.Stride * geometry.Height];
             provider.Provide(signal, destination);
-            Assert.That(destination, Is.EqualTo(signal.Pixels.ToArray()), $"{geometry.Width}x{geometry.Height}");
+            Assert.That(destination, Is.EqualTo(DoubleScanlines(signal)), $"{geometry.Width}x{geometry.Height}");
+        }
+    }
+
+    /// <summary>
+    /// Each source scanline is written to two consecutive output rows, including a 200-line source.
+    /// </summary>
+    [Test]
+    public void RgbProvider_WritesEachSourceScanlineTwice()
+    {
+        foreach (HandBuiltRgbSignal signal in new[] { HandBuiltRgbSignal.Pattern(), PocketRgb(), SuperHiResRgb() })
+        {
+            var provider = new RgbFrameProvider();
+            VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+            var destination = new uint[geometry.Stride * geometry.Height];
+            provider.Provide(signal, destination);
+            Assert.That(geometry.Height, Is.EqualTo(signal.Height * 2), $"{signal.Width}x{signal.Height}");
+            for (int y = 0; y < signal.Height; y++)
+            {
+                uint[] source = signal.Pixels.Span.Slice(y * signal.Stride, signal.Width).ToArray();
+                uint[] first = destination.AsSpan(y * 2 * geometry.Stride, geometry.Width).ToArray();
+                uint[] second = destination.AsSpan(((y * 2) + 1) * geometry.Stride, geometry.Width).ToArray();
+                Assert.That(first, Is.EqualTo(source), $"first copy of line {y}");
+                Assert.That(second, Is.EqualTo(source), $"second copy of line {y}");
+            }
         }
     }
 
@@ -429,7 +467,8 @@ public sealed class FrameProviderRulesTests
         VideoFrameGeometry geometry = new GreyscaleFrameProvider().GetOutputGeometry(composite);
         var compositePixels = new uint[geometry.Stride * geometry.Height];
         HandBuiltRgbSignal rgbSignal = HandBuiltRgbSignal.Pattern();
-        var rgbPixels = new uint[rgbSignal.Stride * rgbSignal.Height];
+        VideoFrameGeometry rgbGeometry = new RgbFrameProvider().GetOutputGeometry(rgbSignal);
+        var rgbPixels = new uint[rgbGeometry.Stride * rgbGeometry.Height];
         IFrameProvider<ICompositeSignal>[] phosphors =
         [
             new GreyscaleFrameProvider(),
@@ -548,6 +587,51 @@ public sealed class FrameProviderRulesTests
             allocationSink = rgbSink;
             Assert.That(rgbAllocated, Is.Zero, $"{rgb.Id} sink 0x{allocationSink:X8}");
         });
+    }
+
+    private static HandBuiltRgbSignal PocketRgb()
+    {
+        const int width = 560;
+        const int height = 192;
+        var pixels = new uint[width * height];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                pixels[(y * width) + x] = 0xFF000000u | (uint)(y << 8) | (uint)(x & 0xFF);
+            }
+        }
+
+        return new HandBuiltRgbSignal(width, height, width, pixels);
+    }
+
+    private static HandBuiltRgbSignal SuperHiResRgb()
+    {
+        const int width = 560;
+        const int height = 200;
+        var pixels = new uint[width * height];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                pixels[(y * width) + x] = 0xFF000000u | (uint)((y + 1) << 16) | (uint)x;
+            }
+        }
+
+        return new HandBuiltRgbSignal(width, height, width, pixels);
+    }
+
+    private static uint[] DoubleScanlines(HandBuiltRgbSignal signal)
+    {
+        var doubled = new uint[signal.Stride * signal.Height * RgbFrameProvider.ScanlineRepeat];
+        uint[] source = signal.Pixels.ToArray();
+        for (int y = 0; y < signal.Height; y++)
+        {
+            Array.Copy(source, y * signal.Stride, doubled, y * 2 * signal.Stride, signal.Stride);
+            Array.Copy(source, y * signal.Stride, doubled, ((y * 2) + 1) * signal.Stride, signal.Stride);
+        }
+
+        return doubled;
     }
 
     private static GoldenCompositeSignal SingleDot(int dot, ScanlineFlags flags)

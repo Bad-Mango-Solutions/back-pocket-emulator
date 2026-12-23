@@ -188,6 +188,37 @@ public sealed class VideoWindowPipelineTests
     }
 
     /// <summary>
+    /// The RGB monitor presents a doubled 560×384 frame that fills the window picture area.
+    /// </summary>
+    [AvaloniaTest]
+    public void RgbMonitor_PresentsDoubled560By384Frame()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.CreateWithRgbCard();
+        IMachine machine = fixture.Machine;
+        Pocket2eVideoMachine.PowerOn(machine);
+        FillTextPage(machine, ScreenCodeA);
+
+        var window = new VideoWindow();
+        window.AttachMachine(machine);
+        window.SelectOutput("rgb");
+        Dispatcher.UIThread.RunJobs();
+        IVideoOutput output = machine.GetComponents<IVideoOutput>().Single(candidate => candidate.Name == "rgb");
+        output.RequestFrame();
+        window.ForceRedraw();
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(window.SelectedOutputName, Is.EqualTo("rgb"));
+            Assert.That(window.SelectedMonitorId, Is.EqualTo("rgb"));
+            Assert.That(window.PresentedWidth, Is.EqualTo(CanonicalWidth));
+            Assert.That(window.PresentedHeight, Is.EqualTo(CanonicalHeight));
+            Assert.That(window.IsDisplayBlank, Is.False);
+            Assert.That(window.LastPresentedSequence, Is.EqualTo(output.LatestSequence));
+        });
+    }
+
+    /// <summary>
     /// Machines with no outputs leave the window blank without throwing.
     /// </summary>
     [AvaloniaTest]

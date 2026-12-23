@@ -4,12 +4,14 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Buffers.Binary;
 using System.Text.Json.Nodes;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
 
@@ -58,7 +60,72 @@ public sealed class VideoPipelineRgbOutputTests
                 Assert.That(compositeSignal.Signal.Sequence, Is.EqualTo(rgbSignal.Signal.Sequence));
                 Assert.That(rgbSignal.Signal, Is.InstanceOf<IRgbSignal>());
                 Assert.That(((IRgbSignal)rgbSignal.Signal).Width, Is.EqualTo(560));
+                Assert.That(((IRgbSignal)rgbSignal.Signal).Height, Is.EqualTo(192));
             });
+        }
+    }
+
+    /// <summary>
+    /// The RGB monitor acquires a doubled 560×384 frame while the signal stays 560×192.
+    /// </summary>
+    [Test]
+    public void RgbFrameProvider_AcquiresDoubled560By384Frame()
+    {
+        using ShippedRgbMachine fixture = ShippedRgbMachine.Create(addRgbCard: true);
+        IMachine machine = fixture.Machine;
+        PowerOnParkAndPause(machine);
+        RgbOut rgb = machine.GetComponent<RgbOut>()!;
+        rgb.RequestFrame();
+        Assert.That(rgb.TryAcquireLatestSignal(out SignalLease<IRgbSignal> signal), Is.True);
+        using (signal)
+        {
+            Assert.That(rgb.TryAcquireLatestFrame(new RgbFrameProvider(), out VideoFrame frame), Is.True);
+            using (frame)
+            {
+                Assert.Multiple(() =>
+                {
+                    Assert.That(signal.Signal.Width, Is.EqualTo(560));
+                    Assert.That(signal.Signal.Height, Is.EqualTo(192));
+                    Assert.That(frame.Info.Width, Is.EqualTo(560));
+                    Assert.That(frame.Info.Height, Is.EqualTo(384));
+                    Assert.That(frame.Info.Stride, Is.EqualTo(560));
+                });
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>video screenshot</c> for the RGB monitor writes the doubled 560×384 frame.
+    /// </summary>
+    [Test]
+    public void VideoScreenshot_RgbMonitor_WritesDoubled560By384Frame()
+    {
+        using ShippedRgbMachine fixture = ShippedRgbMachine.Create(addRgbCard: true);
+        IMachine machine = fixture.Machine;
+        PowerOnParkAndPause(machine);
+        machine.GetComponent<RgbOut>()!.RequestFrame();
+        string path = Path.Join(Path.GetTempPath(), "bpe-rgb-shot-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            var command = new VideoCommand();
+            var context = new DebugContext(new CommandDispatcher(), new StringWriter(), new StringWriter());
+            context.AttachMachine(machine);
+            CommandResult result = command.Execute(context, ["screenshot", path, "rgb", "rgb"]);
+            byte[] written = File.ReadAllBytes(path);
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.True, result.Message);
+                Assert.That(written.AsSpan(0, 8).SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }), Is.True);
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(written.AsSpan(16, 4)), Is.EqualTo(560));
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(written.AsSpan(20, 4)), Is.EqualTo(384));
+            });
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
         }
     }
 

@@ -46,7 +46,7 @@ public static class RgbGoldenHelper
     /// Renders one mode through <see cref="RgbOut"/> and <see cref="RgbFrameProvider"/>.
     /// </summary>
     /// <param name="mode">A name from <see cref="Modes"/>.</param>
-    /// <returns>The 560×192 finished BGRA pixels.</returns>
+    /// <returns>The 560×384 finished BGRA pixels.</returns>
     public static uint[] Render(string mode)
     {
         RgbSignal signal = Generate(mode);
@@ -72,11 +72,12 @@ public static class RgbGoldenHelper
     public static void Write(string mode, uint[] pixels)
     {
         WriteCompressed(Path.Join(GetSourceGoldenDirectory(), mode + ".bgra.gz"), MemoryMarshal.AsBytes(pixels.AsSpan()));
-        File.WriteAllBytes(Path.Join(GetSourceGoldenDirectory(), mode + ".png"), PngWriter.Encode(pixels, RgbSignal.ActiveWidth, ScannerAddress.DisplayLines));
+        int height = ScannerAddress.DisplayLines * 2;
+        File.WriteAllBytes(Path.Join(GetSourceGoldenDirectory(), mode + ".png"), PngWriter.Encode(pixels, RgbSignal.ActiveWidth, height));
         string outputDirectory = Path.Join(AppContext.BaseDirectory, "Goldens", "Rgb");
         Directory.CreateDirectory(outputDirectory);
         WriteCompressed(Path.Join(outputDirectory, mode + ".bgra.gz"), MemoryMarshal.AsBytes(pixels.AsSpan()));
-        File.WriteAllBytes(Path.Join(outputDirectory, mode + ".png"), PngWriter.Encode(pixels, RgbSignal.ActiveWidth, ScannerAddress.DisplayLines));
+        File.WriteAllBytes(Path.Join(outputDirectory, mode + ".png"), PngWriter.Encode(pixels, RgbSignal.ActiveWidth, height));
     }
 
     /// <summary>
