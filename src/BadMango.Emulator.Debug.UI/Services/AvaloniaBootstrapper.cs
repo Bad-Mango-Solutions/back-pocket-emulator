@@ -303,6 +303,20 @@ public sealed class AvaloniaBootstrapper : IDisposable
         }
     }
 
+    private static void MarkFatalCrashState(AvaloniaBootstrapper crashedInstance)
+    {
+        lock (SyncLock)
+        {
+            isInitialized = false;
+            if (ReferenceEquals(instance, crashedInstance))
+            {
+                instance = null;
+            }
+
+            faultedInstance = crashedInstance;
+        }
+    }
+
     private void Start()
     {
         this.avaloniaThread.Start();
@@ -365,18 +379,7 @@ public sealed class AvaloniaBootstrapper : IDisposable
             "Avalonia UI thread crashed after startup: {Message}",
             exception.Message);
         FlushLogs(this.logger);
-
-        lock (SyncLock)
-        {
-            isInitialized = false;
-            if (ReferenceEquals(instance, this))
-            {
-                instance = null;
-            }
-
-            faultedInstance = this;
-        }
-
+        MarkFatalCrashState(this);
         this.processExit(FatalUiCrashExitCode);
     }
 }
