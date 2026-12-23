@@ -140,4 +140,7 @@ public sealed class HandBuiltRgbSignal : IRgbSignal
 
         return new HandBuiltRgbSignal(width, height, stride, pixels);
     }
+
+    /// <inheritdoc />
+    public ReadOnlySpan<bool> TextFetches(int y) => [];
 }

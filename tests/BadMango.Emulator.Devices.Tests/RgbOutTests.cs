@@ -250,8 +250,8 @@ public sealed class RgbOutTests
         {
             for (int x = 0; x < 20 * RgbSignal.PixelsPerFetch; x++)
             {
-                Assert.That(provided[x], Is.EqualTo(signal.Pixels.Span[x]), $"text pixel {x}");
-                Assert.That(provided[x], Is.EqualTo(0xFFFFFFFFu), $"text pixel {x}");
+                Assert.That(signal.Pixels.Span[x], Is.EqualTo(0xFFFFFFFFu), $"signal text pixel {x}");
+                Assert.That(provided[x], Is.EqualTo(DisplayColors.WhitePhosphor), $"text pixel {x}");
             }
 
             Assert.That(signal.SixColorFetches(0)[0], Is.False);
@@ -275,7 +275,7 @@ public sealed class RgbOutTests
         {
             Assert.That(isolated[12], Is.EqualTo(0xFFDD22DDu));
             Assert.That(isolated[13], Is.EqualTo(0xFFDD22DDu));
-            Assert.That(isolated[14], Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(isolated[14], Is.EqualTo(DisplayColors.WhitePhosphor));
         });
     }
 

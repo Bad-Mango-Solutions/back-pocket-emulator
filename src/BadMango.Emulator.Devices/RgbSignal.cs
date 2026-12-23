@@ -35,6 +35,7 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     private readonly byte[] hiResBits = new byte[ScannerAddress.DisplayLines * HiResColumns];
     private readonly byte[] hiResPalette = new byte[ScannerAddress.DisplayLines * ScannerAddress.FetchesPerLine];
     private readonly bool[] sixColorFetches = new bool[ScannerAddress.DisplayLines * ScannerAddress.FetchesPerLine];
+    private readonly bool[] textFetches = new bool[ScannerAddress.DisplayLines * ScannerAddress.FetchesPerLine];
     private ulong sequenceValue;
     private ulong cycleValue;
 
@@ -87,6 +88,10 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     public ReadOnlySpan<bool> SixColorFetches(int y) =>
         sixColorFetches.AsSpan(y * ScannerAddress.FetchesPerLine, ScannerAddress.FetchesPerLine);
 
+    /// <inheritdoc />
+    public ReadOnlySpan<bool> TextFetches(int y) =>
+        textFetches.AsSpan(y * ScannerAddress.FetchesPerLine, ScannerAddress.FetchesPerLine);
+
     /// <summary>
     /// Gets the 280 hi-res bits stored for line <paramref name="y"/>.
     /// </summary>
@@ -117,6 +122,14 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
         palette.CopyTo(hiResPalette.AsSpan(y * ScannerAddress.FetchesPerLine, ScannerAddress.FetchesPerLine));
     }
 
+    /// <summary>
+    /// Records which fetches on one line are text. Generation calls this for every line.
+    /// </summary>
+    /// <param name="y">Display-relative line.</param>
+    /// <param name="fetches">One flag per fetch. Only set fetches are text.</param>
+    public void SetTextFetches(int y, ReadOnlySpan<bool> fetches) =>
+        fetches.CopyTo(textFetches.AsSpan(y * ScannerAddress.FetchesPerLine, ScannerAddress.FetchesPerLine));
+
     /// <inheritdoc />
     void ISignalPublication.SetPublication(ulong sequence, ulong cycle)
     {
@@ -131,5 +144,6 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
         Array.Clear(hiResBits);
         Array.Clear(hiResPalette);
         Array.Clear(sixColorFetches);
+        Array.Clear(textFetches);
     }
 }

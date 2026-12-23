@@ -49,15 +49,20 @@ public static class RgbGoldenHelper
     /// <returns>The 560×192 finished BGRA pixels.</returns>
     public static uint[] Render(string mode)
     {
-        ScanFrame scan = Scan(CreateFrame(mode));
-        var signal = new RgbSignal();
-        new RgbOut().GenerateSignal(scan, signal);
+        RgbSignal signal = Generate(mode);
         var provider = new RgbFrameProvider(new RgbOptions { HiResDecode = DecodeFor(mode) });
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
         return pixels;
     }
+
+    /// <summary>
+    /// Generates one mode through <see cref="RgbOut"/> without the RGB monitor.
+    /// </summary>
+    /// <param name="mode">A name from <see cref="Modes"/>.</param>
+    /// <returns>The signal pixels, still on the Video-7 table.</returns>
+    public static uint[] RenderSignal(string mode) => Generate(mode).Pixels.ToArray();
 
     /// <summary>
     /// Writes the raw pixels and a PNG for one mode.
@@ -113,6 +118,14 @@ public static class RgbGoldenHelper
             "fb_text" => CreateTextFrame(an3On: false, foregroundBackground: true),
             _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown RGB golden mode."),
         };
+
+    private static RgbSignal Generate(string mode)
+    {
+        ScanFrame scan = Scan(CreateFrame(mode));
+        var signal = new RgbSignal();
+        new RgbOut().GenerateSignal(scan, signal);
+        return signal;
+    }
 
     private static Video7HiResDecode DecodeFor(string mode) =>
         mode switch

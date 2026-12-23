@@ -232,12 +232,15 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
         Span<byte> hiResBits = stackalloc byte[HiResColumns];
         Span<byte> hiResPalette = stackalloc byte[ScannerAddress.FetchesPerLine];
         Span<bool> sixColorFetches = stackalloc bool[ScannerAddress.FetchesPerLine];
+        Span<bool> textFetches = stackalloc bool[ScannerAddress.FetchesPerLine];
         for (int y = 0; y < ScannerAddress.DisplayLines; y++)
         {
             ReadOnlySpan<ScanFetch> line = scan.Line(y);
             int row = y * RgbSignal.ActiveWidth;
             bool sixColor = CollectSixColorLine(line, hiResBits, hiResPalette, sixColorFetches);
+            CollectTextFetches(line, textFetches);
             destination.SetSixColorLine(y, sixColorFetches, hiResBits, hiResPalette);
+            destination.SetTextFetches(y, textFetches);
             for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
             {
                 ColorFetch(
@@ -281,6 +284,15 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
         }
 
         return any;
+    }
+
+    private static void CollectTextFetches(ReadOnlySpan<ScanFetch> line, Span<bool> textFetches)
+    {
+        for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
+        {
+            ScanMode mode = line[column].Mode;
+            textFetches[column] = mode is ScanMode.Text40 or ScanMode.Text80;
+        }
     }
 
     private static void ColorFetch(

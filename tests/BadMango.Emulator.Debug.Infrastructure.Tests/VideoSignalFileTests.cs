@@ -74,5 +74,7 @@ public sealed class VideoSignalFileTests
         public ulong Sequence { get; }
 
         public ulong Cycle { get; }
+
+        public ReadOnlySpan<bool> TextFetches(int y) => [];
     }
 }

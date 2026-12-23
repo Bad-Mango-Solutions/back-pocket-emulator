@@ -702,6 +702,8 @@ The 160-mode 4+3 split is an emulation mapping. The patent says the card emits t
 
 Bit order inside a graphics or DHGR byte is LSB first: bit 0 is the leftmost dot. Text uses the glyph row after inverse, flash, ALTCHAR, and ALTGLYPH, and that row is stored the other way: bit 6 is the leftmost dot. `ScanFetch` and `Composite560Out` already use that text order. 9c reads text glyph bits the same way, so the glyphs are not mirrored. Color numbers index §8.2.6.
 
+**Text black and white on the RGB monitor.** `RgbOut` and `RgbSignal` keep the §8.2.6 table: text black is `0xFF000000` and text white is `0xFFFFFFFF`. `RgbFrameProvider` softens those two values on text fetches to the composite text colors, black `0xFF101010` (`DisplayColors.Black`) and white `0xFFF0F0F0` (`DisplayColors.WhitePhosphor`), for readability and to reduce eyestrain. This applies to 40-column text, 80-column text, foreground/background 40-column text, and the text rows of mixed mode, including inverse text. In foreground/background text, only a foreground or background that is black (color 0) or white (color 15) is softened; the other 14 colors stay the §8.2.6 values. Lo-res, double lo-res, 6-color hi-res, foreground/background hi-res, and double hi-res keep the pure Video-7 black and white. `IRgbSignal` records, per fetch, whether that fetch is text, so a mid-line switch between text and graphics softens only the text fetches. A later RGB output that shares `RgbFrameProvider`, including the IIgs RGB output, marks its own text fetches the same way. Mixed double hi-res with text uses 80-column text on the text rows, and those rows stay marked as text. When RGB scanlines are later doubled, both copies of a text line keep this softening.
+
 **Lo-res.** One fetch is one cell, 14×4 pixels of one flat color. The low nibble colors scanlines `y` where `(y & 4) == 0`; the high nibble colors the other four lines of the cell. Same nibble rule as the IIe lo-res display.
 
 **Double lo-res.** Aux then main, 7 pixels each. Rotate each aux nibble left by one bit before using it as a color, as §8.1.3 requires for the IIe. The Video-7 manual §7.4 describes even columns from aux and odd columns from main, and does not mention the rotate. The rotate is IIe video timing, and AppleWin applies it on the RGB double lo-res path. Follow the IIe rule.
@@ -759,7 +761,7 @@ Pixel values are `uint` `0xAARRGGBB`, the same convention as `DisplayColors` con
 
 Color names match the Video-7 manual §4.4.2 and the AppleColor manual Table 5-3 (Video-7 says Magenta, Grey 1, Med. Blue, Green; Apple says Magenta, Gray 1, Medium Blue, Light Green). Neither manual publishes RGB bytes.
 
-**Disagreements.** AppleWin's RGB-card path uses its NTSC-derived palette, not this table, and Le Chat Mauve Féline uses a third palette sampled from a capture. This repo's `DisplayColors` lo-res constants are the composite path: black is `0xFF101010`, white is `0xFFF0F0F0`, and both grays are `0xFF808080`. 9c goldens use the table in this section, not `DisplayColors` and not AppleWin's palette.
+**Disagreements.** AppleWin's RGB-card path uses its NTSC-derived palette, not this table, and Le Chat Mauve Féline uses a third palette sampled from a capture. This repo's `DisplayColors` lo-res constants are the composite path: black is `0xFF101010`, white is `0xFFF0F0F0`, and both grays are `0xFF808080`. `RgbOut` and the graphics goldens use the table in this section, not `DisplayColors` and not AppleWin's palette. The one exception is the RGB monitor: `RgbFrameProvider` softens text black and text white to those composite values (§8.2.5). The `text` and `fb_text` goldens, which go through `RgbFrameProvider`, use the softened values.
 
 #### 8.2.7 Sources checked
 
@@ -790,7 +792,7 @@ The 65832's video hardware isn't defined yet. It plugs in with its own captured 
 |---|---|---|
 | `GreyscaleFrameProvider` (white phosphor), `GreenscaleFrameProvider`, `AmberscaleFrameProvider` | `ICompositeSignal` | Each dot on → phosphor color, off → black. Burst is ignored, as on a real monochrome monitor. Lo-res and hi-res show as their dot patterns ("greenscale"), not as flat shades. |
 | `NtscFrameProvider` | `ICompositeSignal` | Default decoder is `NtscDecoder.FilteredYiq`. `NtscDecoder.FourDotWindow` stays available as an optional fast/legacy mode. Decode is per row, using the per-scanline mode signals `ScanlineFlags.Text` and `ScanlineFlags.LoRes`. Crisp text (`MonochromeTextLines`) and crisp lo-res (`CrispLoRes`) are both ON by default and can be turned OFF for a purist picture. Lines without burst: white monochrome, because the monitor's color killer disables chroma. |
-| `RgbFrameProvider` | `IRgbSignal` | Pass-through copy of the output's finished BGRA. Optional cosmetic options (`RgbOptions`: brightness, scanline gaps) default to exact pass-through. `HiResDecode` defaults to selective fill and can recolor 6-color hi-res lines. It never maps the 16-color table. |
+| `RgbFrameProvider` | `IRgbSignal` | Copies the output's finished BGRA. Optional cosmetic options (`RgbOptions`: brightness, scanline gaps) default to an exact copy. `HiResDecode` defaults to selective fill and can recolor 6-color hi-res fetches. Text fetches soften pure black `0xFF000000` to `0xFF101010` and pure white `0xFFFFFFFF` to `0xFFF0F0F0` (§8.2.5). Graphics fetches keep the output's pixels. It never maps the 16-color table. |
 
 **`NtscFrameProvider` v1 algorithm:**
 
@@ -801,7 +803,7 @@ The 65832's video hardware isn't defined yet. It plugs in with its own captured 
 - Palette and phosphor values move from `DisplayColors` into the providers.
 - Color-killer lag is still reserved.
 
-**Output geometry:** composite input becomes 560×384, with each scanline doubled, the same frame size the window shows today. RGB input is passed through at its own size.
+**Output geometry:** composite input becomes 560×384, with each scanline doubled, the same frame size the window shows today. RGB input keeps its own size. Text softening applies on that copy; a later RGB scanline double must keep the softened values on both copies of a text line.
 
 ### 9.2 Behavior changes from `main`
 
@@ -980,7 +982,7 @@ All tests run without Avalonia except the `VideoWindow` ones. Each test runs on 
 6. **Color burst.** A line with TEXT set at its burst point has no `ColorBurst`; a graphics or mixed line has it, including the mixed text rows. TEXT flipped mid-frame gives burst on exactly the lines after the flip. `NtscFrameProvider` decodes a burst-off line as pure white/black and a burst-on line with fringes.
 7. **Dot-level correctness.** Per mode: hi-res bit 7 delay and last-dot carry; lo-res phase locking; DHR and double lo-res aux/main interleave (including the aux nibble rotation); 80-column interleave; inverse, flash, NOFLASH, ALTCHAR, and ALTGLYPH in the dots.
 8. **Floating-bus address math.** `ScannerAddress.Compute` matches a table of known (vertical, horizontal, mode) → address values from Sather ch. 5 for text, lo-res, hi-res, mixed, and both pages, including horizontal-blanking addresses. A floating-bus read on a fake scheduler at a chosen cycle returns the RAM byte at that address. A 6502 program that syncs to the display by polling the floating bus locks to the expected line on the `pocket2e-a2-enh` profile.
-9. **Frame providers.** Each provider against hand-built signals: solid lo-res colors through `NtscFrameProvider` match the 16-color palette exactly; the greyscale family ignores burst; `RgbFrameProvider` passes pixels through unchanged.
+9. **Frame providers.** Each provider against hand-built signals: solid lo-res colors through `NtscFrameProvider` match the 16-color palette exactly; the greyscale family ignores burst; `RgbFrameProvider` copies pixels unchanged when the signal marks no text fetches.
 10. **Scanner isolation.** The scanner is given only a `CapturedFrame`. A test mutates live RAM and switches after capture and asserts the scan is unchanged (no live reads, so no tearing).
 11. **Multiple live outputs.** A profile with the RGB card enabled exposes `Composite560Out` and `RgbOut`. One sequence acquired on both performs one scan and two signal generations. Disabling the card removes `RgbOut` and leaves composite unchanged. The RGB card is created as a motherboard device from the profile.
 12. **Concurrency.** One thread raises VBlanks and switch changes at maximum rate while 4 consumer threads acquire (mixing outputs, providers, and raw signals), read everything, and dispose, for 10,000 frames. Assert no torn frame, no exception, `LeasesOutstanding == 0` at the end, and the emulator thread never blocked.
@@ -1006,7 +1008,7 @@ All tests run without Avalonia except the `VideoWindow` ones. Each test runs on 
 26. **Layering.** An architecture test asserts that `BadMango.Emulator.Rendering` and `BadMango.Emulator.Devices` don't reference any `Avalonia*` assembly.
 27. **Write-log hook (reserved).** In v1, `CapturedFrame.WriteLog` is always empty and capture cost is unchanged. A test hands the scanner a captured frame with a synthetic write log (a line rewritten mid-frame) and asserts the lines above the write show the old bytes and the lines below show the new ones, so the merge in §7.3 works before any capture records writes.
 28. **Provider options.** Each phosphor and RGB provider's default `Options` equals its exact options. The default NTSC options are filtered YIQ with crisp text and crisp lo-res. Frame goldens are pinned to the option set they name. Two consumers with equal options share one provided frame; different options get separate cache entries. Constructing a provider with a not-yet-implemented option throws `NotSupportedException`.
-29. **RGB outputs emit finished BGRA.** `RgbOut` maps each Video-7 color number through the table in §8.2.6 (golden per mode), and `RgbFrameProvider` with exact `RgbOptions` returns those pixels bit-for-bit.
+29. **RGB outputs emit finished BGRA.** `RgbOut` maps each Video-7 color number through the table in §8.2.6 (golden per mode). `RgbFrameProvider` with exact `RgbOptions` returns graphics pixels bit-for-bit. On text fetches it softens black to `0xFF101010` and white to `0xFFF0F0F0`. The `RgbSignal` pixels themselves stay the §8.2.6 table.
 30. **Recorder.** With the recorder on and a deliberately slow drain, every published sequence is either recorded or counted in `RecorderDroppedFrames`, none twice, and the emulator thread never blocks or allocates. With it off, no slot is ever pinned.
 31. **Lease safety.**
     - Two consumers hold the same cached frame; one disposes its lease twice and also disposes a copy. The other's `Pixels` stays valid and the buffer isn't freed until it disposes.
