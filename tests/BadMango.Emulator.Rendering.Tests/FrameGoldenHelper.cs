@@ -60,14 +60,14 @@ public static class FrameGoldenHelper
         string.Equals(Environment.GetEnvironmentVariable(UpdateGoldenEnvironmentVariable), "1", StringComparison.Ordinal);
 
     /// <summary>
-    /// Gets the three phosphor monitors and the step-1 color mode each one must match for text.
+    /// Gets the three phosphor monitors and the step-1 color key each one must match for text.
     /// </summary>
     /// <value>Greyscale to white, greenscale to green, and amberscale to amber.</value>
-    public static IReadOnlyList<(DisplayColorMode ColorMode, IFrameProvider<ICompositeSignal> Provider)> Phosphors { get; } =
+    public static IReadOnlyList<(string ColorKey, IFrameProvider<ICompositeSignal> Provider)> Phosphors { get; } =
     [
-        (DisplayColorMode.White, new GreyscaleFrameProvider()),
-        (DisplayColorMode.Green, new GreenscaleFrameProvider()),
-        (DisplayColorMode.Amber, new AmberscaleFrameProvider()),
+        ("White", new GreyscaleFrameProvider()),
+        ("Green", new GreenscaleFrameProvider()),
+        ("Amber", new AmberscaleFrameProvider()),
     ];
 
     /// <summary>
@@ -383,7 +383,7 @@ public static class FrameGoldenHelper
         {
             GoldenCompositeSignal signal = LoadSignal(path);
             string stem = SignalStem(path);
-            foreach ((DisplayColorMode _, IFrameProvider<ICompositeSignal> provider) in Phosphors)
+            foreach ((string _, IFrameProvider<ICompositeSignal> provider) in Phosphors)
             {
                 VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
                 uint[] pixels = new uint[geometry.Stride * geometry.Height];

@@ -9,7 +9,7 @@ namespace BadMango.Emulator.Rendering;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Row addresses follow the hardware text-page map used by <see cref="Pocket2VideoRenderer"/>:
+/// Row addresses follow the hardware text-page map:
 /// page 1 is based at <c>$0400</c>, and each row is <c>base + (row % 8) * 128 + (row / 8) * 40</c>.
 /// Page 2 uses the same map with a <c>$0400</c> offset (<c>$0800</c>). 80-column mode always reads
 /// page 1 addresses; even columns come from auxiliary memory and odd columns from main memory.
@@ -114,7 +114,7 @@ public static class TextScreen
     /// <param name="readMain">Reads one byte of physical main RAM.</param>
     /// <param name="readAux">
     /// Reads one byte of auxiliary RAM. Required for 80-column mode. When <see langword="null"/>,
-    /// 80-column mode falls back to 40 columns, matching <see cref="Pocket2VideoRenderer"/>.
+    /// 80-column mode falls back to 40 columns.
     /// </param>
     /// <param name="is80Column">Whether 80-column mode is selected.</param>
     /// <param name="isPage2">Whether page 2 is selected. Ignored in 80-column mode.</param>

@@ -251,7 +251,7 @@ public sealed class FrameProviderRulesTests
 
         Assert.Multiple(() =>
         {
-            foreach ((DisplayColorMode _, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
+            foreach ((string _, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
             {
                 uint[] burstPixels = Provide(provider, withBurst);
                 uint[] quietPixels = Provide(provider, withoutBurst);
@@ -314,7 +314,7 @@ public sealed class FrameProviderRulesTests
         GoldenCompositeSignal composite = GoldenCompositeSignal.ExerciseFrame();
         Assert.Multiple(() =>
         {
-            foreach ((DisplayColorMode _, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
+            foreach ((string _, IFrameProvider<ICompositeSignal> provider) in FrameGoldenHelper.Phosphors)
             {
                 VideoFrameGeometry geometry = provider.GetOutputGeometry(composite);
                 int required = geometry.Stride * geometry.Height;
