@@ -302,8 +302,8 @@ public static class RgbGoldenHelper
     {
         for (int i = 0; i < text.Length; i++)
         {
-            char ch = text[i];
-            byte code = ch == ' ' ? (byte)0x20 : (byte)ch;
+            // Inverse uppercase letters are $00-$1F. The ASCII letter codes $40-$5F are flashing.
+            byte code = (byte)(text[i] & 0x3F);
             main[TextIndex(row, i + 2)] = code;
         }
     }
