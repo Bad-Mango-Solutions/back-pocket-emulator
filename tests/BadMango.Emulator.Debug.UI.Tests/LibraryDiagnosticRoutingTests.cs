@@ -102,21 +102,22 @@ public class LibraryDiagnosticRoutingTests
     {
         var sink = new TestLogEventSink();
         using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
-        using var started = new ManualResetEventSlim(false);
+        using var bootstrapper = new AvaloniaBootstrapper(
+            logger,
+            signalStarted => throw new InvalidOperationException("display missing"),
+            processExit: null);
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
         var originalOut = Console.Out;
         var originalError = Console.Error;
+        bool succeeded;
 
         try
         {
             Console.SetOut(stdout);
             Console.SetError(stderr);
 
-            AvaloniaBootstrapper.ReportInitializationFailure(
-                logger,
-                new InvalidOperationException("display missing"),
-                started);
+            succeeded = bootstrapper.TryInitialize();
         }
         finally
         {
@@ -126,7 +127,7 @@ public class LibraryDiagnosticRoutingTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(started.IsSet, Is.True);
+            Assert.That(succeeded, Is.False);
             Assert.That(stdout.ToString(), Does.Not.Contain("display missing"));
             Assert.That(stderr.ToString(), Does.Not.Contain("display missing"));
             Assert.That(sink.Events, Has.Count.EqualTo(1));
@@ -142,31 +143,31 @@ public class LibraryDiagnosticRoutingTests
     [Test]
     public void TryInitialize_FailedStartup_AllowsALaterCallToRetry()
     {
-        AvaloniaBootstrapper.ResetForTests();
-        var retried = false;
-
-        try
-        {
-            var firstSucceeded = AvaloniaBootstrapper.TryInitialize(
-                Serilog.Core.Logger.None,
-                () => throw new InvalidOperationException("display missing"));
-
-            var secondSucceeded = AvaloniaBootstrapper.TryInitialize(
-                Serilog.Core.Logger.None,
-                () => retried = true);
-
-            Assert.Multiple(() =>
+        var attempts = 0;
+        using var bootstrapper = new AvaloniaBootstrapper(
+            Serilog.Core.Logger.None,
+            signalStarted =>
             {
-                Assert.That(firstSucceeded, Is.False);
-                Assert.That(AvaloniaBootstrapper.IsRunning, Is.False);
-                Assert.That(retried, Is.True);
-                Assert.That(secondSucceeded, Is.True);
-            });
-        }
-        finally
+                attempts++;
+                if (attempts == 1)
+                {
+                    throw new InvalidOperationException("display missing");
+                }
+
+                signalStarted();
+            },
+            processExit: null);
+
+        var firstSucceeded = bootstrapper.TryInitialize();
+        var secondSucceeded = bootstrapper.TryInitialize();
+
+        Assert.Multiple(() =>
         {
-            AvaloniaBootstrapper.ResetForTests();
-        }
+            Assert.That(firstSucceeded, Is.False);
+            Assert.That(bootstrapper.IsRunning, Is.False);
+            Assert.That(attempts, Is.EqualTo(2));
+            Assert.That(secondSucceeded, Is.True);
+        });
     }
 
     private sealed class TestLogEventSink : ILogEventSink

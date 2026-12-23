@@ -21,34 +21,27 @@ public class AvaloniaBootstrapperTests
     [Test]
     public void TryInitialize_FailureBeforeStartup_ReportsInitializationFailureAndDoesNotExit()
     {
-        AvaloniaBootstrapper.ResetForTests();
         var sink = new TestLogEventSink();
         using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
         var exitCodes = new List<int>();
+        using var bootstrapper = new AvaloniaBootstrapper(
+            logger,
+            signalStarted => throw new InvalidOperationException("display missing"),
+            exitCodes.Add);
 
-        try
-        {
-            var succeeded = AvaloniaBootstrapper.TryInitialize(
-                logger,
-                signalStarted => throw new InvalidOperationException("display missing"),
-                exitCodes.Add);
+        var succeeded = bootstrapper.TryInitialize();
 
-            Assert.Multiple(() =>
-            {
-                Assert.That(succeeded, Is.False);
-                Assert.That(AvaloniaBootstrapper.IsRunning, Is.False);
-                Assert.That(exitCodes, Is.Empty);
-                Assert.That(sink.Events, Has.Count.EqualTo(1));
-                Assert.That(sink.Events[0].Level, Is.EqualTo(LogEventLevel.Error));
-                Assert.That(sink.Events[0].RenderMessage(), Does.Contain("Avalonia initialization failed"));
-                Assert.That(sink.Events[0].RenderMessage(), Does.Contain("display missing"));
-                Assert.That(sink.Events[0].Exception, Is.TypeOf<InvalidOperationException>());
-            });
-        }
-        finally
+        Assert.Multiple(() =>
         {
-            AvaloniaBootstrapper.ResetForTests();
-        }
+            Assert.That(succeeded, Is.False);
+            Assert.That(bootstrapper.IsRunning, Is.False);
+            Assert.That(exitCodes, Is.Empty);
+            Assert.That(sink.Events, Has.Count.EqualTo(1));
+            Assert.That(sink.Events[0].Level, Is.EqualTo(LogEventLevel.Error));
+            Assert.That(sink.Events[0].RenderMessage(), Does.Contain("Avalonia initialization failed"));
+            Assert.That(sink.Events[0].RenderMessage(), Does.Contain("display missing"));
+            Assert.That(sink.Events[0].Exception, Is.TypeOf<InvalidOperationException>());
+        });
     }
 
     /// <summary>
@@ -58,45 +51,38 @@ public class AvaloniaBootstrapperTests
     [Test]
     public void TryInitialize_CrashAfterStartup_LogsFatalCrashMarksStoppedAndExitsNonZero()
     {
-        AvaloniaBootstrapper.ResetForTests();
         var sink = new TestLogEventSink();
         using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
         using var exited = new ManualResetEventSlim(false);
         var exitCodes = new List<int>();
-
-        try
-        {
-            AvaloniaBootstrapper.TryInitialize(
-                logger,
-                signalStarted =>
-                {
-                    signalStarted();
-                    throw new InvalidOperationException("dispatcher died");
-                },
-                exitCode =>
-                {
-                    exitCodes.Add(exitCode);
-                    exited.Set();
-                });
-
-            Assert.That(exited.Wait(TimeSpan.FromSeconds(5)), Is.True);
-
-            Assert.Multiple(() =>
+        using var bootstrapper = new AvaloniaBootstrapper(
+            logger,
+            signalStarted =>
             {
-                Assert.That(exitCodes, Is.EqualTo(new[] { 1 }));
-                Assert.That(AvaloniaBootstrapper.IsRunning, Is.False);
-                Assert.That(sink.Events, Has.Count.EqualTo(1));
-                Assert.That(sink.Events[0].Level, Is.EqualTo(LogEventLevel.Fatal));
-                Assert.That(sink.Events[0].RenderMessage(), Does.Contain("Avalonia UI thread crashed after startup"));
-                Assert.That(sink.Events[0].RenderMessage(), Does.Contain("dispatcher died"));
-                Assert.That(sink.Events[0].RenderMessage(), Does.Not.Contain("Avalonia initialization failed"));
-                Assert.That(sink.Events[0].Exception, Is.TypeOf<InvalidOperationException>());
+                signalStarted();
+                throw new InvalidOperationException("dispatcher died");
+            },
+            exitCode =>
+            {
+                exitCodes.Add(exitCode);
+                exited.Set();
             });
-        }
-        finally
+
+        bootstrapper.TryInitialize();
+
+        Assert.That(exited.Wait(TimeSpan.FromSeconds(5)), Is.True);
+
+        Assert.Multiple(() =>
         {
-            AvaloniaBootstrapper.ResetForTests();
-        }
+            Assert.That(exitCodes, Is.EqualTo(new[] { 1 }));
+            Assert.That(bootstrapper.IsRunning, Is.False);
+            Assert.That(sink.Events, Has.Count.EqualTo(1));
+            Assert.That(sink.Events[0].Level, Is.EqualTo(LogEventLevel.Fatal));
+            Assert.That(sink.Events[0].RenderMessage(), Does.Contain("Avalonia UI thread crashed after startup"));
+            Assert.That(sink.Events[0].RenderMessage(), Does.Contain("dispatcher died"));
+            Assert.That(sink.Events[0].RenderMessage(), Does.Not.Contain("Avalonia initialization failed"));
+            Assert.That(sink.Events[0].Exception, Is.TypeOf<InvalidOperationException>());
+        });
     }
 
     /// <summary>
@@ -105,28 +91,21 @@ public class AvaloniaBootstrapperTests
     [Test]
     public void TryInitialize_AfterPostStartupCrash_DoesNotLeaveHostInitialized()
     {
-        AvaloniaBootstrapper.ResetForTests();
         using var logger = new LoggerConfiguration().CreateLogger();
         using var exited = new ManualResetEventSlim(false);
+        using var bootstrapper = new AvaloniaBootstrapper(
+            logger,
+            signalStarted =>
+            {
+                signalStarted();
+                throw new InvalidOperationException("dispatcher died");
+            },
+            _ => exited.Set());
 
-        try
-        {
-            AvaloniaBootstrapper.TryInitialize(
-                logger,
-                signalStarted =>
-                {
-                    signalStarted();
-                    throw new InvalidOperationException("dispatcher died");
-                },
-                _ => exited.Set());
+        bootstrapper.TryInitialize();
 
-            Assert.That(exited.Wait(TimeSpan.FromSeconds(5)), Is.True);
-            Assert.That(AvaloniaBootstrapper.IsRunning, Is.False);
-        }
-        finally
-        {
-            AvaloniaBootstrapper.ResetForTests();
-        }
+        Assert.That(exited.Wait(TimeSpan.FromSeconds(5)), Is.True);
+        Assert.That(bootstrapper.IsRunning, Is.False);
     }
 
     private sealed class TestLogEventSink : ILogEventSink

@@ -64,6 +64,8 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
     private readonly IDebugContext? debugContext;
     private readonly ConcurrentDictionary<string, Window> openWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly ILogger logger;
+    private readonly IAvaloniaBootstrapper bootstrapper;
+    private readonly bool ownsBootstrapper;
     private int textEditorCounter;
     private bool disposed;
 
@@ -112,10 +114,33 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
     /// Optional debug context. When present, an open video window reattaches after a profile reload.
     /// </param>
     public DebugWindowManager(ILogger? logger, IDebugLogEventStream? logEventStream, IDebugContext? debugContext)
+        : this(logger, logEventStream, debugContext, bootstrapper: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DebugWindowManager"/> class.
+    /// </summary>
+    /// <param name="logger">The logger used for debug-window failures.</param>
+    /// <param name="logEventStream">Optional stream for forwarding runtime log events to the log window.</param>
+    /// <param name="debugContext">
+    /// Optional debug context. When present, an open video window reattaches after a profile reload.
+    /// </param>
+    /// <param name="bootstrapper">
+    /// Optional Avalonia host. Production resolution supplies the container singleton.
+    /// When <see langword="null"/>, the manager creates and owns a bootstrapper for tests.
+    /// </param>
+    public DebugWindowManager(
+        ILogger? logger,
+        IDebugLogEventStream? logEventStream,
+        IDebugContext? debugContext,
+        IAvaloniaBootstrapper? bootstrapper)
     {
         this.logger = logger ?? Serilog.Core.Logger.None;
         this.logEventStream = logEventStream;
         this.debugContext = debugContext;
+        this.ownsBootstrapper = bootstrapper is null;
+        this.bootstrapper = bootstrapper ?? new AvaloniaBootstrapper(this.logger);
         if (this.debugContext is not null)
         {
             this.debugContext.MachineChanged += OnDebugMachineChanged;
@@ -123,7 +148,7 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
     }
 
     /// <inheritdoc />
-    public bool IsAvaloniaRunning => AvaloniaBootstrapper.IsRunning;
+    public bool IsAvaloniaRunning => this.bootstrapper.IsRunning;
 
     /// <inheritdoc />
     public void Dispose()
@@ -136,6 +161,11 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
         if (this.debugContext is not null)
         {
             this.debugContext.MachineChanged -= OnDebugMachineChanged;
+        }
+
+        if (this.ownsBootstrapper)
+        {
+            this.bootstrapper.Dispose();
         }
 
         disposed = true;
@@ -151,7 +181,7 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
     public async Task<bool> ShowWindowAsync(string windowType, object? context)
     {
         // Ensure Avalonia is initialized
-        AvaloniaBootstrapper.EnsureInitialized(this.logger);
+        this.bootstrapper.EnsureInitialized();
 
         if (!this.IsAvaloniaRunning)
         {

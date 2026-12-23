@@ -124,7 +124,8 @@ private Window? CreateWindow(string windowType)
 
 Manages the Avalonia UI thread lifecycle:
 
-- **Thread-Safe Initialization**: Uses double-checked locking to ensure single initialization
+- **DI Singleton**: Registered as `IAvaloniaBootstrapper` and injected into `DebugWindowManager`
+- **Thread-Safe Initialization**: Uses an instance lock so concurrent callers share one host
 - **Background Thread**: Runs Avalonia message loop on a dedicated thread
 - **Explicit Shutdown Mode**: Uses `ShutdownMode.OnExplicitShutdown` so Avalonia doesn't exit when windows close
 - **Synchronization**: Uses `ManualResetEventSlim` to block until Avalonia is fully initialized
@@ -135,7 +136,7 @@ Manages the Avalonia UI thread lifecycle:
 
 Implements `IDebugWindowManager` to manage window lifecycle:
 
-- **Auto-Initialization**: Calls `AvaloniaBootstrapper.EnsureInitialized()` when a window is requested
+- **Auto-Initialization**: Calls `IAvaloniaBootstrapper.EnsureInitialized()` when a window is requested
 - **Window Tracking**: Maintains a concurrent dictionary of open windows
 - **Bring to Front**: Reactivates existing windows instead of creating duplicates
 

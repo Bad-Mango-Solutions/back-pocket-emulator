@@ -24,6 +24,7 @@ using Serilog;
 /// <para>
 /// The module registers:
 /// <list type="bullet">
+/// <item><description><see cref="AvaloniaBootstrapper"/> as <see cref="IAvaloniaBootstrapper"/></description></item>
 /// <item><description><see cref="DebugWindowManager"/> as <see cref="IDebugWindowManager"/></description></item>
 /// </list>
 /// </para>
@@ -42,10 +43,15 @@ public class DebugUiModule : Module
     /// <inheritdoc />
     protected override void Load(ContainerBuilder builder)
     {
+        builder.Register(ctx => new AvaloniaBootstrapper(ctx.ResolveOptional<ILogger>()))
+            .As<IAvaloniaBootstrapper>()
+            .SingleInstance();
+
         builder.Register(ctx => new DebugWindowManager(
                 ctx.ResolveOptional<ILogger>(),
                 ctx.ResolveOptional<IDebugLogEventStream>(),
-                ctx.ResolveOptional<IDebugContext>()))
+                ctx.ResolveOptional<IDebugContext>(),
+                ctx.Resolve<IAvaloniaBootstrapper>()))
             .As<IDebugWindowManager>()
             .SingleInstance();
     }
