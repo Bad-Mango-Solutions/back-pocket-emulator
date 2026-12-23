@@ -343,7 +343,7 @@ public partial class VideoWindow : Window
         machineIsOff = this.machine.State == MachineState.Off;
 
         ResolveSelection(keepSelection, keptOutputName, keptMonitorId);
-        RebuildDisplayOptions();
+        RebuildDisplayOptionItems();
         SubscribeSelectedOutput();
 
         if (machineIsOff || selectedOutput is null)
@@ -378,7 +378,7 @@ public partial class VideoWindow : Window
         heldLegacyKeys.Clear();
         machineIsOff = false;
         Interlocked.Exchange(ref presentPending, 0);
-        RebuildDisplayOptions();
+        RebuildDisplayOptionItems();
     }
 
     /// <summary>
@@ -436,7 +436,8 @@ public partial class VideoWindow : Window
             return;
         }
 
-        if (!ReferenceEquals(selectedOutput, match))
+        bool outputChanged = !ReferenceEquals(selectedOutput, match);
+        if (outputChanged)
         {
             UnsubscribeSelectedOutput();
             selectedOutput = match;
@@ -445,7 +446,12 @@ public partial class VideoWindow : Window
         }
 
         EnsureCompatibleMonitor();
-        RebuildDisplayOptions();
+        if (outputChanged)
+        {
+            PopulateMonitorCombo();
+        }
+
+        SyncDisplayOptionsPanel();
         PresentLatestFrame();
     }
 
@@ -467,7 +473,7 @@ public partial class VideoWindow : Window
         }
 
         selectedMonitorId = monitorId;
-        RebuildDisplayOptions();
+        SyncDisplayOptionsPanel();
         PresentLatestFrame();
     }
 
@@ -483,7 +489,7 @@ public partial class VideoWindow : Window
         }
 
         ntscDecoder = decoder;
-        RebuildDisplayOptions();
+        SyncDisplayOptionsPanel();
         PresentLatestFrame();
     }
 
@@ -499,7 +505,7 @@ public partial class VideoWindow : Window
         }
 
         ntscMonochromeTextLines = crisp;
-        RebuildDisplayOptions();
+        SyncDisplayOptionsPanel();
         PresentLatestFrame();
     }
 
@@ -515,7 +521,7 @@ public partial class VideoWindow : Window
         }
 
         ntscCrispLoRes = crisp;
-        RebuildDisplayOptions();
+        SyncDisplayOptionsPanel();
         PresentLatestFrame();
     }
 
@@ -560,6 +566,33 @@ public partial class VideoWindow : Window
         }
 
         return ids;
+    }
+
+    private static void SyncSelectedIndex(ComboBox combo, int selectedIndex)
+    {
+        if (combo.SelectedIndex != selectedIndex)
+        {
+            combo.SelectedIndex = selectedIndex;
+        }
+    }
+
+    private static int IndexOfComboTag(ComboBox combo, string? tag)
+    {
+        if (tag is null)
+        {
+            return -1;
+        }
+
+        for (int index = 0; index < combo.Items.Count; index++)
+        {
+            if (combo.Items[index] is ComboBoxItem { Tag: string itemTag }
+                && string.Equals(itemTag, tag, StringComparison.Ordinal))
+            {
+                return index;
+            }
+        }
+
+        return -1;
     }
 
     private void HandleHostKeyDown(Key key, KeyModifiers modifiers, out bool handled)
@@ -1202,17 +1235,24 @@ public partial class VideoWindow : Window
             });
         }
 
-        RebuildDisplayOptions();
+        RebuildDisplayOptionItems();
         UpdateWindowSize();
     }
 
-    private void RebuildDisplayOptions()
+    private void RebuildDisplayOptionItems()
     {
+        PopulateDisplayPortCombo();
+        PopulateMonitorCombo();
+        SyncDisplayOptionsPanel();
+    }
+
+    private void PopulateDisplayPortCombo()
+    {
+        bool previous = suppressPanelSync;
         suppressPanelSync = true;
         try
         {
             DisplayPortCombo.Items.Clear();
-            int selectedPort = -1;
             for (int index = 0; index < outputs.Length; index++)
             {
                 IVideoOutput output = outputs[index];
@@ -1222,17 +1262,22 @@ public partial class VideoWindow : Window
                     Tag = output.Name,
                     Focusable = false,
                 });
-                if (string.Equals(output.Name, selectedOutputName, StringComparison.Ordinal))
-                {
-                    selectedPort = index;
-                }
             }
+        }
+        finally
+        {
+            suppressPanelSync = previous;
+        }
+    }
 
-            DisplayPortCombo.SelectedIndex = selectedPort;
-
+    private void PopulateMonitorCombo()
+    {
+        bool previous = suppressPanelSync;
+        suppressPanelSync = true;
+        try
+        {
             MonitorCombo.Items.Clear();
             IReadOnlyList<(string Id, string DisplayName)> monitors = CompatibleMonitors();
-            int selectedMonitor = -1;
             for (int index = 0; index < monitors.Count; index++)
             {
                 (string id, string displayName) = monitors[index];
@@ -1242,19 +1287,28 @@ public partial class VideoWindow : Window
                     Tag = id,
                     Focusable = false,
                 });
-                if (string.Equals(id, selectedMonitorId, StringComparison.Ordinal))
-                {
-                    selectedMonitor = index;
-                }
             }
+        }
+        finally
+        {
+            suppressPanelSync = previous;
+        }
+    }
 
-            MonitorCombo.SelectedIndex = selectedMonitor;
-            SyncScaleCombo();
+    private void SyncDisplayOptionsPanel()
+    {
+        bool previous = suppressPanelSync;
+        suppressPanelSync = true;
+        try
+        {
+            SyncSelectedIndex(DisplayPortCombo, IndexOfComboTag(DisplayPortCombo, selectedOutputName));
+            SyncSelectedIndex(MonitorCombo, IndexOfComboTag(MonitorCombo, selectedMonitorId));
+            SyncSelectedIndex(ScaleCombo, scale - MinScale);
             SyncNtscControls();
         }
         finally
         {
-            suppressPanelSync = false;
+            suppressPanelSync = previous;
         }
     }
 
@@ -1264,7 +1318,7 @@ public partial class VideoWindow : Window
         suppressPanelSync = true;
         try
         {
-            ScaleCombo.SelectedIndex = scale - MinScale;
+            SyncSelectedIndex(ScaleCombo, scale - MinScale);
         }
         finally
         {
@@ -1277,7 +1331,7 @@ public partial class VideoWindow : Window
         bool ntscSelected = string.Equals(selectedMonitorId, NtscMonitorId, StringComparison.Ordinal);
         NtscOptionsExpander.IsVisible = ntscSelected;
         NoMonitorOptionsNote.IsVisible = !ntscSelected;
-        NtscDecoderCombo.SelectedIndex = ntscDecoder == NtscDecoder.FourDotWindow ? 1 : 0;
+        SyncSelectedIndex(NtscDecoderCombo, ntscDecoder == NtscDecoder.FourDotWindow ? 1 : 0);
         CrispTextCheckBox.IsChecked = ntscMonochromeTextLines;
         CrispLoResCheckBox.IsChecked = ntscCrispLoRes;
     }
