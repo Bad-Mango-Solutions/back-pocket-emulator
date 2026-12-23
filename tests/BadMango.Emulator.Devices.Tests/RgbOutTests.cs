@@ -323,23 +323,17 @@ public sealed class RgbOutTests
     }
 
     /// <summary>
-    /// Until 9d lands, double hi-res is the power-on 560×192 monochrome placeholder.
+    /// Power-on double hi-res is 560×192 monochrome. Bit 7 of either byte is ignored.
     /// </summary>
     [Test]
-    public void DoubleHiRes_Placeholder_Is560Monochrome()
+    public void DoubleHiRes_Mode3_Is560Monochrome_AndIgnoresBit7()
     {
-        DisplaySwitchState start = DisplaySwitchState.Default
-            .With(DisplaySwitch.Text, false)
-            .With(DisplaySwitch.HiRes, true)
-            .With(DisplaySwitch.Col80, true)
-            .With(DisplaySwitch.DoubleHiRes, true);
-        RgbSignal signal = Generate(CreateFrame(
-            start,
-            hasAux: true,
+        RgbSignal signal = Generate(DoubleHiResFrame(
+            mode: 3,
             fill: state =>
             {
-                state.AuxBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x01;
-                state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x02;
+                state.AuxBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x81;
+                state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x82;
             }));
         Assert.Multiple(() =>
         {
@@ -351,23 +345,205 @@ public sealed class RgbOutTests
     }
 
     /// <summary>
+    /// 140-mode groups four serial bits, earliest bit least-significant, then rotates the
+    /// color right by one. Each color pixel is four output pixels wide and can cross a fetch.
+    /// </summary>
+    [Test]
+    public void DoubleHiRes_Mode0_Rotates140ColorRight_AndCrossesFetches()
+    {
+        RgbSignal signal = Generate(DoubleHiResFrame(
+            mode: 0,
+            fill: state =>
+            {
+                // Bits 0–3 = 0001, color 1 rotated right = 8 (brown).
+                state.AuxBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x01;
+
+                // Fetch 0 occupies bits 0–13. Color pixel 3 uses bits 12–15, crossing into fetch 1.
+                // Main bits of fetch 0 are bits 7–13. Set bits 12 and 13 so the group is 0011 = 12,
+                // rotated right = 6 (medium blue), and the remaining two bits come from fetch 1.
+                state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x60;
+                ushort fetch1 = ScannerAddress.Compute(0, ScannerAddress.HorizontalBlankCycles + 1, DoubleHiResSwitches(0));
+                int fetch1Index = fetch1 - Pocket2CapturedState.BaseAddress;
+
+                // Fetch 1 aux bits are line bits 14–20. Bits 14–15 complete the group as 11, so
+                // bits 12–15 = 1111, rotated right = 15 (white). The rest of the group is unused
+                // once those two bits are set; keep later bits clear.
+                state.AuxBuffer[fetch1Index] = 0x03;
+            }));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(signal, 0, 0), Is.EqualTo(0xFF885500u));
+            Assert.That(Pixel(signal, 3, 0), Is.EqualTo(0xFF885500u));
+            Assert.That(Pixel(signal, 4, 0), Is.EqualTo(0xFF000000u));
+            Assert.That(Pixel(signal, 12, 0), Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(Pixel(signal, 13, 0), Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(Pixel(signal, 14, 0), Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(Pixel(signal, 15, 0), Is.EqualTo(0xFFFFFFFFu));
+        });
+    }
+
+    /// <summary>
+    /// 160-mode paints aux then main, low nibble four pixels and high nibble three, with no rotate.
+    /// Aux <c>$21</c> and main <c>$43</c> draw magenta, dark blue, purple, dark green.
+    /// </summary>
+    [Test]
+    public void DoubleHiRes_Mode1_UsesNibblesWithoutRotate()
+    {
+        RgbSignal signal = Generate(DoubleHiResFrame(
+            mode: 1,
+            fill: state =>
+            {
+                state.AuxBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0xA1;
+                state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0xC3;
+            }));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(signal, 0, 0), Is.EqualTo(0xFFDD0033u));
+            Assert.That(Pixel(signal, 3, 0), Is.EqualTo(0xFFDD0033u));
+            Assert.That(Pixel(signal, 4, 0), Is.EqualTo(0xFFAAAAAAu));
+            Assert.That(Pixel(signal, 6, 0), Is.EqualTo(0xFFAAAAAAu));
+            Assert.That(Pixel(signal, 7, 0), Is.EqualTo(0xFFDD22DDu));
+            Assert.That(Pixel(signal, 10, 0), Is.EqualTo(0xFFDD22DDu));
+            Assert.That(Pixel(signal, 11, 0), Is.EqualTo(0xFF11DD00u));
+            Assert.That(Pixel(signal, 13, 0), Is.EqualTo(0xFF11DD00u));
+        });
+    }
+
+    /// <summary>
+    /// Mixed mode uses aux bit 7. A color pixel that runs into a monochrome byte stops at
+    /// that boundary, and a monochrome run that enters a color byte repeats the last mono dot.
+    /// </summary>
+    [Test]
+    public void DoubleHiRes_Mode2_HonorsAuxBit7_AndByteBoundaryRules()
+    {
+        RgbSignal allColor = Generate(DoubleHiResFrame(
+            mode: 2,
+            fill: state => FillDoubleHiResBytes(state, DoubleHiResSwitches(2), aux: 0x81, main: 0x80)));
+        RgbSignal mode0 = Generate(DoubleHiResFrame(
+            mode: 0,
+            fill: state => FillDoubleHiResBytes(state, DoubleHiResSwitches(0), aux: 0x81, main: 0x80)));
+        Assert.That(allColor.Pixels.ToArray(), Is.EqualTo(mode0.Pixels.ToArray()));
+
+        RgbSignal mixed = Generate(DoubleHiResFrame(
+            mode: 2,
+            fill: state =>
+            {
+                // Byte 0 color: bits 0001 plus bit 7. Color pixel 0 is brown across dots 0–3.
+                // Color pixel 1 starts at bit 4 and would use bits 4–7; bit 7 sits in the next
+                // monochrome byte, so the color stops after dots 4–6.
+                state.AuxBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x81;
+
+                // Byte 1 monochrome, bit 0 set so dots 7–13 are white, black, black, ...
+                state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x01;
+                ushort fetch1 = ScannerAddress.Compute(0, ScannerAddress.HorizontalBlankCycles + 1, DoubleHiResSwitches(2));
+                int fetch1Index = fetch1 - Pocket2CapturedState.BaseAddress;
+
+                // Byte 2 (fetch 1 aux) is color. The monochrome run ended on a black dot, so
+                // dot 14 repeats black until the next aligned color pixel at dot 16.
+                state.AuxBuffer[fetch1Index] = 0x8F;
+            }));
+        Assert.Multiple(() =>
+        {
+            Assert.That(Pixel(mixed, 0, 0), Is.EqualTo(0xFF885500u));
+            Assert.That(Pixel(mixed, 3, 0), Is.EqualTo(0xFF885500u));
+            Assert.That(Pixel(mixed, 4, 0), Is.Not.EqualTo(0xFF000000u));
+            Assert.That(Pixel(mixed, 6, 0), Is.EqualTo(Pixel(mixed, 4, 0)));
+            Assert.That(Pixel(mixed, 7, 0), Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(Pixel(mixed, 8, 0), Is.EqualTo(0xFF000000u));
+            Assert.That(Pixel(mixed, 13, 0), Is.EqualTo(0xFF000000u));
+            Assert.That(Pixel(mixed, 14, 0), Is.EqualTo(0xFF000000u));
+            Assert.That(Pixel(mixed, 15, 0), Is.EqualTo(0xFF000000u));
+        });
+    }
+
+    /// <summary>
+    /// A mode-register change mid-frame applies at that fetch. A second replay matches.
+    /// When the change splits a 4-dot color pixel, each dot uses the mode of its own fetch.
+    /// </summary>
+    [Test]
+    public void DoubleHiRes_MidFrameModeChange_AppliesAtTheFetch_AndRepeats()
+    {
+        DisplaySwitchState start = DoubleHiResSwitches(0);
+        DisplaySwitchEvent[] events =
+        [
+            new(FetchCycle(40, 1), DisplaySwitch.RgbMode0, true),
+            new(FetchCycle(40, 1), DisplaySwitch.RgbMode1, true),
+        ];
+        CapturedFrame<Pocket2CapturedState> frame = CreateFrame(
+            start,
+            hasAux: true,
+            fill: state => FillDoubleHiResBytes(state, start, aux: 0x01, main: 0x00),
+            events: events);
+        ScanFrame firstScan = Scan(frame);
+        ScanFrame secondScan = Scan(frame);
+        RgbSignal first = new();
+        RgbSignal second = new();
+        var output = new RgbOut();
+        output.GenerateSignal(firstScan, first);
+        output.GenerateSignal(secondScan, second);
+        Assert.Multiple(() =>
+        {
+            Assert.That(firstScan.Line(40)[0].RgbMode, Is.EqualTo(0));
+            Assert.That(firstScan.Line(40)[1].RgbMode, Is.EqualTo(3));
+            Assert.That(first.Pixels.ToArray(), Is.EqualTo(second.Pixels.ToArray()));
+            Assert.That(Pixel(first, 0, 39), Is.EqualTo(0xFF885500u));
+            Assert.That(Pixel(first, 0, 40), Is.EqualTo(0xFF885500u));
+
+            // Color pixel at bits 12–15 straddles fetch 0 (mode 0) and fetch 1 (mode 3).
+            // Bits 12–15 are 0,0,1,0 because fetch 1 aux bit 0 is set, so the 140-mode
+            // color is dark blue. Fetch 0 still paints that color; fetch 1 paints 560-mode dots.
+            Assert.That(Pixel(first, 12, 40), Is.EqualTo(0xFF000099u));
+            Assert.That(Pixel(first, 13, 40), Is.EqualTo(0xFF000099u));
+            Assert.That(Pixel(first, 14, 40), Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(Pixel(first, 15, 40), Is.EqualTo(0xFF000000u));
+            Assert.That(Pixel(first, 0, 41), Is.EqualTo(0xFFFFFFFFu));
+        });
+    }
+
+    /// <summary>
+    /// Double hi-res ignores <see cref="RgbOptions.HiResDecode"/> and is not marked 6-color.
+    /// </summary>
+    /// <param name="decode">The 6-color decode that must not affect double hi-res.</param>
+    [TestCase(Video7HiResDecode.SelectiveFill)]
+    [TestCase(Video7HiResDecode.PairFill)]
+    [TestCase(Video7HiResDecode.IsolatedBit)]
+    public void DoubleHiRes_IgnoresHiResDecode(Video7HiResDecode decode)
+    {
+        RgbSignal signal = Generate(RgbGoldenHelper.CreateFrame("dhgr_140"));
+        uint[] provided = Provide(signal, decode);
+        Assert.Multiple(() =>
+        {
+            Assert.That(signal.SixColorFetches(0)[0], Is.False);
+            Assert.That(provided[0], Is.EqualTo(signal.Pixels.Span[0]));
+            Assert.That(provided[signal.Stride], Is.EqualTo(signal.Pixels.Span[0]));
+        });
+    }
+
+    /// <summary>
     /// Signal generation allocates nothing over 1,000 iterations after warm-up.
     /// </summary>
     [Test]
     public void GenerateSignal_AllocatesZeroBytes_For1000IterationsAfterWarmup()
     {
-        ScanFrame scan = Scan(RgbGoldenHelper.CreateFrame("hires"));
+        ScanFrame[] scans =
+        [
+            Scan(RgbGoldenHelper.CreateFrame("hires")),
+            Scan(RgbGoldenHelper.CreateFrame("dhgr_140")),
+            Scan(RgbGoldenHelper.CreateFrame("dhgr_160")),
+            Scan(RgbGoldenHelper.CreateFrame("dhgr_560")),
+            Scan(RgbGoldenHelper.CreateFrame("dhgr_mixed")),
+        ];
         var output = new RgbOut();
         var destination = new RgbSignal();
         for (int i = 0; i < 32; i++)
         {
-            output.GenerateSignal(scan, destination);
+            output.GenerateSignal(scans[i % scans.Length], destination);
         }
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 1000; i++)
         {
-            output.GenerateSignal(scan, destination);
+            output.GenerateSignal(scans[i % scans.Length], destination);
         }
 
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -417,12 +593,49 @@ public sealed class RgbOutTests
             });
     }
 
+    private static CapturedFrame<Pocket2CapturedState> DoubleHiResFrame(int mode, Action<Pocket2CapturedState> fill) =>
+        CreateFrame(DoubleHiResSwitches(mode), hasAux: true, fill);
+
+    private static DisplaySwitchState DoubleHiResSwitches(int mode) =>
+        DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true)
+            .With(DisplaySwitch.Col80, true)
+            .With(DisplaySwitch.DoubleHiRes, true)
+            .With(DisplaySwitch.RgbMode0, (mode & 1) != 0)
+            .With(DisplaySwitch.RgbMode1, (mode & 2) != 0);
+
+    private static void FillDoubleHiResBytes(
+        Pocket2CapturedState state,
+        DisplaySwitchState switches,
+        byte aux,
+        byte main)
+    {
+        for (int y = 0; y < ScannerAddress.DisplayLines; y++)
+        {
+            for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
+            {
+                ushort address = ScannerAddress.Compute(y, ScannerAddress.HorizontalBlankCycles + column, switches);
+                int index = address - Pocket2CapturedState.BaseAddress;
+                state.AuxBuffer[index] = aux;
+                state.MainBuffer[index] = main;
+            }
+        }
+    }
+
+    private static uint FetchCycle(int y, int column) =>
+        (uint)((ScannerAddress.VBlankLines + y) * ScannerAddress.CyclesPerLine)
+        + (uint)ScannerAddress.HorizontalBlankCycles
+        + (uint)column;
+
     private static CapturedFrame<Pocket2CapturedState> CreateFrame(
         DisplaySwitchState start,
         bool hasAux,
-        Action<Pocket2CapturedState> fill)
+        Action<Pocket2CapturedState> fill,
+        DisplaySwitchEvent[]? events = null)
     {
-        var slot = new DisplaySwitchLogSlot(1);
+        DisplaySwitchEvent[] log = events ?? [];
+        var slot = new DisplaySwitchLogSlot(Math.Max(log.Length, 1));
         slot.Reset(start);
         slot.CapturedState.HasAux = hasAux;
         fill(slot.CapturedState);
@@ -431,8 +644,8 @@ public sealed class RgbOutTests
             1,
             0,
             slot.CapturedState,
-            slot.Events,
-            0,
+            log,
+            log.Length,
             false);
     }
 

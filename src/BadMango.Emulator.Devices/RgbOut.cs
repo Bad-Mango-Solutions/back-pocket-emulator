@@ -23,9 +23,11 @@ using Interfaces;
 /// The default 6-color decode is selective fill.
 /// </para>
 /// <para>
-/// Double hi-res fetches are colored as the power-on placeholder, 560×192 monochrome,
-/// until the four double hi-res modes land. The per-fetch mode-register bits stay on
-/// <see cref="ScanFetch"/> so that later slice can replace the placeholder.
+/// Double hi-res uses the mode register on that fetch: 0 is 140×192 color, 1 is 160×192
+/// color, 2 is mixed 560 mono and 140 color, and 3 is 560×192 monochrome. 140-mode and
+/// mixed lines decode across the whole 560-dot line because 4-bit color pixels cross
+/// byte and fetch boundaries. A mode-register change mid-pixel colors each dot with the
+/// mode of the fetch that holds that dot.
 /// </para>
 /// <para>
 /// <see cref="GenerateSignal"/> allocates nothing and keeps no per-frame state. After the
@@ -40,6 +42,10 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
     private const int GlyphDots = 7;
     private const int HiResColumns = ScannerAddress.FetchesPerLine * GlyphDots;
     private const int HiNibbleShift = 4;
+    private const int DoubleHiResBytesPerLine = ScannerAddress.FetchesPerLine * 2;
+    private const int ColorPixelDots = 4;
+    private const byte Bit7Mask = 0x80;
+    private const byte SevenBitMask = 0x7F;
 
     private Action<ulong>[] frameReadyHandlers = [];
     private VideoPipelineHub<Pocket2CapturedState>? hub;
@@ -233,6 +239,10 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
         Span<byte> hiResPalette = stackalloc byte[ScannerAddress.FetchesPerLine];
         Span<bool> sixColorFetches = stackalloc bool[ScannerAddress.FetchesPerLine];
         Span<bool> textFetches = stackalloc bool[ScannerAddress.FetchesPerLine];
+        Span<byte> doubleHiResBits = stackalloc byte[RgbSignal.ActiveWidth];
+        Span<bool> doubleHiResColorBytes = stackalloc bool[DoubleHiResBytesPerLine];
+        Span<uint> doubleHiRes140 = stackalloc uint[RgbSignal.ActiveWidth];
+        Span<uint> doubleHiResMixed = stackalloc uint[RgbSignal.ActiveWidth];
         for (int y = 0; y < ScannerAddress.DisplayLines; y++)
         {
             ReadOnlySpan<ScanFetch> line = scan.Line(y);
@@ -241,8 +251,25 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
             CollectTextFetches(line, textFetches);
             destination.SetSixColorLine(y, sixColorFetches, hiResBits, hiResPalette);
             destination.SetTextFetches(y, textFetches);
+            bool decodeLineWide = NeedsLineWideDoubleHiRes(line);
+            if (decodeLineWide)
+            {
+                CollectDoubleHiResLine(line, doubleHiResBits, doubleHiResColorBytes);
+                DecodeDoubleHiRes140(doubleHiResBits, doubleHiRes140);
+                DecodeDoubleHiResMixed(doubleHiResBits, doubleHiResColorBytes, doubleHiResMixed);
+            }
+
             for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
             {
+                Span<uint> fetchPixels = pixels.Slice(
+                    row + (column * RgbSignal.PixelsPerFetch),
+                    RgbSignal.PixelsPerFetch);
+                if (line[column].Mode == ScanMode.DoubleHiRes)
+                {
+                    ColorDoubleHiRes(line[column], column, doubleHiRes140, doubleHiResMixed, fetchPixels);
+                    continue;
+                }
+
                 ColorFetch(
                     line[column],
                     y,
@@ -250,7 +277,7 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
                     sixColor,
                     hiResBits,
                     hiResPalette,
-                    pixels.Slice(row + (column * RgbSignal.PixelsPerFetch), RgbSignal.PixelsPerFetch));
+                    fetchPixels);
             }
         }
     }
@@ -326,9 +353,6 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
                 }
 
                 ColorForegroundBackgroundHiRes(fetch, destination);
-                return;
-            case ScanMode.DoubleHiRes:
-                ColorDoubleHiResPlaceholder(fetch, destination);
                 return;
             default:
                 throw new ArgumentOutOfRangeException(nameof(fetch), fetch.Mode, "The fetch mode is not an RGB mode.");
@@ -415,21 +439,157 @@ public sealed class RgbOut : IVideoSignalSource<IRgbSignal>
         }
     }
 
-    private static void ColorDoubleHiResPlaceholder(ScanFetch fetch, Span<uint> destination)
+    private static bool NeedsLineWideDoubleHiRes(ReadOnlySpan<ScanFetch> line)
     {
-        // 9d replaces this placeholder with the four double hi-res interpretations selected
-        // by fetch.RgbMode. Until then every double hi-res fetch is 560×192 monochrome.
-        for (int bit = 0; bit < GlyphDots; bit++)
+        for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
         {
-            destination[bit] = ((fetch.AuxBits >> bit) & 1) != 0 ? Video7RgbColors.White : Video7RgbColors.Black;
-            destination[GlyphDots + bit] = ((fetch.MainBits >> bit) & 1) != 0 ? Video7RgbColors.White : Video7RgbColors.Black;
+            ScanFetch fetch = line[column];
+            if (fetch.Mode == ScanMode.DoubleHiRes && fetch.RgbMode is 0 or 2)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void CollectDoubleHiResLine(
+        ReadOnlySpan<ScanFetch> line,
+        Span<byte> bits,
+        Span<bool> colorBytes)
+    {
+        for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
+        {
+            ScanFetch fetch = line[column];
+            int origin = column * RgbSignal.PixelsPerFetch;
+            int auxByte = column * 2;
+            bool doubleHiRes = fetch.Mode == ScanMode.DoubleHiRes;
+            byte auxBits = doubleHiRes ? fetch.AuxBits : (byte)0;
+            byte mainBits = doubleHiRes ? fetch.MainBits : (byte)0;
+            colorBytes[auxByte] = doubleHiRes && (auxBits & Bit7Mask) != 0;
+            colorBytes[auxByte + 1] = doubleHiRes && fetch.Bit7;
+            for (int bit = 0; bit < GlyphDots; bit++)
+            {
+                bits[origin + bit] = (byte)((auxBits >> bit) & 1);
+                bits[origin + GlyphDots + bit] = (byte)((mainBits >> bit) & 1);
+            }
         }
     }
+
+    private static void DecodeDoubleHiRes140(ReadOnlySpan<byte> bits, Span<uint> destination)
+    {
+        for (int pixel = 0; pixel < destination.Length; pixel += ColorPixelDots)
+        {
+            uint color = Video7RgbColors.ToBgra(RotateNibbleRight(Color140Value(bits, pixel)));
+            destination[pixel] = color;
+            destination[pixel + 1] = color;
+            destination[pixel + 2] = color;
+            destination[pixel + 3] = color;
+        }
+    }
+
+    private static void DecodeDoubleHiResMixed(
+        ReadOnlySpan<byte> bits,
+        ReadOnlySpan<bool> colorBytes,
+        Span<uint> destination)
+    {
+        uint lastMono = Video7RgbColors.Black;
+        int bitPos = 0;
+        while (bitPos < bits.Length)
+        {
+            int byteIndex = bitPos / GlyphDots;
+            int byteEnd = (byteIndex + 1) * GlyphDots;
+            if (colorBytes[byteIndex])
+            {
+                if ((bitPos & (ColorPixelDots - 1)) != 0)
+                {
+                    destination[bitPos] = lastMono;
+                    bitPos++;
+                    continue;
+                }
+
+                uint color = Video7RgbColors.ToBgra(RotateNibbleRight(Color140Value(bits, bitPos)));
+                int painted = 0;
+                while (painted < ColorPixelDots && bitPos + painted < bits.Length)
+                {
+                    int destByte = (bitPos + painted) / GlyphDots;
+                    if (!colorBytes[destByte])
+                    {
+                        break;
+                    }
+
+                    destination[bitPos + painted] = color;
+                    painted++;
+                }
+
+                bitPos += painted;
+                continue;
+            }
+
+            while (bitPos < byteEnd)
+            {
+                lastMono = bits[bitPos] != 0 ? Video7RgbColors.White : Video7RgbColors.Black;
+                destination[bitPos] = lastMono;
+                bitPos++;
+            }
+        }
+    }
+
+    private static void ColorDoubleHiRes(
+        ScanFetch fetch,
+        int column,
+        ReadOnlySpan<uint> color140,
+        ReadOnlySpan<uint> mixed,
+        Span<uint> destination)
+    {
+        int origin = column * RgbSignal.PixelsPerFetch;
+        switch (fetch.RgbMode)
+        {
+            case 0:
+                color140.Slice(origin, RgbSignal.PixelsPerFetch).CopyTo(destination);
+                return;
+            case 1:
+                ColorDoubleHiRes160(fetch, destination);
+                return;
+            case 2:
+                mixed.Slice(origin, RgbSignal.PixelsPerFetch).CopyTo(destination);
+                return;
+            default:
+                ColorDoubleHiRes560(fetch, destination);
+                return;
+        }
+    }
+
+    private static void ColorDoubleHiRes160(ScanFetch fetch, Span<uint> destination)
+    {
+        Fill(destination[..ColorPixelDots], Video7RgbColors.ToBgra(fetch.AuxBits & NibbleMask));
+        Fill(destination.Slice(ColorPixelDots, GlyphDots - ColorPixelDots), Video7RgbColors.ToBgra(fetch.AuxBits >> NibbleBits));
+        Fill(destination.Slice(GlyphDots, ColorPixelDots), Video7RgbColors.ToBgra(fetch.MainBits & NibbleMask));
+        int mainHigh = (fetch.MainBits >> NibbleBits) | (fetch.Bit7 ? 1 << (NibbleBits - 1) : 0);
+        Fill(destination[(GlyphDots + ColorPixelDots)..], Video7RgbColors.ToBgra(mainHigh));
+    }
+
+    private static void ColorDoubleHiRes560(ScanFetch fetch, Span<uint> destination)
+    {
+        byte auxBits = (byte)(fetch.AuxBits & SevenBitMask);
+        byte mainBits = (byte)(fetch.MainBits & SevenBitMask);
+        for (int bit = 0; bit < GlyphDots; bit++)
+        {
+            destination[bit] = ((auxBits >> bit) & 1) != 0 ? Video7RgbColors.White : Video7RgbColors.Black;
+            destination[GlyphDots + bit] = ((mainBits >> bit) & 1) != 0 ? Video7RgbColors.White : Video7RgbColors.Black;
+        }
+    }
+
+    private static int Color140Value(ReadOnlySpan<byte> bits, int origin) =>
+        bits[origin] | (bits[origin + 1] << 1) | (bits[origin + 2] << 2) | (bits[origin + 3] << 3);
 
     private static int LoResNibble(byte bits, int y) => (bits >> (y & HiNibbleShift)) & NibbleMask;
 
     private static int RotateNibbleLeft(int nibble) =>
         ((nibble << 1) | (nibble >> (NibbleBits - 1))) & NibbleMask;
+
+    private static int RotateNibbleRight(int nibble) =>
+        ((nibble >> 1) | ((nibble & 1) << (NibbleBits - 1))) & NibbleMask;
 
     private static void Fill(Span<uint> destination, uint color) => destination.Fill(color);
 }

@@ -34,6 +34,10 @@ public static class RgbGoldenHelper
         "double_lores",
         "text",
         "fb_text",
+        "dhgr_140",
+        "dhgr_160",
+        "dhgr_560",
+        "dhgr_mixed",
     ];
 
     /// <summary>
@@ -117,6 +121,10 @@ public static class RgbGoldenHelper
             "double_lores" => CreateDoubleLoResFrame(),
             "text" => CreateTextFrame(an3On: true, foregroundBackground: false),
             "fb_text" => CreateTextFrame(an3On: false, foregroundBackground: true),
+            "dhgr_140" => CreateDoubleHiResFrame(mode: 0, mixedText: false),
+            "dhgr_160" => CreateDoubleHiResFrame(mode: 1, mixedText: false),
+            "dhgr_560" => CreateDoubleHiResFrame(mode: 3, mixedText: false),
+            "dhgr_mixed" => CreateDoubleHiResFrame(mode: 2, mixedText: true),
             _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown RGB golden mode."),
         };
 
@@ -253,6 +261,136 @@ public static class RgbGoldenHelper
                     }
                 }
             });
+    }
+
+    private static CapturedFrame<Pocket2CapturedState> CreateDoubleHiResFrame(int mode, bool mixedText)
+    {
+        DisplaySwitchState start = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true)
+            .With(DisplaySwitch.Col80, true)
+            .With(DisplaySwitch.DoubleHiRes, true)
+            .With(DisplaySwitch.Mixed, mixedText)
+            .With(DisplaySwitch.RgbMode0, (mode & 1) != 0)
+            .With(DisplaySwitch.RgbMode1, (mode & 2) != 0);
+        return CreateCaptured(
+            start,
+            hasAux: true,
+            fill: state =>
+            {
+                for (int y = 0; y < ScannerAddress.DisplayLines; y++)
+                {
+                    bool textRow = mixedText && ScannerAddress.IsMixedTextLine(y);
+                    for (int column = 0; column < ScannerAddress.FetchesPerLine; column++)
+                    {
+                        ushort address = ScannerAddress.Compute(y, ScannerAddress.HorizontalBlankCycles + column, start);
+                        int index = address - Pocket2CapturedState.BaseAddress;
+                        if (textRow)
+                        {
+                            continue;
+                        }
+
+                        FillDoubleHiResCell(state, index, mode, y, column);
+                    }
+                }
+
+                if (!mixedText)
+                {
+                    return;
+                }
+
+                for (int row = 20; row < 24; row++)
+                {
+                    WriteText80(state.AuxBuffer, state.MainBuffer, row, string.Empty);
+                }
+
+                WriteText80(state.AuxBuffer, state.MainBuffer, 20, "POCKET2E RGB DHGR");
+                WriteText80(state.AuxBuffer, state.MainBuffer, 21, "MIXED WITH 80 COL");
+                WriteInverse80(state.AuxBuffer, state.MainBuffer, 22, "INVERSE TEXT ROW");
+            });
+    }
+
+    private static void FillDoubleHiResCell(Pocket2CapturedState state, int index, int mode, int y, int column)
+    {
+        if (mode == 1)
+        {
+            int auxLow = (column + y) & 0x0F;
+            int auxHigh = (column + y + 5) & 0x0F;
+            int mainLow = (column + y + 9) & 0x0F;
+            int mainHigh = (column + y + 12) & 0x0F;
+            state.AuxBuffer[index] = (byte)((auxHigh << 4) | auxLow);
+            state.MainBuffer[index] = (byte)((mainHigh << 4) | mainLow);
+            return;
+        }
+
+        byte aux = (byte)(((column * 3) + y) & 0x7F);
+        byte main = (byte)(((column * 5) + (y * 2) + 1) & 0x7F);
+        if (mode == 2)
+        {
+            bool colorByte = ((column + (y / 8)) & 1) == 0;
+            if (colorByte)
+            {
+                aux |= 0x80;
+                main |= 0x80;
+            }
+        }
+        else if (((column + y) & 3) == 0)
+        {
+            aux |= 0x80;
+            main |= 0x80;
+        }
+
+        state.AuxBuffer[index] = aux;
+        state.MainBuffer[index] = main;
+    }
+
+    private static void WriteText80(Span<byte> aux, Span<byte> main, int row, string text)
+    {
+        for (int i = 0; i < 80; i++)
+        {
+            int column = i / 2;
+            ushort address = ScannerAddress.Compute(row * 8, ScannerAddress.HorizontalBlankCycles + column, DisplaySwitchState.Default);
+            int index = address - Pocket2CapturedState.BaseAddress;
+            byte code = 0xA0;
+            if (i >= 4 && i < 4 + text.Length)
+            {
+                char ch = text[i - 4];
+                code = ch == ' ' ? (byte)0xA0 : (byte)(0x80 + ch);
+            }
+
+            if ((i & 1) == 0)
+            {
+                aux[index] = code;
+            }
+            else
+            {
+                main[index] = code;
+            }
+        }
+    }
+
+    private static void WriteInverse80(Span<byte> aux, Span<byte> main, int row, string text)
+    {
+        for (int i = 0; i < 80; i++)
+        {
+            int column = i / 2;
+            ushort address = ScannerAddress.Compute(row * 8, ScannerAddress.HorizontalBlankCycles + column, DisplaySwitchState.Default);
+            int index = address - Pocket2CapturedState.BaseAddress;
+            byte code = 0xA0;
+            if (i >= 4 && i < 4 + text.Length)
+            {
+                code = (byte)(text[i - 4] & 0x3F);
+            }
+
+            if ((i & 1) == 0)
+            {
+                aux[index] = code;
+            }
+            else
+            {
+                main[index] = code;
+            }
+        }
     }
 
     private static CapturedFrame<Pocket2CapturedState> CreateTextFrame(bool an3On, bool foregroundBackground)

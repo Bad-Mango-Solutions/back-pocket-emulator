@@ -472,7 +472,7 @@ public sealed class Pocket2VideoScannerTests
             fill: state =>
             {
                 state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x81;
-                state.AuxBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x16;
+                state.AuxBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x96;
                 state.MainBuffer[0x4000 - Pocket2CapturedState.BaseAddress] = 0x7F;
             });
         ScanFrame dhgrScan = Scan(dhgrFrame);
@@ -504,7 +504,7 @@ public sealed class Pocket2VideoScannerTests
             Assert.That(textScan.Line(0)[0].AuxBits, Is.EqualTo(auxGlyph));
             Assert.That(dhgrScan.Line(0)[0].Mode, Is.EqualTo(ScanMode.DoubleHiRes));
             Assert.That(dhgrScan.Line(0)[0].MainBits, Is.EqualTo(0x01));
-            Assert.That(dhgrScan.Line(0)[0].AuxBits, Is.EqualTo(0x16));
+            Assert.That(dhgrScan.Line(0)[0].AuxBits, Is.EqualTo(0x96));
             Assert.That(dhgrScan.Line(0)[0].Bit7, Is.True);
             Assert.That(textFallback.Line(0)[0].Mode, Is.EqualTo(ScanMode.Text40));
             Assert.That(textFallback.Line(0)[0].MainBits, Is.EqualTo(mainGlyph));

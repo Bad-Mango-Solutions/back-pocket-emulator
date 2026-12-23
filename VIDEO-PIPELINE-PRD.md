@@ -732,7 +732,7 @@ Color cells are 4 bits wide and can cross a byte boundary. The patent does not s
 - When a color pixel runs into a monochrome byte, stop the color pixel at the byte boundary. The monochrome byte's dots are 1 pixel wide.
 - When a monochrome run enters a color byte, repeat the last monochrome dot until the next color pixel starts, then resume 4-dot color pixels.
 
-Until 9d lands, 9c's DHGR placeholder is the power-on mode: 560×192 monochrome, as §8.2.3. It is not 140×192 color.
+9d implements the four DHGR modes from the per-fetch mode register. Power-on remains 560×192 monochrome, as §8.2.3.
 
 #### 8.2.6 Color table
 

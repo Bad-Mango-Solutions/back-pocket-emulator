@@ -4,8 +4,10 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using BadMango.Emulator.Rendering;
+
 /// <summary>
-/// Pins <see cref="RgbOut"/> through <c>RgbFrameProvider</c> for the 9c modes.
+/// Pins <see cref="RgbOut"/> through <c>RgbFrameProvider</c> for the RGB modes.
 /// </summary>
 [TestFixture]
 public sealed class RgbGoldenTests
@@ -30,7 +32,7 @@ public sealed class RgbGoldenTests
     /// <summary>
     /// Gets the RGB golden mode names.
     /// </summary>
-    /// <returns>One case per 9c mode.</returns>
+    /// <returns>One case per RGB golden mode.</returns>
     public static IEnumerable<string> Modes() => RgbGoldenHelper.Modes;
 
     /// <summary>
@@ -62,8 +64,40 @@ public sealed class RgbGoldenTests
             return;
         }
 
+        if (mode is "dhgr_mixed")
+        {
+            AssertMixedDoubleHiRes(actual, signal);
+            return;
+        }
+
         Assert.That(actual, Is.EqualTo(DoubleScanlines(signal, RgbSignal.ActiveWidth, ScannerAddress.DisplayLines)), $"Graphics mode {mode} must stay bit for bit on both copies.");
     }
+
+    private static void AssertMixedDoubleHiRes(uint[] actual, uint[] signal)
+    {
+        Assert.That(signal, Has.Some.EqualTo(0xFF000000u).Or.EqualTo(0xFFFFFFFFu));
+        for (int y = 0; y < ScannerAddress.DisplayLines; y++)
+        {
+            bool textRow = ScannerAddress.IsMixedTextLine(y);
+            for (int x = 0; x < RgbSignal.ActiveWidth; x++)
+            {
+                uint source = signal[(y * RgbSignal.ActiveWidth) + x];
+                uint expected = textRow ? SoftenText(source) : source;
+                Assert.That(actual[(y * 2 * RgbSignal.ActiveWidth) + x], Is.EqualTo(expected), $"mixed first {x},{y}");
+                Assert.That(actual[(((y * 2) + 1) * RgbSignal.ActiveWidth) + x], Is.EqualTo(expected), $"mixed second {x},{y}");
+            }
+        }
+
+        int textY = 160 * 2 * RgbSignal.ActiveWidth;
+        Assert.That(actual[textY], Is.EqualTo(DisplayColors.Black).Or.EqualTo(DisplayColors.WhitePhosphor));
+    }
+
+    private static uint SoftenText(uint pixel) =>
+        pixel == 0xFF000000u
+            ? DisplayColors.Black
+            : pixel == 0xFFFFFFFFu
+                ? DisplayColors.WhitePhosphor
+                : pixel;
 
     private static void AssertDoubledRows(uint[] pixels, int width, int sourceHeight)
     {

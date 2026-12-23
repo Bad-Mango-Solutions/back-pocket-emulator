@@ -182,14 +182,17 @@ public sealed class RgbTextSofteningTests
     }
 
     /// <summary>
-    /// Lo-res, double lo-res, 6-color hi-res, foreground/background hi-res, and the
-    /// double hi-res placeholder keep pure Video-7 black and white.
+    /// Lo-res, double lo-res, 6-color hi-res, foreground/background hi-res, and
+    /// double hi-res keep pure Video-7 black and white.
     /// </summary>
     /// <param name="mode">The graphics golden mode.</param>
     [TestCase("lores")]
     [TestCase("double_lores")]
     [TestCase("hires")]
     [TestCase("fb_hires")]
+    [TestCase("dhgr_140")]
+    [TestCase("dhgr_160")]
+    [TestCase("dhgr_560")]
     public void GraphicsModes_KeepPureBlackAndWhite(string mode)
     {
         uint[] signal = RgbGoldenHelper.RenderSignal(mode);
@@ -207,10 +210,11 @@ public sealed class RgbTextSofteningTests
     }
 
     /// <summary>
-    /// The double hi-res placeholder keeps pure black and white through the RGB monitor.
+    /// Double hi-res keeps pure black and white through the RGB monitor.
+    /// Mixed double hi-res text rows soften on both copies of each doubled line.
     /// </summary>
     [Test]
-    public void DoubleHiResPlaceholder_KeepsPureBlackAndWhite()
+    public void DoubleHiRes_KeepsPureBlackAndWhite_AndMixedTextRowsSoften()
     {
         DisplaySwitchState start = DisplaySwitchState.Default
             .With(DisplaySwitch.Text, false)
@@ -226,6 +230,9 @@ public sealed class RgbTextSofteningTests
                 state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x02;
             }));
         uint[] provided = Provide(signal);
+        RgbSignal mixed = Generate(RgbGoldenHelper.CreateFrame("dhgr_mixed"));
+        uint[] mixedProvided = Provide(mixed);
+        int textY = 160;
         Assert.Multiple(() =>
         {
             Assert.That(signal.TextFetches(0)[0], Is.False);
@@ -235,6 +242,15 @@ public sealed class RgbTextSofteningTests
             Assert.That(provided[1], Is.EqualTo(0xFF000000u));
             Assert.That(provided[signal.Stride], Is.EqualTo(0xFFFFFFFFu));
             Assert.That(provided[signal.Stride + 1], Is.EqualTo(0xFF000000u));
+            Assert.That(mixed.TextFetches(0)[0], Is.False);
+            Assert.That(mixed.TextFetches(textY)[0], Is.True);
+            Assert.That(Pixel(mixed, 0, 0), Is.EqualTo(mixedProvided[0]));
+            int firstTextRow = textY * 2;
+            uint textPixel = Pixel(mixed, 0, textY);
+            uint softened = textPixel == 0xFFFFFFFFu ? DisplayColors.WhitePhosphor : DisplayColors.Black;
+            Assert.That(textPixel, Is.EqualTo(0xFF000000u).Or.EqualTo(0xFFFFFFFFu));
+            Assert.That(mixedProvided[(firstTextRow * mixed.Stride) + 0], Is.EqualTo(softened));
+            Assert.That(mixedProvided[((firstTextRow + 1) * mixed.Stride) + 0], Is.EqualTo(softened));
         });
     }
 

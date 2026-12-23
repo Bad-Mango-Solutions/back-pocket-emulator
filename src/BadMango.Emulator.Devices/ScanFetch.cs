@@ -10,11 +10,14 @@ namespace BadMango.Emulator.Devices;
 /// <param name="MainBits">
 /// Video bits from main memory. Text stores the glyph row in bits 0–6 (bit 6 is the leftmost
 /// dot). Hi-res and double hi-res store memory bits 0–6. Lo-res stores the full byte.
+/// Double hi-res main bit 7 is carried in <paramref name="Bit7"/>.
 /// </param>
 /// <param name="AuxBits">
-/// Video bits from auxiliary memory. Double-width modes use the same packing as
-/// <paramref name="MainBits"/>. Foreground/background 40-column text and foreground/background
-/// hi-res carry the raw auxiliary color byte, both nibbles. Other 40-column modes store zero.
+/// Video bits from auxiliary memory. Double-width text uses the same packing as
+/// <paramref name="MainBits"/>. Double hi-res stores the full auxiliary byte, including bit 7,
+/// so mixed and 160-mode RGB can read it. Composite output masks double hi-res aux bits 0–6.
+/// Foreground/background 40-column text and foreground/background hi-res carry the raw
+/// auxiliary color byte, both nibbles. Other 40-column modes store zero.
 /// </param>
 /// <param name="Bit7">The hi-res delay bit from main memory. <see langword="false"/> for text and lo-res.</param>
 /// <param name="Mode">The mode in effect for this fetch.</param>
