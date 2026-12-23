@@ -6,11 +6,15 @@ namespace BadMango.Emulator.Debug.UI.Tests;
 
 using System.Reflection;
 
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless.NUnit;
 using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
@@ -157,6 +161,74 @@ public sealed class VideoWindowDisplayOptionsTests
             Assert.That(ntsc.IsVisible, Is.True);
             Assert.That(note.IsVisible, Is.False);
         });
+    }
+
+    /// <summary>
+    /// Fold-down option groups stretch to the Display Options panel width and line up with the dropdowns above them.
+    /// </summary>
+    [AvaloniaTest]
+    public void DisplayOptionsExpanders_StretchAndAlignWithDropdowns()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        var window = new VideoWindow();
+        window.AttachMachine(fixture.Machine);
+        window.Show();
+        window.SetDisplayOptionsOpen(true);
+        Dispatcher.UIThread.RunJobs();
+
+        ComboBox displayPort = window.FindControl<ComboBox>("DisplayPortCombo")!;
+        ComboBox monitor = window.FindControl<ComboBox>("MonitorCombo")!;
+        ComboBox scale = window.FindControl<ComboBox>("ScaleCombo")!;
+        ComboBox decoder = window.FindControl<ComboBox>("NtscDecoderCombo")!;
+        CheckBox crispText = window.FindControl<CheckBox>("CrispTextCheckBox")!;
+        CheckBox crispLoRes = window.FindControl<CheckBox>("CrispLoResCheckBox")!;
+        Expander ntsc = window.FindControl<Expander>("NtscOptionsExpander")!;
+        ScrollViewer scroll = window.FindControl<ScrollViewer>("DisplayOptionsScroll")!;
+        StackPanel dropdowns = (StackPanel)displayPort.Parent!.Parent!;
+        ToggleButton header = ntsc.GetVisualDescendants().OfType<ToggleButton>().Single(t => t.Name == "ExpanderHeader");
+        StackPanel expanderContent = (StackPanel)ntsc.Content!;
+
+        ntsc.IsExpanded = true;
+        Dispatcher.UIThread.RunJobs();
+
+        double dropdownLeft = Left(displayPort, window);
+        double dropdownRight = Right(displayPort, window);
+        Assert.Multiple(() =>
+        {
+            Assert.That(ntsc.HorizontalAlignment, Is.EqualTo(HorizontalAlignment.Stretch));
+            Assert.That(ntsc.Focusable, Is.False);
+            Assert.That(header.Focusable, Is.False);
+            Assert.That(scroll.Margin.Left, Is.EqualTo(dropdowns.Margin.Left));
+            Assert.That(scroll.Margin.Right, Is.EqualTo(dropdowns.Margin.Right));
+            Assert.That(Left(monitor, window), Is.EqualTo(dropdownLeft).Within(0.5));
+            Assert.That(Left(scale, window), Is.EqualTo(dropdownLeft).Within(0.5));
+            Assert.That(Right(monitor, window), Is.EqualTo(dropdownRight).Within(0.5));
+            Assert.That(Right(scale, window), Is.EqualTo(dropdownRight).Within(0.5));
+            Assert.That(Left(ntsc, window), Is.EqualTo(dropdownLeft).Within(0.5));
+            Assert.That(Right(ntsc, window), Is.EqualTo(dropdownRight).Within(0.5));
+            Assert.That(ntsc.Bounds.Width, Is.EqualTo(displayPort.Bounds.Width).Within(0.5));
+            Assert.That(header.Bounds.Width, Is.EqualTo(ntsc.Bounds.Width).Within(0.5));
+            Assert.That(decoder.HorizontalAlignment, Is.EqualTo(HorizontalAlignment.Stretch));
+            Assert.That(decoder.Bounds.Width, Is.EqualTo(expanderContent.Bounds.Width).Within(0.5));
+            Assert.That(Left(decoder, window), Is.EqualTo(Left(expanderContent, window)).Within(0.5));
+            Assert.That(Right(decoder, window), Is.EqualTo(Right(expanderContent, window)).Within(0.5));
+            Assert.That(Left(crispText, window), Is.EqualTo(Left(decoder, window)).Within(0.5));
+            Assert.That(Left(crispLoRes, window), Is.EqualTo(Left(decoder, window)).Within(0.5));
+        });
+
+        window.Height = window.MinHeight;
+        Dispatcher.UIThread.RunJobs();
+        dropdownLeft = Left(displayPort, window);
+        dropdownRight = Right(displayPort, window);
+        Assert.Multiple(() =>
+        {
+            Assert.That(Left(ntsc, window), Is.EqualTo(dropdownLeft).Within(0.5));
+            Assert.That(Right(ntsc, window), Is.EqualTo(dropdownRight).Within(0.5));
+            Assert.That(ntsc.Bounds.Width, Is.EqualTo(displayPort.Bounds.Width).Within(0.5));
+            Assert.That(Right(decoder, window), Is.EqualTo(Right(expanderContent, window)).Within(0.5));
+        });
+
+        window.Close();
     }
 
     /// <summary>
@@ -432,6 +504,12 @@ public sealed class VideoWindowDisplayOptionsTests
             Flags: AccessFlags.None);
         machine.Bus.Write8(access, value);
     }
+
+    private static double Left(Control control, Visual relativeTo) =>
+        control.TranslatePoint(new Point(0, 0), relativeTo)!.Value.X;
+
+    private static double Right(Control control, Visual relativeTo) =>
+        Left(control, relativeTo) + control.Bounds.Width;
 
     private static bool InvokeHandleHostKeyDown(VideoWindow window, Key key, KeyModifiers modifiers)
     {
