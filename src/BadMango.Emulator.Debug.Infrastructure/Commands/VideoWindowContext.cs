@@ -56,4 +56,9 @@ public sealed class VideoWindowContext
     /// Gets or sets whether lo-res cells are drawn crisp, or <see langword="null"/> to leave the setting unchanged.
     /// </summary>
     public bool? NtscCrispLoRes { get; set; }
+
+    /// <summary>
+    /// Gets or sets the Video-7 6-color hi-res decode to apply, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public Video7HiResDecode? RgbHiResDecode { get; set; }
 }

@@ -231,6 +231,62 @@ public sealed class Pocket2VideoScannerTests
     }
 
     /// <summary>
+    /// Foreground/background 40-column text and hi-res carry the raw auxiliary color byte.
+    /// AN3-on 40-column fetches still store zero auxiliary bits.
+    /// </summary>
+    [Test]
+    public void ForegroundBackgroundFetches_CarryRawAuxColorBytes()
+    {
+        DisplaySwitchState textFb = DisplaySwitchState.Default;
+        ScanFrame textScan = Scan(CreateFrame(
+            textFb,
+            hasAux: true,
+            fill: state =>
+            {
+                state.MainBuffer[0] = 0xC1;
+                state.AuxBuffer[0] = 0xC3;
+                SetGlyph(state.GlyphBuffer, 0xC1, 0x55);
+            }));
+
+        DisplaySwitchState textAn3 = DisplaySwitchState.Default.With(DisplaySwitch.DoubleHiRes, false);
+        ScanFrame textAn3Scan = Scan(CreateFrame(
+            textAn3,
+            hasAux: true,
+            fill: state =>
+            {
+                state.MainBuffer[0] = 0xC1;
+                state.AuxBuffer[0] = 0xC3;
+                SetGlyph(state.GlyphBuffer, 0xC1, 0x55);
+            }));
+
+        DisplaySwitchState hiResFb = DisplaySwitchState.Default
+            .With(DisplaySwitch.Text, false)
+            .With(DisplaySwitch.HiRes, true);
+        ScanFrame hiResScan = Scan(CreateFrame(
+            hiResFb,
+            hasAux: true,
+            fill: state =>
+            {
+                state.MainBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x55;
+                state.AuxBuffer[0x2000 - Pocket2CapturedState.BaseAddress] = 0x92;
+            }));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(textScan.Line(0)[0].Mode, Is.EqualTo(ScanMode.Text40));
+            Assert.That(textScan.Line(0)[0].An3On, Is.False);
+            Assert.That(textScan.Line(0)[0].MainBits, Is.EqualTo(0x55));
+            Assert.That(textScan.Line(0)[0].AuxBits, Is.EqualTo(0xC3));
+            Assert.That(textAn3Scan.Line(0)[0].An3On, Is.True);
+            Assert.That(textAn3Scan.Line(0)[0].AuxBits, Is.Zero);
+            Assert.That(hiResScan.Line(0)[0].Mode, Is.EqualTo(ScanMode.HiRes));
+            Assert.That(hiResScan.Line(0)[0].An3On, Is.False);
+            Assert.That(hiResScan.Line(0)[0].MainBits, Is.EqualTo(0x55));
+            Assert.That(hiResScan.Line(0)[0].AuxBits, Is.EqualTo(0x92));
+        });
+    }
+
+    /// <summary>
     /// TEXT at the burst sample suppresses the burst and marks the line as text. Graphics lines
     /// have burst only. Mixed text rows have burst and the text flag. A picture-time TEXT flip
     /// changes the following lines.

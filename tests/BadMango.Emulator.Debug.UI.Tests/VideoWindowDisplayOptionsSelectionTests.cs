@@ -152,6 +152,7 @@ public sealed class VideoWindowDisplayOptionsSelectionTests
         ComboBox portCombo = window.FindControl<ComboBox>("DisplayPortCombo")!;
         ComboBox monitorCombo = window.FindControl<ComboBox>("MonitorCombo")!;
         Expander ntsc = window.FindControl<Expander>("NtscOptionsExpander")!;
+        Expander rgbOptions = window.FindControl<Expander>("RgbOptionsExpander")!;
         TextBlock note = window.FindControl<TextBlock>("NoMonitorOptionsNote")!;
 
         SelectComboByTag(portCombo, "rgb");
@@ -163,7 +164,8 @@ public sealed class VideoWindowDisplayOptionsSelectionTests
             Assert.That(window.MonitorDropdownIds, Is.EqualTo(new[] { "rgb" }));
             Assert.That(monitorCombo.SelectedIndex, Is.EqualTo(0));
             Assert.That(ntsc.IsVisible, Is.False);
-            Assert.That(note.IsVisible, Is.True);
+            Assert.That(rgbOptions.IsVisible, Is.True);
+            Assert.That(note.IsVisible, Is.False);
             Assert.That(window.FocusManager?.GetFocusedElement(), Is.SameAs(window));
         });
 

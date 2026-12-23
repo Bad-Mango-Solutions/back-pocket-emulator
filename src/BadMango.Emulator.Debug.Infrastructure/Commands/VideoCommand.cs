@@ -66,7 +66,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public string Synopsis =>
-        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>]|signal <path> [output]|switches]";
+        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|rgb hires <selective|pair|isolated>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>]|signal <path> [output]|switches]";
 
     /// <inheritdoc/>
     public string DetailedDescription =>
@@ -82,10 +82,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "  ntsc decoder <4dot|filtered> - Set the NTSC decoder on the open window\n" +
         "  ntsc text <color|crisp> - Set mixed-mode text to color fringes or crisp white\n" +
         "  ntsc lores <plain|crisp> - Set lo-res cells to plain or crisp\n" +
+        "  rgb hires <selective|pair|isolated> - Set Video-7 6-color hi-res decode\n" +
         "  fps      - Toggle FPS display, or 'fps on'/'fps off'\n" +
         "  refresh  - Request a frame capture (works with the window closed)\n" +
         "  stats    - Print video pipeline counters\n" +
-        "  screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] - Write the latest frame as PNG\n" +
+        "  screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] - Write the latest frame as PNG\n" +
         "  signal <path> [output] - Write the latest raw signal\n" +
         "  switches - Print the latest captured switch log";
 
@@ -99,10 +100,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         new("ntsc decoder <4dot|filtered>", null, "subcommand", "Set the NTSC decoder on the open window", null),
         new("ntsc text <color|crisp>", null, "subcommand", "Set mixed-mode NTSC text to color or crisp", null),
         new("ntsc lores <plain|crisp>", null, "subcommand", "Set NTSC lo-res cells to plain or crisp", null),
+        new("rgb hires <selective|pair|isolated>", null, "subcommand", "Set Video-7 6-color hi-res decode", null),
         new("fps [on|off]", null, "subcommand", "Toggle or set FPS display overlay", null),
         new("refresh", null, "subcommand", "Request a frame capture", null),
         new("stats", null, "subcommand", "Print video pipeline counters", null),
-        new("screenshot <path.png> [output] [monitor] [decoder=] [text=] [lores=]", null, "subcommand", "Write the latest frame as a PNG", null),
+        new("screenshot <path.png> [output] [monitor] [decoder=] [text=] [lores=] [hires=]", null, "subcommand", "Write the latest frame as a PNG", null),
         new("signal <path> [output]", null, "subcommand", "Write the latest raw signal", null),
         new("switches", null, "subcommand", "Print the latest captured switch log", null),
     ];
@@ -121,6 +123,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "video ntsc decoder 4dot Set the 4-dot NTSC decoder",
         "video ntsc text color   Draw mixed-mode text with color fringes",
         "video ntsc lores plain  Draw lo-res cells without crisp fill",
+        "video rgb hires pair    Use pair-fill 6-color hi-res decode",
         "video fps               Toggle FPS display",
         "video fps on            Enable FPS display",
         "video refresh           Capture a frame",
@@ -128,6 +131,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "video screenshot frame.png",
         "video screenshot frame.png composite ntsc",
         "video screenshot frame.png composite ntsc decoder=4dot text=color lores=plain",
+        "video screenshot frame.png rgb rgb hires=selective",
         "video signal frame.sig",
         "video switches          Print the captured switch log",
     ];
@@ -159,6 +163,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             "scale" => SetScale(context, subArgs),
             "color" => SetColorMode(context, subArgs),
             "ntsc" => SetNtscOption(context, subArgs),
+            "rgb" => SetRgbOption(context, subArgs),
             "fps" => ToggleFps(context, subArgs),
             "refresh" => RefreshDisplay(context),
             "stats" => ShowStats(context),
@@ -282,12 +287,16 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         out string? monitorName,
         out NtscOptions options,
         out bool hasNtscOptions,
+        out RgbOptions rgbOptions,
+        out bool hasRgbOptions,
         out string? error)
     {
         outputName = null;
         monitorName = null;
         options = new NtscOptions();
         hasNtscOptions = false;
+        rgbOptions = new RgbOptions();
+        hasRgbOptions = false;
         error = null;
 
         List<string> positional = [];
@@ -295,9 +304,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         bool sawDecoder = false;
         bool sawText = false;
         bool sawLoRes = false;
+        bool sawHiRes = false;
         NtscDecoder decoder = NtscDecoder.FilteredYiq;
         bool crispText = true;
         bool crispLoRes = true;
+        Video7HiResDecode hiResDecode = Video7HiResDecode.SelectiveFill;
 
         for (int index = 1; index < args.Length; index++)
         {
@@ -316,7 +327,6 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             }
 
             sawOption = true;
-            hasNtscOptions = true;
             if (separator == 0 || separator == argument.Length - 1)
             {
                 error = $"Malformed screenshot option '{argument}'.";
@@ -327,6 +337,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             string value = argument[(separator + 1)..];
             if (key.Equals("decoder", StringComparison.OrdinalIgnoreCase))
             {
+                hasNtscOptions = true;
                 if (sawDecoder)
                 {
                     error = "Screenshot option 'decoder' was repeated.";
@@ -350,6 +361,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             }
             else if (key.Equals("text", StringComparison.OrdinalIgnoreCase))
             {
+                hasNtscOptions = true;
                 if (sawText)
                 {
                     error = "Screenshot option 'text' was repeated.";
@@ -373,6 +385,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             }
             else if (key.Equals("lores", StringComparison.OrdinalIgnoreCase))
             {
+                hasNtscOptions = true;
                 if (sawLoRes)
                 {
                     error = "Screenshot option 'lores' was repeated.";
@@ -394,6 +407,31 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
                     return false;
                 }
             }
+            else if (key.Equals("hires", StringComparison.OrdinalIgnoreCase))
+            {
+                hasRgbOptions = true;
+                if (sawHiRes)
+                {
+                    error = "Screenshot option 'hires' was repeated.";
+                    return false;
+                }
+
+                sawHiRes = true;
+                Video7HiResDecode? parsed = value.ToLowerInvariant() switch
+                {
+                    "selective" => Video7HiResDecode.SelectiveFill,
+                    "pair" => Video7HiResDecode.PairFill,
+                    "isolated" => Video7HiResDecode.IsolatedBit,
+                    _ => null,
+                };
+                if (parsed is null)
+                {
+                    error = "Screenshot hires must be: selective, pair, or isolated.";
+                    return false;
+                }
+
+                hiResDecode = parsed.Value;
+            }
             else
             {
                 error = $"Unknown screenshot option '{key}'.";
@@ -403,7 +441,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
         if (positional.Count > 2)
         {
-            error = "Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>]";
+            error = "Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>]";
             return false;
         }
 
@@ -415,6 +453,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             MonochromeTextLines = crispText,
             CrispLoRes = crispLoRes,
         };
+        rgbOptions = new RgbOptions { HiResDecode = hiResDecode };
         return true;
     }
 
@@ -560,6 +599,35 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         return CommandResult.Ok($"Setting NTSC {option} to {value}...");
     }
 
+    private CommandResult SetRgbOption(ICommandContext context, string[] args)
+    {
+        if (args.Length != 2 || !args[0].Equals("hires", StringComparison.OrdinalIgnoreCase))
+        {
+            return CommandResult.Error("Usage: video rgb hires <selective|pair|isolated>");
+        }
+
+        if (windowManager is null)
+        {
+            return CommandResult.Error("Video window not available in headless mode.");
+        }
+
+        Video7HiResDecode? decode = args[1].ToLowerInvariant() switch
+        {
+            "selective" => Video7HiResDecode.SelectiveFill,
+            "pair" => Video7HiResDecode.PairFill,
+            "isolated" => Video7HiResDecode.IsolatedBit,
+            _ => null,
+        };
+
+        if (decode is null)
+        {
+            return CommandResult.Error("RGB hi-res decode must be: selective, pair, or isolated.");
+        }
+
+        _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, videoContext => videoContext.RgbHiResDecode = decode));
+        return CommandResult.Ok($"Setting RGB hi-res decode to {args[1]}...");
+    }
+
     private CommandResult ToggleFps(ICommandContext context, string[] args)
     {
         if (windowManager is null)
@@ -637,10 +705,10 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
     {
         if (args.Length == 0)
         {
-            return CommandResult.Error("Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>]");
+            return CommandResult.Error("Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>]");
         }
 
-        if (!TryParseScreenshotArguments(args, out string? outputName, out string? monitorName, out NtscOptions screenshotOptions, out bool hasNtscOptions, out string? parseError))
+        if (!TryParseScreenshotArguments(args, out string? outputName, out string? monitorName, out NtscOptions screenshotOptions, out bool hasNtscOptions, out RgbOptions rgbScreenshotOptions, out bool hasRgbOptions, out string? parseError))
         {
             return CommandResult.Error(parseError!);
         }
@@ -671,15 +739,23 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("NTSC screenshot options require the ntsc monitor.");
         }
 
+        if (hasRgbOptions && !string.Equals(monitorId, RgbMonitorId, StringComparison.Ordinal))
+        {
+            return CommandResult.Error("RGB screenshot options require the rgb monitor.");
+        }
+
         screenshotVisitor.MonitorId = monitorId;
         screenshotVisitor.NtscOptions = screenshotOptions;
+        screenshotVisitor.RgbOptions = rgbScreenshotOptions;
         if (!output.Accept(screenshotVisitor))
         {
             screenshotVisitor.NtscOptions = null;
+            screenshotVisitor.RgbOptions = null;
             return CommandResult.Error("Failed to acquire the latest video frame.");
         }
 
         screenshotVisitor.NtscOptions = null;
+        screenshotVisitor.RgbOptions = null;
 
         using VideoFrame frame = screenshotVisitor.Frame;
         byte[] png = PngWriter.Encode(frame.Pixels.Span, frame.Info.Width, frame.Info.Height, frame.Info.Stride);
@@ -989,6 +1065,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         public NtscOptions? NtscOptions { get; set; }
 
         /// <summary>
+        /// Gets or sets the RGB options used when the monitor is <c>rgb</c>.
+        /// </summary>
+        public RgbOptions? RgbOptions { get; set; }
+
+        /// <summary>
         /// Gets the leased frame when <see cref="Visit{TSignal}"/> returns <see langword="true"/>.
         /// </summary>
         public VideoFrame Frame { get; private set; }
@@ -1008,6 +1089,13 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             {
                 var ntscProvider = (IFrameProvider<TSignal>)(object)new NtscFrameProvider(NtscOptions ?? new NtscOptions());
                 return output.TryAcquireLatestFrame(ntscProvider, out VideoFrame ntscFrame) && Assign(ntscFrame);
+            }
+
+            if (string.Equals(MonitorId, "rgb", StringComparison.Ordinal)
+                && typeof(TSignal) == typeof(IRgbSignal))
+            {
+                var rgbProvider = (IFrameProvider<TSignal>)(object)new RgbFrameProvider(RgbOptions ?? new RgbOptions());
+                return output.TryAcquireLatestFrame(rgbProvider, out VideoFrame rgbFrame) && Assign(rgbFrame);
             }
 
             if (!FrameProviders.TryGet(MonitorId, out IFrameProvider<TSignal>? provider))

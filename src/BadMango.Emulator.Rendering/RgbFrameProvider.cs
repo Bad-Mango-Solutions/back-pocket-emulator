@@ -11,8 +11,12 @@ using BadMango.Emulator.Devices.Interfaces;
 /// RGB monitor. Copies the signal's finished BGRA at the signal's own size.
 /// </summary>
 /// <remarks>
-/// The output has already mapped hardware colors. This provider never maps palettes.
-/// Padding past the width is left untouched.
+/// The output has already mapped hardware colors with the default selective-fill
+/// 6-color hi-res decode. This provider never maps the 16-color table. When
+/// <see cref="RgbOptions.HiResDecode"/> is not the default, it recolors 6-color
+/// hi-res fetches from the bits the output stored. Other modes on the same line keep
+/// the pixels the output already wrote. Text fetches then soften pure black and
+/// pure white to the composite text values. Padding past the width is left untouched.
 /// </remarks>
 public sealed class RgbFrameProvider : IFrameProvider<IRgbSignal>
 {
@@ -93,9 +97,54 @@ public sealed class RgbFrameProvider : IFrameProvider<IRgbSignal>
         ReadOnlySpan<uint> source = signal.Pixels.Span;
         int sourceStride = signal.Stride;
         int width = geometry.Width;
+        bool recolor = signal is RgbSignal;
+        RgbSignal? rgb = recolor ? (RgbSignal)signal : null;
         for (int y = 0; y < geometry.Height; y++)
         {
-            source.Slice(y * sourceStride, width).CopyTo(FrameOutput.Row(bgraOutput, geometry, y));
+            Span<uint> row = FrameOutput.Row(bgraOutput, geometry, y);
+            source.Slice(y * sourceStride, width).CopyTo(row);
+            if (rgb is not null)
+            {
+                Video7HiResDecoder.ColorLine(
+                    configured.HiResDecode,
+                    rgb.HiResBits(y),
+                    rgb.HiResPalette(y),
+                    row,
+                    rgb.SixColorFetches(y));
+            }
+
+            SoftenText(signal, y, row, width);
         }
     }
+
+    private static void SoftenText(IRgbSignal signal, int y, Span<uint> row, int width)
+    {
+        ReadOnlySpan<bool> fetches = signal.TextFetches(y);
+        if (fetches.IsEmpty || width % fetches.Length != 0)
+        {
+            return;
+        }
+
+        int pixelsPerFetch = width / fetches.Length;
+        for (int column = 0; column < fetches.Length; column++)
+        {
+            if (!fetches[column])
+            {
+                continue;
+            }
+
+            Span<uint> cell = row.Slice(column * pixelsPerFetch, pixelsPerFetch);
+            for (int i = 0; i < cell.Length; i++)
+            {
+                cell[i] = Soften(cell[i]);
+            }
+        }
+    }
+
+    private static uint Soften(uint pixel) =>
+        pixel == Video7RgbColors.Black
+            ? DisplayColors.Black
+            : pixel == Video7RgbColors.White
+                ? DisplayColors.WhitePhosphor
+                : pixel;
 }

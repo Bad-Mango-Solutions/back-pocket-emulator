@@ -109,9 +109,16 @@ internal sealed class VideoPipelineHub<TState> : IDisposable, IVideoDebugSwitchL
         {
             IHubOutput output = outputs[i] ?? throw new ArgumentException("An output entry is null.", nameof(outputs));
             this.outputs[i] = new OutputState(output);
-            if (output is Composite560HubOutput composite && this is VideoPipelineHub<Pocket2CapturedState> pocketHub)
+            if (this is VideoPipelineHub<Pocket2CapturedState> pocketHub)
             {
-                composite.Attach(pocketHub);
+                if (output is Composite560HubOutput composite)
+                {
+                    composite.Attach(pocketHub);
+                }
+                else if (output is RgbHubOutput rgb)
+                {
+                    rgb.Attach(pocketHub);
+                }
             }
         }
 
