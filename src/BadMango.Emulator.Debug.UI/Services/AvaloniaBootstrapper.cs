@@ -25,12 +25,25 @@ using Serilog;
 /// Window specification: a dedicated Avalonia UI thread owns all windows and
 /// rendering, while the emulator and console run on separate threads.
 /// </para>
+/// <para>
+/// Failures before Avalonia signals that setup is complete are treated as
+/// initialization failures: the caller of <see cref="Start"/> is unblocked and
+/// a later start can retry. An unhandled exception that escapes the UI loop
+/// after startup is unrecoverable, because Avalonia platform singletons cannot
+/// be torn down and recreated in-process. That path logs a fatal crash, marks
+/// the UI host stopped, and terminates the process with a non-zero exit code.
+/// </para>
 /// </remarks>
 /// <seealso href="https://github.com/Bad-Mango-Solutions/back-pocket-emulator/blob/main/specs/video/Pocket2e%20Debug%20Video%20Window%20(Avalonia)%20%E2%80%94%20Specification.md#8-threading-model">
 /// Threading Model Specification
 /// </seealso>
 public sealed class AvaloniaBootstrapper : IDisposable
 {
+    /// <summary>
+    /// Non-zero process exit code used when the Avalonia UI loop crashes after startup.
+    /// </summary>
+    private const int FatalUiCrashExitCode = 1;
+
     /// <summary>
     /// Timeout for waiting for Avalonia to fully initialize.
     /// </summary>
@@ -43,20 +56,25 @@ public sealed class AvaloniaBootstrapper : IDisposable
 
     private static readonly Lock SyncLock = new();
     private static AvaloniaBootstrapper? instance;
+    private static AvaloniaBootstrapper? faultedInstance;
     private static bool isInitialized;
 
     private readonly ILogger logger;
     private readonly Thread avaloniaThread;
     private readonly ManualResetEventSlim startedEvent = new(false);
     private readonly CancellationTokenSource cancellationTokenSource = new();
-    private readonly Action? startupOverride;
+    private readonly Action<Action>? startupOverride;
+    private readonly Action<int> processExit;
     private Exception? startupFailure;
+    private bool uiLoopStarted;
+    private volatile bool uiLoopCrashed;
     private bool disposed;
 
-    private AvaloniaBootstrapper(ILogger? logger, Action? startupOverride)
+    private AvaloniaBootstrapper(ILogger? logger, Action<Action>? startupOverride, Action<int>? processExit)
     {
         this.logger = logger ?? Serilog.Core.Logger.None;
         this.startupOverride = startupOverride;
+        this.processExit = processExit ?? ExitProcess;
         this.avaloniaThread = new Thread(this.RunAvalonia)
         {
             Name = "Avalonia UI Thread",
@@ -123,12 +141,9 @@ public sealed class AvaloniaBootstrapper : IDisposable
     {
         lock (SyncLock)
         {
-            if (instance is not null)
-            {
-                instance.Dispose();
-                instance = null;
-                isInitialized = false;
-            }
+            DisposeBootstrapper(ref instance);
+            DisposeBootstrapper(ref faultedInstance);
+            isInitialized = false;
         }
     }
 
@@ -171,6 +186,33 @@ public sealed class AvaloniaBootstrapper : IDisposable
     /// <returns><see langword="true"/> when Avalonia is left initialized.</returns>
     internal static bool TryInitialize(ILogger? logger, Action? startupOverride)
     {
+        Action<Action>? wrappedOverride = startupOverride is null
+            ? null
+            : signalStarted =>
+            {
+                startupOverride();
+                signalStarted();
+            };
+
+        return TryInitialize(logger, wrappedOverride, processExit: null);
+    }
+
+    /// <summary>
+    /// Starts Avalonia, or a test substitute that can signal startup and then fail.
+    /// </summary>
+    /// <param name="logger">Receives startup failures and fatal UI-loop crashes.</param>
+    /// <param name="startupOverride">
+    /// Replacement for the Avalonia startup loop. The callback receives an action that
+    /// marks the UI as started. A throw before that action is an initialization failure.
+    /// A throw after that action is a fatal runtime UI-loop crash.
+    /// </param>
+    /// <param name="processExit">
+    /// Invoked with a non-zero exit code after a post-startup UI-loop crash. When
+    /// <see langword="null"/>, the process exits through <see cref="Environment.Exit(int)"/>.
+    /// </param>
+    /// <returns><see langword="true"/> when Avalonia is left initialized.</returns>
+    internal static bool TryInitialize(ILogger? logger, Action<Action>? startupOverride, Action<int>? processExit)
+    {
         lock (SyncLock)
         {
             if (isInitialized)
@@ -178,11 +220,21 @@ public sealed class AvaloniaBootstrapper : IDisposable
                 return true;
             }
 
-            var bootstrapper = new AvaloniaBootstrapper(logger, startupOverride);
+            var bootstrapper = new AvaloniaBootstrapper(logger, startupOverride, processExit);
             bootstrapper.Start();
             if (bootstrapper.startupFailure is not null)
             {
                 bootstrapper.Dispose();
+                return false;
+            }
+
+            if (bootstrapper.uiLoopCrashed)
+            {
+                // The crash handler runs on the UI thread and may be waiting for
+                // SyncLock. Disposing here would join that thread and deadlock.
+                faultedInstance = bootstrapper;
+                instance = null;
+                isInitialized = false;
                 return false;
             }
 
@@ -199,12 +251,8 @@ public sealed class AvaloniaBootstrapper : IDisposable
     {
         lock (SyncLock)
         {
-            if (instance is not null)
-            {
-                instance.Dispose();
-                instance = null;
-            }
-
+            DisposeBootstrapper(ref instance);
+            DisposeBootstrapper(ref faultedInstance);
             isInitialized = false;
         }
     }
@@ -231,6 +279,30 @@ public sealed class AvaloniaBootstrapper : IDisposable
             .WithInterFont()
             .LogToTrace();
 
+    private static void ExitProcess(int exitCode)
+        => Environment.Exit(exitCode);
+
+    private static void DisposeBootstrapper(ref AvaloniaBootstrapper? bootstrapper)
+    {
+        if (bootstrapper is null)
+        {
+            return;
+        }
+
+        bootstrapper.Dispose();
+        bootstrapper = null;
+    }
+
+    private static void FlushLogs(ILogger logger)
+    {
+        // Environment.Exit skips the host finally block that normally flushes Serilog.
+        // Disposing a disposable logger flushes its sinks before the process terminates.
+        if (logger is IDisposable disposableLogger)
+        {
+            disposableLogger.Dispose();
+        }
+    }
+
     private void Start()
     {
         this.avaloniaThread.Start();
@@ -248,8 +320,12 @@ public sealed class AvaloniaBootstrapper : IDisposable
         {
             if (this.startupOverride is not null)
             {
-                this.startupOverride();
-                this.startedEvent.Set();
+                this.startupOverride(this.SignalStarted);
+                if (!this.uiLoopStarted)
+                {
+                    this.SignalStarted();
+                }
+
                 return;
             }
 
@@ -257,14 +333,50 @@ public sealed class AvaloniaBootstrapper : IDisposable
                 .AfterSetup(_ =>
                 {
                     // Signal that Avalonia is ready
-                    this.startedEvent.Set();
+                    this.SignalStarted();
                 })
                 .StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
         }
         catch (Exception ex)
         {
+            // Last-chance handler: Avalonia setup and the desktop lifetime can throw any exception.
+            if (this.uiLoopStarted)
+            {
+                this.HandleFatalUiLoopCrash(ex);
+                return;
+            }
+
             this.startupFailure = ex;
             ReportInitializationFailure(this.logger, ex, this.startedEvent);
         }
+    }
+
+    private void SignalStarted()
+    {
+        this.uiLoopStarted = true;
+        this.startedEvent.Set();
+    }
+
+    private void HandleFatalUiLoopCrash(Exception exception)
+    {
+        this.uiLoopCrashed = true;
+        this.logger.Fatal(
+            exception,
+            "Avalonia UI thread crashed after startup: {Message}",
+            exception.Message);
+        FlushLogs(this.logger);
+
+        lock (SyncLock)
+        {
+            isInitialized = false;
+            if (ReferenceEquals(instance, this))
+            {
+                instance = null;
+            }
+
+            faultedInstance = this;
+        }
+
+        this.processExit(FatalUiCrashExitCode);
     }
 }

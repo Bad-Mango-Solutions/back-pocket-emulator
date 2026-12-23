@@ -128,6 +128,8 @@ Manages the Avalonia UI thread lifecycle:
 - **Background Thread**: Runs Avalonia message loop on a dedicated thread
 - **Explicit Shutdown Mode**: Uses `ShutdownMode.OnExplicitShutdown` so Avalonia doesn't exit when windows close
 - **Synchronization**: Uses `ManualResetEventSlim` to block until Avalonia is fully initialized
+- **Initialization Failures**: Exceptions before Avalonia signals setup complete are logged as startup failures and unblock the caller so a later start can retry
+- **Fatal UI-Loop Crashes**: An unhandled exception after startup is logged as a fatal crash, marks the UI host stopped, and terminates the process with a non-zero exit code
 
 ### DebugWindowManager
 
