@@ -41,6 +41,7 @@
         <Style Selector="Expander">
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Foreground" Value="#E6E6E6" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
         </Style>
         <Style Selector="Expander /template/ ToggleButton#ExpanderHeader">
             <Setter Property="Focusable" Value="False" />
@@ -151,7 +152,7 @@
                               Focusable="False"
                               HorizontalScrollBarVisibility="Disabled"
                               VerticalScrollBarVisibility="Auto"
-                              Margin="8,0,4,8">
+                              Margin="12,0,12,8">
                     <StackPanel x:Name="MonitorOptionsHost" Spacing="8">
                         <Expander x:Name="NtscOptionsExpander"
                                   Header="NTSC options"
