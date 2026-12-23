@@ -30,6 +30,7 @@ using BadMango.Emulator.Rendering;
 /// <item><description>scale &lt;n&gt; - Sets the display scale (1-4)</description></item>
 /// <item><description>color &lt;mode&gt; - Sets the monitor (green, amber, white, color)</description></item>
 /// <item><description>ntsc decoder|text|lores - Sets an NTSC option on the open window</description></item>
+/// <item><description>mono mode|text - Sets a monochrome option on the open window</description></item>
 /// <item><description>fps [on|off] - Toggles FPS display overlay</description></item>
 /// <item><description>refresh - Captures a frame through <c>RequestFrame()</c></description></item>
 /// <item><description>stats - Prints the pipeline counters</description></item>
@@ -66,7 +67,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public string Synopsis =>
-        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|rgb hires <selective|pair|isolated>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>]|signal <path> [output]|switches]";
+        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|rgb hires <selective|pair|isolated>|mono mode <raw|shaded>|mono text <crisp|dots>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>]|signal <path> [output]|switches]";
 
     /// <inheritdoc/>
     public string DetailedDescription =>
@@ -83,10 +84,12 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "  ntsc text <color|crisp> - Set mixed-mode text to color fringes or crisp white\n" +
         "  ntsc lores <plain|crisp> - Set lo-res cells to plain or crisp\n" +
         "  rgb hires <selective|pair|isolated> - Set Video-7 6-color hi-res decode\n" +
+        "  mono mode <raw|shaded> - Set greyscale-family rendering to raw dots or shaded\n" +
+        "  mono text <crisp|dots> - Set mixed-mode text in shaded mode to crisp or shaded dots\n" +
         "  fps      - Toggle FPS display, or 'fps on'/'fps off'\n" +
         "  refresh  - Request a frame capture (works with the window closed)\n" +
         "  stats    - Print video pipeline counters\n" +
-        "  screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] - Write the latest frame as PNG\n" +
+        "  screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>] - Write the latest frame as PNG\n" +
         "  signal <path> [output] - Write the latest raw signal\n" +
         "  switches - Print the latest captured switch log";
 
@@ -101,10 +104,12 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         new("ntsc text <color|crisp>", null, "subcommand", "Set mixed-mode NTSC text to color or crisp", null),
         new("ntsc lores <plain|crisp>", null, "subcommand", "Set NTSC lo-res cells to plain or crisp", null),
         new("rgb hires <selective|pair|isolated>", null, "subcommand", "Set Video-7 6-color hi-res decode", null),
+        new("mono mode <raw|shaded>", null, "subcommand", "Set greyscale-family rendering to raw dots or shaded", null),
+        new("mono text <crisp|dots>", null, "subcommand", "Set mixed-mode text in shaded mode to crisp or dots", null),
         new("fps [on|off]", null, "subcommand", "Toggle or set FPS display overlay", null),
         new("refresh", null, "subcommand", "Request a frame capture", null),
         new("stats", null, "subcommand", "Print video pipeline counters", null),
-        new("screenshot <path.png> [output] [monitor] [decoder=] [text=] [lores=] [hires=]", null, "subcommand", "Write the latest frame as a PNG", null),
+        new("screenshot <path.png> [output] [monitor] [decoder=] [text=] [lores=] [hires=] [mode=] [monotext=]", null, "subcommand", "Write the latest frame as a PNG", null),
         new("signal <path> [output]", null, "subcommand", "Write the latest raw signal", null),
         new("switches", null, "subcommand", "Print the latest captured switch log", null),
     ];
@@ -124,6 +129,8 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "video ntsc text color   Draw mixed-mode text with color fringes",
         "video ntsc lores plain  Draw lo-res cells without crisp fill",
         "video rgb hires pair    Use pair-fill 6-color hi-res decode",
+        "video mono mode shaded  Draw greyscale-family graphics as shaded luminance",
+        "video mono text dots    Draw mixed-mode text as shaded dots",
         "video fps               Toggle FPS display",
         "video fps on            Enable FPS display",
         "video refresh           Capture a frame",
@@ -132,6 +139,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "video screenshot frame.png composite ntsc",
         "video screenshot frame.png composite ntsc decoder=4dot text=color lores=plain",
         "video screenshot frame.png rgb rgb hires=selective",
+        "video screenshot frame.png composite greyscale mode=shaded monotext=crisp",
         "video signal frame.sig",
         "video switches          Print the captured switch log",
     ];
@@ -164,6 +172,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             "color" => SetColorMode(context, subArgs),
             "ntsc" => SetNtscOption(context, subArgs),
             "rgb" => SetRgbOption(context, subArgs),
+            "mono" => SetMonoOption(context, subArgs),
             "fps" => ToggleFps(context, subArgs),
             "refresh" => RefreshDisplay(context),
             "stats" => ShowStats(context),
@@ -173,6 +182,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             _ => CommandResult.Error($"Unknown subcommand: {subcommand}. Use 'help video' for usage."),
         };
     }
+
+    private static bool IsMonochromeMonitor(string? monitorId) =>
+        string.Equals(monitorId, GreyscaleMonitorId, StringComparison.Ordinal)
+        || string.Equals(monitorId, GreenscaleMonitorId, StringComparison.Ordinal)
+        || string.Equals(monitorId, AmberscaleMonitorId, StringComparison.Ordinal);
 
     private static IMachine? GetMachine(ICommandContext context) =>
         (context as IDebugContext)?.Machine;
@@ -289,6 +303,8 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         out bool hasNtscOptions,
         out RgbOptions rgbOptions,
         out bool hasRgbOptions,
+        out MonochromeOptions monochromeOptions,
+        out bool hasMonochromeOptions,
         out string? error)
     {
         outputName = null;
@@ -297,6 +313,8 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         hasNtscOptions = false;
         rgbOptions = new RgbOptions();
         hasRgbOptions = false;
+        monochromeOptions = new MonochromeOptions();
+        hasMonochromeOptions = false;
         error = null;
 
         List<string> positional = [];
@@ -305,10 +323,14 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         bool sawText = false;
         bool sawLoRes = false;
         bool sawHiRes = false;
+        bool sawMode = false;
+        bool sawMonoText = false;
         NtscDecoder decoder = NtscDecoder.FilteredYiq;
         bool crispText = true;
         bool crispLoRes = true;
         Video7HiResDecode hiResDecode = Video7HiResDecode.SelectiveFill;
+        MonochromeMode monochromeMode = MonochromeMode.RawDots;
+        bool monochromeTextLines = true;
 
         for (int index = 1; index < args.Length; index++)
         {
@@ -432,6 +454,54 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
                 hiResDecode = parsed.Value;
             }
+            else if (key.Equals("mode", StringComparison.OrdinalIgnoreCase))
+            {
+                hasMonochromeOptions = true;
+                if (sawMode)
+                {
+                    error = "Screenshot option 'mode' was repeated.";
+                    return false;
+                }
+
+                sawMode = true;
+                if (value.Equals("raw", StringComparison.OrdinalIgnoreCase))
+                {
+                    monochromeMode = MonochromeMode.RawDots;
+                }
+                else if (value.Equals("shaded", StringComparison.OrdinalIgnoreCase))
+                {
+                    monochromeMode = MonochromeMode.Shaded;
+                }
+                else
+                {
+                    error = "Screenshot mode must be: raw or shaded.";
+                    return false;
+                }
+            }
+            else if (key.Equals("monotext", StringComparison.OrdinalIgnoreCase))
+            {
+                hasMonochromeOptions = true;
+                if (sawMonoText)
+                {
+                    error = "Screenshot option 'monotext' was repeated.";
+                    return false;
+                }
+
+                sawMonoText = true;
+                if (value.Equals("crisp", StringComparison.OrdinalIgnoreCase))
+                {
+                    monochromeTextLines = true;
+                }
+                else if (value.Equals("dots", StringComparison.OrdinalIgnoreCase))
+                {
+                    monochromeTextLines = false;
+                }
+                else
+                {
+                    error = "Screenshot monotext must be: crisp or dots.";
+                    return false;
+                }
+            }
             else
             {
                 error = $"Unknown screenshot option '{key}'.";
@@ -441,7 +511,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
         if (positional.Count > 2)
         {
-            error = "Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>]";
+            error = "Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>]";
             return false;
         }
 
@@ -454,6 +524,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             CrispLoRes = crispLoRes,
         };
         rgbOptions = new RgbOptions { HiResDecode = hiResDecode };
+        monochromeOptions = new MonochromeOptions
+        {
+            Mode = monochromeMode,
+            MonochromeTextLines = monochromeTextLines,
+        };
         return true;
     }
 
@@ -628,6 +703,45 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         return CommandResult.Ok($"Setting RGB hi-res decode to {args[1]}...");
     }
 
+    private CommandResult SetMonoOption(ICommandContext context, string[] args)
+    {
+        if (args.Length != 2)
+        {
+            return CommandResult.Error("Usage: video mono mode <raw|shaded> | video mono text <crisp|dots>");
+        }
+
+        if (windowManager is null)
+        {
+            return CommandResult.Error("Video window not available in headless mode.");
+        }
+
+        string option = args[0].ToLowerInvariant();
+        string value = args[1].ToLowerInvariant();
+        Action<VideoWindowContext>? configure = option switch
+        {
+            "mode" when value == "raw" => videoContext => videoContext.MonochromeMode = MonochromeMode.RawDots,
+            "mode" when value == "shaded" => videoContext => videoContext.MonochromeMode = MonochromeMode.Shaded,
+            "text" when value == "crisp" => videoContext => videoContext.MonochromeTextLines = true,
+            "text" when value == "dots" => videoContext => videoContext.MonochromeTextLines = false,
+            "mode" => null,
+            "text" => null,
+            _ => null,
+        };
+
+        if (configure is null)
+        {
+            return option switch
+            {
+                "mode" => CommandResult.Error("Monochrome mode must be: raw or shaded."),
+                "text" => CommandResult.Error("Monochrome text must be: crisp or dots."),
+                _ => CommandResult.Error("Usage: video mono mode <raw|shaded> | video mono text <crisp|dots>"),
+            };
+        }
+
+        _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, configure));
+        return CommandResult.Ok($"Setting monochrome {option} to {value}...");
+    }
+
     private CommandResult ToggleFps(ICommandContext context, string[] args)
     {
         if (windowManager is null)
@@ -705,10 +819,10 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
     {
         if (args.Length == 0)
         {
-            return CommandResult.Error("Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>]");
+            return CommandResult.Error("Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>]");
         }
 
-        if (!TryParseScreenshotArguments(args, out string? outputName, out string? monitorName, out NtscOptions screenshotOptions, out bool hasNtscOptions, out RgbOptions rgbScreenshotOptions, out bool hasRgbOptions, out string? parseError))
+        if (!TryParseScreenshotArguments(args, out string? outputName, out string? monitorName, out NtscOptions screenshotOptions, out bool hasNtscOptions, out RgbOptions rgbScreenshotOptions, out bool hasRgbOptions, out MonochromeOptions monochromeScreenshotOptions, out bool hasMonochromeOptions, out string? parseError))
         {
             return CommandResult.Error(parseError!);
         }
@@ -744,18 +858,26 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("RGB screenshot options require the rgb monitor.");
         }
 
+        if (hasMonochromeOptions && !IsMonochromeMonitor(monitorId))
+        {
+            return CommandResult.Error("Monochrome screenshot options require a greyscale, greenscale, or amberscale monitor.");
+        }
+
         screenshotVisitor.MonitorId = monitorId;
         screenshotVisitor.NtscOptions = screenshotOptions;
         screenshotVisitor.RgbOptions = rgbScreenshotOptions;
+        screenshotVisitor.MonochromeOptions = monochromeScreenshotOptions;
         if (!output.Accept(screenshotVisitor))
         {
             screenshotVisitor.NtscOptions = null;
             screenshotVisitor.RgbOptions = null;
+            screenshotVisitor.MonochromeOptions = null;
             return CommandResult.Error("Failed to acquire the latest video frame.");
         }
 
         screenshotVisitor.NtscOptions = null;
         screenshotVisitor.RgbOptions = null;
+        screenshotVisitor.MonochromeOptions = null;
 
         using VideoFrame frame = screenshotVisitor.Frame;
         byte[] png = PngWriter.Encode(frame.Pixels.Span, frame.Info.Width, frame.Info.Height, frame.Info.Stride);
@@ -1070,6 +1192,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         public RgbOptions? RgbOptions { get; set; }
 
         /// <summary>
+        /// Gets or sets the monochrome options used when the monitor is greyscale, greenscale, or amberscale.
+        /// </summary>
+        public MonochromeOptions? MonochromeOptions { get; set; }
+
+        /// <summary>
         /// Gets the leased frame when <see cref="Visit{TSignal}"/> returns <see langword="true"/>.
         /// </summary>
         public VideoFrame Frame { get; private set; }
@@ -1096,6 +1223,19 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             {
                 var rgbProvider = (IFrameProvider<TSignal>)(object)new RgbFrameProvider(RgbOptions ?? new RgbOptions());
                 return output.TryAcquireLatestFrame(rgbProvider, out VideoFrame rgbFrame) && Assign(rgbFrame);
+            }
+
+            if (IsMonochromeMonitor(MonitorId) && typeof(TSignal) == typeof(ICompositeSignal))
+            {
+                MonochromeOptions options = MonochromeOptions ?? new MonochromeOptions();
+                IFrameProvider<ICompositeSignal> monochrome = MonitorId switch
+                {
+                    GreenscaleMonitorId => new GreenscaleFrameProvider(options),
+                    AmberscaleMonitorId => new AmberscaleFrameProvider(options),
+                    _ => new GreyscaleFrameProvider(options),
+                };
+                var typed = (IFrameProvider<TSignal>)(object)monochrome;
+                return output.TryAcquireLatestFrame(typed, out VideoFrame monochromeFrame) && Assign(monochromeFrame);
             }
 
             if (!FrameProviders.TryGet(MonitorId, out IFrameProvider<TSignal>? provider))

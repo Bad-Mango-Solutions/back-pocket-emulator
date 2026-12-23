@@ -173,6 +173,24 @@ public static class FrameGoldenHelper
     public static NtscFrameProvider NtscYiqCrispLoRes { get; } = new(FilteredCrispLoRes);
 
     /// <summary>
+    /// Gets the shaded monochrome options with crisp mixed-mode text.
+    /// </summary>
+    public static MonochromeOptions ShadedCrisp { get; } = new()
+    {
+        Mode = MonochromeMode.Shaded,
+        MonochromeTextLines = true,
+    };
+
+    /// <summary>
+    /// Gets the shaded monochrome options with mixed-mode text left on the shaded decode.
+    /// </summary>
+    public static MonochromeOptions ShadedDots { get; } = new()
+    {
+        Mode = MonochromeMode.Shaded,
+        MonochromeTextLines = false,
+    };
+
+    /// <summary>
     /// Enumerates the signal-golden matrix. Graphics-only modes do not vary ALTCHAR or flash.
     /// </summary>
     /// <returns>The mode, page, ALTCHAR, and flash combinations stored by step 5b.</returns>
@@ -442,6 +460,8 @@ public static class FrameGoldenHelper
             WriteProviderFrame(stem, NtscYiqCrispLoRes, NtscYiqCrispLoResFileId, signal);
         }
 
+        WriteShadedGoldens();
+
         var rgb = new RgbFrameProvider();
         foreach ((string name, HandBuiltRgbSignal signal) in HandBuiltRgbSignal.Samples())
         {
@@ -497,6 +517,77 @@ public static class FrameGoldenHelper
                 Assert.Fail($"{name} differs at {x},{y} (index {i}): actual 0x{actual[i]:X8}, expected 0x{expected[i]:X8}.");
             }
         }
+    }
+
+    /// <summary>
+    /// Signal stems that pin shaded monochrome goldens.
+    /// </summary>
+    /// <returns>Hi-res, lo-res, text, and mixed-mode stems.</returns>
+    public static IEnumerable<string> ShadedGoldenStems()
+    {
+        yield return "HiRes_p1_altchar0_flash0";
+        yield return "LoRes_p1_altchar0_flash0";
+        yield return "Text40_p1_altchar0_flash0";
+        yield return "HiResMixed_p1_altchar0_flash0";
+    }
+
+    /// <summary>
+    /// Builds a shaded phosphor provider for <paramref name="providerId"/>.
+    /// </summary>
+    /// <param name="providerId">The greyscale-family provider id.</param>
+    /// <param name="options">The monochrome options.</param>
+    /// <returns>The configured provider.</returns>
+    public static IFrameProvider<ICompositeSignal> ShadedProvider(string providerId, MonochromeOptions options) =>
+        providerId switch
+        {
+            "greenscale" => new GreenscaleFrameProvider(options),
+            "amberscale" => new AmberscaleFrameProvider(options),
+            _ => new GreyscaleFrameProvider(options),
+        };
+
+    /// <summary>
+    /// File id for a shaded phosphor golden.
+    /// </summary>
+    /// <param name="providerId">The greyscale-family provider id.</param>
+    /// <param name="crispText">Whether mixed-mode text is crisp.</param>
+    /// <returns>The golden file id.</returns>
+    public static string ShadedFileId(string providerId, bool crispText) =>
+        crispText ? providerId + "_shaded" : providerId + "_shaded_dots";
+
+    private static void WriteShadedGoldens()
+    {
+        foreach (string path in ListSignalGoldenPaths())
+        {
+            string stem = SignalStem(path);
+            if (!ShadedGoldenStems().Contains(stem, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            GoldenCompositeSignal signal = LoadSignal(path);
+            foreach (string providerId in new[] { "greyscale", "greenscale", "amberscale" })
+            {
+                WriteShadedFrame(stem, providerId, ShadedCrisp, crispText: true, signal);
+                if (stem.Contains("Mixed", StringComparison.Ordinal))
+                {
+                    WriteShadedFrame(stem, providerId, ShadedDots, crispText: false, signal);
+                }
+            }
+        }
+    }
+
+    private static void WriteShadedFrame(
+        string stem,
+        string providerId,
+        MonochromeOptions options,
+        bool crispText,
+        GoldenCompositeSignal signal)
+    {
+        IFrameProvider<ICompositeSignal> provider = ShadedProvider(providerId, options);
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        uint[] pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        WriteFrame(FrameFileName(stem, ShadedFileId(providerId, crispText)), pixels, geometry.Width, geometry.Height, geometry.Stride);
     }
 
     private static void WriteProviderFrame(

@@ -389,7 +389,13 @@ public abstract record FrameProviderOptions
     public bool ScanlineGaps { get; init; }   // cosmetic; false = exact
 }
 
-public sealed record MonochromeOptions : FrameProviderOptions { /* v1: no extra members */ }
+public sealed record MonochromeOptions : FrameProviderOptions
+{
+    public MonochromeMode Mode { get; init; } = MonochromeMode.RawDots;
+    public bool MonochromeTextLines { get; init; } = true;
+}
+
+public enum MonochromeMode : byte { RawDots, Shaded }
 
 public sealed record NtscOptions : FrameProviderOptions
 {
@@ -790,7 +796,7 @@ The 65832's video hardware isn't defined yet. It plugs in with its own captured 
 
 | Provider | Accepts | Behavior |
 |---|---|---|
-| `GreyscaleFrameProvider` (white phosphor), `GreenscaleFrameProvider`, `AmberscaleFrameProvider` | `ICompositeSignal` | Each dot on → phosphor color, off → black. Burst is ignored, as on a real monochrome monitor. Lo-res and hi-res show as their dot patterns ("greenscale"), not as flat shades. |
+| `GreyscaleFrameProvider` (white phosphor), `GreenscaleFrameProvider`, `AmberscaleFrameProvider` | `ICompositeSignal` | Default `MonochromeMode.RawDots`: each dot on → phosphor color, off → black. Burst is ignored, as on a real monochrome monitor. Lo-res and hi-res show as their dot patterns ("greenscale"), not as flat shades. Optional `MonochromeMode.Shaded` takes Rec. 601 luminance from the default NTSC picture on color-burst rows (crisp lo-res, hi-res correction, filtered YIQ otherwise) and interpolates between background and phosphor. Burst-off rows stay raw dots. Crisp text (`MonochromeTextLines`, default on) keeps mixed-mode text rows as raw dots in shaded mode. |
 | `NtscFrameProvider` | `ICompositeSignal` | Default decoder is `NtscDecoder.FilteredYiq`. `NtscDecoder.FourDotWindow` stays available as an optional fast/legacy mode. Decode is per row, using the per-scanline mode signals `ScanlineFlags.Text` and `ScanlineFlags.LoRes`. Crisp text (`MonochromeTextLines`) and crisp lo-res (`CrispLoRes`) are both ON by default and can be turned OFF for a purist picture. Lines without burst: white monochrome, because the monitor's color killer disables chroma. |
 | `RgbFrameProvider` | `IRgbSignal` | Copies the output's finished BGRA and doubles each scanline, the same as the composite monitors. Optional cosmetic options (`RgbOptions`: brightness, scanline gaps) default to an exact copy of each doubled line. `HiResDecode` defaults to selective fill and can recolor 6-color hi-res fetches. Text fetches soften pure black `0xFF000000` to `0xFF101010` and pure white `0xFFFFFFFF` to `0xFFF0F0F0` (§8.2.5) on both copies of a text line. Graphics fetches keep the output's pixels. It never maps the 16-color table. |
 
@@ -855,6 +861,7 @@ Text modes through `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, and `Amb
 - New: `video switches` prints the last captured frame's switch log with line and column for each event.
 - `video scale <1-4>` sets the window's integer scale. The default is 2×.
 - `video ntsc decoder <4dot|filtered>`, `video ntsc text <color|crisp>`, and `video ntsc lores <plain|crisp>` set the open window's NTSC options.
+- `video mono mode <raw|shaded>` and `video mono text <crisp|dots>` set the open window's monochrome options.
 
 Decisions for the REPL commands (Josh, 2026-12-21):
 
@@ -883,6 +890,8 @@ Decisions for the REPL commands (Josh, 2026-12-21):
 - **`video scale <1-4>`** sets the open window's integer scale. The default is 2×. Headless, it returns the same error as the other window commands.
 - **`video ntsc decoder <4dot|filtered>`**, **`video ntsc text <color|crisp>`**, and **`video ntsc lores <plain|crisp>`** set the open window's NTSC options. Changing one leaves the others alone. With another monitor selected, the setting is stored and applies when NTSC is next selected. With no window open, they open one with that setting; headless, they return the same error as `video color`.
 - **`video screenshot` NTSC options.** `decoder=<4dot|filtered>`, `text=<color|crisp>`, and `lores=<plain|crisp>` follow the positional arguments, in any order. A screenshot does not read the window's settings; omitted options use the defaults. Using any of them with a monitor other than `ntsc` is an error, as is an unknown, repeated, or malformed option, and no file is written.
+- **`video mono mode <raw|shaded>`** and **`video mono text <crisp|dots>`** set the open window's monochrome options. Changing one leaves the other alone. With another monitor selected, the setting is stored and applies when a greyscale-family monitor is next selected. With no window open, they open one with that setting; headless, they return the same error as `video color`.
+- **`video screenshot` monochrome options.** `mode=<raw|shaded>` and `monotext=<crisp|dots>` follow the positional arguments. Using either with a monitor other than `greyscale`, `greenscale`, or `amberscale` is an error and writes no file.
 
 ### 11.3 MCP / agent host (#333, #337)
 

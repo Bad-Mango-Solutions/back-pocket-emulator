@@ -186,6 +186,24 @@ internal static class NtscYiqDecode
         DecodeColorLine(words, row, Phase0, Phase1, Phase2, Phase3);
 
     /// <summary>
+    /// Writes one filtered line through caller-supplied phase tables.
+    /// </summary>
+    /// <param name="words">The packed dots of one line.</param>
+    /// <param name="row">The destination row. Its length is the active width.</param>
+    /// <param name="table0">Phase-0 lookup, indexed by the packed 9-dot window.</param>
+    /// <param name="table1">Phase-1 lookup, indexed by the packed 9-dot window.</param>
+    /// <param name="table2">Phase-2 lookup, indexed by the packed 9-dot window.</param>
+    /// <param name="table3">Phase-3 lookup, indexed by the packed 9-dot window.</param>
+    internal static void DecodeFilteredLine(
+        ReadOnlySpan<ulong> words,
+        Span<uint> row,
+        ReadOnlySpan<uint> table0,
+        ReadOnlySpan<uint> table1,
+        ReadOnlySpan<uint> table2,
+        ReadOnlySpan<uint> table3) =>
+        DecodeColorLine(words, row, table0, table1, table2, table3);
+
+    /// <summary>
     /// Looks up one filtered color from a packed 9-dot window and phase.
     /// </summary>
     /// <param name="phase">The subcarrier phase, <c>x &amp; 3</c>.</param>

@@ -160,6 +160,31 @@ internal static class NtscWindowDecode
         DecodeColorLine(words, row, Quartets, WindowPhase);
 
     /// <summary>
+    /// Writes the 4-dot color of every active dot through caller-supplied tables.
+    /// </summary>
+    /// <param name="words">The packed dots of one line.</param>
+    /// <param name="row">The destination row. Its length is the active width.</param>
+    /// <param name="quartets">Four-pixel quartet table.</param>
+    /// <param name="windowPhase">Per-window, per-phase color table.</param>
+    internal static void DecodeFourDotLine(
+        ReadOnlySpan<ulong> words,
+        Span<uint> row,
+        ReadOnlySpan<uint> quartets,
+        ReadOnlySpan<uint> windowPhase) =>
+        DecodeColorLine(words, row, quartets, windowPhase);
+
+    /// <summary>
+    /// Builds shaded copies of the 4-dot quartet and window tables.
+    /// </summary>
+    /// <param name="phosphor">The phosphor color at full luminance.</param>
+    /// <param name="background">The background color at zero luminance.</param>
+    /// <returns>The shaded quartet table and the shaded window-phase table.</returns>
+    internal static (uint[] Quartets, uint[] WindowPhase) CreateShadedFourDotTables(
+        uint phosphor,
+        uint background) =>
+        (ShadeTable(Quartets, phosphor, background), ShadeTable(WindowPhase, phosphor, background));
+
+    /// <summary>
     /// Fills each 7-dot cell from the 4-dot color of dots 3 through 6 of that cell.
     /// </summary>
     /// <param name="row">A row already holding the plain 4-dot colors.</param>
@@ -230,6 +255,17 @@ internal static class NtscWindowDecode
         row[x + 1] = table[offset + 1];
         row[x + 2] = table[offset + 2];
         row[x + 3] = table[offset + 3];
+    }
+
+    private static uint[] ShadeTable(uint[] source, uint phosphor, uint background)
+    {
+        var shaded = new uint[source.Length];
+        for (int index = 0; index < source.Length; index++)
+        {
+            shaded[index] = ShadedMonochrome.ShadePixel(source[index], phosphor, background);
+        }
+
+        return shaded;
     }
 
     private static uint[] CreatePalette() =>

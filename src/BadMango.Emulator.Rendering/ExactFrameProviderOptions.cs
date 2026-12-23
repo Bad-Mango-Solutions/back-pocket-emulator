@@ -13,16 +13,24 @@ using BadMango.Emulator.Devices;
 internal static class ExactFrameProviderOptions
 {
     /// <summary>
-    /// Returns <paramref name="selection"/> when it is the exact monochrome options.
+    /// Returns <paramref name="selection"/> when it uses only implemented monochrome options.
     /// </summary>
     /// <param name="selection">The options a monochrome provider was given.</param>
-    /// <returns>The same instance when it is exact.</returns>
+    /// <returns>The same instance when it is supported.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
-    /// <exception cref="NotSupportedException">Thrown when scanline gaps are requested.</exception>
+    /// <exception cref="NotSupportedException">
+    /// Thrown when scanline gaps are requested or the mode is not
+    /// <see cref="MonochromeMode.RawDots"/> or <see cref="MonochromeMode.Shaded"/>.
+    /// </exception>
     internal static MonochromeOptions Require(MonochromeOptions selection)
     {
         ArgumentNullException.ThrowIfNull(selection);
         RequireGapsOff(selection);
+        if (selection.Mode is not (MonochromeMode.RawDots or MonochromeMode.Shaded))
+        {
+            throw new NotSupportedException("Monochrome modes other than raw dots and shaded are not supported.");
+        }
+
         return selection;
     }
 

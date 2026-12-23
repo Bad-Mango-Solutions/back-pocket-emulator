@@ -142,6 +142,27 @@ public sealed class FrameGoldenTests
     }
 
     /// <summary>
+    /// Gets the shaded monochrome golden cells.
+    /// </summary>
+    /// <returns>One case per shaded stem, phosphor, and crisp-text setting that has a golden.</returns>
+    public static IEnumerable<TestCaseData> ShadedCells()
+    {
+        foreach (string stem in FrameGoldenHelper.ShadedGoldenStems())
+        {
+            foreach (string providerId in new[] { "greyscale", "greenscale", "amberscale" })
+            {
+                yield return new TestCaseData(stem, providerId, true)
+                    .SetName($"{stem}_{FrameGoldenHelper.ShadedFileId(providerId, crispText: true)}");
+                if (stem.Contains("Mixed", StringComparison.Ordinal))
+                {
+                    yield return new TestCaseData(stem, providerId, false)
+                        .SetName($"{stem}_{FrameGoldenHelper.ShadedFileId(providerId, crispText: false)}");
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// The checked-in signal files are the step-5b matrix and nothing else.
     /// </summary>
     [Test]
@@ -286,6 +307,28 @@ public sealed class FrameGoldenTests
             FrameGoldenHelper.NtscYiqCrispLoRes,
             FrameGoldenHelper.FilteredCrispLoRes,
             FrameGoldenHelper.NtscYiqCrispLoResFileId);
+    }
+
+    /// <summary>
+    /// Verifies one shaded monochrome frame matches its PNG golden.
+    /// </summary>
+    /// <param name="stem">The signal golden stem.</param>
+    /// <param name="providerId">The greyscale-family provider id.</param>
+    /// <param name="crispText">Whether mixed-mode text is crisp.</param>
+    [TestCaseSource(nameof(ShadedCells))]
+    public void ShadedFrame_MatchesStoredPng(string stem, string providerId, bool crispText)
+    {
+        string path = FrameGoldenHelper.ListSignalGoldenPaths()
+            .Single(candidate => FrameGoldenHelper.SignalStem(candidate) == stem);
+        GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(path);
+        MonochromeOptions options = crispText ? FrameGoldenHelper.ShadedCrisp : FrameGoldenHelper.ShadedDots;
+        IFrameProvider<ICompositeSignal> provider = FrameGoldenHelper.ShadedProvider(providerId, options);
+        Assert.That(provider.Options, Is.EqualTo(options));
+        VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
+        var pixels = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, pixels);
+        string fileName = FrameGoldenHelper.FrameFileName(stem, FrameGoldenHelper.ShadedFileId(providerId, crispText));
+        AssertStoredPng(pixels, geometry, fileName);
     }
 
     /// <summary>

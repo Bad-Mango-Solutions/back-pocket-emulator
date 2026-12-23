@@ -120,7 +120,7 @@ public sealed class VideoWindowDisplayOptionsTests
     }
 
     /// <summary>
-    /// NTSC shows the options fold-down; other monitors show the empty note, including after switching back.
+    /// NTSC shows the NTSC options fold-down; greyscale-family monitors show monochrome options; RGB shows RGB options.
     /// </summary>
     [AvaloniaTest]
     public void MonitorSwitch_ShowsNtscOptionsOnlyForNtsc()
@@ -131,14 +131,18 @@ public sealed class VideoWindowDisplayOptionsTests
         window.SetDisplayOptionsOpen(true);
 
         Expander ntsc = window.FindControl<Expander>("NtscOptionsExpander")!;
+        Expander monochrome = window.FindControl<Expander>("MonochromeOptionsExpander")!;
         TextBlock note = window.FindControl<TextBlock>("NoMonitorOptionsNote")!;
         ComboBox decoder = window.FindControl<ComboBox>("NtscDecoderCombo")!;
+        ComboBox mode = window.FindControl<ComboBox>("MonochromeModeCombo")!;
         CheckBox crispText = window.FindControl<CheckBox>("CrispTextCheckBox")!;
         CheckBox crispLoRes = window.FindControl<CheckBox>("CrispLoResCheckBox")!;
+        CheckBox monochromeCrispText = window.FindControl<CheckBox>("MonochromeCrispTextCheckBox")!;
 
         Assert.Multiple(() =>
         {
             Assert.That(ntsc.IsVisible, Is.True);
+            Assert.That(monochrome.IsVisible, Is.False);
             Assert.That(note.IsVisible, Is.False);
             Assert.That(decoder.Items.Count, Is.EqualTo(2));
             Assert.That(((ComboBoxItem)decoder.Items[0]!).Content, Is.EqualTo("Filtered"));
@@ -151,14 +155,21 @@ public sealed class VideoWindowDisplayOptionsTests
         Assert.Multiple(() =>
         {
             Assert.That(ntsc.IsVisible, Is.False);
-            Assert.That(note.IsVisible, Is.True);
-            Assert.That(note.Text, Is.EqualTo("No options for this monitor"));
+            Assert.That(monochrome.IsVisible, Is.True);
+            Assert.That(note.IsVisible, Is.False);
+            Assert.That(mode.Items.Count, Is.EqualTo(2));
+            Assert.That(((ComboBoxItem)mode.Items[0]!).Content, Is.EqualTo("Raw dots"));
+            Assert.That(((ComboBoxItem)mode.Items[1]!).Content, Is.EqualTo("Shaded"));
+            Assert.That(window.MonochromeMode, Is.EqualTo(MonochromeMode.RawDots));
+            Assert.That(monochromeCrispText.IsChecked, Is.True);
+            Assert.That(monochromeCrispText.IsEnabled, Is.False);
         });
 
         window.SelectMonitor("ntsc");
         Assert.Multiple(() =>
         {
             Assert.That(ntsc.IsVisible, Is.True);
+            Assert.That(monochrome.IsVisible, Is.False);
             Assert.That(note.IsVisible, Is.False);
         });
     }
@@ -397,6 +408,49 @@ public sealed class VideoWindowDisplayOptionsTests
     }
 
     /// <summary>
+    /// Each monochrome option combination presents the same pixels as an independent provider configured with those options.
+    /// </summary>
+    /// <param name="shaded">Whether shaded mode is on.</param>
+    /// <param name="crispText">Whether crisp text is on.</param>
+    [AvaloniaTest]
+    [TestCase(false, true)]
+    [TestCase(false, false)]
+    [TestCase(true, true)]
+    [TestCase(true, false)]
+    public void MonochromeOptions_PresentPixelsMatchConfiguredProvider(bool shaded, bool crispText)
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        IMachine machine = fixture.Machine;
+        Pocket2eVideoMachine.PowerOn(machine);
+        FillMixedLoRes(machine);
+
+        var window = new VideoWindow();
+        window.AttachMachine(machine);
+        window.SelectMonitor("greyscale");
+        window.SetMonochromeMode(shaded ? MonochromeMode.Shaded : MonochromeMode.RawDots);
+        window.SetMonochromeTextLines(crispText);
+
+        IVideoOutput output = machine.GetComponents<IVideoOutput>().Single();
+        var options = new MonochromeOptions
+        {
+            Mode = shaded ? MonochromeMode.Shaded : MonochromeMode.RawDots,
+            MonochromeTextLines = crispText,
+        };
+        Dispatcher.UIThread.RunJobs();
+        RecordingPresenter recorder = RecordingPresenter.Install(window);
+        window.ForceRedraw();
+        Dispatcher.UIThread.RunJobs();
+
+        uint[] expected = AcquireMonochromePixels(output, new GreyscaleFrameProvider(options));
+        Assert.Multiple(() =>
+        {
+            Assert.That(recorder.PresentedFrames, Is.GreaterThan(0));
+            Assert.That(recorder.LastPixels, Is.EqualTo(expected));
+            Assert.That(window.LastPresentedSequence, Is.EqualTo(output.LatestSequence));
+        });
+    }
+
+    /// <summary>
     /// Panel and control-bar controls are not focusable, and interacting with them leaves a held key down.
     /// </summary>
     [AvaloniaTest]
@@ -437,6 +491,9 @@ public sealed class VideoWindowDisplayOptionsTests
             Assert.That(window.FindControl<CheckBox>("CrispTextCheckBox")!.Focusable, Is.False);
             Assert.That(window.FindControl<CheckBox>("CrispLoResCheckBox")!.Focusable, Is.False);
             Assert.That(window.FindControl<Expander>("NtscOptionsExpander")!.Focusable, Is.False);
+            Assert.That(window.FindControl<ComboBox>("MonochromeModeCombo")!.Focusable, Is.False);
+            Assert.That(window.FindControl<CheckBox>("MonochromeCrispTextCheckBox")!.Focusable, Is.False);
+            Assert.That(window.FindControl<Expander>("MonochromeOptionsExpander")!.Focusable, Is.False);
         });
 
         Assert.That(InvokeHandleHostKeyDown(window, Key.Space, KeyModifiers.None), Is.True);
@@ -467,6 +524,26 @@ public sealed class VideoWindowDisplayOptionsTests
 
     private static uint[] AcquireNtscPixels(IVideoOutput output, NtscOptions options) =>
         AcquireProviderPixels(output, new NtscFrameProvider(options));
+
+    private static uint[] AcquireMonochromePixels(IVideoOutput output, GreyscaleFrameProvider provider)
+    {
+        var composite = (IVideoSignalSource<ICompositeSignal>)output;
+        Assert.That(composite.TryAcquireLatestFrame(provider, out VideoFrame frame), Is.True);
+        using (frame)
+        {
+            int width = frame.Info.Width;
+            int height = frame.Info.Height;
+            int stride = frame.Info.Stride;
+            var pixels = new uint[width * height];
+            ReadOnlySpan<uint> source = frame.Pixels.Span;
+            for (int y = 0; y < height; y++)
+            {
+                source.Slice(y * stride, width).CopyTo(pixels.AsSpan(y * width, width));
+            }
+
+            return pixels;
+        }
+    }
 
     private static uint[] AcquireProviderPixels(IVideoOutput output, NtscFrameProvider provider)
     {

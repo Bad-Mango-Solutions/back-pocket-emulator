@@ -15,6 +15,7 @@ using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Debug.UI.Editor.Views;
 using BadMango.Emulator.Debug.UI.StatusMonitor;
 using BadMango.Emulator.Debug.UI.Views;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
 using BadMango.Emulator.Storage.Media;
@@ -398,6 +399,16 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
         if (videoContext.RgbHiResDecode is { } hiResDecode)
         {
             window.SetRgbHiResDecode(hiResDecode);
+        }
+
+        if (videoContext.MonochromeMode is { } monochromeMode)
+        {
+            window.SetMonochromeMode(monochromeMode);
+        }
+
+        if (videoContext.MonochromeTextLines is { } monochromeText)
+        {
+            window.SetMonochromeTextLines(monochromeText);
         }
 
         // Toggle or set FPS display
