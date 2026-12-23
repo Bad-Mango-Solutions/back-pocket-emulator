@@ -13,9 +13,9 @@ using BadMango.Emulator.Devices.Interfaces;
 /// <remarks>
 /// In <see cref="MonochromeMode.RawDots"/>, an on dot is <see cref="Phosphor"/> and an off
 /// dot is <see cref="Background"/>. Burst is ignored. In <see cref="MonochromeMode.Shaded"/>,
-/// color-burst rows decode through filtered YIQ luminance and interpolate between those
-/// colors; burst-off rows stay raw dots. Eight dots expand to eight pixels through a
-/// 256-entry table, and each scanline is written twice.
+/// color-burst rows take Rec. 601 luminance from the default NTSC picture and interpolate
+/// between those colors; burst-off rows stay raw dots. Eight dots expand to eight pixels
+/// through a 256-entry table, and each scanline is written twice.
 /// </remarks>
 public sealed class GreenscaleFrameProvider : IFrameProvider<ICompositeSignal>
 {
@@ -32,6 +32,9 @@ public sealed class GreenscaleFrameProvider : IFrameProvider<ICompositeSignal>
     private static readonly uint[] Expansion = MonochromeExpansion.CreateTable(Phosphor, Background);
 
     private static readonly uint[][] ShadeTables = ShadedMonochrome.CreateShadeTables(Phosphor, Background);
+
+    private static readonly (uint[] Quartets, uint[] WindowPhase) ShadedFourDot =
+        NtscWindowDecode.CreateShadedFourDotTables(Phosphor, Background);
 
     private readonly MonochromeOptions configured;
 
@@ -109,6 +112,10 @@ public sealed class GreenscaleFrameProvider : IFrameProvider<ICompositeSignal>
                 bgraOutput,
                 Expansion,
                 ShadeTables,
+                ShadedFourDot.Quartets,
+                ShadedFourDot.WindowPhase,
+                Phosphor,
+                Background,
                 configured.MonochromeTextLines);
             return;
         }

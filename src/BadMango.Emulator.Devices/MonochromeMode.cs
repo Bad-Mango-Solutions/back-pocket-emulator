@@ -9,7 +9,7 @@ namespace BadMango.Emulator.Devices;
 /// </summary>
 /// <remarks>
 /// <see cref="RawDots"/> is the default: each on dot is phosphor and each off dot is background.
-/// <see cref="Shaded"/> maps color-burst rows through filtered YIQ luminance.
+/// <see cref="Shaded"/> maps color-burst rows through the default NTSC picture's Rec. 601 luminance.
 /// </remarks>
 public enum MonochromeMode : byte
 {
@@ -19,7 +19,7 @@ public enum MonochromeMode : byte
     RawDots = 0,
 
     /// <summary>
-    /// Color-burst rows decode through filtered YIQ and Rec. 601 luminance, then interpolate
+    /// Color-burst rows take Rec. 601 luminance from the default NTSC picture, then interpolate
     /// between background and phosphor. Burst-off rows stay raw dots.
     /// </summary>
     Shaded = 1,

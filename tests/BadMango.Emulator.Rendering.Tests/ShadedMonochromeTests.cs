@@ -76,6 +76,30 @@ public sealed class ShadedMonochromeTests
     }
 
     /// <summary>
+    /// Shaded color-burst rows match Rec. 601 luminance of the default NTSC picture,
+    /// and crisp lo-res cells stay flat across each 14-pixel block.
+    /// </summary>
+    [Test]
+    public void ShadedGraphics_MatchDefaultNtscLuminance_AndKeepCrispLoResBlocks()
+    {
+        GoldenCompositeSignal loRes = Load("LoRes_p1_altchar0_flash0");
+        GoldenCompositeSignal hiRes = Load("HiRes_p1_altchar0_flash0");
+        uint[] ntscLoRes = Provide(new NtscFrameProvider(), loRes);
+        uint[] ntscHiRes = Provide(new NtscFrameProvider(), hiRes);
+        Assert.Multiple(() =>
+        {
+            foreach ((string id, uint phosphor, uint background) in Phosphors())
+            {
+                uint[] shadedLoRes = Provide(ShadedProvider(id, crispText: true), loRes);
+                uint[] shadedHiRes = Provide(ShadedProvider(id, crispText: true), hiRes);
+                Assert.That(shadedLoRes, Is.EqualTo(ShadeNtsc(ntscLoRes, phosphor, background)), id);
+                Assert.That(shadedHiRes, Is.EqualTo(ShadeNtsc(ntscHiRes, phosphor, background)), id);
+                AssertCrispLoResBlocks(shadedLoRes, id);
+            }
+        });
+    }
+
+    /// <summary>
     /// Burst-off text stays raw dots in shaded mode, matching the default phosphor picture.
     /// </summary>
     [Test]
@@ -217,6 +241,36 @@ public sealed class ShadedMonochromeTests
         }
 
         return flips;
+    }
+
+    private static uint[] ShadeNtsc(uint[] ntsc, uint phosphor, uint background)
+    {
+        var shaded = new uint[ntsc.Length];
+        for (int i = 0; i < ntsc.Length; i++)
+        {
+            shaded[i] = ShadedMonochrome.ShadePixel(ntsc[i], phosphor, background);
+        }
+
+        return shaded;
+    }
+
+    private static void AssertCrispLoResBlocks(uint[] shaded, string name)
+    {
+        int width = Composite560Signal.ActiveDotsPerLine;
+        int cell = 14;
+        for (int row = 0; row < 24; row++)
+        {
+            int y = ((row * 8) * 2) + 1;
+            for (int column = 0; column < 40; column++)
+            {
+                int x = column * cell;
+                uint fill = shaded[(y * width) + x + 4];
+                for (int dx = 1; dx < cell - 1; dx++)
+                {
+                    Assert.That(shaded[(y * width) + x + dx], Is.EqualTo(fill), $"{name} cell {column},{row}");
+                }
+            }
+        }
     }
 
     private static double MeanLuma(uint[] pixels, int width, int x, int y, int cell)

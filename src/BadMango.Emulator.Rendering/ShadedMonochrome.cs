@@ -13,8 +13,9 @@ using BadMango.Emulator.Devices.Interfaces;
 /// Shaded monochrome rendering for the greyscale-family providers.
 /// </summary>
 /// <remarks>
-/// Color-burst rows decode through the plain filtered YIQ tables, convert
-/// each pixel with Rec. 601 luminance, and interpolate between background and phosphor.
+/// Color-burst rows follow the default NTSC picture: crisp lo-res on lo-res rows,
+/// hi-res correction on hi-res rows, and filtered YIQ otherwise. Each NTSC pixel
+/// is then mapped by Rec. 601 luminance between background and phosphor.
 /// Burst-off rows, and mixed-mode text rows when crisp text is on, expand as raw dots.
 /// Scratch lives on the stack so provide allocates nothing.
 /// </remarks>
@@ -65,6 +66,10 @@ internal static class ShadedMonochrome
     /// <param name="bgraOutput">The destination pixels.</param>
     /// <param name="table">The phosphor expansion table from <see cref="MonochromeExpansion.CreateTable"/>.</param>
     /// <param name="shadeTables">The phase tables from <see cref="CreateShadeTables"/>.</param>
+    /// <param name="shadedQuartets">The shaded 4-dot quartet table.</param>
+    /// <param name="shadedWindowPhase">The shaded 4-dot window-phase table.</param>
+    /// <param name="phosphor">The phosphor color at full luminance.</param>
+    /// <param name="background">The background color at zero luminance.</param>
     /// <param name="crispText">
     /// When <see langword="true"/>, a burst-on line flagged <see cref="ScanlineFlags.Text"/> is raw dots.
     /// </param>
@@ -77,6 +82,10 @@ internal static class ShadedMonochrome
         Span<uint> bgraOutput,
         ReadOnlySpan<uint> table,
         uint[][] shadeTables,
+        ReadOnlySpan<uint> shadedQuartets,
+        ReadOnlySpan<uint> shadedWindowPhase,
+        uint phosphor,
+        uint background,
         bool crispText)
     {
         ArgumentNullException.ThrowIfNull(signal);
@@ -91,6 +100,15 @@ internal static class ShadedMonochrome
         ReadOnlySpan<uint> shade3 = shadeTables[3];
         int strideWords = signal.StrideWords;
         int lines = signal.Lines;
+        int width = geometry.Width;
+        Span<uint> lumaTable = stackalloc uint[256];
+        FillLumaTable(lumaTable, phosphor, background);
+        Span<uint> filteredScratch = width == 0 ? Span<uint>.Empty : stackalloc uint[width];
+        Span<uint> fourScratch = width == 0 ? Span<uint>.Empty : stackalloc uint[width];
+        int bitWords = NtscHiResDecode.BitWordCount(width);
+        Span<ulong> wideCache = lines == 0 || bitWords == 0 ? Span<ulong>.Empty : stackalloc ulong[lines * bitWords];
+        Span<int> wideCacheState = lines == 0 ? Span<int>.Empty : stackalloc int[lines];
+        wideCacheState.Clear();
         for (int line = 0; line < lines; line++)
         {
             int firstRow = line * FrameOutput.CompositeScanlineRepeat;
@@ -104,9 +122,30 @@ internal static class ShadedMonochrome
             {
                 MonochromeExpansion.ExpandLine(lineWords, top, table);
             }
-            else
+            else if (text)
             {
                 NtscYiqDecode.DecodeFilteredLine(lineWords, top, shade0, shade1, shade2, shade3);
+            }
+            else if ((lineFlags & ScanlineFlags.LoRes) != 0)
+            {
+                NtscWindowDecode.DecodeFourDotLine(lineWords, top, shadedQuartets, shadedWindowPhase);
+                NtscWindowDecode.ApplyCrispLoRes(top);
+            }
+            else
+            {
+                NtscHiResDecode.DecodeLine(
+                    dots,
+                    flags,
+                    strideWords,
+                    line,
+                    lines,
+                    lineWords,
+                    top,
+                    filteredScratch,
+                    fourScratch,
+                    wideCache,
+                    wideCacheState);
+                ShadeLine(top, lumaTable);
             }
 
             for (int repeat = 1; repeat < FrameOutput.CompositeScanlineRepeat; repeat++)
@@ -117,21 +156,58 @@ internal static class ShadedMonochrome
     }
 
     /// <summary>
-    /// Maps one filtered BGRA pixel onto the phosphor ramp.
+    /// Maps one NTSC color row onto the phosphor ramp in place.
     /// </summary>
-    /// <param name="color">The filtered BGRA8888 pixel.</param>
+    /// <param name="row">The NTSC pixels, replaced with shaded phosphor pixels.</param>
+    /// <param name="lumaTable">The 256-entry phosphor ramp from <see cref="FillLumaTable"/>.</param>
+    internal static void ShadeLine(Span<uint> row, ReadOnlySpan<uint> lumaTable)
+    {
+        for (int x = 0; x < row.Length; x++)
+        {
+            row[x] = lumaTable[Luma(row[x])];
+        }
+    }
+
+    /// <summary>
+    /// Fills a 256-entry table that maps Rec. 601 luminance onto the phosphor ramp.
+    /// </summary>
+    /// <param name="table">The destination table. Length must be 256.</param>
+    /// <param name="phosphor">The phosphor color at full luminance.</param>
+    /// <param name="background">The background color at zero luminance.</param>
+    internal static void FillLumaTable(Span<uint> table, uint phosphor, uint background)
+    {
+        for (int luma = 0; luma < table.Length; luma++)
+        {
+            table[luma] = Lerp(background, phosphor, luma);
+        }
+    }
+
+    /// <summary>
+    /// Maps one NTSC BGRA pixel onto the phosphor ramp.
+    /// </summary>
+    /// <param name="color">The NTSC BGRA8888 pixel.</param>
     /// <param name="phosphor">The phosphor color at full luminance.</param>
     /// <param name="background">The background color at zero luminance.</param>
     /// <returns>The shaded BGRA8888 pixel.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static uint ShadePixel(uint color, uint phosphor, uint background)
     {
+        return Lerp(background, phosphor, Luma(color));
+    }
+
+    /// <summary>
+    /// Computes Rec. 601 luminance of one BGRA pixel, clamped to 0 through 255.
+    /// </summary>
+    /// <param name="color">The BGRA8888 pixel.</param>
+    /// <returns>The luminance.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Luma(uint color)
+    {
         int red = (int)((color >> 16) & 0xFF);
         int green = (int)((color >> 8) & 0xFF);
         int blue = (int)(color & 0xFF);
         int luma = ((RedWeight * red) + (GreenWeight * green) + (BlueWeight * blue) + 500) / 1000;
-        luma = luma > 255 ? 255 : luma;
-        return Lerp(background, phosphor, luma);
+        return luma > 255 ? 255 : luma;
     }
 
     /// <summary>
