@@ -170,6 +170,24 @@ public sealed class DisplaySurfaceTests
     }
 
     /// <summary>
+    /// A tiny contrast still saturates a white channel when brightness is at the float limit.
+    /// </summary>
+    [Test]
+    public void BrightnessOverflow_WithTinyContrast_SaturatesWhite()
+    {
+        uint[] source = [0xFFFFFFFFu];
+        var geometry = new VideoFrameGeometry(1, 1, 1);
+        var surface = new LcdLedDisplaySurface(DisplaySurfaceOptions.DefaultLcdLed with
+        {
+            Brightness = float.MaxValue,
+            Contrast = 1e-37f,
+        });
+        uint[] presented = DisplaySurfaces.Apply(surface, source, geometry, DisplayFrameHints.None, out _);
+
+        Assert.That(presented[0], Is.EqualTo(0xFFFFFFFFu));
+    }
+
+    /// <summary>
     /// Surfaces accept arbitrary native dimensions, including a 200-line RGB frame.
     /// </summary>
     [Test]
