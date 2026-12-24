@@ -698,6 +698,11 @@ public partial class VideoWindow : Window
             return;
         }
 
+        if (!float.IsFinite(brightness))
+        {
+            return;
+        }
+
         surfaceBrightness = brightness < 0.0f ? 0.0f : brightness;
         SyncDisplayOptionsPanel();
         PresentLatestFrame();
@@ -710,6 +715,11 @@ public partial class VideoWindow : Window
     internal void SetSurfaceContrast(float contrast)
     {
         if (isClosed)
+        {
+            return;
+        }
+
+        if (!float.IsFinite(contrast))
         {
             return;
         }

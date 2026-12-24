@@ -78,29 +78,44 @@ public sealed class DisplayFrameHints
             return None;
         }
 
-        ReadOnlySpan<bool> first = signal.TextFetches(0);
-        if (first.IsEmpty)
+        int width = signal.Width;
+        int fetches = 0;
+        for (int y = 0; y < signal.Height; y++)
+        {
+            int rowFetches = signal.TextFetches(y).Length;
+            if (rowFetches <= 0 || width <= 0 || width % rowFetches != 0)
+            {
+                continue;
+            }
+
+            fetches = fetches == 0 ? rowFetches : LeastCommonMultiple(fetches, rowFetches);
+        }
+
+        if (fetches <= 0 || width % fetches != 0)
         {
             return None;
         }
 
-        int fetches = first.Length;
         int length = checked(signal.Height * fetches);
         if (buffer.Length < length)
         {
             buffer = new bool[length];
         }
 
-        first.CopyTo(buffer);
-        for (int y = 1; y < signal.Height; y++)
+        buffer.AsSpan(0, length).Clear();
+        for (int y = 0; y < signal.Height; y++)
         {
             ReadOnlySpan<bool> line = signal.TextFetches(y);
-            if (line.Length != fetches)
+            if (line.IsEmpty || width % line.Length != 0 || fetches % line.Length != 0)
             {
-                return None;
+                continue;
             }
 
-            line.CopyTo(buffer.AsSpan(y * fetches, fetches));
+            int repeat = fetches / line.Length;
+            for (int fetch = 0; fetch < line.Length; fetch++)
+            {
+                buffer.AsSpan((y * fetches) + (fetch * repeat), repeat).Fill(line[fetch]);
+            }
         }
 
         return new DisplayFrameHints(fetches, signal.Height, buffer.AsMemory(0, length));
@@ -143,4 +158,19 @@ public sealed class DisplayFrameHints
         FetchesPerLine <= 0 || (uint)y >= (uint)LineCount
             ? ReadOnlySpan<bool>.Empty
             : TextFetches.Span.Slice(y * FetchesPerLine, FetchesPerLine);
+
+    private static int LeastCommonMultiple(int left, int right) =>
+        checked(left / GreatestCommonDivisor(left, right) * right);
+
+    private static int GreatestCommonDivisor(int left, int right)
+    {
+        while (right != 0)
+        {
+            int next = left % right;
+            left = right;
+            right = next;
+        }
+
+        return left;
+    }
 }

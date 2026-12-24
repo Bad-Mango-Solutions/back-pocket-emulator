@@ -74,6 +74,7 @@ public sealed class VideoCommandSurfaceTests
             Assert.That(withWindow.Execute(context, ["surface", "plasma"]).Success, Is.False);
             Assert.That(withWindow.Execute(context, ["surface", "gaps", "maybe"]).Success, Is.False);
             Assert.That(withWindow.Execute(context, ["surface", "brightness", "3"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "brightness", "NaN"]).Success, Is.False);
             Assert.That(headless.Execute(context, ["surface", "lcd"]).Message, Does.Contain("headless"));
         });
         windowManager.Verify(

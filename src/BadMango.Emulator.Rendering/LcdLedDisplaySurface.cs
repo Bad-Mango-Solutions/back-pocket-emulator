@@ -33,7 +33,7 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
     /// </summary>
     /// <param name="selection">The surface options. Kind must be LCD/LED.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when brightness or contrast is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when brightness or contrast is negative or not finite.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="selection"/> is not an LCD/LED record.</exception>
     public LcdLedDisplaySurface(DisplaySurfaceOptions selection)
     {
@@ -116,11 +116,7 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
             throw new ArgumentException("LCD/LED surface options must use DisplaySurfaceKind.LcdLed.", nameof(selection));
         }
 
-        if (selection.Brightness < 0.0f || selection.Contrast < 0.0f)
-        {
-            throw new ArgumentOutOfRangeException(nameof(selection), "Brightness and contrast must be non-negative.");
-        }
-
+        DisplaySurfaceMath.RequireDials(selection);
         return selection;
     }
 }

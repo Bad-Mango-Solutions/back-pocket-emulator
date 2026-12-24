@@ -711,6 +711,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
     private static bool TryParseDial(string value, out float dial) =>
         float.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out dial)
+        && float.IsFinite(dial)
         && dial >= 0.0f
         && dial <= 2.0f;
 

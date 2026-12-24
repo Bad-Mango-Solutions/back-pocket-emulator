@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Rendering.Tests;
 
 using BadMango.Emulator.Devices;
+using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
 /// CRT, LCD/LED, and direct Display Surface presentation of true-resolution frames.
@@ -168,5 +169,76 @@ public sealed class DisplaySurfaceTests
             Assert.That(crt.Height, Is.EqualTo(400));
             Assert.That(lcd, Is.EqualTo(sourceGeometry));
         });
+    }
+
+    /// <summary>
+    /// Surface constructors reject NaN and infinite dials.
+    /// </summary>
+    [Test]
+    public void Surfaces_RejectNonFiniteDials()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new CrtDisplaySurface(DisplaySurfaceOptions.DefaultCrt with { Brightness = float.NaN }));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new CrtDisplaySurface(DisplaySurfaceOptions.DefaultCrt with { Contrast = float.PositiveInfinity }));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new LcdLedDisplaySurface(DisplaySurfaceOptions.DefaultLcdLed with { Brightness = float.NegativeInfinity }));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new LcdLedDisplaySurface(DisplaySurfaceOptions.DefaultLcdLed with { Contrast = float.NaN }));
+        });
+    }
+
+    /// <summary>
+    /// Rows with different text-fetch counts still soften the fetches each row marks.
+    /// </summary>
+    [Test]
+    public void FromRgb_PreservesRowsWithDifferentFetchCounts()
+    {
+        var signal = new MixedFetchSignal();
+        DisplayFrameHints hints = DisplayFrameHints.FromRgb(signal);
+        uint[] source =
+        [
+            0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF,
+            0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF,
+        ];
+        var geometry = new VideoFrameGeometry(4, 2, 4);
+        uint[] presented = DisplaySurfaces.Apply(new CrtDisplaySurface(), source, geometry, hints, out _);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(hints.FetchesPerLine, Is.EqualTo(4));
+            Assert.That(hints.Line(0).ToArray(), Is.EqualTo(new[] { true, true, false, false }));
+            Assert.That(hints.Line(1).ToArray(), Is.EqualTo(new[] { true, false, true, false }));
+            Assert.That(presented[0], Is.EqualTo(DisplayColors.Black));
+            Assert.That(presented[1], Is.EqualTo(DisplayColors.WhitePhosphor));
+            Assert.That(presented[2], Is.EqualTo(0xFF000000u));
+            Assert.That(presented[3], Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(presented[8], Is.EqualTo(DisplayColors.Black));
+            Assert.That(presented[9], Is.EqualTo(0xFFFFFFFFu));
+            Assert.That(presented[10], Is.EqualTo(DisplayColors.Black));
+            Assert.That(presented[11], Is.EqualTo(0xFFFFFFFFu));
+        });
+    }
+
+    private sealed class MixedFetchSignal : IRgbSignal
+    {
+        private static readonly bool[] CoarseRow = [true, false];
+        private static readonly bool[] FineRow = [true, false, true, false];
+
+        public ulong Sequence => 1;
+
+        public ulong Cycle => 0;
+
+        public int Width => 4;
+
+        public int Height => 2;
+
+        public int Stride => 4;
+
+        public ReadOnlyMemory<uint> Pixels => ReadOnlyMemory<uint>.Empty;
+
+        public ReadOnlySpan<bool> TextFetches(int y) => y == 0 ? CoarseRow : FineRow;
     }
 }

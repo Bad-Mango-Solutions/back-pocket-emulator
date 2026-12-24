@@ -60,6 +60,19 @@ internal static class DisplaySurfaceMath
                 : pixel;
 
     /// <summary>
+    /// Rejects brightness or contrast that is negative or not finite.
+    /// </summary>
+    /// <param name="selection">The surface options to validate.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when a dial is negative, NaN, or infinite.</exception>
+    internal static void RequireDials(DisplaySurfaceOptions selection)
+    {
+        if (!IsDial(selection.Brightness) || !IsDial(selection.Contrast))
+        {
+            throw new ArgumentOutOfRangeException(nameof(selection), "Brightness and contrast must be finite and non-negative.");
+        }
+    }
+
+    /// <summary>
     /// Applies brightness and contrast to one BGRA pixel. Alpha stays <c>0xFF</c>.
     /// </summary>
     /// <param name="pixel">The source pixel.</param>
@@ -94,6 +107,8 @@ internal static class DisplaySurfaceMath
         uint red = ((pixel >> 16) & 0xFFu) * 2u / 5u;
         return 0xFF000000u | (red << 16) | (green << 8) | blue;
     }
+
+    private static bool IsDial(float value) => float.IsFinite(value) && value >= 0.0f;
 
     private static uint ScaleChannel(uint channel, float brightness, float contrast)
     {

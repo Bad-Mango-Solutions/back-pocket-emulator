@@ -38,7 +38,7 @@ public sealed class CrtDisplaySurface : IDisplaySurface
     /// </summary>
     /// <param name="selection">The surface options. Kind must be CRT.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when brightness or contrast is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when brightness or contrast is negative or not finite.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="selection"/> is not a CRT record.</exception>
     public CrtDisplaySurface(DisplaySurfaceOptions selection)
     {
@@ -112,11 +112,7 @@ public sealed class CrtDisplaySurface : IDisplaySurface
             throw new ArgumentException("CRT surface options must use DisplaySurfaceKind.Crt.", nameof(selection));
         }
 
-        if (selection.Brightness < 0.0f || selection.Contrast < 0.0f)
-        {
-            throw new ArgumentOutOfRangeException(nameof(selection), "Brightness and contrast must be non-negative.");
-        }
-
+        DisplaySurfaceMath.RequireDials(selection);
         return selection;
     }
 }
