@@ -22,7 +22,7 @@ using BadMango.Emulator.Rendering.Avalonia;
 public sealed class FramePresenterTests
 {
     private const int CanonicalWidth = 560;
-    private const int CanonicalHeight = 384;
+    private const int CanonicalHeight = 192;
     private const int SampleWidth = 4;
     private const int SampleHeight = 2;
     private const int SourceStride = 6;

@@ -53,7 +53,7 @@ internal static class MonochromeExpansion
     }
 
     /// <summary>
-    /// Writes the doubled monochrome frame for <paramref name="signal"/>.
+    /// Writes the true-resolution monochrome frame for <paramref name="signal"/>.
     /// </summary>
     /// <param name="signal">The composite signal. Its burst flags are ignored.</param>
     /// <param name="bgraOutput">The destination pixels.</param>
@@ -72,13 +72,8 @@ internal static class MonochromeExpansion
         int lines = signal.Lines;
         for (int line = 0; line < lines; line++)
         {
-            int firstRow = line * FrameOutput.CompositeScanlineRepeat;
-            Span<uint> top = FrameOutput.Row(bgraOutput, geometry, firstRow);
-            ExpandLine(dots.Slice(line * strideWords, strideWords), top, table);
-            for (int repeat = 1; repeat < FrameOutput.CompositeScanlineRepeat; repeat++)
-            {
-                top.CopyTo(FrameOutput.Row(bgraOutput, geometry, firstRow + repeat));
-            }
+            Span<uint> row = FrameOutput.Row(bgraOutput, geometry, line);
+            ExpandLine(dots.Slice(line * strideWords, strideWords), row, table);
         }
     }
 

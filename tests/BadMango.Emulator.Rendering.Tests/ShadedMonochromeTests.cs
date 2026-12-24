@@ -13,7 +13,7 @@ using BadMango.Emulator.Devices.Interfaces;
 [TestFixture]
 public sealed class ShadedMonochromeTests
 {
-    private const int FrameOutputRepeat = 2;
+    private const int FrameOutputRepeat = 1;
 
     private static readonly MonochromeOptions ShadedCrisp = new()
     {
@@ -62,7 +62,7 @@ public sealed class ShadedMonochromeTests
         int cell = 14;
         for (int row = 0; row < 24; row++)
         {
-            int y = ((row * 8) * 2) + 1;
+            int y = (row * 8) + 1;
             for (int column = 0; column < 40; column++)
             {
                 int x = column * cell;
@@ -260,7 +260,7 @@ public sealed class ShadedMonochromeTests
         int cell = 14;
         for (int row = 0; row < 24; row++)
         {
-            int y = ((row * 8) * 2) + 1;
+            int y = (row * 8) + 1;
             for (int column = 0; column < 40; column++)
             {
                 int x = column * cell;

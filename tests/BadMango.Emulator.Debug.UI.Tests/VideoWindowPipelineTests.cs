@@ -524,9 +524,16 @@ public sealed class VideoWindowPipelineTests
         var composite = (IVideoSignalSource<ICompositeSignal>)output;
         Assert.That(composite.TryAcquireLatestFrame(provider, out VideoFrame frame), Is.True);
         using (frame)
-        using (var presenter = new PixelBufferPresenter(frame.Info.Width, frame.Info.Height))
         {
-            presenter.Present(frame);
+            var geometry = new VideoFrameGeometry(frame.Info.Width, frame.Info.Height, frame.Info.Stride);
+            uint[] presented = DisplaySurfaces.Apply(
+                new CrtDisplaySurface(),
+                frame.Pixels.Span,
+                geometry,
+                DisplayFrameHints.None,
+                out VideoFrameGeometry presentedGeometry);
+            using var presenter = new PixelBufferPresenter(presentedGeometry.Width, presentedGeometry.Height);
+            presenter.Present(presented, presentedGeometry.Stride);
             return presenter.GetPixels().ToArray();
         }
     }

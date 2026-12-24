@@ -36,7 +36,7 @@ using BadMango.Emulator.Devices.Interfaces;
 /// <see cref="ScanlineFlags.Text"/> uses that same white expansion. When
 /// <see cref="NtscOptions.CrispLoRes"/> is set, a burst-on line flagged
 /// <see cref="ScanlineFlags.LoRes"/> fills each 7-dot cell from the 4-dot color inside
-/// that cell. Each scanline is written twice.
+/// that cell. Each scanline is written once at true resolution.
 /// </para>
 /// </remarks>
 public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
@@ -91,10 +91,10 @@ public sealed class NtscFrameProvider : IFrameProvider<ICompositeSignal>
     public NtscFrameProvider With(NtscOptions selection) => new(selection);
 
     /// <summary>
-    /// Gets the doubled-scanline geometry for <paramref name="signal"/>.
+    /// Gets the true-resolution geometry for <paramref name="signal"/>.
     /// </summary>
     /// <param name="signal">The composite signal being measured.</param>
-    /// <returns>The width, doubled height, and stride.</returns>
+    /// <returns>The width, height, and stride.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     public VideoFrameGeometry GetOutputGeometry(ICompositeSignal signal) =>
         FrameOutput.CompositeGeometry(signal);

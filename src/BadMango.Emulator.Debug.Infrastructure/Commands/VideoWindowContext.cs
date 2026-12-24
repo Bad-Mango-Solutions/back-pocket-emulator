@@ -71,4 +71,29 @@ public sealed class VideoWindowContext
     /// Gets or sets whether mixed-mode text lines are drawn crisp in shaded mode, or <see langword="null"/> to leave the setting unchanged.
     /// </summary>
     public bool? MonochromeTextLines { get; set; }
+
+    /// <summary>
+    /// Gets or sets the display surface kind to apply, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public DisplaySurfaceKind? SurfaceKind { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether CRT scanline gaps are drawn, or <see langword="null"/> to leave the setting unchanged.
+    /// </summary>
+    public bool? SurfaceScanlineGaps { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether CRT phosphor softening is applied, or <see langword="null"/> to leave the setting unchanged.
+    /// </summary>
+    public bool? SurfacePhosphorSoftening { get; set; }
+
+    /// <summary>
+    /// Gets or sets the surface brightness, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public float? SurfaceBrightness { get; set; }
+
+    /// <summary>
+    /// Gets or sets the surface contrast, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public float? SurfaceContrast { get; set; }
 }

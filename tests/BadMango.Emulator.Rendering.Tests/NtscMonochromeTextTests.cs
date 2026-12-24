@@ -57,7 +57,6 @@ public sealed class NtscMonochromeTextTests
                 else
                 {
                     Assert.That(markedPixels.AsSpan(0, width).ToArray(), Is.EqualTo(plainFiltered), options.Decoder.ToString());
-                    Assert.That(markedPixels.AsSpan(width, width).ToArray(), Is.EqualTo(plainFiltered), options.Decoder.ToString());
                 }
             }
         });
@@ -113,8 +112,8 @@ public sealed class NtscMonochromeTextTests
         GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(path);
         uint[] greyscale = Provide(new GreyscaleFrameProvider(), signal);
         int width = signal.DotsPerLine;
-        int graphicsPixels = 320 * width;
-        int textPixels = 64 * width;
+        int graphicsPixels = 160 * width;
+        int textPixels = 32 * width;
 
         Assert.Multiple(() =>
         {

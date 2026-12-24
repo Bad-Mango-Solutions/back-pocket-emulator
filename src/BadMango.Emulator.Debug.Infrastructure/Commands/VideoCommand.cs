@@ -31,6 +31,7 @@ using BadMango.Emulator.Rendering;
 /// <item><description>color &lt;mode&gt; - Sets the monitor (green, amber, white, color)</description></item>
 /// <item><description>ntsc decoder|text|lores - Sets an NTSC option on the open window</description></item>
 /// <item><description>mono mode|text - Sets a monochrome option on the open window</description></item>
+/// <item><description>surface - Sets the Display Surface and its dials on the open window</description></item>
 /// <item><description>fps [on|off] - Toggles FPS display overlay</description></item>
 /// <item><description>refresh - Captures a frame through <c>RequestFrame()</c></description></item>
 /// <item><description>stats - Prints the pipeline counters</description></item>
@@ -67,7 +68,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public string Synopsis =>
-        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|rgb hires <selective|pair|isolated>|mono mode <raw|shaded>|mono text <crisp|dots>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>]|signal <path> [output]|switches]";
+        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|rgb hires <selective|pair|isolated>|mono mode <raw|shaded>|mono text <crisp|dots>|surface <crt|lcd>|surface gaps <on|off>|surface soften <on|off>|surface brightness <n>|surface contrast <n>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>] [surface=<crt|lcd|direct>] [gaps=<on|off>] [soften=<on|off>] [brightness=<n>] [contrast=<n>]|signal <path> [output]|switches]";
 
     /// <inheritdoc/>
     public string DetailedDescription =>
@@ -86,10 +87,15 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "  rgb hires <selective|pair|isolated> - Set Video-7 6-color hi-res decode\n" +
         "  mono mode <raw|shaded> - Set greyscale-family rendering to raw dots or shaded\n" +
         "  mono text <crisp|dots> - Set mixed-mode text in shaded mode to crisp or shaded dots\n" +
+        "  surface <crt|lcd> - Set the Display Surface on the open window\n" +
+        "  surface gaps <on|off> - Set CRT scanline gaps\n" +
+        "  surface soften <on|off> - Set CRT phosphor softening\n" +
+        "  surface brightness <n> - Set surface brightness (0-2, default 1)\n" +
+        "  surface contrast <n> - Set surface contrast (0-2, default 1)\n" +
         "  fps      - Toggle FPS display, or 'fps on'/'fps off'\n" +
         "  refresh  - Request a frame capture (works with the window closed)\n" +
         "  stats    - Print video pipeline counters\n" +
-        "  screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>] - Write the latest frame as PNG\n" +
+        "  screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>] [surface=<crt|lcd|direct>] [gaps=<on|off>] [soften=<on|off>] [brightness=<n>] [contrast=<n>] - Write the latest frame as PNG\n" +
         "  signal <path> [output] - Write the latest raw signal\n" +
         "  switches - Print the latest captured switch log";
 
@@ -106,10 +112,15 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         new("rgb hires <selective|pair|isolated>", null, "subcommand", "Set Video-7 6-color hi-res decode", null),
         new("mono mode <raw|shaded>", null, "subcommand", "Set greyscale-family rendering to raw dots or shaded", null),
         new("mono text <crisp|dots>", null, "subcommand", "Set mixed-mode text in shaded mode to crisp or dots", null),
+        new("surface <crt|lcd>", null, "subcommand", "Set the Display Surface on the open window", null),
+        new("surface gaps <on|off>", null, "subcommand", "Set CRT scanline gaps", null),
+        new("surface soften <on|off>", null, "subcommand", "Set CRT phosphor softening", null),
+        new("surface brightness <n>", null, "subcommand", "Set surface brightness", null),
+        new("surface contrast <n>", null, "subcommand", "Set surface contrast", null),
         new("fps [on|off]", null, "subcommand", "Toggle or set FPS display overlay", null),
         new("refresh", null, "subcommand", "Request a frame capture", null),
         new("stats", null, "subcommand", "Print video pipeline counters", null),
-        new("screenshot <path.png> [output] [monitor] [decoder=] [text=] [lores=] [hires=] [mode=] [monotext=]", null, "subcommand", "Write the latest frame as a PNG", null),
+        new("screenshot <path.png> [output] [monitor] [decoder=] [text=] [lores=] [hires=] [mode=] [monotext=] [surface=] [gaps=] [soften=] [brightness=] [contrast=]", null, "subcommand", "Write the latest frame as a PNG", null),
         new("signal <path> [output]", null, "subcommand", "Write the latest raw signal", null),
         new("switches", null, "subcommand", "Print the latest captured switch log", null),
     ];
@@ -131,6 +142,8 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "video rgb hires pair    Use pair-fill 6-color hi-res decode",
         "video mono mode shaded  Draw greyscale-family graphics as shaded luminance",
         "video mono text dots    Draw mixed-mode text as shaded dots",
+        "video surface lcd       Present the crisp LCD/LED surface",
+        "video surface gaps on   Darken CRT scanline gaps",
         "video fps               Toggle FPS display",
         "video fps on            Enable FPS display",
         "video refresh           Capture a frame",
@@ -173,6 +186,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             "ntsc" => SetNtscOption(context, subArgs),
             "rgb" => SetRgbOption(context, subArgs),
             "mono" => SetMonoOption(context, subArgs),
+            "surface" => SetSurfaceOption(context, subArgs),
             "fps" => ToggleFps(context, subArgs),
             "refresh" => RefreshDisplay(context),
             "stats" => ShowStats(context),
@@ -305,6 +319,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         out bool hasRgbOptions,
         out MonochromeOptions monochromeOptions,
         out bool hasMonochromeOptions,
+        out DisplaySurfaceOptions surfaceOptions,
         out string? error)
     {
         outputName = null;
@@ -315,6 +330,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         hasRgbOptions = false;
         monochromeOptions = new MonochromeOptions();
         hasMonochromeOptions = false;
+        surfaceOptions = DisplaySurfaceOptions.DefaultCrt;
         error = null;
 
         List<string> positional = [];
@@ -325,6 +341,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         bool sawHiRes = false;
         bool sawMode = false;
         bool sawMonoText = false;
+        bool sawSurface = false;
+        bool sawGaps = false;
+        bool sawSoften = false;
+        bool sawBrightness = false;
+        bool sawContrast = false;
         NtscDecoder decoder = NtscDecoder.FilteredYiq;
         bool crispText = true;
         bool crispLoRes = true;
@@ -478,6 +499,17 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
                     return false;
                 }
             }
+            else if (key.Equals("surface", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("gaps", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("soften", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("brightness", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("contrast", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!TryApplyScreenshotSurfaceOption(key, value, ref surfaceOptions, ref sawSurface, ref sawGaps, ref sawSoften, ref sawBrightness, ref sawContrast, out error))
+                {
+                    return false;
+                }
+            }
             else if (key.Equals("monotext", StringComparison.OrdinalIgnoreCase))
             {
                 hasMonochromeOptions = true;
@@ -531,6 +563,156 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         };
         return true;
     }
+
+    private static bool TryApplyScreenshotSurfaceOption(
+        string key,
+        string value,
+        ref DisplaySurfaceOptions surfaceOptions,
+        ref bool sawSurface,
+        ref bool sawGaps,
+        ref bool sawSoften,
+        ref bool sawBrightness,
+        ref bool sawContrast,
+        out string? error)
+    {
+        error = null;
+        if (key.Equals("surface", StringComparison.OrdinalIgnoreCase))
+        {
+            if (sawSurface)
+            {
+                error = "Screenshot option 'surface' was repeated.";
+                return false;
+            }
+
+            sawSurface = true;
+            DisplaySurfaceKind? kind = value.ToLowerInvariant() switch
+            {
+                "crt" => DisplaySurfaceKind.Crt,
+                "lcd" => DisplaySurfaceKind.LcdLed,
+                "direct" => DisplaySurfaceKind.Direct,
+                _ => null,
+            };
+            if (kind is null)
+            {
+                error = "Screenshot surface must be: crt, lcd, or direct.";
+                return false;
+            }
+
+            surfaceOptions = kind.Value switch
+            {
+                DisplaySurfaceKind.LcdLed => DisplaySurfaceOptions.DefaultLcdLed with
+                {
+                    Brightness = surfaceOptions.Brightness,
+                    Contrast = surfaceOptions.Contrast,
+                },
+                DisplaySurfaceKind.Direct => DisplaySurfaceOptions.DefaultDirect,
+                _ => DisplaySurfaceOptions.DefaultCrt with
+                {
+                    ScanlineGaps = surfaceOptions.ScanlineGaps,
+                    PhosphorSoftening = surfaceOptions.PhosphorSoftening,
+                    Brightness = surfaceOptions.Brightness,
+                    Contrast = surfaceOptions.Contrast,
+                },
+            };
+            return true;
+        }
+
+        if (key.Equals("gaps", StringComparison.OrdinalIgnoreCase))
+        {
+            if (sawGaps)
+            {
+                error = "Screenshot option 'gaps' was repeated.";
+                return false;
+            }
+
+            sawGaps = true;
+            if (!TryParseOnOff(value, out bool gaps))
+            {
+                error = "Screenshot gaps must be: on or off.";
+                return false;
+            }
+
+            surfaceOptions = surfaceOptions with { ScanlineGaps = gaps };
+            return true;
+        }
+
+        if (key.Equals("soften", StringComparison.OrdinalIgnoreCase))
+        {
+            if (sawSoften)
+            {
+                error = "Screenshot option 'soften' was repeated.";
+                return false;
+            }
+
+            sawSoften = true;
+            if (!TryParseOnOff(value, out bool soften))
+            {
+                error = "Screenshot soften must be: on or off.";
+                return false;
+            }
+
+            surfaceOptions = surfaceOptions with { PhosphorSoftening = soften };
+            return true;
+        }
+
+        if (key.Equals("brightness", StringComparison.OrdinalIgnoreCase))
+        {
+            if (sawBrightness)
+            {
+                error = "Screenshot option 'brightness' was repeated.";
+                return false;
+            }
+
+            sawBrightness = true;
+            if (!TryParseDial(value, out float brightness))
+            {
+                error = "Screenshot brightness must be a number from 0 to 2.";
+                return false;
+            }
+
+            surfaceOptions = surfaceOptions with { Brightness = brightness };
+            return true;
+        }
+
+        if (sawContrast)
+        {
+            error = "Screenshot option 'contrast' was repeated.";
+            return false;
+        }
+
+        sawContrast = true;
+        if (!TryParseDial(value, out float contrast))
+        {
+            error = "Screenshot contrast must be a number from 0 to 2.";
+            return false;
+        }
+
+        surfaceOptions = surfaceOptions with { Contrast = contrast };
+        return true;
+    }
+
+    private static bool TryParseOnOff(string value, out bool enabled)
+    {
+        if (value.Equals("on", StringComparison.OrdinalIgnoreCase))
+        {
+            enabled = true;
+            return true;
+        }
+
+        if (value.Equals("off", StringComparison.OrdinalIgnoreCase))
+        {
+            enabled = false;
+            return true;
+        }
+
+        enabled = false;
+        return false;
+    }
+
+    private static bool TryParseDial(string value, out float dial) =>
+        float.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out dial)
+        && dial >= 0.0f
+        && dial <= 2.0f;
 
     private CommandResult ShowStatus(ICommandContext context)
     {
@@ -742,6 +924,73 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         return CommandResult.Ok($"Setting monochrome {option} to {value}...");
     }
 
+    private CommandResult SetSurfaceOption(ICommandContext context, string[] args)
+    {
+        if (args.Length == 0)
+        {
+            return CommandResult.Error("Usage: video surface <crt|lcd> | video surface gaps <on|off> | video surface soften <on|off> | video surface brightness <n> | video surface contrast <n>");
+        }
+
+        if (windowManager is null)
+        {
+            return CommandResult.Error("Video window not available in headless mode.");
+        }
+
+        if (args.Length == 1)
+        {
+            DisplaySurfaceKind? kind = args[0].ToLowerInvariant() switch
+            {
+                "crt" => DisplaySurfaceKind.Crt,
+                "lcd" => DisplaySurfaceKind.LcdLed,
+                _ => null,
+            };
+            if (kind is null)
+            {
+                return CommandResult.Error("Display surface must be: crt or lcd.");
+            }
+
+            _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, videoContext => videoContext.SurfaceKind = kind));
+            return CommandResult.Ok($"Setting display surface to {args[0]}...");
+        }
+
+        if (args.Length != 2)
+        {
+            return CommandResult.Error("Usage: video surface <crt|lcd> | video surface gaps <on|off> | video surface soften <on|off> | video surface brightness <n> | video surface contrast <n>");
+        }
+
+        string option = args[0].ToLowerInvariant();
+        string value = args[1].ToLowerInvariant();
+        if (option is "gaps" or "soften")
+        {
+            if (!TryParseOnOff(value, out bool enabled))
+            {
+                return CommandResult.Error($"Surface {option} must be: on or off.");
+            }
+
+            Action<VideoWindowContext> configure = option == "gaps"
+                ? videoContext => videoContext.SurfaceScanlineGaps = enabled
+                : videoContext => videoContext.SurfacePhosphorSoftening = enabled;
+            _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, configure));
+            return CommandResult.Ok($"Setting surface {option} to {value}...");
+        }
+
+        if (option is "brightness" or "contrast")
+        {
+            if (!TryParseDial(args[1], out float dial))
+            {
+                return CommandResult.Error($"Surface {option} must be a number from 0 to 2.");
+            }
+
+            Action<VideoWindowContext> configure = option == "brightness"
+                ? videoContext => videoContext.SurfaceBrightness = dial
+                : videoContext => videoContext.SurfaceContrast = dial;
+            _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, configure));
+            return CommandResult.Ok($"Setting surface {option} to {dial.ToString(System.Globalization.CultureInfo.InvariantCulture)}...");
+        }
+
+        return CommandResult.Error("Usage: video surface <crt|lcd> | video surface gaps <on|off> | video surface soften <on|off> | video surface brightness <n> | video surface contrast <n>");
+    }
+
     private CommandResult ToggleFps(ICommandContext context, string[] args)
     {
         if (windowManager is null)
@@ -822,7 +1071,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Error("Usage: video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>]");
         }
 
-        if (!TryParseScreenshotArguments(args, out string? outputName, out string? monitorName, out NtscOptions screenshotOptions, out bool hasNtscOptions, out RgbOptions rgbScreenshotOptions, out bool hasRgbOptions, out MonochromeOptions monochromeScreenshotOptions, out bool hasMonochromeOptions, out string? parseError))
+        if (!TryParseScreenshotArguments(args, out string? outputName, out string? monitorName, out NtscOptions screenshotOptions, out bool hasNtscOptions, out RgbOptions rgbScreenshotOptions, out bool hasRgbOptions, out MonochromeOptions monochromeScreenshotOptions, out bool hasMonochromeOptions, out DisplaySurfaceOptions surfaceOptions, out string? parseError))
         {
             return CommandResult.Error(parseError!);
         }
@@ -880,7 +1129,15 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         screenshotVisitor.MonochromeOptions = null;
 
         using VideoFrame frame = screenshotVisitor.Frame;
-        byte[] png = PngWriter.Encode(frame.Pixels.Span, frame.Info.Width, frame.Info.Height, frame.Info.Stride);
+        IDisplaySurface surface = DisplaySurfaces.Create(surfaceOptions);
+        var sourceGeometry = new VideoFrameGeometry(frame.Info.Width, frame.Info.Height, frame.Info.Stride);
+        uint[] presented = DisplaySurfaces.Apply(
+            surface,
+            frame.Pixels.Span,
+            sourceGeometry,
+            screenshotVisitor.Hints,
+            out VideoFrameGeometry presentedGeometry);
+        byte[] png = PngWriter.Encode(presented, presentedGeometry.Width, presentedGeometry.Height, presentedGeometry.Stride);
         CommandResult written = WriteFile(path, png);
         return written.Success
             ? CommandResult.Ok($"Wrote screenshot '{args[0]}'.")
@@ -1201,11 +1458,17 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         /// </summary>
         public VideoFrame Frame { get; private set; }
 
+        /// <summary>
+        /// Gets the presentation hints captured with the leased frame.
+        /// </summary>
+        public DisplayFrameHints Hints { get; private set; } = DisplayFrameHints.None;
+
         /// <inheritdoc />
         public bool Visit<TSignal>(IVideoSignalSource<TSignal> output)
             where TSignal : class, IVideoSignal
         {
             Frame = default;
+            Hints = DisplayFrameHints.None;
             if (MonitorId is null)
             {
                 return false;
@@ -1222,7 +1485,22 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
                 && typeof(TSignal) == typeof(IRgbSignal))
             {
                 var rgbProvider = (IFrameProvider<TSignal>)(object)new RgbFrameProvider(RgbOptions ?? new RgbOptions());
-                return output.TryAcquireLatestFrame(rgbProvider, out VideoFrame rgbFrame) && Assign(rgbFrame);
+                if (!output.TryAcquireLatestFrame(rgbProvider, out VideoFrame rgbFrame))
+                {
+                    return false;
+                }
+
+                Frame = rgbFrame;
+                if (output is IVideoSignalSource<IRgbSignal> rgbOutput
+                    && rgbOutput.TryAcquireLatestSignal(out SignalLease<IRgbSignal> signal))
+                {
+                    using (signal)
+                    {
+                        Hints = DisplayFrameHints.FromRgb(signal.Signal);
+                    }
+                }
+
+                return true;
             }
 
             if (IsMonochromeMonitor(MonitorId) && typeof(TSignal) == typeof(ICompositeSignal))

@@ -276,7 +276,12 @@ public sealed class RgbTextSofteningTests
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
-        return pixels;
+        return DisplaySurfaces.Apply(
+            new CrtDisplaySurface(),
+            pixels,
+            geometry,
+            DisplayFrameHints.FromRgb(signal),
+            out _);
     }
 
     private static CapturedFrame<Pocket2CapturedState> TextFrame(bool an3On, bool col80, byte glyph, byte aux)

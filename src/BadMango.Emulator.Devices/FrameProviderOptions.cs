@@ -9,14 +9,10 @@ namespace BadMango.Emulator.Devices;
 /// frame between consumers whose options compare equal.
 /// </summary>
 /// <remarks>
-/// Reserved for monitor-fidelity work. v1 accepts only the exact defaults; non-exact
-/// values are a later step. This step declares the records and their defaults only.
+/// Signal-level decode choices live on the derived records. Surface cosmetics such as
+/// scanline gaps, phosphor softening, and brightness belong to
+/// <c>DisplaySurfaceOptions</c> on the subscriber side.
 /// </remarks>
 public abstract record FrameProviderOptions
 {
-    /// <summary>
-    /// Gets a value indicating whether cosmetic scanline gaps are drawn.
-    /// </summary>
-    /// <value><see langword="false"/> is the exact default.</value>
-    public bool ScanlineGaps { get; init; }
 }

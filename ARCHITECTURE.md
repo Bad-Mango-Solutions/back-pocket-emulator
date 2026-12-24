@@ -73,7 +73,7 @@ graph TD
 | `BadMango.Emulator.Core` | CPU + bus + emulation core | `BadMango.Emulator.Storage` |
 | `BadMango.Emulator.Devices` | machine devices / slot devices; video layers 1–2 (scanner, outputs, signals) | `BadMango.Emulator.Core`, `BadMango.Emulator.Storage` |
 | `BadMango.Emulator.Storage` | disk/file-system/media support | none |
-| `BadMango.Emulator.Rendering` | frame providers and presenters; no Avalonia reference | `BadMango.Emulator.Core`, `BadMango.Emulator.Devices` |
+| `BadMango.Emulator.Rendering` | frame providers, Display Surfaces, and presenters; no Avalonia reference | `BadMango.Emulator.Core`, `BadMango.Emulator.Devices` |
 | `BadMango.Emulator.Rendering.Avalonia` | Avalonia bitmap presenters | `BadMango.Emulator.Rendering` |
 | `BadMango.Emulator.Systems` | machine/profile composition helpers | `BadMango.Emulator.Core`, `BadMango.Emulator.Devices` |
 | `BadMango.Emulator.UI` (`bpui`) | UI host shell (absorbs Configuration/Infrastructure/UI.Abstractions) | `BadMango.Emulator.Core` |
@@ -106,7 +106,7 @@ Versioned module host support is **not** claimed as implemented yet.
 | Bus faults (`FaultKind`, fault registers, `ABORT`) | `src/BadMango.Emulator.Core/` + `specs/Bus Fast Path and Fault Registers Specification.md` | `src/BadMango.Emulator.Core/` + `specs/Bus Fast Path and Fault Registers Specification.md` |
 | Soft switches / I/O page behavior | `src/BadMango.Emulator.Devices/` with machine wiring in `src/BadMango.Emulator.Systems/` | `src/BadMango.Emulator.Devices/` with machine wiring in `src/BadMango.Emulator.Systems/` |
 | Host API (control, presentation, input) | `src/BadMango.Emulator.Host.Contracts/` and [`specs/architecture/host-api.md`](specs/architecture/host-api.md) | `src/BadMango.Emulator.Host.Contracts/` and [`specs/architecture/host-api.md`](specs/architecture/host-api.md) |
-| Video pipeline | [`VIDEO-PIPELINE-PRD.md`](VIDEO-PIPELINE-PRD.md) and [`specs/video/`](specs/video/) | `Devices` layers 1–2, `Rendering` frame providers, `Rendering.Avalonia` and `Debug.UI` consumers, `Host.Contracts/Presentation` for host streaming |
+| Video pipeline | [`VIDEO-PIPELINE-PRD.md`](VIDEO-PIPELINE-PRD.md) and [`specs/video/`](specs/video/) | `Devices` layers 1–2, `Rendering` frame providers and Display Surfaces, `Rendering.Avalonia` and `Debug.UI` consumers, `Host.Contracts/Presentation` for host streaming |
 | CPU, bus, emulation, and Pocket2e tests | `tests/BadMango.Emulator.Core.Tests/` | `tests/BadMango.Emulator.Core.Tests/` (namespace `BadMango.Emulator.Tests` unchanged) |
 | Debugger and guest-OS boot monitor tests | `tests/BadMango.Emulator.Debug.Infrastructure.Tests/` | `tests/BadMango.Emulator.Debug.Infrastructure.Tests/` (boot monitor namespace `BadMango.Emulator.Tests` unchanged) |
 

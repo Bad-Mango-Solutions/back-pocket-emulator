@@ -411,6 +411,31 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
             window.SetMonochromeTextLines(monochromeText);
         }
 
+        if (videoContext.SurfaceKind is { } surfaceKind)
+        {
+            window.SetSurfaceKind(surfaceKind);
+        }
+
+        if (videoContext.SurfaceScanlineGaps is { } scanlineGaps)
+        {
+            window.SetSurfaceScanlineGaps(scanlineGaps);
+        }
+
+        if (videoContext.SurfacePhosphorSoftening is { } phosphorSoftening)
+        {
+            window.SetSurfacePhosphorSoftening(phosphorSoftening);
+        }
+
+        if (videoContext.SurfaceBrightness is { } brightness)
+        {
+            window.SetSurfaceBrightness(brightness);
+        }
+
+        if (videoContext.SurfaceContrast is { } contrast)
+        {
+            window.SetSurfaceContrast(contrast);
+        }
+
         // Toggle or set FPS display
         if (videoContext.ToggleFps)
         {

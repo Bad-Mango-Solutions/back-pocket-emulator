@@ -23,17 +23,18 @@ public class VideoContractTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(monochrome.ScanlineGaps, Is.False);
             Assert.That(monochrome.Mode, Is.EqualTo(MonochromeMode.RawDots));
             Assert.That(monochrome.MonochromeTextLines, Is.True);
-            Assert.That(ntsc.ScanlineGaps, Is.False);
             Assert.That(ntsc.Decoder, Is.EqualTo(NtscDecoder.FilteredYiq));
             Assert.That(ntsc.ColorKillerLagLines, Is.EqualTo(0));
             Assert.That(ntsc.MonochromeTextLines, Is.True);
             Assert.That(ntsc.CrispLoRes, Is.True);
-            Assert.That(rgb.ScanlineGaps, Is.False);
-            Assert.That(rgb.Brightness, Is.EqualTo(1.0f));
             Assert.That(rgb.HiResDecode, Is.EqualTo(Video7HiResDecode.SelectiveFill));
+            Assert.That(new DisplaySurfaceOptions().Kind, Is.EqualTo(DisplaySurfaceKind.Crt));
+            Assert.That(new DisplaySurfaceOptions().ScanlineGaps, Is.False);
+            Assert.That(new DisplaySurfaceOptions().PhosphorSoftening, Is.True);
+            Assert.That(new DisplaySurfaceOptions().Brightness, Is.EqualTo(1.0f));
+            Assert.That(new DisplaySurfaceOptions().Contrast, Is.EqualTo(1.0f));
         });
     }
 

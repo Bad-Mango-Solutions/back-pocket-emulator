@@ -6,7 +6,7 @@
 | Owner | Josh |
 | Tracking issue | #325 (decouple frame production from `VideoWindow` presentation; closed as superseded) and epic #405 (video pipeline implementation) |
 | Builds on | Historical baseline: `main` as of 2026-11-11, with `VideoDevice` (soft switches, `VBlankOccurred`, `CyclesPerFrame = 17030`), `DisplayMemorySnapshot`, `Pocket2VideoRenderer` (deleted in step 8c), `CharacterDevice`, and `VideoWindow` with the #316–#323 fixes. |
-| Related | PR #377 (first attempt at #325; superseded by this spec, see §16), #319 / #320 (stale attachment), #323 (closed window rendering into a disposed buffer), #258 (emulator hot-path performance), #333 / #337 (agent-friendly debugger, headless host), #1021 (planned PocketGS identifier names), #1026 (unified machine window), #1035 (shaded monochrome), #1046 (RGB scanline doubling), #1052 (planned Display Surface), #738 / #987 (planned streamable video shape), #1054 (planned GPU CRT display shaders), `KEYBOARD-SYSTEM-PRD.md` (same layering rules), `specs/video/Apple II Video Display Specification.md` (mode reference) |
+| Related | PR #377 (first attempt at #325; superseded by this spec, see §16), #319 / #320 (stale attachment), #323 (closed window rendering into a disposed buffer), #258 (emulator hot-path performance), #333 / #337 (agent-friendly debugger, headless host), #1021 (planned PocketGS identifier names), #1026 (unified machine window), #1035 (shaded monochrome), #1046 (RGB scanline doubling), #1052 (Display Surface), #738 / #987 (planned streamable video shape), #1054 (planned GPU CRT display shaders), `KEYBOARD-SYSTEM-PRD.md` (same layering rules), `specs/video/Apple II Video Display Specification.md` (mode reference) |
 | Supersedes | The frame-production parts of `VideoWindow`, the unused `IVideoSession` (`src/BadMango.Emulator.Rendering/IVideoSession.cs`), `IVideoRenderer`, and `DisplayColorMode`. |
 
 ---
@@ -28,7 +28,7 @@ The pipeline follows the real hardware. Four layers are implemented on `main`:
 3. **Frame providers**, the monitors: `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, `AmberscaleFrameProvider`, `NtscFrameProvider`, and `RgbFrameProvider`. Each turns a signal into BGRA pixels, with whatever artifacts that monitor has. Marker interfaces (`ICompositeSignal`, `IRgbSignal`) and generic constraints mean an impossible pairing, such as an NTSC monitor on an RGB output, does not compile.
 4. **Consumers.** These take frames and put them in a window, a thumbnail, a recorder, a PNG, or a test assertion. A window picks an output connector, then a frame provider.
 
-On `main` today, those frame providers also double each scanline (560×192 to 560×384) and hand that BGRA frame to consumers. A planned **Display Surface** layer (#1052) sits after signal decoding, on the subscriber side. The signal decoder then produces true-resolution BGRA (560×192 for Pocket2 composite and RGB). Each subscriber applies a CRT surface (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), an LCD/LED surface (crisp scaling), or no surface (direct/headless, for example downscaled thumbnails). Optional GPU CRT display shaders (phosphor glow, curvature, shadow mask, presets) are #1054 and would live on that CRT surface. Streaming (#738 / #987) is planned at that true-resolution boundary so a CRT window, an LCD window, and a live thumbnail can each choose their own surface presentation.
+Frame providers decode signals to true-resolution BGRA (560×192 for Pocket2 composite and RGB, or whatever native width×height the input signal carries). A **Display Surface** layer (#1052) sits after signal decoding, on the subscriber side. Each subscriber applies a CRT surface (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), an LCD/LED surface (crisp true-resolution pixels), or a direct surface (headless pass-through, for example downscaled thumbnails). Optional GPU CRT display shaders (phosphor glow, curvature, shadow mask, presets) are #1054 and plug into the same `IDisplaySurface` boundary. Streaming (#738 / #987) is planned at that true-resolution boundary so a CRT window, an LCD window, and a live thumbnail can each choose their own surface presentation.
 
 **None of these layers runs on the emulator thread.** The hot thread does two cheap things:
 
@@ -78,7 +78,7 @@ Today `VideoWindow` owns the whole pipeline: the VBlank subscription, the snapsh
 
 - Implementing the IIgs, IIc, or 65832 video, or a specific RGB card. This spec fixes their shape (§8) so the Pocket2 work doesn't block them.
 - Intra-frame memory changes (racing the beam, writing a line after it was drawn). v1 snapshots memory at VBlank. The extension point is reserved in the contracts now: a cycle-stamped write log for the video pages, carried by `CapturedFrame` and replayed by the scanner (§7.2, decided Q1). Beam-racing games are a wanted, not urgent, follow-up.
-- Analog monitor effects: color-killer lag, phosphor persistence, bloom, scanline gaps. Phosphor and RGB defaults stay exact. NTSC defaults to `NtscDecoder.FilteredYiq` with crisp text (`MonochromeTextLines = true`) and crisp lo-res (`CrispLoRes = true`). The extension point is reserved: a `FrameProviderOptions` record on every provider, or additional providers (§7.5, decided Q8). #1052 plans to move scanline gaps and other surface cosmetics (phosphor softening, brightness and fine-tuning dials) from those provider options onto Display Surface options. Later CRT effects (phosphor glow, aperture grille / shadow mask, curvature, presets) are the scope of the GPU CRT display shaders story #1054 and would live on the Display Surface.
+- Analog monitor effects: color-killer lag, phosphor persistence, bloom, scanline gaps. Phosphor and RGB defaults stay exact. NTSC defaults to `NtscDecoder.FilteredYiq` with crisp text (`MonochromeTextLines = true`) and crisp lo-res (`CrispLoRes = true`). The extension point is reserved: a `FrameProviderOptions` record on every provider, or additional providers (§7.5, decided Q8). #1052 moved scanline gaps and other surface cosmetics (phosphor softening, brightness and fine-tuning dials) from those provider options onto Display Surface options. Later CRT effects (phosphor glow, aperture grille / shadow mask, curvature, presets) are the scope of the GPU CRT display shaders story #1054 and live on the Display Surface.
 - GPU frame providers. Allowed in the UI redo as `IFrameProvider<ICompositeSignal>` implementations, with the CPU providers and their goldens as the reference (decided Q5).
 - An every-frame queue in the main API. The main API stays latest-frame only; recording uses a separate recorder (§11.6, decided Q4).
 - Treating `VideoWindow` as a throwaway debug-only display. It is the unified machine window: the running machine's main UI and control surface (§11.1, #1026).
@@ -121,7 +121,7 @@ flowchart LR
       NTSC["NtscFrameProvider"]
       RGBP["RgbFrameProvider"]
     end
-    SURF["Planned Display Surface (#1052)<br/>CRT / LCD-LED / none<br/>true-resolution stream (#738)"]
+    SURF["Display Surface (#1052)<br/>CRT / LCD-LED / direct<br/>true-resolution stream (#738)"]
   end
 
   subgraph Consumers["Layer 4: consumers"]
@@ -156,7 +156,7 @@ flowchart LR
   SURF --> SS
 ```
 
-The Display Surface node is planned (#1052). On `main` today the frame providers double scanlines themselves and hand 560×384 BGRA to consumers, so the implemented path is still provider → consumer.
+The Display Surface node is implemented (#1052). Frame providers hand true-resolution BGRA to subscribers, and each subscriber applies its own surface.
 
 The layers have these responsibilities:
 
@@ -165,9 +165,9 @@ The layers have these responsibilities:
 | 1a. Video device, hot side (`VideoDevice`, plus switch-owning devices such as `CharacterDevice` and the RGB card) | Emulator thread | Display soft-switch state. Appending each change to the switch log. At VBlank, snapshotting video memory and publishing the captured frame. Raising `FrameReady`. Answering floating-bus reads arithmetically. | Scan, generate signals, allocate, take a lock, or call consumer code other than `FrameReady` handlers. |
 | 1b. Video device, scanner (`IVideoScanner`, one per machine family) | Consumer side | Replaying the captured snapshot and switch log to work out, fetch by fetch, which bytes the video circuit read and in which mode, after character generation. | Read live RAM or live switches. It only sees the captured frame. |
 | 2. Output connector (`IVideoSignalSource<TSignal>`) | Consumer side | Turning the scan into the signal on one jack: composite dots and burst, or RGB pixels. | Know about monitors, phosphors, or color decoding. |
-| 3. Frame provider (`IFrameProvider<TSignal>`) | Consumer side | Turning a signal into BGRA the way a given monitor would show it. Stateless and shared. On `main` today this also doubles each scanline. | Know about machines, modes, text, or soft switches. It only sees the signal. |
-| Display Surface (planned, #1052) | Subscriber side | Presenting a true-resolution decoded frame on a CRT surface (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), an LCD/LED surface (crisp scaling), or no surface (direct/headless). Optional GPU CRT shaders (#1054) would run here. | Decode the machine signal, or bake one subscriber's surface choice into the shared decoded frame. |
-| 4. Consumer | Its own thread | Choosing an output and a frame provider, presenting pixels, disposing leases promptly, marshaling to its own thread. After #1052, also choosing a Display Surface. | Hold a lease across frames, cache machine internals, or block inside `FrameReady`. |
+| 3. Frame provider (`IFrameProvider<TSignal>`) | Consumer side | Turning a signal into true-resolution BGRA. Stateless and shared. | Know about machines, modes, text, or soft switches. It only sees the signal. Scanline doubling and surface cosmetics stay off this layer. |
+| Display Surface (#1052) | Subscriber side | Presenting a true-resolution decoded frame on a CRT surface (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), an LCD/LED surface (crisp true-resolution pixels), or a direct surface (headless). Optional GPU CRT shaders (#1054) plug into `IDisplaySurface`. | Decode the machine signal, or bake one subscriber's surface choice into the shared decoded frame. |
+| 4. Consumer | Its own thread | Choosing an output, a frame provider, and a Display Surface, presenting pixels, disposing leases promptly, marshaling to its own thread. | Hold a lease across frames, cache machine internals, or block inside `FrameReady`. |
 
 **Why the hot thread can stay out of it.** The Apple IIe video circuit was *not* independent of the CPU. It shared RAM and the bus with the 6502, fetching a display byte on the alternate clock phase of every CPU cycle. That shared fetch is exactly why floating-bus reads return video data. The IIgs VGC is more independent but is still clock-locked to the system. We can move the work off the hot thread because the output is fully determined by two things: memory contents and the cycle-stamped switch history. The emulator records those cheaply, and everything else is a pure function of the record. The one hardware interaction that must happen on the hot thread, the floating bus, is computed arithmetically from the cycle count (§8.1.6), with no scanner running there.
 
@@ -393,7 +393,6 @@ public readonly record struct VideoFrameGeometry(int Width, int Height, int Stri
 /// with crisp text (MonochromeTextLines = true) and crisp lo-res (CrispLoRes = true).
 public abstract record FrameProviderOptions
 {
-    public bool ScanlineGaps { get; init; }   // cosmetic; false = exact
 }
 
 public sealed record MonochromeOptions : FrameProviderOptions
@@ -414,8 +413,16 @@ public sealed record NtscOptions : FrameProviderOptions
 
 public sealed record RgbOptions : FrameProviderOptions
 {
-    public float Brightness { get; init; } = 1.0f;                            // 1.0 = exact pass-through
     public Video7HiResDecode HiResDecode { get; init; } = Video7HiResDecode.SelectiveFill;
+}
+
+public sealed record DisplaySurfaceOptions
+{
+    public DisplaySurfaceKind Kind { get; init; } = DisplaySurfaceKind.Crt;
+    public bool ScanlineGaps { get; init; }                                   // CRT cosmetic; false = exact
+    public bool PhosphorSoftening { get; init; } = true;                      // CRT RGB text softening
+    public float Brightness { get; init; } = 1.0f;                            // 1.0 = exact pass-through
+    public float Contrast { get; init; } = 1.0f;                              // 1.0 = exact pass-through
 }
 
 public enum Video7HiResDecode : byte { SelectiveFill, PairFill, IsolatedBit }
@@ -698,7 +705,7 @@ The manuals also set HIRES, clear MIXED, and set 80STORE before these sequences.
 
 #### 8.2.4 Output geometry
 
-Every mode emits one `RgbSignal` of **560×192**, stride 560, finished BGRA8888, alpha `0xFF`. The card's pixel clock is the IIe 14.318 MHz dot clock, and 560 is the active-line width already used by `Composite560Out`. Narrower modes are expanded onto that grid so every mode shares one frame size. The signal stays the card's own scanlines. On `main` today, `RgbFrameProvider` doubles each of those scanlines, the same inherent line doubling the composite monitors use, so a 560×192 `RgbSignal` becomes a 560×384 frame (§9.1, #1046). A later progressive 15 kHz RGB signal, including a 200-line IIgs Super Hi-Res signal, is doubled the same way: output height is twice the source height. #1052 plans to move that doubling, and the other surface cosmetics, from the frame providers to the Display Surface so the decoder stays at true resolution.
+Every mode emits one `RgbSignal` of **560×192**, stride 560, finished BGRA8888, alpha `0xFF`. The card's pixel clock is the IIe 14.318 MHz dot clock, and 560 is the active-line width already used by `Composite560Out`. Narrower modes are expanded onto that grid so every mode shares one frame size. The signal stays the card's own scanlines. `RgbFrameProvider` copies that true-resolution frame. The default CRT Display Surface then doubles each scanline, so a 560×192 decoded frame becomes a 560×384 presented picture. A later progressive 15 kHz RGB signal, including a 200-line IIgs Super Hi-Res signal, is doubled the same way on the CRT surface: presented height is twice the source height. LCD/LED and direct surfaces keep the decoded height.
 
 | Mode | Native layout | Expansion onto 560×192 |
 |---|---|---|
@@ -805,7 +812,7 @@ The 65832's video hardware isn't defined yet. It plugs in with its own captured 
 |---|---|---|
 | `GreyscaleFrameProvider` (white phosphor), `GreenscaleFrameProvider`, `AmberscaleFrameProvider` | `ICompositeSignal` | Default `MonochromeMode.RawDots`: each dot on → phosphor color, off → black. Burst is ignored, as on a real monochrome monitor. Lo-res and hi-res show as their dot patterns ("greenscale"), not as flat shades. Optional `MonochromeMode.Shaded` takes Rec. 601 luminance from the default NTSC picture on color-burst rows (crisp lo-res, hi-res correction, filtered YIQ otherwise) and interpolates between background and phosphor. Burst-off rows stay raw dots. Crisp text (`MonochromeTextLines`, default on) keeps mixed-mode text rows as raw dots in shaded mode. |
 | `NtscFrameProvider` | `ICompositeSignal` | Default decoder is `NtscDecoder.FilteredYiq`. `NtscDecoder.FourDotWindow` stays available as an optional fast/legacy mode. Decode is per row, using the per-scanline mode signals `ScanlineFlags.Text` and `ScanlineFlags.LoRes`. Crisp text (`MonochromeTextLines`) and crisp lo-res (`CrispLoRes`) are both ON by default and can be turned OFF for a purist picture. Lines without burst: white monochrome, because the monitor's color killer disables chroma. |
-| `RgbFrameProvider` | `IRgbSignal` | Copies the output's finished BGRA and doubles each scanline, the same as the composite monitors. Reserved cosmetic options (`RgbOptions`: brightness, scanline gaps) currently enforce defaults (`1.0f` brightness, scanline gaps off) and throw `NotSupportedException` if overridden, so the provider outputs an exact copy of each doubled line. `HiResDecode` defaults to selective fill and can recolor 6-color hi-res fetches. Text fetches soften pure black `0xFF000000` to `0xFF101010` and pure white `0xFFFFFFFF` to `0xFFF0F0F0` (§8.2.5) on both copies of a text line. Graphics fetches keep the output's pixels. It never maps the 16-color table. |
+| `RgbFrameProvider` | `IRgbSignal` | Copies the output's finished BGRA at true resolution. `HiResDecode` defaults to selective fill and can recolor 6-color hi-res fetches. Text softening, scanline doubling, brightness, and scanline gaps live on the Display Surface. Graphics fetches keep the output's pixels. It never maps the 16-color table. |
 
 **`NtscFrameProvider` v1 algorithm:**
 
@@ -816,7 +823,7 @@ The 65832's video hardware isn't defined yet. It plugs in with its own captured 
 - Palette and phosphor values move from `DisplayColors` into the providers.
 - Color-killer lag is still reserved.
 
-**Output geometry:** composite input becomes 560×384, with each scanline doubled, the same frame size the window shows today. RGB input is doubled the same way: a 560×192 `RgbSignal` becomes 560×384, and any other progressive 15 kHz RGB height becomes twice that height. Text softening applies on both copies of a doubled text line. That doubling and text softening are provider behavior on `main` today, while brightness and scanline gaps remain reserved options (providers enforce `1.0f` brightness and gaps off and throw `NotSupportedException` otherwise). #1052 plans to move doubling and those surface cosmetics to the Display Surface, leaving the providers at true resolution (560×192 for Pocket2 composite and RGB).
+**Output geometry:** composite and RGB providers write true-resolution frames (560×192 for Pocket2). The default CRT Display Surface doubles each scanline to 560×384, the same picture the window showed before #1052. LCD/LED presents the true-resolution frame and stretches it to the same picture area. Direct subscribers consume the decoded frame as-is. Text softening applies on the CRT surface for RGB text fetches, on both copies of a doubled text line. Brightness, contrast, and scanline gaps are Display Surface options.
 
 ### 9.2 Behavior changes from `main`
 
@@ -963,9 +970,9 @@ Measured 2026-11-11 on the box (Release, `Pocket2VideoRenderer` as on `main`, ra
 | Emulator-thread render, scan, or generation cost | ~2.7% at 1× (#377 renders there) | 0 | Emulator |
 | Scan with switch replay (`Pocket2VideoScanner`) | — (new) | ≤ 40 µs (target, measured in step 5) | Consumer, once per sequence |
 | `Composite560Out` signal | — (new) | ≤ 40 µs | Consumer, once per (sequence, output) |
-| Greyscale/greenscale/amberscale provide (560×384) | — (new) | ≤ 120 µs | Consumer, once per (sequence, output, provider) |
-| NTSC provide (560×384), four-dot | — (new) | ≤ 400 µs | Consumer |
-| NTSC provide (560×384), filtered | — (new) | ≤ 1350 µs; many lone pieces ≤ 1250 µs | Consumer |
+| Greyscale/greenscale/amberscale provide (560×192) | — (new) | ≤ 120 µs | Consumer, once per (sequence, output, provider) |
+| NTSC provide (560×192), four-dot | — (new) | ≤ 400 µs | Consumer |
+| NTSC provide (560×192), filtered | — (new) | ≤ 1350 µs; many lone pieces ≤ 1250 µs | Consumer |
 | End to end (scan + signal + provide), Text40 | 182 µs (render) | ≤ 182 µs | Consumer |
 | End to end, Text80 | 243 µs | ≤ 243 µs | Consumer |
 | End to end, HiRes | 452 µs | ≤ 900 µs | Consumer |
@@ -1029,7 +1036,7 @@ All tests run without Avalonia except the `VideoWindow` ones. Each test runs on 
 26. **Layering.** An architecture test asserts that `BadMango.Emulator.Rendering` and `BadMango.Emulator.Devices` don't reference any `Avalonia*` assembly.
 27. **Write-log hook (reserved).** In v1, `CapturedFrame.WriteLog` is always empty and capture cost is unchanged. A test hands the scanner a captured frame with a synthetic write log (a line rewritten mid-frame) and asserts the lines above the write show the old bytes and the lines below show the new ones, so the merge in §7.3 works before any capture records writes.
 28. **Provider options.** Each phosphor and RGB provider's default `Options` equals its exact options. The default NTSC options are filtered YIQ with crisp text and crisp lo-res. Frame goldens are pinned to the option set they name. Two consumers with equal options share one provided frame; different options get separate cache entries. Constructing a provider with a not-yet-implemented option throws `NotSupportedException`.
-29. **RGB outputs emit finished BGRA.** `RgbOut` maps each Video-7 color number through the table in §8.2.6 (golden per mode). `RgbSignal` stays 560×192. `RgbFrameProvider` with exact `RgbOptions` doubles each scanline and returns graphics pixels bit-for-bit on both copies. On text fetches it softens black to `0xFF101010` and white to `0xFFF0F0F0` on both copies. The `RgbSignal` pixels themselves stay the §8.2.6 table.
+29. **RGB outputs emit finished BGRA.** `RgbOut` maps each Video-7 color number through the table in §8.2.6 (golden per mode). `RgbSignal` stays 560×192. `RgbFrameProvider` copies that true-resolution frame. The default CRT Display Surface doubles each scanline and returns graphics pixels bit-for-bit on both copies. On text fetches it softens black to `0xFF101010` and white to `0xFFF0F0F0` on both copies. The `RgbSignal` pixels themselves stay the §8.2.6 table.
 30. **Recorder.** With the recorder on and a deliberately slow drain, every published sequence is either recorded or counted in `RecorderDroppedFrames`, none twice, and the emulator thread never blocks or allocates. With it off, no slot is ever pinned.
 31. **Lease safety.**
     - Two consumers hold the same cached frame; one disposes its lease twice and also disposes a copy. The other's `Pixels` stays valid and the buffer isn't freed until it disposes.
@@ -1069,7 +1076,7 @@ Each step builds and tests green on its own (`dotnet build BackPocketEmulator.sl
 
 Shaded monochrome (#1035) is also on `main`: `MonochromeOptions.Mode` defaults to `MonochromeMode.RawDots`, shaded mode is opt-in, and burst-off rows stay raw dots.
 
-Later, independent of the steps above: the beam-racing write log (§7.2.1), the every-frame recorder (§11.6), the Display Surface (#1052), streamable signals and frames (#738 / #987), and GPU CRT display shaders (#1054).
+The Display Surface (#1052) is implemented: providers decode at true resolution, and CRT, LCD/LED, and direct surfaces present that frame. Later, independent of the steps above: the beam-racing write log (§7.2.1), the every-frame recorder (§11.6), streamable signals and frames (#738 / #987), and GPU CRT display shaders (#1054).
 
 **Reuse from PR #377's branch (`copilot/decouple-frame-production`):**
 
@@ -1132,14 +1139,14 @@ None. Every question raised by this PRD so far is decided or deferred.
 
 | # | Decision | Notes |
 |---|---|---|
-| RGB scanlines | **The RGB monitor doubles each scanline to 560×384**, the same inherent line doubling the composite monitors use. `RgbSignal` stays 560×192. Text softening from #985 applies to both copies of a text line. | Implemented by #1046 / PR #1047. See §8.2.4, §9.1. |
+| RGB scanlines | **The RGB decoder stays 560×192.** The default CRT Display Surface doubles each scanline to 560×384. Text softening from #985 applies on that CRT surface, on both copies of a text line. | #1046 doubled in the provider; #1052 moved doubling to the Display Surface. See §8.2.4, §9.1. |
 | Shaded monochrome | **Shaded monochrome is opt-in.** Raw dots stay the default (`MonochromeMode.RawDots`). Burst-off rows stay raw dots even in shaded mode. Crisp text applies only in shaded mode. | Implemented by #1035 / PR #1051. See §7.5, §9.1, §11.1, §11.2. |
+| Display Surface | **#1052** implements a subscriber-side Display Surface after true-resolution decode: CRT (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), LCD/LED (crisp true-resolution pixels), or direct/headless. | See §1, §4, §6. |
 
 ### Planned (not yet implemented)
 
 | # | Item | Notes |
 |---|---|---|
-| Display Surface | **#1052** plans a subscriber-side Display Surface after true-resolution decode: CRT (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), LCD/LED (crisp scaling), or none (direct/headless). | Not decided behavior on `main`. Today the frame providers double scanlines themselves. See §1, §4, §6. |
 | Streaming | **#738 / #987** plan a streamable true-resolution shape so each subscriber can choose its own surface presentation. Host contracts already exist in `Host.Contracts/Presentation/`. | This PRD does not write the streaming spec. See §11.3. |
 | GPU CRT shaders | **#1054** plans optional GPU CRT display shaders (phosphor glow, curvature, shadow mask, presets) on the CRT Display Surface. | See §4. |
 

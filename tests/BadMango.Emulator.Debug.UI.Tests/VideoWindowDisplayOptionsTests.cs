@@ -531,17 +531,7 @@ public sealed class VideoWindowDisplayOptionsTests
         Assert.That(composite.TryAcquireLatestFrame(provider, out VideoFrame frame), Is.True);
         using (frame)
         {
-            int width = frame.Info.Width;
-            int height = frame.Info.Height;
-            int stride = frame.Info.Stride;
-            var pixels = new uint[width * height];
-            ReadOnlySpan<uint> source = frame.Pixels.Span;
-            for (int y = 0; y < height; y++)
-            {
-                source.Slice(y * stride, width).CopyTo(pixels.AsSpan(y * width, width));
-            }
-
-            return pixels;
+            return PresentDefaultCrt(frame);
         }
     }
 
@@ -551,18 +541,27 @@ public sealed class VideoWindowDisplayOptionsTests
         Assert.That(composite.TryAcquireLatestFrame(provider, out VideoFrame frame), Is.True);
         using (frame)
         {
-            int width = frame.Info.Width;
-            int height = frame.Info.Height;
-            int stride = frame.Info.Stride;
-            var pixels = new uint[width * height];
-            ReadOnlySpan<uint> source = frame.Pixels.Span;
-            for (int y = 0; y < height; y++)
-            {
-                source.Slice(y * stride, width).CopyTo(pixels.AsSpan(y * width, width));
-            }
-
-            return pixels;
+            return PresentDefaultCrt(frame);
         }
+    }
+
+    private static uint[] PresentDefaultCrt(VideoFrame frame)
+    {
+        var geometry = new VideoFrameGeometry(frame.Info.Width, frame.Info.Height, frame.Info.Stride);
+        uint[] presented = DisplaySurfaces.Apply(
+            new CrtDisplaySurface(),
+            frame.Pixels.Span,
+            geometry,
+            DisplayFrameHints.None,
+            out VideoFrameGeometry presentedGeometry);
+        var tight = new uint[presentedGeometry.Width * presentedGeometry.Height];
+        for (int y = 0; y < presentedGeometry.Height; y++)
+        {
+            presented.AsSpan(y * presentedGeometry.Stride, presentedGeometry.Width)
+                .CopyTo(tight.AsSpan(y * presentedGeometry.Width, presentedGeometry.Width));
+        }
+
+        return tight;
     }
 
     private static void WriteIo(IMachine machine, ushort address) => Write(machine, address, 0);

@@ -79,11 +79,12 @@ public sealed class TextModeParityTests
         (string colorKey, IFrameProvider<ICompositeSignal> provider) = FrameGoldenHelper.Phosphors.First(pair => pair.Provider.Id == providerId);
         GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
-        var actual = new uint[geometry.Stride * geometry.Height];
-        provider.Provide(signal, actual);
+        var decoded = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, decoded);
+        uint[] actual = FrameGoldenHelper.PresentDefaultCrt(decoded, geometry, hints: null, out VideoFrameGeometry presented);
         uint[] expected = ReferenceGoldenHelper.LoadReferenceFrame(mode, isPage2, colorKey, useAltCharSet, flashOn);
         string name = $"{mode}_{(isPage2 ? "p2" : "p1")}_{colorKey}_{(useAltCharSet ? "altchar1" : "altchar0")}_{(flashOn ? "flash1" : "flash0")}_{provider.Id}";
-        FrameGoldenHelper.AssertSamePixels(actual, expected, geometry.Width, name);
+        FrameGoldenHelper.AssertSamePixels(actual, expected, presented.Width, name);
     }
 
     /// <summary>
@@ -99,8 +100,9 @@ public sealed class TextModeParityTests
         (string colorKey, IFrameProvider<ICompositeSignal> provider) = FrameGoldenHelper.Phosphors.First(pair => pair.Provider.Id == providerId);
         GoldenCompositeSignal signal = FrameGoldenHelper.LoadSignal(signalPath);
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
-        var actual = new uint[geometry.Stride * geometry.Height];
-        provider.Provide(signal, actual);
+        var decoded = new uint[geometry.Stride * geometry.Height];
+        provider.Provide(signal, decoded);
+        uint[] actual = FrameGoldenHelper.PresentDefaultCrt(decoded, geometry, hints: null, out _);
         uint[] reference = ReferenceGoldenHelper.LoadReferenceFrame(mode, isPage2, colorKey, useAltCharSet, flashOn);
         uint phosphor = provider.Id switch
         {

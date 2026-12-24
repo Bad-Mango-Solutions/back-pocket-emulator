@@ -27,16 +27,15 @@ public sealed class FrameProviderRulesTests
         var amberscale = new AmberscaleFrameProvider();
         var ntsc = new NtscFrameProvider();
         var rgb = new RgbFrameProvider();
-        var explicitMonochrome = new GreyscaleFrameProvider(new MonochromeOptions { ScanlineGaps = false });
+        var explicitMonochrome = new GreyscaleFrameProvider(new MonochromeOptions());
         var explicitNtsc = new NtscFrameProvider(new NtscOptions
         {
             Decoder = NtscDecoder.FilteredYiq,
             ColorKillerLagLines = 0,
-            ScanlineGaps = false,
             MonochromeTextLines = true,
             CrispLoRes = true,
         });
-        var explicitRgb = new RgbFrameProvider(new RgbOptions { Brightness = 1.0f, ScanlineGaps = false });
+        var explicitRgb = new RgbFrameProvider(new RgbOptions());
 
         Assert.Multiple(() =>
         {
@@ -68,9 +67,8 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// Scanline gaps, NTSC lag, an undefined NTSC decoder, and a non-1 RGB brightness are rejected
-    /// at construction and by <c>With</c>. <see cref="NtscDecoder.FilteredYiq"/> and crisp text lines
-    /// are accepted.
+    /// NTSC lag and an undefined NTSC decoder are rejected at construction and by <c>With</c>.
+    /// <see cref="NtscDecoder.FilteredYiq"/> and crisp text lines are accepted.
     /// </summary>
     [Test]
     public void NonExactOptions_ThrowNotSupportedException_AndWithReturnsANewInstance()
@@ -80,7 +78,6 @@ public sealed class FrameProviderRulesTests
         var amberscale = new AmberscaleFrameProvider();
         var ntsc = new NtscFrameProvider();
         var rgb = new RgbFrameProvider();
-        var gaps = new MonochromeOptions { ScanlineGaps = true };
         GreyscaleFrameProvider greyscaleCopy = greyscale.With(new MonochromeOptions());
         GreenscaleFrameProvider greenscaleCopy = greenscale.With(new MonochromeOptions());
         AmberscaleFrameProvider amberscaleCopy = amberscale.With(new MonochromeOptions());
@@ -97,12 +94,6 @@ public sealed class FrameProviderRulesTests
             Assert.That(greyscaleCopy.Options, Is.EqualTo(greyscale.Options));
             Assert.That(ntscCopy.Options, Is.EqualTo(ntsc.Options));
             Assert.That(rgbCopy.Options, Is.EqualTo(rgb.Options));
-            Assert.Throws<NotSupportedException>(() => new GreyscaleFrameProvider(gaps));
-            Assert.Throws<NotSupportedException>(() => new GreenscaleFrameProvider(gaps));
-            Assert.Throws<NotSupportedException>(() => new AmberscaleFrameProvider(gaps));
-            Assert.Throws<NotSupportedException>(() => greyscale.With(gaps));
-            Assert.Throws<NotSupportedException>(() => greenscale.With(gaps));
-            Assert.Throws<NotSupportedException>(() => amberscale.With(gaps));
             Assert.Throws<NotSupportedException>(() => new GreyscaleFrameProvider(new MonochromeOptions { Mode = (MonochromeMode)255 }));
             Assert.DoesNotThrow(() => new GreyscaleFrameProvider(new MonochromeOptions { Mode = MonochromeMode.Shaded }));
             Assert.DoesNotThrow(() => new GreenscaleFrameProvider(new MonochromeOptions
@@ -111,16 +102,10 @@ public sealed class FrameProviderRulesTests
                 MonochromeTextLines = false,
             }));
             Assert.DoesNotThrow(() => new AmberscaleFrameProvider(new MonochromeOptions { Mode = MonochromeMode.Shaded }));
-            Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ScanlineGaps = true }));
             Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ColorKillerLagLines = 3 }));
             Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { ColorKillerLagLines = -1 }));
             Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions { Decoder = (NtscDecoder)255 }));
             Assert.Throws<NotSupportedException>(() => ntsc.With(new NtscOptions { Decoder = (NtscDecoder)255 }));
-            Assert.Throws<NotSupportedException>(() => new NtscFrameProvider(new NtscOptions
-            {
-                Decoder = NtscDecoder.FilteredYiq,
-                ScanlineGaps = true,
-            }));
             var yiq = new NtscFrameProvider(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
             NtscFrameProvider yiqFromWith = ntsc.With(new NtscOptions { Decoder = NtscDecoder.FilteredYiq });
             Assert.That(yiq, Is.Not.SameAs(ntsc));
@@ -154,15 +139,11 @@ public sealed class FrameProviderRulesTests
             Assert.That(((NtscOptions)yiq.Options).MonochromeTextLines, Is.True);
             Assert.That(((NtscOptions)ntsc.Options).CrispLoRes, Is.True);
             Assert.That(((NtscOptions)yiq.Options).Decoder, Is.EqualTo(NtscDecoder.FilteredYiq));
-            Assert.Throws<NotSupportedException>(() => ntsc.With(new NtscOptions { ColorKillerLagLines = 3, ScanlineGaps = true }));
+            Assert.Throws<NotSupportedException>(() => ntsc.With(new NtscOptions { ColorKillerLagLines = 3 }));
             Assert.Throws<ArgumentNullException>(() => new NtscFrameProvider(null!));
             Assert.Throws<ArgumentNullException>(() => ntsc.With(null!));
-            Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { ScanlineGaps = true }));
-            Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { Brightness = 0.5f }));
             Assert.DoesNotThrow(() => new RgbFrameProvider(new RgbOptions { HiResDecode = Video7HiResDecode.PairFill }));
             Assert.DoesNotThrow(() => new RgbFrameProvider(new RgbOptions { HiResDecode = Video7HiResDecode.IsolatedBit }));
-            Assert.Throws<NotSupportedException>(() => new RgbFrameProvider(new RgbOptions { Brightness = 1.5f, ScanlineGaps = true }));
-            Assert.Throws<NotSupportedException>(() => rgb.With(new RgbOptions { Brightness = 0.25f }));
             Assert.That(greyscale.Options, Is.EqualTo(new MonochromeOptions()));
             Assert.That(ntsc.Options, Is.EqualTo(new NtscOptions()));
             Assert.That(rgb.Options, Is.EqualTo(new RgbOptions()));
@@ -170,11 +151,11 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// A composite signal is 560 dots wide and twice as tall, with stride equal to the width.
-    /// An RGB signal keeps its width and stride, and its height is doubled.
+    /// A composite signal is 560 dots wide and 192 lines tall, with stride equal to the width.
+    /// An RGB signal keeps its width, height, and stride.
     /// </summary>
     [Test]
-    public void OutputGeometry_DoublesCompositeAndRgbScanlines()
+    public void OutputGeometry_KeepsTrueResolution()
     {
         GoldenCompositeSignal composite = GoldenCompositeSignal.ExerciseFrame();
         var greyscale = new GreyscaleFrameProvider();
@@ -189,23 +170,23 @@ public sealed class FrameProviderRulesTests
         Assert.Multiple(() =>
         {
             Assert.That(geometry.Width, Is.EqualTo(Composite560Signal.ActiveDotsPerLine));
-            Assert.That(geometry.Height, Is.EqualTo(ScannerAddress.DisplayLines * FrameOutput.CompositeScanlineRepeat));
+            Assert.That(geometry.Height, Is.EqualTo(ScannerAddress.DisplayLines));
             Assert.That(geometry.Stride, Is.EqualTo(geometry.Width));
             Assert.That(rgbGeometry.Width, Is.EqualTo(padded.Width));
-            Assert.That(rgbGeometry.Height, Is.EqualTo(padded.Height * RgbFrameProvider.ScanlineRepeat));
+            Assert.That(rgbGeometry.Height, Is.EqualTo(padded.Height));
             Assert.That(rgbGeometry.Stride, Is.EqualTo(padded.Stride));
             Assert.That(rgbGeometry.Stride, Is.GreaterThan(rgbGeometry.Width));
             Assert.That(pocketGeometry.Width, Is.EqualTo(560));
-            Assert.That(pocketGeometry.Height, Is.EqualTo(384));
+            Assert.That(pocketGeometry.Height, Is.EqualTo(192));
             Assert.That(pocketGeometry.Stride, Is.EqualTo(560));
             Assert.That(superGeometry.Width, Is.EqualTo(560));
-            Assert.That(superGeometry.Height, Is.EqualTo(400));
+            Assert.That(superGeometry.Height, Is.EqualTo(200));
             Assert.That(superGeometry.Stride, Is.EqualTo(560));
         });
     }
 
     /// <summary>
-    /// One on dot becomes the phosphor on both doubled rows, and every other pixel is background.
+    /// One on dot becomes the phosphor on the true-resolution row, and every other pixel is background.
     /// </summary>
     /// <param name="dot">The dot index that is on.</param>
     [TestCase(0)]
@@ -218,7 +199,7 @@ public sealed class FrameProviderRulesTests
     [TestCase(511)]
     [TestCase(512)]
     [TestCase(559)]
-    public void OnDot_IsPhosphorOnBothRows(int dot)
+    public void OnDot_IsPhosphorOnTheDecodedRow(int dot)
     {
         (IFrameProvider<ICompositeSignal> Provider, uint Phosphor, uint Background)[] monitors =
         [
@@ -248,9 +229,8 @@ public sealed class FrameProviderRulesTests
                     }
                 }
 
-                Assert.That(phosphorCount, Is.EqualTo(FrameOutput.CompositeScanlineRepeat), provider.Id);
+                Assert.That(phosphorCount, Is.EqualTo(1), provider.Id);
                 Assert.That(pixels[dot], Is.EqualTo(phosphor), provider.Id);
-                Assert.That(pixels[dot + geometry.Stride], Is.EqualTo(phosphor), provider.Id);
             }
         });
     }
@@ -281,7 +261,7 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// RGB copies finished pixels onto both doubled rows and does not replace padding in the destination.
+    /// RGB copies finished pixels at true resolution and does not replace padding in the destination.
     /// </summary>
     [Test]
     public void RgbProvider_CopiesActivePixels_AndLeavesPaddingUntouched()
@@ -298,7 +278,7 @@ public sealed class FrameProviderRulesTests
         {
             for (int y = 0; y < geometry.Height; y++)
             {
-                int sourceY = y / RgbFrameProvider.ScanlineRepeat;
+                int sourceY = y;
                 for (int x = 0; x < geometry.Stride; x++)
                 {
                     int index = (y * geometry.Stride) + x;
@@ -312,8 +292,8 @@ public sealed class FrameProviderRulesTests
     }
 
     /// <summary>
-    /// A patterned RGB frame is returned unchanged on both copies of each scanline,
-    /// including alpha and colors outside the Apple II palette.
+    /// A patterned RGB frame is returned unchanged at true resolution,
+    /// including alpha and colors outside the II palette.
     /// </summary>
     [Test]
     public void RgbProvider_PassesPixelsThroughUnchanged()
@@ -324,15 +304,15 @@ public sealed class FrameProviderRulesTests
             VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
             var destination = new uint[geometry.Stride * geometry.Height];
             provider.Provide(signal, destination);
-            Assert.That(destination, Is.EqualTo(DoubleScanlines(signal)), $"{geometry.Width}x{geometry.Height}");
+            Assert.That(destination, Is.EqualTo(signal.Pixels.ToArray()), $"{geometry.Width}x{geometry.Height}");
         }
     }
 
     /// <summary>
-    /// Each source scanline is written to two consecutive output rows, including a 200-line source.
+    /// Each source scanline is written once, including a 200-line source.
     /// </summary>
     [Test]
-    public void RgbProvider_WritesEachSourceScanlineTwice()
+    public void RgbProvider_WritesEachSourceScanlineOnce()
     {
         foreach (HandBuiltRgbSignal signal in new[] { HandBuiltRgbSignal.Pattern(), PocketRgb(), SuperHiResRgb() })
         {
@@ -340,14 +320,12 @@ public sealed class FrameProviderRulesTests
             VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
             var destination = new uint[geometry.Stride * geometry.Height];
             provider.Provide(signal, destination);
-            Assert.That(geometry.Height, Is.EqualTo(signal.Height * 2), $"{signal.Width}x{signal.Height}");
+            Assert.That(geometry.Height, Is.EqualTo(signal.Height), $"{signal.Width}x{signal.Height}");
             for (int y = 0; y < signal.Height; y++)
             {
                 uint[] source = signal.Pixels.Span.Slice(y * signal.Stride, signal.Width).ToArray();
-                uint[] first = destination.AsSpan(y * 2 * geometry.Stride, geometry.Width).ToArray();
-                uint[] second = destination.AsSpan(((y * 2) + 1) * geometry.Stride, geometry.Width).ToArray();
-                Assert.That(first, Is.EqualTo(source), $"first copy of line {y}");
-                Assert.That(second, Is.EqualTo(source), $"second copy of line {y}");
+                uint[] row = destination.AsSpan(y * geometry.Stride, geometry.Width).ToArray();
+                Assert.That(row, Is.EqualTo(source), $"line {y}");
             }
         }
     }
@@ -634,19 +612,6 @@ public sealed class FrameProviderRulesTests
         }
 
         return new HandBuiltRgbSignal(width, height, width, pixels);
-    }
-
-    private static uint[] DoubleScanlines(HandBuiltRgbSignal signal)
-    {
-        var doubled = new uint[signal.Stride * signal.Height * RgbFrameProvider.ScanlineRepeat];
-        uint[] source = signal.Pixels.ToArray();
-        for (int y = 0; y < signal.Height; y++)
-        {
-            Array.Copy(source, y * signal.Stride, doubled, y * 2 * signal.Stride, signal.Stride);
-            Array.Copy(source, y * signal.Stride, doubled, ((y * 2) + 1) * signal.Stride, signal.Stride);
-        }
-
-        return doubled;
     }
 
     private static GoldenCompositeSignal SingleDot(int dot, ScanlineFlags flags)
