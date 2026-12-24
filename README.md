@@ -161,6 +161,15 @@ Contributions are welcome! Please see our [Contributing Guide](CONTRIBUTING.md) 
 - **[Setup Guide](SETUP_GUIDE.md)** - Repository configuration and branch protection setup
 - **[Security Policy](.github/SECURITY.md)** - How to report security vulnerabilities
 
+## Support
+
+If this project has been useful to you, you can help keep it going:
+
+- [GitHub Sponsors](https://github.com/sponsors/jpactor)
+- [Buy Me a Coffee](https://buymeacoffee.com/7aomgvkpsz)
+- [Patreon](https://www.patreon.com/cw/JoshPactor)
+- [Ko-fi](https://ko-fi.com/F1F8158UA)
+
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
