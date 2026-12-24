@@ -118,6 +118,23 @@ public sealed class CrtShaderOptionsTests
     }
 
     /// <summary>
+    /// Selecting Custom keeps the current strengths even when they match a named preset.
+    /// </summary>
+    [Test]
+    public void WithPreset_Custom_KeepsStrengthsWithoutSnapping()
+    {
+        CrtShaderOptions custom = CrtShaderOptions.Classic.WithPreset(CrtShaderPreset.Custom);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(custom.Preset, Is.EqualTo(CrtShaderPreset.Custom));
+            Assert.That(custom.GlowStrength, Is.EqualTo(CrtShaderOptions.Classic.GlowStrength));
+            Assert.That(custom.CurvatureStrength, Is.EqualTo(CrtShaderOptions.Classic.CurvatureStrength));
+            Assert.That(custom.MaskStrength, Is.EqualTo(CrtShaderOptions.Classic.MaskStrength));
+        });
+    }
+
+    /// <summary>
     /// Integer percents map onto the 0.0..1.0 strength range used by #1060.
     /// </summary>
     [Test]

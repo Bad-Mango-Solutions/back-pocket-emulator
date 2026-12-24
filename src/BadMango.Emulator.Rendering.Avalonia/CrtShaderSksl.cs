@@ -30,8 +30,7 @@ internal static class CrtShaderSksl
         const float kMonoTint = 0.35;
 
         half4 sampleScreen(float2 srcPx) {
-            float2 maxPx = max(uSrcSize - float2(1.0), float2(0.0));
-            return uScreen.eval(clamp(srcPx, float2(0.0), maxPx));
+            return uScreen.eval(srcPx);
         }
 
         half3 glowKernel(float2 src, float radius) {

@@ -33,6 +33,8 @@ public sealed class CrtShaderRuntime : IDisposable
     private string? compileError;
     private bool compileAttempted;
     private bool disposed;
+    private bool disposeRequested;
+    private int drawLeases;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CrtShaderRuntime"/> class.
@@ -89,10 +91,49 @@ public sealed class CrtShaderRuntime : IDisposable
     }
 
     /// <summary>
+    /// Copies <paramref name="source"/> into a caller-owned Skia bitmap.
+    /// </summary>
+    /// <param name="source">The CRT surface bitmap.</param>
+    /// <returns>A snapshot that remains valid after the Avalonia bitmap is resized or disposed.</returns>
+    public SKBitmap CaptureSource(WriteableBitmap source)
+    {
+        ObjectDisposedException.ThrowIf(disposed || disposeRequested, this);
+        ArgumentNullException.ThrowIfNull(source);
+        PixelSize size = source.PixelSize;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(size.Width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(size.Height);
+        var snapshot = new SKBitmap(new SKImageInfo(size.Width, size.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
+        using ILockedFramebuffer framebuffer = source.Lock();
+        CopyFramebuffer(framebuffer, snapshot);
+        snapshot.NotifyPixelsChanged();
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Holds the runtime open until a queued custom draw finishes.
+    /// </summary>
+    public void AddDrawLease()
+    {
+        ObjectDisposedException.ThrowIf(disposed || disposeRequested, this);
+        Interlocked.Increment(ref drawLeases);
+    }
+
+    /// <summary>
+    /// Releases a queued custom draw lease and completes a deferred dispose when idle.
+    /// </summary>
+    public void ReleaseDrawLease()
+    {
+        if (Interlocked.Decrement(ref drawLeases) == 0 && disposeRequested)
+        {
+            DisposeCore();
+        }
+    }
+
+    /// <summary>
     /// Draws the CRT shader into <paramref name="canvas"/>.
     /// </summary>
     /// <param name="canvas">The destination canvas.</param>
-    /// <param name="source">The CRT surface bitmap.</param>
+    /// <param name="source">A snapshot of the CRT surface pixels.</param>
     /// <param name="logicalBounds">The logical destination rectangle in device-independent pixels.</param>
     /// <param name="renderScaling">The window render scaling. <c>1.0</c> is 96 DPI.</param>
     /// <param name="options">The subscriber shader options.</param>
@@ -103,7 +144,7 @@ public sealed class CrtShaderRuntime : IDisposable
     /// <returns><see langword="true"/> when the shader was drawn.</returns>
     public bool TryDraw(
         SKCanvas canvas,
-        WriteableBitmap source,
+        SKBitmap source,
         Rect logicalBounds,
         double renderScaling,
         CrtShaderOptions options,
@@ -123,18 +164,6 @@ public sealed class CrtShaderRuntime : IDisposable
         float scaling = renderScaling > 0.0 ? (float)renderScaling : 1.0f;
         int physicalWidth = Math.Max(1, (int)Math.Round(logicalBounds.Width * scaling));
         int physicalHeight = Math.Max(1, (int)Math.Round(logicalBounds.Height * scaling));
-        using SKShader? shader = CreateBoundShader(options, monochrome, physicalWidth, physicalHeight, scaling);
-        if (shader is null)
-        {
-            return false;
-        }
-
-        using var paint = new SKPaint
-        {
-            Shader = shader,
-            IsAntialias = false,
-        };
-
         var logicalRect = SKRect.Create(
             (float)logicalBounds.X,
             (float)logicalBounds.Y,
@@ -143,10 +172,35 @@ public sealed class CrtShaderRuntime : IDisposable
 
         if (grContext is null)
         {
-            return DrawRaster(canvas, paint, logicalRect, physicalWidth, physicalHeight);
+            using SKShader? rasterShader = CreateBoundShader(options, monochrome, physicalWidth, physicalHeight, scaling);
+            if (rasterShader is null)
+            {
+                return false;
+            }
+
+            using var rasterPaint = new SKPaint
+            {
+                Shader = rasterShader,
+                IsAntialias = false,
+            };
+            return DrawRaster(canvas, rasterPaint, logicalRect, physicalWidth, physicalHeight);
         }
 
-        canvas.DrawRect(logicalRect, paint);
+        // Avalonia custom-draw canvases evaluate the runtime shader in logical DIP coordinates.
+        int logicalWidth = Math.Max(1, (int)Math.Round(logicalBounds.Width));
+        int logicalHeight = Math.Max(1, (int)Math.Round(logicalBounds.Height));
+        using SKShader? gpuShader = CreateBoundShader(options, monochrome, logicalWidth, logicalHeight, 1f);
+        if (gpuShader is null)
+        {
+            return false;
+        }
+
+        using var gpuPaint = new SKPaint
+        {
+            Shader = gpuShader,
+            IsAntialias = false,
+        };
+        canvas.DrawRect(logicalRect, gpuPaint);
         return true;
     }
 
@@ -201,6 +255,15 @@ public sealed class CrtShaderRuntime : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        disposeRequested = true;
+        if (Volatile.Read(ref drawLeases) == 0)
+        {
+            DisposeCore();
+        }
+    }
+
+    private void DisposeCore()
+    {
         if (disposed)
         {
             return;
@@ -221,17 +284,19 @@ public sealed class CrtShaderRuntime : IDisposable
         disposed = true;
     }
 
-    private bool TryUpload(WriteableBitmap source)
+    private bool TryUpload(SKBitmap source)
     {
-        PixelSize size = source.PixelSize;
-        if (size.Width <= 0 || size.Height <= 0)
+        if (source.Width <= 0 || source.Height <= 0)
         {
             return false;
         }
 
-        using ILockedFramebuffer framebuffer = source.Lock();
-        EnsureSourceBitmap(size.Width, size.Height);
-        CopyFramebuffer(framebuffer, sourceBitmap!);
+        EnsureSourceBitmap(source.Width, source.Height);
+        if (!source.CopyTo(sourceBitmap))
+        {
+            return false;
+        }
+
         sourceBitmap!.NotifyPixelsChanged();
         sourceImage?.Dispose();
         sourceImage = SKImage.FromBitmap(sourceBitmap);

@@ -8,7 +8,6 @@ using BadMango.Emulator.Rendering;
 
 using global::Avalonia;
 using global::Avalonia.Media;
-using global::Avalonia.Media.Imaging;
 using global::Avalonia.Rendering.SceneGraph;
 using global::Avalonia.Skia;
 
@@ -20,18 +19,19 @@ using SkiaSharp;
 internal sealed class CrtShaderDrawOperation : ICustomDrawOperation
 {
     private readonly CrtShaderRuntime runtime;
-    private readonly WriteableBitmap source;
+    private readonly SKBitmap source;
     private readonly CrtShaderOptions options;
     private readonly double renderScaling;
     private readonly bool monochrome;
     private readonly Action<CrtShaderDrawStatus> onCompleted;
+    private bool disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CrtShaderDrawOperation"/> class.
     /// </summary>
     /// <param name="bounds">The logical destination bounds.</param>
     /// <param name="runtime">The subscriber-owned shader runtime.</param>
-    /// <param name="source">The CRT surface bitmap.</param>
+    /// <param name="source">A snapshot of the CRT surface bitmap.</param>
     /// <param name="options">The shader options.</param>
     /// <param name="renderScaling">The window render scaling.</param>
     /// <param name="monochrome">Whether the source uses a monochrome phosphor.</param>
@@ -39,7 +39,7 @@ internal sealed class CrtShaderDrawOperation : ICustomDrawOperation
     public CrtShaderDrawOperation(
         Rect bounds,
         CrtShaderRuntime runtime,
-        WriteableBitmap source,
+        SKBitmap source,
         CrtShaderOptions options,
         double renderScaling,
         bool monochrome,
@@ -52,6 +52,7 @@ internal sealed class CrtShaderDrawOperation : ICustomDrawOperation
         this.renderScaling = renderScaling;
         this.monochrome = monochrome;
         this.onCompleted = onCompleted;
+        runtime.AddDrawLease();
     }
 
     /// <inheritdoc />
@@ -95,6 +96,13 @@ internal sealed class CrtShaderDrawOperation : ICustomDrawOperation
     /// <inheritdoc />
     public void Dispose()
     {
-        // The runtime owns native resources; the operation itself holds none.
+        if (disposed)
+        {
+            return;
+        }
+
+        source.Dispose();
+        runtime.ReleaseDrawLease();
+        disposed = true;
     }
 }

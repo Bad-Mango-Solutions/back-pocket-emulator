@@ -112,6 +112,22 @@ public sealed class CrtShaderRuntimeTests
     }
 
     /// <summary>
+    /// Linear sampling keeps the last source column instead of blending it with its neighbor.
+    /// </summary>
+    [Test]
+    public void Raster_MaskOnly_PreservesLastColumn()
+    {
+        uint[] source = [0xFFFF0000, 0xFF0000FF];
+        var maskOnly = CrtShaderOptions.FromStrengths(0f, 0f, 0.01f, CrtMaskStyle.ApertureGrille);
+        uint[] drawn = Render(source, 2, 1, 2, 1, 1f, maskOnly);
+        uint last = drawn[1];
+        int lastBlue = (int)(last & 0xFFu);
+        int lastRed = (int)((last >> 16) & 0xFFu);
+
+        Assert.That(lastBlue, Is.GreaterThan(lastRed));
+    }
+
+    /// <summary>
     /// The shader accepts a CRT surface size other than 560×384.
     /// </summary>
     [Test]

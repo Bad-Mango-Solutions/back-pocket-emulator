@@ -2060,8 +2060,14 @@ public partial class VideoWindow : Window
     private void OnCrtShaderFallback(object? sender, CrtShaderDrawStatus status)
     {
         _ = sender;
-        if (status is CrtShaderDrawStatus.DrawnGpu or CrtShaderDrawStatus.DrawnRaster)
+        if (isClosed || status is CrtShaderDrawStatus.DrawnGpu or CrtShaderDrawStatus.DrawnRaster)
         {
+            return;
+        }
+
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnCrtShaderFallback(sender, status));
             return;
         }
 

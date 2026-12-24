@@ -265,14 +265,14 @@ public sealed record CrtShaderOptions
     }
 
     /// <summary>
-    /// Returns a copy that uses <paramref name="preset"/>. Custom keeps the current strengths.
+    /// Returns a copy that uses <paramref name="selectedPreset"/>. Custom keeps the current strengths.
     /// </summary>
-    /// <param name="preset">The preset to apply.</param>
+    /// <param name="selectedPreset">The preset to apply.</param>
     /// <returns>The named preset record, or this record marked Custom.</returns>
-    public CrtShaderOptions WithPreset(CrtShaderPreset preset) =>
-        preset == CrtShaderPreset.Custom
-            ? SnapPreset(this with { Preset = CrtShaderPreset.Custom })
-            : FromPreset(preset);
+    public CrtShaderOptions WithPreset(CrtShaderPreset selectedPreset) =>
+        selectedPreset == CrtShaderPreset.Custom
+            ? this with { Preset = CrtShaderPreset.Custom }
+            : FromPreset(selectedPreset);
 
     /// <summary>
     /// Returns a copy with a new glow strength. The preset becomes Custom unless the result matches a named preset.

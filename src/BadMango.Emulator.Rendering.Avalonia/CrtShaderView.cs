@@ -13,6 +13,8 @@ using global::Avalonia.Media.Imaging;
 
 using Serilog;
 
+using SkiaSharp;
+
 /// <summary>
 /// Picture control that issues one CRT shader custom draw operation.
 /// </summary>
@@ -129,11 +131,22 @@ public sealed class CrtShaderView : Control
         }
 
         CrtShaderRuntime shaderRuntime = EnsureRuntime();
+        SKBitmap snapshot;
+        try
+        {
+            snapshot = shaderRuntime.CaptureSource(source);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or ObjectDisposedException)
+        {
+            OnDrawCompleted(CrtShaderDrawStatus.DrawFailed);
+            return;
+        }
+
         double scaling = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
         var operation = new CrtShaderDrawOperation(
             new Rect(Bounds.Size),
             shaderRuntime,
-            source,
+            snapshot,
             options,
             scaling,
             Monochrome,
