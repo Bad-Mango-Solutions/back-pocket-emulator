@@ -15,7 +15,7 @@ using BadMango.Emulator.Devices.Interfaces;
 /// dot is <see cref="Background"/>. Burst is ignored. In <see cref="MonochromeMode.Shaded"/>,
 /// color-burst rows take Rec. 601 luminance from the default NTSC picture and interpolate
 /// between those colors; burst-off rows stay raw dots. Eight dots expand to eight pixels
-/// through a 256-entry table, and each scanline is written twice.
+/// through a 256-entry table, and each scanline is written once at true resolution.
 /// </remarks>
 public sealed class GreyscaleFrameProvider : IFrameProvider<ICompositeSignal>
 {
@@ -86,10 +86,10 @@ public sealed class GreyscaleFrameProvider : IFrameProvider<ICompositeSignal>
     public GreyscaleFrameProvider With(MonochromeOptions selection) => new(selection);
 
     /// <summary>
-    /// Gets the doubled-scanline geometry for <paramref name="signal"/>.
+    /// Gets the true-resolution geometry for <paramref name="signal"/>.
     /// </summary>
     /// <param name="signal">The composite signal being measured.</param>
-    /// <returns>The width, doubled height, and stride.</returns>
+    /// <returns>The width, height, and stride.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     public VideoFrameGeometry GetOutputGeometry(ICompositeSignal signal) =>
         FrameOutput.CompositeGeometry(signal);

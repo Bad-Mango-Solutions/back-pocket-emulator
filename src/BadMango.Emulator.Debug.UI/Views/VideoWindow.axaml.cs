@@ -6,6 +6,7 @@ namespace BadMango.Emulator.Debug.UI.Views;
 
 using System.Diagnostics;
 
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -75,6 +76,8 @@ public partial class VideoWindow : Window
     private const string AmberscaleMonitorId = "amberscale";
     private const string RawDotsLabel = "Raw dots";
     private const string ShadedLabel = "Shaded";
+    private const string CrtSurfaceLabel = "CRT";
+    private const string LcdSurfaceLabel = "LCD/LED";
 
     private readonly ILogger logger;
     private readonly DispatcherTimer fpsTimer;
@@ -120,6 +123,17 @@ public partial class VideoWindow : Window
     private MonochromeOptions cachedMonochromeOptions = new();
     private IFrameProvider<ICompositeSignal>? cachedMonochromeProvider;
     private string? cachedMonochromeMonitorId;
+    private DisplaySurfaceKind surfaceKind = DisplaySurfaceKind.Crt;
+    private bool surfaceScanlineGaps;
+    private bool surfacePhosphorSoftening = true;
+    private float surfaceBrightness = 1.0f;
+    private float surfaceContrast = 1.0f;
+    private DisplaySurfaceOptions cachedSurfaceOptions = DisplaySurfaceOptions.DefaultCrt;
+    private IDisplaySurface? cachedSurface;
+    private uint[] surfaceBuffer = [];
+    private bool[] hintBuffer = [];
+    private int presentedPictureWidth = CanonicalWidth;
+    private int presentedPictureHeight = CanonicalHeight;
 
     // Track Left/Right Alt state separately since Avalonia's KeyModifiers.Alt doesn't distinguish
     private bool leftAltPressed;
@@ -282,6 +296,31 @@ public partial class VideoWindow : Window
     /// Gets a value indicating whether mixed-mode text lines are drawn crisp in shaded mode.
     /// </summary>
     internal bool MonochromeTextLines => monochromeTextLines;
+
+    /// <summary>
+    /// Gets the current display surface kind.
+    /// </summary>
+    internal DisplaySurfaceKind SurfaceKind => surfaceKind;
+
+    /// <summary>
+    /// Gets a value indicating whether CRT scanline gaps are enabled.
+    /// </summary>
+    internal bool SurfaceScanlineGaps => surfaceScanlineGaps;
+
+    /// <summary>
+    /// Gets a value indicating whether CRT phosphor softening is enabled.
+    /// </summary>
+    internal bool SurfacePhosphorSoftening => surfacePhosphorSoftening;
+
+    /// <summary>
+    /// Gets the current surface brightness.
+    /// </summary>
+    internal float SurfaceBrightness => surfaceBrightness;
+
+    /// <summary>
+    /// Gets the current surface contrast.
+    /// </summary>
+    internal float SurfaceContrast => surfaceContrast;
 
     /// <summary>
     /// Gets the NTSC provider instance used for the current options, or <see langword="null"/>
@@ -596,6 +635,96 @@ public partial class VideoWindow : Window
         }
 
         monochromeTextLines = crisp;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets the display surface and re-presents the latest frame.
+    /// </summary>
+    /// <param name="kind">The surface technology to present.</param>
+    internal void SetSurfaceKind(DisplaySurfaceKind kind)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        surfaceKind = kind;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets CRT scanline gaps and re-presents the latest frame.
+    /// </summary>
+    /// <param name="enabled"><see langword="true"/> to darken the second copy of each CRT line.</param>
+    internal void SetSurfaceScanlineGaps(bool enabled)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        surfaceScanlineGaps = enabled;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets CRT phosphor softening and re-presents the latest frame.
+    /// </summary>
+    /// <param name="enabled"><see langword="true"/> to soften RGB text black and white.</param>
+    internal void SetSurfacePhosphorSoftening(bool enabled)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        surfacePhosphorSoftening = enabled;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets surface brightness and re-presents the latest frame.
+    /// </summary>
+    /// <param name="brightness">The brightness scale. <c>1.0</c> is identity.</param>
+    internal void SetSurfaceBrightness(float brightness)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        if (!float.IsFinite(brightness))
+        {
+            return;
+        }
+
+        surfaceBrightness = brightness < 0.0f ? 0.0f : brightness;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets surface contrast and re-presents the latest frame.
+    /// </summary>
+    /// <param name="contrast">The contrast scale. <c>1.0</c> is identity.</param>
+    internal void SetSurfaceContrast(float contrast)
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        if (!float.IsFinite(contrast))
+        {
+            return;
+        }
+
+        surfaceContrast = contrast < 0.0f ? 0.0f : contrast;
         SyncDisplayOptionsPanel();
         PresentLatestFrame();
     }
@@ -1001,14 +1130,37 @@ public partial class VideoWindow : Window
         acquireFrameVisitor.NtscProvider = ResolveNtscProvider();
         acquireFrameVisitor.RgbProvider = ResolveRgbProvider();
         acquireFrameVisitor.MonochromeProvider = ResolveMonochromeProvider();
+        acquireFrameVisitor.NeedHints = surfaceKind == DisplaySurfaceKind.Crt && surfacePhosphorSoftening;
+        acquireFrameVisitor.HintBuffer = hintBuffer;
         if (!selectedOutput.Accept(acquireFrameVisitor))
         {
             return;
         }
 
         using VideoFrame frame = acquireFrameVisitor.Frame;
-        EnsurePresenterSize(frame.Info.Width, frame.Info.Height);
-        presenter.Present(frame);
+        IDisplaySurface surface = ResolveSurface();
+        DisplayFrameHints hints = acquireFrameVisitor.Hints;
+        hintBuffer = acquireFrameVisitor.HintBuffer;
+        var sourceGeometry = new VideoFrameGeometry(frame.Info.Width, frame.Info.Height, frame.Info.Stride);
+        VideoFrameGeometry presentedGeometry = surface.GetOutputGeometry(sourceGeometry);
+        int presentedLength = checked(presentedGeometry.Stride * presentedGeometry.Height);
+        if (surfaceBuffer.Length < presentedLength)
+        {
+            surfaceBuffer = new uint[presentedLength];
+        }
+
+        surface.Present(frame.Pixels.Span, sourceGeometry, hints, surfaceBuffer);
+        EnsurePresenterSize(presentedGeometry.Width, presentedGeometry.Height);
+        int pictureWidth = presentedGeometry.Width;
+        int pictureHeight = presentedGeometry.Height * surface.PixelAspectY;
+        if (pictureWidth != presentedPictureWidth || pictureHeight != presentedPictureHeight)
+        {
+            presentedPictureWidth = pictureWidth;
+            presentedPictureHeight = pictureHeight;
+            UpdateWindowSize();
+        }
+
+        presenter.Present(surfaceBuffer.AsSpan(0, presentedLength), presentedGeometry.Stride);
         VideoImage.InvalidateVisual();
         displayIsBlank = false;
         if (frame.Info.Sequence != lastPresentedSequence)
@@ -1066,14 +1218,14 @@ public partial class VideoWindow : Window
 
     private void UpdateWindowSize()
     {
-        int width = CanonicalWidth * scale;
-        int height = CanonicalHeight * scale;
+        int width = presentedPictureWidth * scale;
+        int height = presentedPictureHeight * scale;
 
         int panelWidth = displayOptionsOpen ? DisplayOptionsPanelWidth : 0;
         Width = width + WindowChromeWidth + panelWidth;
         Height = height + WindowChromeHeight + TopControlBarHeight;
-        MinWidth = (CanonicalWidth * MinScale) + WindowChromeWidth + panelWidth;
-        MinHeight = (CanonicalHeight * MinScale) + WindowChromeHeight + TopControlBarHeight;
+        MinWidth = (presentedPictureWidth * MinScale) + WindowChromeWidth + panelWidth;
+        MinHeight = (presentedPictureHeight * MinScale) + WindowChromeHeight + TopControlBarHeight;
 
         VideoImage.Width = width;
         VideoImage.Height = height;
@@ -1292,6 +1444,11 @@ public partial class VideoWindow : Window
         DisplayPortCombo.SelectionChanged += OnDisplayPortChanged;
         MonitorCombo.SelectionChanged += OnMonitorChanged;
         ScaleCombo.SelectionChanged += OnScaleChanged;
+        SurfaceCombo.SelectionChanged += OnSurfaceChanged;
+        ScanlineGapsCheckBox.IsCheckedChanged += OnScanlineGapsChanged;
+        PhosphorSofteningCheckBox.IsCheckedChanged += OnPhosphorSofteningChanged;
+        BrightnessSlider.PropertyChanged += OnSurfaceSliderChanged;
+        ContrastSlider.PropertyChanged += OnSurfaceSliderChanged;
         NtscDecoderCombo.SelectionChanged += OnNtscDecoderChanged;
         RgbHiResDecodeCombo.SelectionChanged += OnRgbHiResDecodeChanged;
         MonochromeModeCombo.SelectionChanged += OnMonochromeModeChanged;
@@ -1301,6 +1458,7 @@ public partial class VideoWindow : Window
         DisplayPortCombo.DropDownClosed += OnPanelDropDownClosed;
         MonitorCombo.DropDownClosed += OnPanelDropDownClosed;
         ScaleCombo.DropDownClosed += OnPanelDropDownClosed;
+        SurfaceCombo.DropDownClosed += OnPanelDropDownClosed;
         NtscDecoderCombo.DropDownClosed += OnPanelDropDownClosed;
         RgbHiResDecodeCombo.DropDownClosed += OnPanelDropDownClosed;
         MonochromeModeCombo.DropDownClosed += OnPanelDropDownClosed;
@@ -1318,6 +1476,8 @@ public partial class VideoWindow : Window
         RgbHiResDecodeCombo.Items.Add(new ComboBoxItem { Content = IsolatedBitLabel, Tag = Video7HiResDecode.IsolatedBit, Focusable = false });
         MonochromeModeCombo.Items.Add(new ComboBoxItem { Content = RawDotsLabel, Tag = MonochromeMode.RawDots, Focusable = false });
         MonochromeModeCombo.Items.Add(new ComboBoxItem { Content = ShadedLabel, Tag = MonochromeMode.Shaded, Focusable = false });
+        SurfaceCombo.Items.Add(new ComboBoxItem { Content = CrtSurfaceLabel, Tag = DisplaySurfaceKind.Crt, Focusable = false });
+        SurfaceCombo.Items.Add(new ComboBoxItem { Content = LcdSurfaceLabel, Tag = DisplaySurfaceKind.LcdLed, Focusable = false });
 
         for (int value = MinScale; value <= MaxScale; value++)
         {
@@ -1400,6 +1560,7 @@ public partial class VideoWindow : Window
             SyncSelectedIndex(DisplayPortCombo, IndexOfComboTag(DisplayPortCombo, selectedOutputName));
             SyncSelectedIndex(MonitorCombo, IndexOfComboTag(MonitorCombo, selectedMonitorId));
             SyncSelectedIndex(ScaleCombo, scale - MinScale);
+            SyncSurfaceControls();
             SyncNtscControls();
             SyncRgbControls();
             SyncMonochromeControls();
@@ -1408,6 +1569,48 @@ public partial class VideoWindow : Window
         {
             suppressPanelSync = previous;
         }
+    }
+
+    private void SyncSurfaceControls()
+    {
+        SyncSelectedIndex(SurfaceCombo, surfaceKind == DisplaySurfaceKind.LcdLed ? 1 : 0);
+        bool crtSelected = surfaceKind == DisplaySurfaceKind.Crt;
+        ScanlineGapsCheckBox.IsEnabled = crtSelected;
+        PhosphorSofteningCheckBox.IsEnabled = crtSelected;
+        ScanlineGapsCheckBox.IsChecked = surfaceScanlineGaps;
+        PhosphorSofteningCheckBox.IsChecked = surfacePhosphorSoftening;
+        BrightnessSlider.Value = surfaceBrightness;
+        ContrastSlider.Value = surfaceContrast;
+    }
+
+    private IDisplaySurface ResolveSurface()
+    {
+        var options = surfaceKind switch
+        {
+            DisplaySurfaceKind.LcdLed => DisplaySurfaceOptions.DefaultLcdLed with
+            {
+                Brightness = surfaceBrightness,
+                Contrast = surfaceContrast,
+            },
+            DisplaySurfaceKind.Direct => DisplaySurfaceOptions.DefaultDirect,
+            _ => new DisplaySurfaceOptions
+            {
+                Kind = DisplaySurfaceKind.Crt,
+                ScanlineGaps = surfaceScanlineGaps,
+                PhosphorSoftening = surfacePhosphorSoftening,
+                Brightness = surfaceBrightness,
+                Contrast = surfaceContrast,
+            },
+        };
+
+        if (cachedSurface is not null && cachedSurfaceOptions.Equals(options))
+        {
+            return cachedSurface;
+        }
+
+        cachedSurfaceOptions = options;
+        cachedSurface = DisplaySurfaces.Create(options);
+        return cachedSurface;
     }
 
     private void SyncScaleCombo()
@@ -1603,6 +1806,66 @@ public partial class VideoWindow : Window
         ReturnFocusToWindow();
     }
 
+    private void OnSurfaceChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        if (SurfaceCombo.SelectedItem is ComboBoxItem { Tag: DisplaySurfaceKind kind })
+        {
+            SetSurfaceKind(kind);
+        }
+
+        ReturnFocusToWindow();
+    }
+
+    private void OnScanlineGapsChanged(object? sender, RoutedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        SetSurfaceScanlineGaps(ScanlineGapsCheckBox.IsChecked == true);
+        ReturnFocusToWindow();
+    }
+
+    private void OnPhosphorSofteningChanged(object? sender, RoutedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        SetSurfacePhosphorSoftening(PhosphorSofteningCheckBox.IsChecked == true);
+        ReturnFocusToWindow();
+    }
+
+    private void OnSurfaceSliderChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (suppressPanelSync || e.Property != Slider.ValueProperty)
+        {
+            return;
+        }
+
+        if (ReferenceEquals(sender, BrightnessSlider))
+        {
+            SetSurfaceBrightness((float)BrightnessSlider.Value);
+        }
+        else if (ReferenceEquals(sender, ContrastSlider))
+        {
+            SetSurfaceContrast((float)ContrastSlider.Value);
+        }
+    }
+
     private void OnNtscDecoderChanged(object? sender, SelectionChangedEventArgs e)
     {
         _ = sender;
@@ -1755,11 +2018,27 @@ public partial class VideoWindow : Window
         /// </summary>
         public VideoFrame Frame { get; private set; }
 
+        /// <summary>
+        /// Gets the presentation hints captured with the leased frame.
+        /// </summary>
+        public DisplayFrameHints Hints { get; private set; } = DisplayFrameHints.None;
+
+        /// <summary>
+        /// Gets or sets a value indicating whether RGB text-fetch hints should be captured.
+        /// </summary>
+        public bool NeedHints { get; set; }
+
+        /// <summary>
+        /// Gets or sets reusable storage for RGB text-fetch hints.
+        /// </summary>
+        public bool[] HintBuffer { get; set; } = [];
+
         /// <inheritdoc />
         public bool Visit<TSignal>(IVideoSignalSource<TSignal> output)
             where TSignal : class, IVideoSignal
         {
             Frame = default;
+            Hints = DisplayFrameHints.None;
             if (MonitorId is null)
             {
                 return false;
@@ -1774,7 +2053,14 @@ public partial class VideoWindow : Window
             if (string.Equals(MonitorId, RgbMonitorId, StringComparison.Ordinal)
                 && RgbProvider is IFrameProvider<TSignal> rgbProvider)
             {
-                return output.TryAcquireLatestFrame(rgbProvider, out VideoFrame rgbFrame) && Assign(rgbFrame);
+                if (!output.TryAcquireLatestFrame(rgbProvider, out VideoFrame rgbFrame))
+                {
+                    return false;
+                }
+
+                return output is IVideoSignalSource<IRgbSignal> rgbOutput
+                    ? AssignRgb(rgbOutput, rgbFrame)
+                    : Assign(rgbFrame);
             }
 
             if (IsMonochromeMonitor(MonitorId)
@@ -1794,6 +2080,15 @@ public partial class VideoWindow : Window
         private bool Assign(VideoFrame frame)
         {
             Frame = frame;
+            return true;
+        }
+
+        private bool AssignRgb(IVideoSignalSource<IRgbSignal> output, VideoFrame frame)
+        {
+            Frame = frame;
+            bool[] buffer = HintBuffer;
+            Hints = DisplayFrameHints.CaptureMatched(output, frame.Info.Sequence, NeedHints, ref buffer);
+            HintBuffer = buffer;
             return true;
         }
     }

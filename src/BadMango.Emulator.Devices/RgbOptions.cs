@@ -10,12 +10,6 @@ namespace BadMango.Emulator.Devices;
 public sealed record RgbOptions : FrameProviderOptions
 {
     /// <summary>
-    /// Gets the brightness scale applied to an otherwise finished RGB frame.
-    /// </summary>
-    /// <value><c>1.0</c> is an exact pass-through.</value>
-    public float Brightness { get; init; } = 1.0f;
-
-    /// <summary>
     /// Gets the Video-7 6-color hi-res decode. Other RGB modes ignore this choice.
     /// </summary>
     /// <value><see cref="Video7HiResDecode.SelectiveFill"/> is the default.</value>

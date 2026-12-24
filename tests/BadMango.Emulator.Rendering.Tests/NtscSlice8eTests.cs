@@ -267,7 +267,7 @@ public sealed class NtscSlice8eTests
         {
             for (int x = 0; x < width; x++)
             {
-                uint actual = pixels[((y * FrameOutput.CompositeScanlineRepeat) * width) + x];
+                uint actual = pixels[(y * width) + x];
                 if (actual != expected[y][x])
                 {
                     Assert.Fail($"{fileName} {x},{y}: 0x{actual:X8}, expected 0x{expected[y][x]:X8}.");
@@ -404,7 +404,7 @@ public sealed class NtscSlice8eTests
                 cacheEnds,
                 ref cacheLine,
                 ref cacheCount);
-            int row = line * FrameOutput.CompositeScanlineRepeat;
+            int row = line;
             foreach (int x in new[] { 0, 63, 64, width - 1 })
             {
                 Assert.That(actual[(row * width) + x], Is.EqualTo(expected[x]), $"{name} line {line} x {x}");

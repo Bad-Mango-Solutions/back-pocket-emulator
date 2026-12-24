@@ -66,10 +66,10 @@ public sealed class VideoPipelineRgbOutputTests
     }
 
     /// <summary>
-    /// The RGB monitor acquires a doubled 560×384 frame while the signal stays 560×192.
+    /// The RGB decoder acquires a true-resolution 560×192 frame while the signal stays 560×192.
     /// </summary>
     [Test]
-    public void RgbFrameProvider_AcquiresDoubled560By384Frame()
+    public void RgbFrameProvider_AcquiresTrueResolution560By192Frame()
     {
         using ShippedRgbMachine fixture = ShippedRgbMachine.Create(addRgbCard: true);
         IMachine machine = fixture.Machine;
@@ -87,7 +87,7 @@ public sealed class VideoPipelineRgbOutputTests
                     Assert.That(signal.Signal.Width, Is.EqualTo(560));
                     Assert.That(signal.Signal.Height, Is.EqualTo(192));
                     Assert.That(frame.Info.Width, Is.EqualTo(560));
-                    Assert.That(frame.Info.Height, Is.EqualTo(384));
+                    Assert.That(frame.Info.Height, Is.EqualTo(192));
                     Assert.That(frame.Info.Stride, Is.EqualTo(560));
                 });
             }

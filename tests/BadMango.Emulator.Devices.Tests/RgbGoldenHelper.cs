@@ -58,7 +58,12 @@ public static class RgbGoldenHelper
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
-        return pixels;
+        return DisplaySurfaces.Apply(
+            new CrtDisplaySurface(),
+            pixels,
+            geometry,
+            DisplayFrameHints.FromRgb(signal),
+            out _);
     }
 
     /// <summary>

@@ -210,7 +210,6 @@ public sealed class NtscFilteredYiqTests
             Assert.That(center - left, Is.GreaterThan(100), $"left contrast at {dot}");
             Assert.That(center - right, Is.GreaterThan(100), $"right contrast at {dot}");
             Assert.That(center, Is.GreaterThan(windowPeak), $"yiq {center} vs four-dot peak {windowPeak} at {dot}");
-            Assert.That(yiq[dot + width], Is.EqualTo(yiq[dot]), $"doubled center at {dot}");
             Assert.That(yiq[dot - 8], Is.EqualTo(0xFF000000), $"far left at {dot}");
             Assert.That(yiq[dot + 8], Is.EqualTo(0xFF000000), $"far right at {dot}");
         });
@@ -225,10 +224,10 @@ public sealed class NtscFilteredYiqTests
         int last = width - WindowBits;
         for (int x = WindowBits - 1; x <= last; x++)
         {
-            if (pixels[x] != expected || pixels[width + x] != expected)
+            if (pixels[x] != expected)
             {
                 Assert.Fail(
-                    $"color {colorIndex} width {width} phase {x & 3} x {x}: 0x{pixels[x]:X8} / 0x{pixels[width + x]:X8}, expected 0x{expected:X8}.");
+                    $"color {colorIndex} width {width} phase {x & 3} x {x}: 0x{pixels[x]:X8}, expected 0x{expected:X8}.");
             }
         }
     }
@@ -243,19 +242,16 @@ public sealed class NtscFilteredYiqTests
         {
             ReadOnlySpan<ulong> words = dots.Slice(line * signal.StrideWords, signal.StrideWords);
             bool burst = (flags[line] & ScanlineFlags.ColorBurst) != 0;
-            for (int y = 0; y < FrameOutput.CompositeScanlineRepeat; y++)
+            int row = line;
+            for (int x = 0; x < width; x++)
             {
-                int row = (line * FrameOutput.CompositeScanlineRepeat) + y;
-                for (int x = 0; x < width; x++)
+                uint expected = burst
+                    ? HiResReference.Color(name, x)
+                    : Dot(words, width, x) != 0 ? GreyscaleFrameProvider.Phosphor : GreyscaleFrameProvider.Background;
+                if (pixels[(row * width) + x] != expected)
                 {
-                    uint expected = burst
-                        ? HiResReference.Color(name, x)
-                        : Dot(words, width, x) != 0 ? GreyscaleFrameProvider.Phosphor : GreyscaleFrameProvider.Background;
-                    if (pixels[(row * width) + x] != expected)
-                    {
-                        Assert.Fail(
-                            $"{name} line {line} x {x}: 0x{pixels[(row * width) + x]:X8}, expected 0x{expected:X8}.");
-                    }
+                    Assert.Fail(
+                        $"{name} line {line} x {x}: 0x{pixels[(row * width) + x]:X8}, expected 0x{expected:X8}.");
                 }
             }
         }

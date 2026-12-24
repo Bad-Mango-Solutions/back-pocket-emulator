@@ -343,7 +343,12 @@ public sealed class FrameGoldenTests
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
-        AssertStoredPng(pixels, geometry, FrameGoldenHelper.RgbFrameFileName(sampleName));
+        uint[] presented = FrameGoldenHelper.PresentDefaultCrt(
+            pixels,
+            geometry,
+            DisplayFrameHints.FromRgb(signal),
+            out VideoFrameGeometry presentedGeometry);
+        AssertStoredPresentedPng(presented, presentedGeometry, FrameGoldenHelper.RgbFrameFileName(sampleName));
     }
 
     private static IEnumerable<string> MixedSignalPaths()
@@ -374,6 +379,27 @@ public sealed class FrameGoldenTests
     }
 
     private static void AssertStoredPng(ReadOnlySpan<uint> pixels, VideoFrameGeometry geometry, string fileName)
+    {
+        string path = FrameGoldenHelper.ResolveFramePath(fileName);
+        if (!File.Exists(path))
+        {
+            Assert.Fail($"Frame golden not found: {path}. Set {FrameGoldenHelper.UpdateGoldenEnvironmentVariable}=1 to write it.");
+        }
+
+        uint[] presented = FrameGoldenHelper.PresentDefaultCrt(pixels, geometry, hints: null, out VideoFrameGeometry presentedGeometry);
+        PngDecoder.DecodedPng decoded = PngDecoder.Decode(File.ReadAllBytes(path));
+        Assert.Multiple(() =>
+        {
+            Assert.That(decoded.Width, Is.EqualTo(presentedGeometry.Width), fileName);
+            Assert.That(decoded.Height, Is.EqualTo(presentedGeometry.Height), fileName);
+            Assert.That(decoded.BitDepth, Is.EqualTo(8), fileName);
+            Assert.That(decoded.ColorType, Is.EqualTo(6), fileName);
+        });
+        uint[] actual = FrameGoldenHelper.CopyActive(presented, presentedGeometry);
+        FrameGoldenHelper.AssertSamePixels(actual, decoded.Pixels, presentedGeometry.Width, fileName);
+    }
+
+    private static void AssertStoredPresentedPng(ReadOnlySpan<uint> pixels, VideoFrameGeometry geometry, string fileName)
     {
         string path = FrameGoldenHelper.ResolveFramePath(fileName);
         if (!File.Exists(path))

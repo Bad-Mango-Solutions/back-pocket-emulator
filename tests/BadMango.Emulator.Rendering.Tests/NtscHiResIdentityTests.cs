@@ -106,7 +106,7 @@ public sealed class NtscHiResIdentityTests
                 cacheEnds,
                 ref cacheLine,
                 ref cacheCount);
-            int row = line * FrameOutput.CompositeScanlineRepeat;
+            int row = line;
             for (int x = 0; x < width; x++)
             {
                 uint pixel = actual[(row * width) + x];

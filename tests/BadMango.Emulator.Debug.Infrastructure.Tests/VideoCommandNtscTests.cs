@@ -271,7 +271,14 @@ public sealed class VideoCommandNtscTests
         Assert.That(composite.TryAcquireLatestFrame(new NtscFrameProvider(options), out VideoFrame frame), Is.True);
         using (frame)
         {
-            return PngWriter.Encode(frame.Pixels.Span, frame.Info.Width, frame.Info.Height, frame.Info.Stride);
+            var geometry = new VideoFrameGeometry(frame.Info.Width, frame.Info.Height, frame.Info.Stride);
+            uint[] presented = DisplaySurfaces.Apply(
+                new CrtDisplaySurface(),
+                frame.Pixels.Span,
+                geometry,
+                DisplayFrameHints.None,
+                out VideoFrameGeometry presentedGeometry);
+            return PngWriter.Encode(presented, presentedGeometry.Width, presentedGeometry.Height, presentedGeometry.Stride);
         }
     }
 

@@ -34,10 +34,10 @@ public sealed class RgbOutTests
     }
 
     /// <summary>
-    /// The RGB monitor doubles the 560×192 signal to 560×384.
+    /// The RGB decoder keeps the 560×192 signal at true resolution.
     /// </summary>
     [Test]
-    public void FrameProvider_DoublesSignalTo560By384()
+    public void FrameProvider_KeepsSignalAt560By192()
     {
         var signal = new RgbSignal();
         VideoFrameGeometry geometry = new RgbFrameProvider().GetOutputGeometry(signal);
@@ -46,7 +46,7 @@ public sealed class RgbOutTests
             Assert.That(signal.Width, Is.EqualTo(560));
             Assert.That(signal.Height, Is.EqualTo(192));
             Assert.That(geometry.Width, Is.EqualTo(560));
-            Assert.That(geometry.Height, Is.EqualTo(384));
+            Assert.That(geometry.Height, Is.EqualTo(192));
             Assert.That(geometry.Stride, Is.EqualTo(560));
         });
     }
@@ -573,7 +573,12 @@ public sealed class RgbOutTests
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         var pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
-        return pixels;
+        return DisplaySurfaces.Apply(
+            new CrtDisplaySurface(),
+            pixels,
+            geometry,
+            DisplayFrameHints.FromRgb(signal),
+            out _);
     }
 
     private static CapturedFrame<Pocket2CapturedState> TextFrame(bool an3On, byte glyph, byte aux)

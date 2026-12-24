@@ -20,28 +20,23 @@ using BadMango.Emulator.Devices.Interfaces;
 /// <c>.Span</c> once per <c>Provide</c> and never per pixel.
 /// </para>
 /// <para>
-/// <see cref="CompositeGeometry"/> doubles each composite scanline. The NTSC provider
-/// uses these same methods.
+/// <see cref="CompositeGeometry"/> reports the true-resolution composite frame. Scanline
+/// doubling lives on the Display Surface, not in the decoder.
 /// </para>
 /// </remarks>
 internal static class FrameOutput
 {
     /// <summary>
-    /// How many output rows each composite scanline becomes.
-    /// </summary>
-    internal const int CompositeScanlineRepeat = 2;
-
-    /// <summary>
-    /// Gets the doubled-scanline geometry for a composite signal. Stride equals the width.
+    /// Gets the true-resolution geometry for a composite signal. Stride equals the width.
     /// </summary>
     /// <param name="signal">The composite signal being measured.</param>
-    /// <returns>Width, doubled height, and a stride equal to the width.</returns>
+    /// <returns>Width, height, and a stride equal to the width.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     internal static VideoFrameGeometry CompositeGeometry(ICompositeSignal signal)
     {
         ArgumentNullException.ThrowIfNull(signal);
         int width = signal.DotsPerLine;
-        int height = checked(signal.Lines * CompositeScanlineRepeat);
+        int height = signal.Lines;
         return new VideoFrameGeometry(width, height, width);
     }
 

@@ -85,7 +85,7 @@
 
             <Grid>
                 <Image x:Name="VideoImage"
-                       Stretch="Uniform"
+                       Stretch="Fill"
                        RenderOptions.BitmapInterpolationMode="None"
                        HorizontalAlignment="Center"
                        VerticalAlignment="Center" />
@@ -146,6 +146,10 @@
                         <TextBlock Text="Scale" Foreground="#B0B0B0" FontSize="12" />
                         <ComboBox x:Name="ScaleCombo" Focusable="False" />
                     </StackPanel>
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="Display surface" Foreground="#B0B0B0" FontSize="12" />
+                        <ComboBox x:Name="SurfaceCombo" Focusable="False" />
+                    </StackPanel>
                 </StackPanel>
 
                 <ScrollViewer x:Name="DisplayOptionsScroll"
@@ -201,6 +205,38 @@
                                           IsChecked="True"
                                           IsEnabled="False"
                                           Focusable="False" />
+                            </StackPanel>
+                        </Expander>
+                        <Expander x:Name="SurfaceOptionsExpander"
+                                  Header="Surface options"
+                                  IsExpanded="True"
+                                  Focusable="False">
+                            <StackPanel Spacing="8" Margin="4,8,4,4">
+                                <CheckBox x:Name="ScanlineGapsCheckBox"
+                                          Content="Scanline gaps"
+                                          Focusable="False" />
+                                <CheckBox x:Name="PhosphorSofteningCheckBox"
+                                          Content="Phosphor softening"
+                                          IsChecked="True"
+                                          Focusable="False" />
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Brightness" Foreground="#B0B0B0" FontSize="12" />
+                                    <Slider x:Name="BrightnessSlider"
+                                            Minimum="0"
+                                            Maximum="2"
+                                            TickFrequency="0.05"
+                                            Value="1"
+                                            Focusable="False" />
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Contrast" Foreground="#B0B0B0" FontSize="12" />
+                                    <Slider x:Name="ContrastSlider"
+                                            Minimum="0"
+                                            Maximum="2"
+                                            TickFrequency="0.05"
+                                            Value="1"
+                                            Focusable="False" />
+                                </StackPanel>
                             </StackPanel>
                         </Expander>
                         <TextBlock x:Name="NoMonitorOptionsNote"

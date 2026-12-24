@@ -7,7 +7,7 @@ namespace BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Devices;
 
 /// <summary>
-/// Turns a signal into a BGRA8888 frame. The provider is contravariant in its signal
+/// Turns a signal into a true-resolution BGRA8888 frame. The provider is contravariant in its signal
 /// so a provider written against a wider signal could accept a narrower one.
 /// </summary>
 /// <typeparam name="TSignal">The signal this provider can decode.</typeparam>

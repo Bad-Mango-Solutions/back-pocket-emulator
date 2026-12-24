@@ -149,6 +149,39 @@ public sealed class VideoCommandPipelineTests
     }
 
     /// <summary>
+    /// <c>video screenshot</c> with <c>surface=lcd</c> writes the true-resolution 560×192 frame.
+    /// </summary>
+    [Test]
+    public void Screenshot_LcdSurface_WritesTrueResolutionFrame()
+    {
+        using VideoReplMachine fixture = VideoReplMachine.Create();
+        IMachine machine = fixture.Machine;
+        PowerOnAndPark(machine);
+        FillReferenceVideoMemory(machine, isPage2: false);
+        WriteIo(machine, TxtClr);
+        WriteIo(machine, HiRes);
+        machine.GetComponents<IVideoOutput>().Single().RequestFrame();
+
+        string path = Path.Join(Path.GetTempPath(), "bpe-video-lcd-shot-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            var command = new VideoCommand();
+            CommandResult result = command.Execute(CreateContext(machine), ["screenshot", path, "surface=lcd"]);
+            byte[] written = File.ReadAllBytes(path);
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.True, result.Message);
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(written.AsSpan(16, 4)), Is.EqualTo(560));
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(written.AsSpan(20, 4)), Is.EqualTo(192));
+            });
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    /// <summary>
     /// <c>video signal</c> writes the version 1 format and a composite payload matching the signal golden.
     /// </summary>
     [Test]

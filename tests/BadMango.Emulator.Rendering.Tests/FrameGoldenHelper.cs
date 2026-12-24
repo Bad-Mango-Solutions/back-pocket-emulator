@@ -406,23 +406,18 @@ public static class FrameGoldenHelper
                 VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
                 uint[] pixels = new uint[geometry.Stride * geometry.Height];
                 provider.Provide(signal, pixels);
-                WriteFrame(FrameFileName(stem, provider.Id), pixels, geometry.Width, geometry.Height, geometry.Stride);
+                WritePresentedFrame(FrameFileName(stem, provider.Id), pixels, geometry);
             }
 
             VideoFrameGeometry ntscGeometry = Ntsc.GetOutputGeometry(signal);
             uint[] ntscPixels = new uint[ntscGeometry.Stride * ntscGeometry.Height];
             Ntsc.Provide(signal, ntscPixels);
-            WriteFrame(FrameFileName(stem, Ntsc.Id), ntscPixels, ntscGeometry.Width, ntscGeometry.Height, ntscGeometry.Stride);
+            WritePresentedFrame(FrameFileName(stem, Ntsc.Id), ntscPixels, ntscGeometry);
 
             VideoFrameGeometry yiqGeometry = NtscYiq.GetOutputGeometry(signal);
             uint[] yiqPixels = new uint[yiqGeometry.Stride * yiqGeometry.Height];
             NtscYiq.Provide(signal, yiqPixels);
-            WriteFrame(
-                FrameFileName(stem, NtscYiqFileId),
-                yiqPixels,
-                yiqGeometry.Width,
-                yiqGeometry.Height,
-                yiqGeometry.Stride);
+            WritePresentedFrame(FrameFileName(stem, NtscYiqFileId), yiqPixels, yiqGeometry);
 
             ParseSignalName(path, out VideoMode mode, out _, out _, out _);
             if (!IsMixedMode(mode))
@@ -433,22 +428,12 @@ public static class FrameGoldenHelper
             VideoFrameGeometry monoGeometry = NtscMonoText.GetOutputGeometry(signal);
             uint[] monoPixels = new uint[monoGeometry.Stride * monoGeometry.Height];
             NtscMonoText.Provide(signal, monoPixels);
-            WriteFrame(
-                FrameFileName(stem, NtscMonoTextFileId),
-                monoPixels,
-                monoGeometry.Width,
-                monoGeometry.Height,
-                monoGeometry.Stride);
+            WritePresentedFrame(FrameFileName(stem, NtscMonoTextFileId), monoPixels, monoGeometry);
 
             VideoFrameGeometry yiqMonoGeometry = NtscYiqMonoText.GetOutputGeometry(signal);
             uint[] yiqMonoPixels = new uint[yiqMonoGeometry.Stride * yiqMonoGeometry.Height];
             NtscYiqMonoText.Provide(signal, yiqMonoPixels);
-            WriteFrame(
-                FrameFileName(stem, NtscYiqMonoTextFileId),
-                yiqMonoPixels,
-                yiqMonoGeometry.Width,
-                yiqMonoGeometry.Height,
-                yiqMonoGeometry.Stride);
+            WritePresentedFrame(FrameFileName(stem, NtscYiqMonoTextFileId), yiqMonoPixels, yiqMonoGeometry);
         }
 
         foreach (string path in ListSignalGoldenPaths())
@@ -468,9 +453,30 @@ public static class FrameGoldenHelper
             VideoFrameGeometry geometry = rgb.GetOutputGeometry(signal);
             uint[] pixels = new uint[geometry.Stride * geometry.Height];
             rgb.Provide(signal, pixels);
-            WriteFrame(RgbFrameFileName(name), pixels, geometry.Width, geometry.Height, geometry.Stride);
+            uint[] presented = PresentDefaultCrt(pixels, geometry, DisplayFrameHints.FromRgb(signal), out VideoFrameGeometry presentedGeometry);
+            WriteFrame(RgbFrameFileName(name), presented, presentedGeometry.Width, presentedGeometry.Height, presentedGeometry.Stride);
         }
     }
+
+    /// <summary>
+    /// Presents a decoded frame through the default CRT surface.
+    /// </summary>
+    /// <param name="pixels">The true-resolution decoded pixels.</param>
+    /// <param name="geometry">The decoded geometry.</param>
+    /// <param name="hints">Optional RGB text-fetch hints.</param>
+    /// <param name="presentedGeometry">The CRT geometry.</param>
+    /// <returns>The presented CRT pixels.</returns>
+    public static uint[] PresentDefaultCrt(
+        ReadOnlySpan<uint> pixels,
+        VideoFrameGeometry geometry,
+        DisplayFrameHints? hints,
+        out VideoFrameGeometry presentedGeometry) =>
+        DisplaySurfaces.Apply(
+            new CrtDisplaySurface(),
+            pixels,
+            geometry,
+            hints ?? DisplayFrameHints.None,
+            out presentedGeometry);
 
     /// <summary>
     /// Copies the active pixels of a frame, dropping per-row padding.
@@ -587,7 +593,7 @@ public static class FrameGoldenHelper
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         uint[] pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
-        WriteFrame(FrameFileName(stem, ShadedFileId(providerId, crispText)), pixels, geometry.Width, geometry.Height, geometry.Stride);
+        WritePresentedFrame(FrameFileName(stem, ShadedFileId(providerId, crispText)), pixels, geometry);
     }
 
     private static void WriteProviderFrame(
@@ -599,7 +605,13 @@ public static class FrameGoldenHelper
         VideoFrameGeometry geometry = provider.GetOutputGeometry(signal);
         uint[] pixels = new uint[geometry.Stride * geometry.Height];
         provider.Provide(signal, pixels);
-        WriteFrame(FrameFileName(stem, fileId), pixels, geometry.Width, geometry.Height, geometry.Stride);
+        WritePresentedFrame(FrameFileName(stem, fileId), pixels, geometry);
+    }
+
+    private static void WritePresentedFrame(string fileName, ReadOnlySpan<uint> pixels, VideoFrameGeometry geometry)
+    {
+        uint[] presented = PresentDefaultCrt(pixels, geometry, hints: null, out VideoFrameGeometry presentedGeometry);
+        WriteFrame(fileName, presented, presentedGeometry.Width, presentedGeometry.Height, presentedGeometry.Stride);
     }
 
     private static void WriteFrame(string fileName, ReadOnlySpan<uint> pixels, int width, int height, int stride)

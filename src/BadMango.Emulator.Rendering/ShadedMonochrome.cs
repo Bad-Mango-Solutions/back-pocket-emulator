@@ -60,7 +60,7 @@ internal static class ShadedMonochrome
     }
 
     /// <summary>
-    /// Writes the doubled shaded monochrome frame for <paramref name="signal"/>.
+    /// Writes the true-resolution shaded monochrome frame for <paramref name="signal"/>.
     /// </summary>
     /// <param name="signal">The composite signal. Burst and the text flag select the path per line.</param>
     /// <param name="bgraOutput">The destination pixels.</param>
@@ -111,8 +111,7 @@ internal static class ShadedMonochrome
         wideCacheState.Clear();
         for (int line = 0; line < lines; line++)
         {
-            int firstRow = line * FrameOutput.CompositeScanlineRepeat;
-            Span<uint> top = FrameOutput.Row(bgraOutput, geometry, firstRow);
+            Span<uint> top = FrameOutput.Row(bgraOutput, geometry, line);
             ReadOnlySpan<ulong> lineWords = dots.Slice(line * strideWords, strideWords);
             ScanlineFlags lineFlags = flags[line];
             bool burst = (lineFlags & ScanlineFlags.ColorBurst) != 0;
@@ -146,11 +145,6 @@ internal static class ShadedMonochrome
                     wideCache,
                     wideCacheState);
                 ShadeLine(top, lumaTable);
-            }
-
-            for (int repeat = 1; repeat < FrameOutput.CompositeScanlineRepeat; repeat++)
-            {
-                top.CopyTo(FrameOutput.Row(bgraOutput, geometry, firstRow + repeat));
             }
         }
     }

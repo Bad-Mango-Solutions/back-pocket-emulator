@@ -132,8 +132,7 @@ internal static class NtscYiqDecode
         wideCacheState.Clear();
         for (int line = 0; line < lines; line++)
         {
-            int firstRow = line * FrameOutput.CompositeScanlineRepeat;
-            Span<uint> top = FrameOutput.Row(bgraOutput, geometry, firstRow);
+            Span<uint> top = FrameOutput.Row(bgraOutput, geometry, line);
             ReadOnlySpan<ulong> lineWords = dots.Slice(line * strideWords, strideWords);
             ScanlineFlags lineFlags = flags[line];
             bool drawMonochrome = (lineFlags & ScanlineFlags.ColorBurst) == 0
@@ -168,11 +167,6 @@ internal static class NtscYiqDecode
                     fourScratch,
                     wideCache,
                     wideCacheState);
-            }
-
-            for (int repeat = 1; repeat < FrameOutput.CompositeScanlineRepeat; repeat++)
-            {
-                top.CopyTo(FrameOutput.Row(bgraOutput, geometry, firstRow + repeat));
             }
         }
     }

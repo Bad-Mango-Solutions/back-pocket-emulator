@@ -53,11 +53,10 @@ public sealed class NtscFrameProviderTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(pixels.Length, Is.EqualTo(width * FrameOutput.CompositeScanlineRepeat));
+            Assert.That(pixels.Length, Is.EqualTo(width));
             for (int x = WindowBits - 1; x < width; x++)
             {
                 Assert.That(pixels[x], Is.EqualTo(expected), $"x {x}");
-                Assert.That(pixels[stride + x], Is.EqualTo(expected), $"doubled x {x}");
             }
 
             AssertMatchesSpec(signal, pixels);
@@ -153,16 +152,13 @@ public sealed class NtscFrameProviderTests
         {
             ReadOnlySpan<ulong> words = dots.Slice(line * signal.StrideWords, signal.StrideWords);
             bool burst = (flags[line] & ScanlineFlags.ColorBurst) != 0;
-            for (int y = 0; y < FrameOutput.CompositeScanlineRepeat; y++)
+            int row = line;
+            for (int x = 0; x < width; x++)
             {
-                int row = (line * FrameOutput.CompositeScanlineRepeat) + y;
-                for (int x = 0; x < width; x++)
-                {
-                    uint expected = burst
-                        ? SpecColor(words, x)
-                        : Dot(words, x) != 0 ? GreyscaleFrameProvider.Phosphor : GreyscaleFrameProvider.Background;
-                    Assert.That(pixels[(row * width) + x], Is.EqualTo(expected), $"{signal.DotsPerLine} line {line} x {x}");
-                }
+                uint expected = burst
+                    ? SpecColor(words, x)
+                    : Dot(words, x) != 0 ? GreyscaleFrameProvider.Phosphor : GreyscaleFrameProvider.Background;
+                Assert.That(pixels[(row * width) + x], Is.EqualTo(expected), $"{signal.DotsPerLine} line {line} x {x}");
             }
         }
     }
