@@ -532,15 +532,13 @@ Implementation PRs keep:
 
 ## 10. Implementation scope
 
-#1054 is blocked by #1052. After #1052 lands, #1054 as written is **not** cleanly one Size S/M pull request. Epic #405 keeps each slice to one PR of that size. The work splits cleanly on the boundaries this spec already draws.
+The implementation is tracked as three flat stories directly under epic #405 (no sub-epic), keeping each slice to one Size S/M pull request:
 
-Recommended follow-up stories under #405:
+1. **#1054 — CRT shader options and GPU pass** (blocked by #1052): `CrtShaderOptions`, presets, `SKRuntimeEffect` runtime, effects-on draw path, effects-off identity, software/headless fallback. No panel work beyond consuming options.
+2. **#1060 — Window and `video` controls** (blocked by #1054): Display Options **CRT effects** group, `VideoWindowContext`, `video crt …` subcommands, headless UI tests for the panel.
+3. **#1061 — Preset goldens and frame-time check** (blocked by #1054 and #1060): Raster goldens, GPU tolerance compares, isolation tests, and `[Explicit]` §8 budget measurement.
 
-1. **CRT shader options and GPU pass.** `CrtShaderOptions`, presets, `SKRuntimeEffect` runtime, effects-on draw path, effects-off identity, software/headless fallback. No panel work beyond consuming options.
-2. **Window and `video` controls.** Display Options **CRT effects** group, `VideoWindowContext`, `video crt …` subcommands, headless UI tests for the panel.
-3. **Preset goldens and frame-time check.** Raster goldens, GPU tolerance compares, isolation tests, §8 budget measurement.
-
-#1054 can stay the parent feature story those slices complete. No further design issue is required unless #1052 lands a Display Surface shape that contradicts §3 or §5; in that case update this spec before slicing.
+No further design issue is required unless #1052 lands a Display Surface shape that contradicts §3 or §5; in that case update this spec before starting #1054.
 
 Out of scope for all three slices: bezels, temporal persistence, GPU frame providers, screenshot shader flags, wiring `bpui` Display Settings, and LCD/LED shaders.
 
