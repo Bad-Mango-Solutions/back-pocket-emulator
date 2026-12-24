@@ -66,12 +66,15 @@ public sealed class VideoWindowDisplaySurfaceTests
         window.ForceRedraw();
         Dispatcher.UIThread.RunJobs();
 
+        Image? image = window.FindControl<Image>("VideoImage");
         Assert.Multiple(() =>
         {
             Assert.That(window.SurfaceKind, Is.EqualTo(DisplaySurfaceKind.LcdLed));
             Assert.That(window.PresentedWidth, Is.EqualTo(560));
             Assert.That(window.PresentedHeight, Is.EqualTo(192));
             Assert.That(window.PictureHeight, Is.EqualTo(pictureHeight));
+            Assert.That(image, Is.Not.Null);
+            Assert.That(image!.Stretch, Is.EqualTo(Avalonia.Media.Stretch.Fill));
             Assert.That(window.IsDisplayBlank, Is.False);
         });
 
@@ -133,6 +136,29 @@ public sealed class VideoWindowDisplaySurfaceTests
             Assert.That(window.SurfaceContrast, Is.EqualTo(1.25f));
         });
 
+        window.Close();
+    }
+
+    /// <summary>
+    /// A later frame with the same picture size leaves a manual window resize in place.
+    /// </summary>
+    [AvaloniaTest]
+    public void Present_DoesNotResetManualWindowSize()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        Pocket2eVideoMachine.PowerOn(fixture.Machine);
+        fixture.Machine.GetComponents<IVideoOutput>().Single().RequestFrame();
+        var window = new VideoWindow();
+        window.AttachMachine(fixture.Machine);
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+
+        window.Width += 40;
+        double resizedWidth = window.Width;
+        window.ForceRedraw();
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.That(window.Width, Is.EqualTo(resizedWidth));
         window.Close();
     }
 }

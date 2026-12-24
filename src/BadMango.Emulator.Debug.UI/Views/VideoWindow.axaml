@@ -85,7 +85,7 @@
 
             <Grid>
                 <Image x:Name="VideoImage"
-                       Stretch="Uniform"
+                       Stretch="Fill"
                        RenderOptions.BitmapInterpolationMode="None"
                        HorizontalAlignment="Center"
                        VerticalAlignment="Center" />

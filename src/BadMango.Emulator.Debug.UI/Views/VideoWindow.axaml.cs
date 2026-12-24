@@ -1141,9 +1141,15 @@ public partial class VideoWindow : Window
 
         surface.Present(frame.Pixels.Span, sourceGeometry, hints, surfaceBuffer);
         EnsurePresenterSize(presentedGeometry.Width, presentedGeometry.Height);
-        presentedPictureWidth = presentedGeometry.Width;
-        presentedPictureHeight = presentedGeometry.Height * surface.PixelAspectY;
-        UpdateWindowSize();
+        int pictureWidth = presentedGeometry.Width;
+        int pictureHeight = presentedGeometry.Height * surface.PixelAspectY;
+        if (pictureWidth != presentedPictureWidth || pictureHeight != presentedPictureHeight)
+        {
+            presentedPictureWidth = pictureWidth;
+            presentedPictureHeight = pictureHeight;
+            UpdateWindowSize();
+        }
+
         presenter.Present(surfaceBuffer.AsSpan(0, presentedLength), presentedGeometry.Stride);
         VideoImage.InvalidateVisual();
         displayIsBlank = false;
