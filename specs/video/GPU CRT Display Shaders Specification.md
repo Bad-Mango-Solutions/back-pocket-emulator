@@ -180,16 +180,35 @@ uv' = c' * 0.5 + 0.5
 
 **Mask style** is warranted. Color tubes used either vertical aperture-grille stripes or a staggered shadow-mask dot triad. Both are cheap in one fragment shader, and the two looks are distinct enough that a style enum is clearer than a second strength.
 
-| `CrtMaskStyle` | Pattern | Period in **destination** pixels |
+| `CrtMaskStyle` | Pattern | Period in **logical destination** pixels |
 |---|---|---|
-| `ApertureGrille` (default) | Vertical RGB stripes | 3 destination pixels |
-| `ShadowMask` | Staggered RGB triad dots | 3 destination pixels horizontally, 2 vertically; odd rows shift by 1.5 pixels |
+| `ApertureGrille` (default) | Vertical RGB stripes | 3 logical destination pixels |
+| `ShadowMask` | Staggered RGB triad dots | 3 logical destination pixels horizontally, 2 vertically; odd rows shift by 1.5 logical pixels |
 
-The mask is evaluated in destination pixel coordinates so the grille stays a fine pattern at 2×–4× instead of becoming fat source-pixel bars. At 1× the pattern is coarse; that is accepted.
+Logical destination pixels are the same units `VideoWindow` already uses for integer scale: CRT surface size times scale. Display DPI is handled in §7.4. The mask is evaluated in those logical coordinates so the grille stays a fine pattern at 2×–4× instead of becoming fat source-pixel bars. At 1× the pattern is coarse; that is accepted.
 
-Modulation: `color *= 1 - MaskStrength * 0.35 * maskAttenuation`, where `maskAttenuation` is `0` on the lit phosphor of that destination pixel and `1` in the gap.
+**Reference algorithm.** Let `gap = MaskStrength * 0.35`. For aperture grille, `stripe = floor(logicalX) mod 3` with `0 = R`, `1 = G`, `2 = B`. For shadow mask, shift `logicalX` by `1.5` on odd `floor(logicalY)`, then take the same `mod 3`; also darken the vertical gap when `fract(logicalY / 2) > 0.75`.
 
-Monochrome phosphor windows (greenscale, amberscale, greyscale) still run the mask when the CRT surface is selected. The RGB stripe tints are mixed toward the source color so a green screen does not suddenly become a color grille: `maskRgb = lerp(sourceRgb, stripeRgb, 0.35)`.
+Per-channel gain on a color monitor (NTSC or RGB):
+
+```
+gain.r = (stripe == 0) ? 1 : (1 - gap)
+gain.g = (stripe == 1) ? 1 : (1 - gap)
+gain.b = (stripe == 2) ? 1 : (1 - gap)
+color.rgb *= gain
+```
+
+On a shadow-mask vertical gap, multiply `color.rgb` by `(1 - gap)` as well.
+
+Monochrome phosphor windows (greenscale, amberscale, greyscale) still run the mask when the CRT surface is selected. They keep the source phosphor hue and only borrow a little stripe tint, then apply the same gap darkening:
+
+```
+stripeRgb = (stripe == 0) ? (1, 0, 0) : (stripe == 1) ? (0, 1, 0) : (0, 0, 1)
+tinted = lerp(color.rgb, color.rgb * stripeRgb, 0.35)
+color.rgb = tinted * gain
+```
+
+`MaskStrength = 0` skips the mask and leaves `color` unchanged.
 
 ### 4.4 Evaluation order
 
@@ -372,7 +391,7 @@ Present path when effects are on:
 
 1. `VideoWindow` still copies the CRT surface frame into a `WriteableBitmap` (the plain CRT image).
 2. The picture control is a small `CrtShaderView` (or the existing `Image` is swapped for that view) whose `Render` issues one `ICustomDrawOperation`.
-3. The operation leases the Skia canvas, uploads or wraps the CRT bitmap as a child shader, binds uniforms, and draws one rectangle at the destination size (`surfaceWidth * scale` by `surfaceHeight * scale`).
+3. The operation leases the Skia canvas, uploads or wraps the CRT bitmap as a child shader, binds uniforms, and draws one rectangle covering the logical picture (`surfaceWidth * scale` by `surfaceHeight * scale` DIPs). The shader itself runs at the physical pixel size of that rectangle (§7.4).
 4. `VideoWindow` calls `InvalidateVisual` after each present, as it does today.
 
 Effects-off keeps `VideoImage` and does not construct the custom draw operation.
@@ -407,15 +426,16 @@ No `static` mutable field holds a compiled effect, a GRContext, or a bitmap. Two
 
 | Uniform | Meaning |
 |---|---|
-| `uSrcSize` | `float2` CRT surface width and height |
-| `uDstSize` | `float2` destination width and height |
+| `uSrcSize` | `float2` CRT surface width and height, in source pixels |
+| `uDstSize` | `float2` physical destination width and height, in device pixels |
+| `uRenderScaling` | `float` Avalonia `RenderScaling` of the window (`1.0` at 96 DPI) |
 | `uGlow` | `GlowStrength` |
 | `uCurvature` | `CurvatureStrength` |
 | `uMask` | `MaskStrength` |
 | `uMaskStyle` | `0` aperture grille, `1` shadow mask |
 | child `uScreen` | CRT surface bitmap shader, clamp tile mode |
 
-Scale is not a separate uniform: `uDstSize / uSrcSize` is the integer scale.
+Logical picture size is `uSrcSize * integerScale` DIPs, matching `VideoWindow.UpdateWindowSize` today. Physical size is logical size times `uRenderScaling`. `fragCoord` is in physical pixels. Curvature UV uses `fragCoord / uDstSize`. Mask coordinates use logical pixels: `logical = fragCoord / uRenderScaling`. Integer window scale is not a separate uniform.
 
 ### 7.5 Fallback and headless behavior
 
@@ -448,22 +468,24 @@ Existing `Debug.UI.Tests` keep `UseHeadlessDrawing = true`. Those tests cover pa
 
 ## 8. Performance budget
 
-The machine window must sustain a steady **60 fps** (16.67 ms per presented frame). Decode and the #1052 CRT surface already consume part of that. The shader pass budget below is GPU time for the pass alone, measured after warm-up, Classic CRT preset, Pocket2 `560×384` CRT surface input.
+The machine window must sustain a steady **60 fps** (16.67 ms per presented frame). Decode and the #1052 CRT surface already consume part of that. The shader pass budget below is GPU time for the pass alone, measured after warm-up, Classic CRT preset, Pocket2 `560×384` CRT surface input, at **render scaling 1.0** (96 DPI). Destination sizes in the table are logical pixels, which equal physical pixels at that scaling.
 
-| Scale | Destination | Shader-pass budget |
-|---|---|---|
-| 1× | `560×384` | ≤ 1.0 ms |
-| 2× (default) | `1120×768` | ≤ 1.5 ms |
-| 3× | `1680×1152` | ≤ 2.5 ms |
-| 4× | `2240×1536` | ≤ 4.0 ms |
+| Scale | Logical destination | Physical destination at 1.0 scaling | Shader-pass budget |
+|---|---|---|---|
+| 1× | `560×384` | `560×384` | ≤ 1.0 ms |
+| 2× (default) | `1120×768` | `1120×768` | ≤ 1.5 ms |
+| 3× | `1680×1152` | `1680×1152` | ≤ 2.5 ms |
+| 4× | `2240×1536` | `2240×1536` | ≤ 4.0 ms |
 
 The rest of the 16.67 ms stays available for decode, the CRT surface, UI composition, and vsync.
 
-Larger future surfaces (PocketGS `640×400`, VGA `640×480` and above) use the same 4× budget ceiling when the destination is at most 4 megapixels. Above 4 megapixels the pass must still finish in time for 60 fps; if a measurement misses, that surface falls back to plain CRT rather than hitching.
+At render scaling `S`, physical pixel count scales by `S²`. The budget for that present is the table budget for the same logical scale, multiplied by `S²`, and still capped so the whole frame stays inside 16.67 ms. Example: 2× window scale at 200% scaling (`S = 2`) draws `2240×1536` physical pixels and uses the 4× / 1.0-scaling budget of ≤ 4.0 ms.
+
+Larger future surfaces (PocketGS `640×400`, VGA `640×480` and above) use the same 4× budget ceiling when the physical destination is at most 4 megapixels. Above 4 megapixels the pass must still finish in time for 60 fps; if a measurement misses, that surface falls back to plain CRT rather than hitching.
 
 **How to verify**
 
-1. Offscreen or windowed draw of the Classic CRT preset at each scale, 30 warm-up frames, then 120 measured frames.
+1. Offscreen or windowed draw of the Classic CRT preset at each scale, 30 warm-up frames, then 120 measured frames. The §8 table runs at render scaling 1.0. One extra `[Explicit]` case runs 2× window scale at render scaling 2.0.
 2. Record median and p95 GPU (or raster) time for the pass only.
 3. Pass when p95 is within the table on a GPU-backed Skia context.
 4. CI runs the same loop on Skia raster and asserts correctness; the GPU frame-time budget test is marked NUnit `[Explicit]` so CI does not run it without a GPU, and reports a missing `GRContext` precondition via `Assume.That` or `Assert.Inconclusive` (not `Assert.Ignore`).
@@ -499,8 +521,9 @@ Input: one frozen CRT-surface frame (hi-res color, mixed text, and a mostly-blac
 | Classic CRT, 4× | Same raster golden, plus the §8 budget when a GPU is present. |
 | Custom (glow only, curvature only, each mask style) | Raster golden or a tight property check (corners black when curvature > 0; mask period visible; glow raises neighbor luminance). |
 | GPU vs raster | When `GrContext` exists, GPU output vs the raster golden: max per-channel delta ≤ 2, mean delta ≤ 0.5. |
+| High-DPI mask | Classic CRT at 2× window scale and render scaling 2.0: the grille period stays 3 logical pixels (6 physical pixels), and the physical frame is `2240×1536`. |
 
-Raster goldens are the CI reference because GPU vendors differ by a level or two. GPU tests use the tolerance above.
+Raster goldens are the CI reference because GPU vendors differ by a level or two. GPU tests use the tolerance above. Goldens are captured at render scaling 1.0 unless the case names another scaling.
 
 ### 9.3 Isolation tests
 
@@ -554,7 +577,7 @@ Out of scope for all three slices: bezels, temporal persistence, GPU frame provi
 - [ ] Presets Off / Subtle / Classic CRT / Custom match §5.3.
 - [ ] Display Options and `video crt` expose presets and per-effect controls.
 - [ ] Implementation uses `ICustomDrawOperation`, `ISkiaSharpApiLeaseFeature`, and `SKRuntimeEffect`, with instance-owned compile cache and the §7.5 fallbacks.
-- [ ] Classic CRT meets the §8 budget at 1×–4× on a GPU context.
+- [ ] Classic CRT meets the §8 budget at 1×–4× on a GPU context at render scaling 1.0, and the 2× / 200% scaling case meets the scaled budget.
 - [ ] Tests in §9 pass.
 
 ---
