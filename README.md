@@ -6,7 +6,7 @@
 
 A .NET emulator for the WDC 65C02 (Apple IIe-class "Pocket2e" machine), with an architecture built to grow into the 65816 and a theoretical 32-bit 65832.
 
-![.NET](https://img.shields.io/badge/.NET-10.0-512BD4)
+![.NET](https://img.shields.io/badge/.NET-11.0-512BD4)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 > **Looking for the Applesoft BASIC interpreter?** It now lives in its own repository, with history preserved: [back-pocket-basic-legacy](https://github.com/Bad-Mango-Solutions/back-pocket-basic-legacy).
