@@ -1116,6 +1116,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         screenshotVisitor.NtscOptions = screenshotOptions;
         screenshotVisitor.RgbOptions = rgbScreenshotOptions;
         screenshotVisitor.MonochromeOptions = monochromeScreenshotOptions;
+        screenshotVisitor.NeedHints = surfaceOptions.Kind == DisplaySurfaceKind.Crt && surfaceOptions.PhosphorSoftening;
         if (!output.Accept(screenshotVisitor))
         {
             screenshotVisitor.NtscOptions = null;
@@ -1463,6 +1464,16 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         /// </summary>
         public DisplayFrameHints Hints { get; private set; } = DisplayFrameHints.None;
 
+        /// <summary>
+        /// Gets or sets a value indicating whether RGB text-fetch hints should be captured.
+        /// </summary>
+        public bool NeedHints { get; set; }
+
+        /// <summary>
+        /// Gets or sets reusable storage for RGB text-fetch hints.
+        /// </summary>
+        public bool[] HintBuffer { get; set; } = [];
+
         /// <inheritdoc />
         public bool Visit<TSignal>(IVideoSignalSource<TSignal> output)
             where TSignal : class, IVideoSignal
@@ -1491,13 +1502,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
                 }
 
                 Frame = rgbFrame;
-                if (output is IVideoSignalSource<IRgbSignal> rgbOutput
-                    && rgbOutput.TryAcquireLatestSignal(out SignalLease<IRgbSignal> signal))
+                if (output is IVideoSignalSource<IRgbSignal> rgbOutput)
                 {
-                    using (signal)
-                    {
-                        Hints = DisplayFrameHints.FromRgb(signal.Signal);
-                    }
+                    bool[] buffer = HintBuffer;
+                    Hints = DisplayFrameHints.CaptureMatched(rgbOutput, rgbFrame.Info.Sequence, NeedHints, ref buffer);
+                    HintBuffer = buffer;
                 }
 
                 return true;

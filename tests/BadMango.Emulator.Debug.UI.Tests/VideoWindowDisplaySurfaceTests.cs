@@ -82,6 +82,34 @@ public sealed class VideoWindowDisplaySurfaceTests
     }
 
     /// <summary>
+    /// Switching to LCD/LED and back keeps the CRT dials the user already set.
+    /// </summary>
+    [AvaloniaTest]
+    public void SurfaceRoundTrip_PreservesCrtSettings()
+    {
+        var window = new VideoWindow();
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+
+        window.SetSurfaceScanlineGaps(true);
+        window.SetSurfacePhosphorSoftening(false);
+        window.SetSurfaceBrightness(0.75f);
+        window.SetSurfaceKind(DisplaySurfaceKind.LcdLed);
+        window.SetSurfaceKind(DisplaySurfaceKind.Crt);
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(window.SurfaceKind, Is.EqualTo(DisplaySurfaceKind.Crt));
+            Assert.That(window.SurfaceScanlineGaps, Is.True);
+            Assert.That(window.SurfacePhosphorSoftening, Is.False);
+            Assert.That(window.SurfaceBrightness, Is.EqualTo(0.75f));
+        });
+
+        window.Close();
+    }
+
+    /// <summary>
     /// Surface dials update the window state used by the next present.
     /// </summary>
     [AvaloniaTest]

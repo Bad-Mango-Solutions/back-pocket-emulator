@@ -131,6 +131,9 @@ public partial class VideoWindow : Window
     private DisplaySurfaceOptions cachedSurfaceOptions = DisplaySurfaceOptions.DefaultCrt;
     private IDisplaySurface? cachedSurface;
     private uint[] surfaceBuffer = [];
+    private bool[] hintBuffer = [];
+    private int presentedPictureWidth = CanonicalWidth;
+    private int presentedPictureHeight = CanonicalHeight;
 
     // Track Left/Right Alt state separately since Avalonia's KeyModifiers.Alt doesn't distinguish
     private bool leftAltPressed;
@@ -648,16 +651,6 @@ public partial class VideoWindow : Window
         }
 
         surfaceKind = kind;
-        if (kind != DisplaySurfaceKind.Crt)
-        {
-            surfaceScanlineGaps = false;
-            surfacePhosphorSoftening = false;
-        }
-        else if (!surfacePhosphorSoftening && surfaceBrightness == 1.0f && surfaceContrast == 1.0f && !surfaceScanlineGaps)
-        {
-            surfacePhosphorSoftening = true;
-        }
-
         SyncDisplayOptionsPanel();
         PresentLatestFrame();
     }
@@ -1127,14 +1120,17 @@ public partial class VideoWindow : Window
         acquireFrameVisitor.NtscProvider = ResolveNtscProvider();
         acquireFrameVisitor.RgbProvider = ResolveRgbProvider();
         acquireFrameVisitor.MonochromeProvider = ResolveMonochromeProvider();
+        acquireFrameVisitor.NeedHints = surfaceKind == DisplaySurfaceKind.Crt && surfacePhosphorSoftening;
+        acquireFrameVisitor.HintBuffer = hintBuffer;
         if (!selectedOutput.Accept(acquireFrameVisitor))
         {
             return;
         }
 
         using VideoFrame frame = acquireFrameVisitor.Frame;
-        DisplayFrameHints hints = acquireFrameVisitor.Hints;
         IDisplaySurface surface = ResolveSurface();
+        DisplayFrameHints hints = acquireFrameVisitor.Hints;
+        hintBuffer = acquireFrameVisitor.HintBuffer;
         var sourceGeometry = new VideoFrameGeometry(frame.Info.Width, frame.Info.Height, frame.Info.Stride);
         VideoFrameGeometry presentedGeometry = surface.GetOutputGeometry(sourceGeometry);
         int presentedLength = checked(presentedGeometry.Stride * presentedGeometry.Height);
@@ -1145,6 +1141,9 @@ public partial class VideoWindow : Window
 
         surface.Present(frame.Pixels.Span, sourceGeometry, hints, surfaceBuffer);
         EnsurePresenterSize(presentedGeometry.Width, presentedGeometry.Height);
+        presentedPictureWidth = presentedGeometry.Width;
+        presentedPictureHeight = presentedGeometry.Height * surface.PixelAspectY;
+        UpdateWindowSize();
         presenter.Present(surfaceBuffer.AsSpan(0, presentedLength), presentedGeometry.Stride);
         VideoImage.InvalidateVisual();
         displayIsBlank = false;
@@ -1203,14 +1202,14 @@ public partial class VideoWindow : Window
 
     private void UpdateWindowSize()
     {
-        int width = CanonicalWidth * scale;
-        int height = CanonicalHeight * scale;
+        int width = presentedPictureWidth * scale;
+        int height = presentedPictureHeight * scale;
 
         int panelWidth = displayOptionsOpen ? DisplayOptionsPanelWidth : 0;
         Width = width + WindowChromeWidth + panelWidth;
         Height = height + WindowChromeHeight + TopControlBarHeight;
-        MinWidth = (CanonicalWidth * MinScale) + WindowChromeWidth + panelWidth;
-        MinHeight = (CanonicalHeight * MinScale) + WindowChromeHeight + TopControlBarHeight;
+        MinWidth = (presentedPictureWidth * MinScale) + WindowChromeWidth + panelWidth;
+        MinHeight = (presentedPictureHeight * MinScale) + WindowChromeHeight + TopControlBarHeight;
 
         VideoImage.Width = width;
         VideoImage.Height = height;
@@ -2008,6 +2007,16 @@ public partial class VideoWindow : Window
         /// </summary>
         public DisplayFrameHints Hints { get; private set; } = DisplayFrameHints.None;
 
+        /// <summary>
+        /// Gets or sets a value indicating whether RGB text-fetch hints should be captured.
+        /// </summary>
+        public bool NeedHints { get; set; }
+
+        /// <summary>
+        /// Gets or sets reusable storage for RGB text-fetch hints.
+        /// </summary>
+        public bool[] HintBuffer { get; set; } = [];
+
         /// <inheritdoc />
         public bool Visit<TSignal>(IVideoSignalSource<TSignal> output)
             where TSignal : class, IVideoSignal
@@ -2061,14 +2070,9 @@ public partial class VideoWindow : Window
         private bool AssignRgb(IVideoSignalSource<IRgbSignal> output, VideoFrame frame)
         {
             Frame = frame;
-            if (output.TryAcquireLatestSignal(out SignalLease<IRgbSignal> signal))
-            {
-                using (signal)
-                {
-                    Hints = DisplayFrameHints.FromRgb(signal.Signal);
-                }
-            }
-
+            bool[] buffer = HintBuffer;
+            Hints = DisplayFrameHints.CaptureMatched(output, frame.Info.Sequence, NeedHints, ref buffer);
+            HintBuffer = buffer;
             return true;
         }
     }

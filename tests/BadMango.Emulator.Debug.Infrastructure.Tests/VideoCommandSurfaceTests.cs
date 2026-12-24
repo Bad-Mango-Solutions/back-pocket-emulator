@@ -1,0 +1,293 @@
+// <copyright file="VideoCommandSurfaceTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Debug.Infrastructure.Tests;
+
+using System.Buffers.Binary;
+
+using BadMango.Emulator.Bus;
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Debug.Infrastructure.Commands;
+using BadMango.Emulator.Devices;
+using BadMango.Emulator.Devices.Interfaces;
+
+using Moq;
+
+/// <summary>
+/// REPL tests for display-surface window settings and screenshot dials.
+/// </summary>
+[TestFixture]
+public sealed class VideoCommandSurfaceTests
+{
+    private const ushort LoopAddress = 0x0300;
+    private const byte JmpAbsolute = 0x4C;
+    private const ushort GraphicsSwitch = 0xC050;
+    private const ushort HiResSwitch = 0xC057;
+    private const ushort TextPage1 = 0x0400;
+    private const ushort TextPage1Last = 0x07FF;
+
+    /// <summary>
+    /// Each <c>video surface</c> command forwards only the named setting.
+    /// </summary>
+    /// <param name="args">The surface command arguments.</param>
+    /// <param name="expected">The expected forwarded context.</param>
+    [TestCase(new[] { "crt" }, "crt")]
+    [TestCase(new[] { "lcd" }, "lcd")]
+    [TestCase(new[] { "gaps", "on" }, "gaps")]
+    [TestCase(new[] { "soften", "off" }, "soften")]
+    [TestCase(new[] { "brightness", "0.5" }, "brightness")]
+    [TestCase(new[] { "contrast", "1.25" }, "contrast")]
+    public void Surface_SetsOnlyTheNamedOption(string[] args, string expected)
+    {
+        var windowManager = CreateWindowManager();
+        using VideoReplMachine fixture = VideoReplMachine.Create();
+        var command = new VideoCommand(windowManager.Object);
+        string[] commandArgs = ["surface", .. args];
+        CommandResult result = command.Execute(CreateContext(fixture.Machine), commandArgs);
+
+        Assert.That(result.Success, Is.True, result.Message);
+        windowManager.Verify(
+            manager => manager.ShowWindowAsync(
+                "Video",
+                It.Is<VideoWindowContext>(ctx => MatchesPartial(ctx, expected))),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Invalid surface values and headless mode return errors.
+    /// </summary>
+    [Test]
+    public void Surface_InvalidValuesAndHeadless_ReturnErrors()
+    {
+        var windowManager = CreateWindowManager();
+        using VideoReplMachine fixture = VideoReplMachine.Create();
+        var withWindow = new VideoCommand(windowManager.Object);
+        var headless = new VideoCommand();
+        var context = CreateContext(fixture.Machine);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(withWindow.Execute(context, ["surface"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "plasma"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "gaps", "maybe"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "brightness", "3"]).Success, Is.False);
+            Assert.That(headless.Execute(context, ["surface", "lcd"]).Message, Does.Contain("headless"));
+        });
+        windowManager.Verify(
+            manager => manager.ShowWindowAsync(It.IsAny<string>(), It.IsAny<object?>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// Screenshot surface dials change the presented pixels, and repeated options fail.
+    /// </summary>
+    [Test]
+    public void Screenshot_SurfaceDials_ChangePixelsAndRejectRepeats()
+    {
+        using VideoReplMachine fixture = VideoReplMachine.Create();
+        IMachine machine = fixture.Machine;
+        PowerOnAndPark(machine);
+        FillHiRes(machine);
+
+        string baseline = Path.Join(Path.GetTempPath(), "bpe-video-surface-base-" + Guid.NewGuid().ToString("N") + ".png");
+        string dimmed = Path.Join(Path.GetTempPath(), "bpe-video-surface-dim-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            var command = new VideoCommand();
+            var context = CreateContext(machine);
+            CommandResult first = command.Execute(context, ["screenshot", baseline]);
+            CommandResult second = command.Execute(context, ["screenshot", dimmed, "brightness=0.5"]);
+            CommandResult repeated = command.Execute(context, ["screenshot", dimmed, "surface=lcd", "surface=crt"]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(first.Success, Is.True, first.Message);
+                Assert.That(second.Success, Is.True, second.Message);
+                Assert.That(File.ReadAllBytes(baseline), Is.Not.EqualTo(File.ReadAllBytes(dimmed)));
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(File.ReadAllBytes(dimmed).AsSpan(20, 4)), Is.EqualTo(384));
+                Assert.That(repeated.Success, Is.False);
+            });
+        }
+        finally
+        {
+            TryDelete(baseline);
+            TryDelete(dimmed);
+        }
+    }
+
+    private static bool MatchesPartial(VideoWindowContext context, string expected) =>
+        expected switch
+        {
+            "crt" => context.SurfaceKind == DisplaySurfaceKind.Crt && context.SurfaceScanlineGaps is null,
+            "lcd" => context.SurfaceKind == DisplaySurfaceKind.LcdLed && context.SurfaceBrightness is null,
+            "gaps" => context.SurfaceScanlineGaps == true && context.SurfaceKind is null,
+            "soften" => context.SurfacePhosphorSoftening == false && context.SurfaceKind is null,
+            "brightness" => context.SurfaceBrightness == 0.5f && context.SurfaceContrast is null,
+            "contrast" => context.SurfaceContrast == 1.25f && context.SurfaceBrightness is null,
+            _ => false,
+        };
+
+    private static Mock<IDebugWindowManager> CreateWindowManager()
+    {
+        var windowManager = new Mock<IDebugWindowManager>();
+        windowManager.Setup(manager => manager.ShowWindowAsync(It.IsAny<string>(), It.IsAny<object?>())).ReturnsAsync(true);
+        return windowManager;
+    }
+
+    private static DebugContext CreateContext(IMachine machine)
+    {
+        var context = new DebugContext(new CommandDispatcher(), new StringWriter(), new StringWriter());
+        context.AttachMachine(machine);
+        return context;
+    }
+
+    private static void PowerOnAndPark(IMachine machine)
+    {
+        machine.PowerOnAsync().GetAwaiter().GetResult();
+        Write(machine, LoopAddress, JmpAbsolute);
+        Write(machine, (ushort)(LoopAddress + 1), (byte)(LoopAddress & 0xFF));
+        Write(machine, (ushort)(LoopAddress + 2), (byte)(LoopAddress >> 8));
+        machine.Cpu.SetPC(LoopAddress);
+    }
+
+    private static void FillHiRes(IMachine machine)
+    {
+        for (ushort address = TextPage1; address <= TextPage1Last; address++)
+        {
+            Write(machine, address, (byte)(0x10 + (address & 0x0F)));
+        }
+
+        Write(machine, GraphicsSwitch, 0);
+        Write(machine, HiResSwitch, 0);
+        machine.GetComponents<IVideoOutput>().Single().RequestFrame();
+    }
+
+    private static void Write(IMachine machine, ushort address, byte value)
+    {
+        var access = new BusAccess(
+            Address: address,
+            Value: 0,
+            WidthBits: 8,
+            Mode: BusAccessMode.Atomic,
+            EmulationFlag: true,
+            Intent: AccessIntent.DebugWrite,
+            SourceId: 1,
+            Cycle: (ulong)machine.Scheduler.Now,
+            Flags: AccessFlags.None);
+        machine.Bus.Write8(access, value);
+    }
+
+    private static void TryDelete(string path)
+    {
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// Builds a Pocket2 machine with a video pipeline and blank library ROMs.
+    /// </summary>
+    private sealed class VideoReplMachine : IDisposable
+    {
+        private readonly string? libraryRoot;
+        private bool disposed;
+
+        private VideoReplMachine(IMachine machine, string? libraryRoot)
+        {
+            Machine = machine;
+            this.libraryRoot = libraryRoot;
+        }
+
+        public IMachine Machine { get; }
+
+        public static VideoReplMachine Create()
+        {
+            string profilesDirectory = Path.Join(LocateRepositoryRoot(), "profiles");
+            string profilePath = Path.Join(profilesDirectory, "pocket2e-a2.json");
+            var loader = new MachineProfileLoader(profilesDirectory);
+            MachineProfile profile = loader.LoadProfileFromFile(profilePath);
+            bool needsLibrary = profile.Memory?.RomImages?.Any(static rom =>
+                rom.Source.StartsWith("library://", StringComparison.OrdinalIgnoreCase)) == true;
+            string? libraryRoot = needsLibrary
+                ? Path.Join(Path.GetTempPath(), "bpe-video-surface-" + Guid.NewGuid().ToString("N"))
+                : null;
+            if (libraryRoot is not null)
+            {
+                Directory.CreateDirectory(libraryRoot);
+            }
+
+            var resolver = new ProfilePathResolver(libraryRoot, profilePath);
+            if (libraryRoot is not null)
+            {
+                WriteBlankLibraryRoms(profile, resolver);
+            }
+
+            IMachine machine = MachineFactory.CreateDebugSystem(profile, resolver).Machine;
+            return new VideoReplMachine(machine, libraryRoot);
+        }
+
+        public void Dispose()
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+            Machine.Dispose();
+            if (libraryRoot is not null && Directory.Exists(libraryRoot))
+            {
+                Directory.Delete(libraryRoot, recursive: true);
+            }
+        }
+
+        private static void WriteBlankLibraryRoms(MachineProfile profile, ProfilePathResolver resolver)
+        {
+            if (profile.Memory?.RomImages is null)
+            {
+                return;
+            }
+
+            foreach (RomImageProfile romImage in profile.Memory.RomImages)
+            {
+                if (ProfilePathResolver.IsEmbeddedResource(romImage.Source)
+                    || !romImage.Source.StartsWith("library://", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string resolvedPath = Path.GetFullPath(resolver.Resolve(romImage.Source));
+                string? directory = Path.GetDirectoryName(resolvedPath);
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                uint size = HexParser.ParseUInt32(romImage.Size);
+                using var stream = new FileStream(resolvedPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                stream.SetLength(size);
+            }
+        }
+
+        private static string LocateRepositoryRoot()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null)
+            {
+                if (File.Exists(Path.Join(dir.FullName, "BackPocketEmulator.slnx"))
+                    && Directory.Exists(Path.Join(dir.FullName, "profiles")))
+                {
+                    return dir.FullName;
+                }
+
+                dir = dir.Parent;
+            }
+
+            throw new DirectoryNotFoundException($"Could not locate the repository root from {AppContext.BaseDirectory}.");
+        }
+    }
+}

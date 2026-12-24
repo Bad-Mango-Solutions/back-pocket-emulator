@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Rendering;
 
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
@@ -57,7 +58,21 @@ public sealed class DisplayFrameHints
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     public static DisplayFrameHints FromRgb(IRgbSignal signal)
     {
+        bool[] buffer = [];
+        return FromRgb(signal, ref buffer);
+    }
+
+    /// <summary>
+    /// Copies RGB text-fetch flags from <paramref name="signal"/> into <paramref name="buffer"/>.
+    /// </summary>
+    /// <param name="signal">The RGB signal that produced the decoded frame.</param>
+    /// <param name="buffer">Reusable storage. Grown when the signal needs a larger hint buffer.</param>
+    /// <returns>Hints for CRT text softening, or <see cref="None"/> when the signal marks no text.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
+    public static DisplayFrameHints FromRgb(IRgbSignal signal, ref bool[] buffer)
+    {
         ArgumentNullException.ThrowIfNull(signal);
+        ArgumentNullException.ThrowIfNull(buffer);
         if (signal.Height <= 0)
         {
             return None;
@@ -70,8 +85,13 @@ public sealed class DisplayFrameHints
         }
 
         int fetches = first.Length;
-        var packed = new bool[checked(signal.Height * fetches)];
-        first.CopyTo(packed);
+        int length = checked(signal.Height * fetches);
+        if (buffer.Length < length)
+        {
+            buffer = new bool[length];
+        }
+
+        first.CopyTo(buffer);
         for (int y = 1; y < signal.Height; y++)
         {
             ReadOnlySpan<bool> line = signal.TextFetches(y);
@@ -80,10 +100,38 @@ public sealed class DisplayFrameHints
                 return None;
             }
 
-            line.CopyTo(packed.AsSpan(y * fetches, fetches));
+            line.CopyTo(buffer.AsSpan(y * fetches, fetches));
         }
 
-        return new DisplayFrameHints(fetches, signal.Height, packed);
+        return new DisplayFrameHints(fetches, signal.Height, buffer.AsMemory(0, length));
+    }
+
+    /// <summary>
+    /// Captures RGB text hints only when <paramref name="needed"/> and the signal matches <paramref name="frameSequence"/>.
+    /// </summary>
+    /// <param name="output">The RGB output that produced the frame.</param>
+    /// <param name="frameSequence">The decoded frame sequence.</param>
+    /// <param name="needed"><see langword="true"/> when the surface will use text-fetch hints.</param>
+    /// <param name="buffer">Reusable hint storage.</param>
+    /// <returns>Matched hints, or <see cref="None"/> when hints are unused or the publications differ.</returns>
+    public static DisplayFrameHints CaptureMatched(
+        IVideoSignalSource<IRgbSignal> output,
+        ulong frameSequence,
+        bool needed,
+        ref bool[] buffer)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        if (!needed || !output.TryAcquireLatestSignal(out SignalLease<IRgbSignal> signal))
+        {
+            return None;
+        }
+
+        using (signal)
+        {
+            return signal.Signal.Sequence == frameSequence
+                ? FromRgb(signal.Signal, ref buffer)
+                : None;
+        }
     }
 
     /// <summary>
