@@ -113,7 +113,17 @@ internal static class DisplaySurfaceMath
     private static uint ScaleChannel(uint channel, float brightness, float contrast)
     {
         float value = channel * brightness;
+        if (!float.IsFinite(value))
+        {
+            value = float.MaxValue;
+        }
+
         value = ((value - 128.0f) * contrast) + 128.0f;
+        if (!float.IsFinite(value))
+        {
+            return float.IsPositiveInfinity(value) ? 255u : 0u;
+        }
+
         int rounded = (int)MathF.Round(value);
         return rounded < 0 ? 0u : rounded > 255 ? 255u : (uint)rounded;
     }

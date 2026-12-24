@@ -152,6 +152,24 @@ public sealed class DisplaySurfaceTests
     }
 
     /// <summary>
+    /// Zero contrast stays mid-gray even when brightness overflows the channel multiply.
+    /// </summary>
+    [Test]
+    public void BrightnessOverflow_WithZeroContrast_StaysMidGray()
+    {
+        uint[] source = [0xFF336699];
+        var geometry = new VideoFrameGeometry(1, 1, 1);
+        var surface = new LcdLedDisplaySurface(DisplaySurfaceOptions.DefaultLcdLed with
+        {
+            Brightness = float.MaxValue,
+            Contrast = 0.0f,
+        });
+        uint[] presented = DisplaySurfaces.Apply(surface, source, geometry, DisplayFrameHints.None, out _);
+
+        Assert.That(presented[0], Is.EqualTo(0xFF808080u));
+    }
+
+    /// <summary>
     /// Surfaces accept arbitrary native dimensions, including a 200-line RGB frame.
     /// </summary>
     [Test]
