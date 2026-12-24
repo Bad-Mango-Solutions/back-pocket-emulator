@@ -466,7 +466,7 @@ Larger future surfaces (PocketGS `640×400`, VGA `640×480` and above) use the s
 1. Offscreen or windowed draw of the Classic CRT preset at each scale, 30 warm-up frames, then 120 measured frames.
 2. Record median and p95 GPU (or raster) time for the pass only.
 3. Pass when p95 is within the table on a GPU-backed Skia context.
-4. CI without a GPU runs the same loop on Skia raster and asserts correctness; the GPU budget assertion is `Assert.Ignore` with a message that names the missing GRContext, matching the repo's ignore pattern for missing optional host features.
+4. CI runs the same loop on Skia raster and asserts correctness; the GPU frame-time budget test is marked NUnit `[Explicit]` so CI does not run it without a GPU, and reports a missing `GRContext` precondition via `Assume.That` or `Assert.Inconclusive` (not `Assert.Ignore`).
 5. Effects-off presents are excluded from the shader timer; they must not pay upload or compile cost.
 
 The 9-tap glow, single-pass curvature, and destination-space mask are chosen so 4× stays inside 4 ms on a typical desktop GPU. A multi-pass bloom pyramid is out of scope unless a measurement shows the 9-tap cannot meet the budget.
