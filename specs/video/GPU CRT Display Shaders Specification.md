@@ -479,7 +479,7 @@ The machine window must sustain a steady **60 fps** (16.67 ms per presented fram
 
 The rest of the 16.67 ms stays available for decode, the CRT surface, UI composition, and vsync.
 
-At render scaling `S`, physical pixel count scales by `S²`. The budget for that present is the table budget for the same logical scale, multiplied by `S²`, and still capped so the whole frame stays inside 16.67 ms. Example: 2× window scale at 200% scaling (`S = 2`) draws `2240×1536` physical pixels and uses the 4× / 1.0-scaling budget of ≤ 4.0 ms.
+The budget follows **physical** destination pixels, not logical window scale. At render scaling `S`, physical size is logical size times `S`. Use the table row whose physical destination matches, or the next larger row if the size falls between rows. Example: 2× window scale at 200% scaling (`S = 2`) draws `2240×1536` physical pixels, the same physical size as 4× at scaling 1.0, so the budget is ≤ 4.0 ms. The whole frame still stays inside 16.67 ms.
 
 Larger future surfaces (PocketGS `640×400`, VGA `640×480` and above) use the same 4× budget ceiling when the physical destination is at most 4 megapixels. Above 4 megapixels the pass must still finish in time for 60 fps; if a measurement misses, that surface falls back to plain CRT rather than hitching.
 
@@ -577,7 +577,7 @@ Out of scope for all three slices: bezels, temporal persistence, GPU frame provi
 - [ ] Presets Off / Subtle / Classic CRT / Custom match §5.3.
 - [ ] Display Options and `video crt` expose presets and per-effect controls.
 - [ ] Implementation uses `ICustomDrawOperation`, `ISkiaSharpApiLeaseFeature`, and `SKRuntimeEffect`, with instance-owned compile cache and the §7.5 fallbacks.
-- [ ] Classic CRT meets the §8 budget at 1×–4× on a GPU context at render scaling 1.0, and the 2× / 200% scaling case meets the scaled budget.
+- [ ] Classic CRT meets the §8 budget at 1×–4× on a GPU context at render scaling 1.0, and the 2× / 200% scaling case meets the 4× physical-pixel budget of ≤ 4.0 ms.
 - [ ] Tests in §9 pass.
 
 ---
