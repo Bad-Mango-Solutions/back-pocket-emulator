@@ -92,7 +92,7 @@ graph TD
 - CPU seam: CPU implementation boundary (`65C02` now; `65816`/`65832` companions documented separately).
 - Bus-device / slot-card seam: device registration and page-target routing boundary.
 - Firmware/trap seam: expansion-ROM and trap registration boundary.
-- Display/audio-sink seam: rendering output and speaker/audio output boundaries. The video pipeline is specified in [`VIDEO-PIPELINE-PRD.md`](VIDEO-PIPELINE-PRD.md); mode references live under [`specs/video/`](specs/video/).
+- Display/audio-sink seam: rendering output and speaker/audio output boundaries. The video pipeline is specified in [`VIDEO-PIPELINE-PRD.md`](VIDEO-PIPELINE-PRD.md); mode references live under [`specs/video/`](specs/video/). GPU CRT display shaders on the CRT Display Surface are specified in [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md).
 - Debugger-extension seam: shared debug session/command extension boundary.
 
 Versioned module host support is **not** claimed as implemented yet.
@@ -106,7 +106,7 @@ Versioned module host support is **not** claimed as implemented yet.
 | Bus faults (`FaultKind`, fault registers, `ABORT`) | `src/BadMango.Emulator.Core/` + `specs/Bus Fast Path and Fault Registers Specification.md` | `src/BadMango.Emulator.Core/` + `specs/Bus Fast Path and Fault Registers Specification.md` |
 | Soft switches / I/O page behavior | `src/BadMango.Emulator.Devices/` with machine wiring in `src/BadMango.Emulator.Systems/` | `src/BadMango.Emulator.Devices/` with machine wiring in `src/BadMango.Emulator.Systems/` |
 | Host API (control, presentation, input) | `src/BadMango.Emulator.Host.Contracts/` and [`specs/architecture/host-api.md`](specs/architecture/host-api.md) | `src/BadMango.Emulator.Host.Contracts/` and [`specs/architecture/host-api.md`](specs/architecture/host-api.md) |
-| Video pipeline | [`VIDEO-PIPELINE-PRD.md`](VIDEO-PIPELINE-PRD.md) and [`specs/video/`](specs/video/) | `Devices` layers 1–2, `Rendering` frame providers, `Rendering.Avalonia` and `Debug.UI` consumers, `Host.Contracts/Presentation` for host streaming |
+| Video pipeline | [`VIDEO-PIPELINE-PRD.md`](VIDEO-PIPELINE-PRD.md), [`specs/video/`](specs/video/), and [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md) | `Devices` layers 1–2, `Rendering` frame providers, `Rendering.Avalonia` and `Debug.UI` consumers, `Host.Contracts/Presentation` for host streaming |
 | CPU, bus, emulation, and Pocket2e tests | `tests/BadMango.Emulator.Core.Tests/` | `tests/BadMango.Emulator.Core.Tests/` (namespace `BadMango.Emulator.Tests` unchanged) |
 | Debugger and guest-OS boot monitor tests | `tests/BadMango.Emulator.Debug.Infrastructure.Tests/` | `tests/BadMango.Emulator.Debug.Infrastructure.Tests/` (boot monitor namespace `BadMango.Emulator.Tests` unchanged) |
 
@@ -134,6 +134,6 @@ The child architecture pages are listed below with their issues and canonical fi
 ## Architecture vs. other docs
 
 - Architecture design/index: this file (`ARCHITECTURE.md`) and the tracked pages above.
-- Video pipeline design: [`VIDEO-PIPELINE-PRD.md`](VIDEO-PIPELINE-PRD.md), with hardware mode references in [`specs/video/`](specs/video/).
+- Video pipeline design: [`VIDEO-PIPELINE-PRD.md`](VIDEO-PIPELINE-PRD.md), with hardware mode references in [`specs/video/`](specs/video/) and the GPU CRT shader design in [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md).
 - Project list and contributor standards: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - Legacy Applesoft BASIC architecture: [back-pocket-basic-legacy](https://github.com/Bad-Mango-Solutions/back-pocket-basic-legacy).
