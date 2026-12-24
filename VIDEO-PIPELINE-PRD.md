@@ -2,11 +2,11 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft for engineering review |
+| Status | Approved and implemented for migration steps 1–9 (merged by PR #398, issue #399). Later slices continue under epic #405. |
 | Owner | Josh |
-| Tracking issue | #325 (decouple frame production from `VideoWindow` presentation) |
-| Builds on | `main` as of 2026-11-11: `VideoDevice` (soft switches, `VBlankOccurred`, `CyclesPerFrame = 17030`), `DisplayMemorySnapshot`, `Pocket2VideoRenderer`, `CharacterDevice`, and `VideoWindow` with the #316–#323 fixes. |
-| Related | PR #377 (first attempt at #325; superseded by this spec, see §16), #319 / #320 (stale attachment), #323 (closed window rendering into a disposed buffer), #258 (emulator hot-path performance), #333 / #337 (agent-friendly debugger, headless host), `KEYBOARD-SYSTEM-PRD.md` (same layering rules), `specs/video/Apple II Video Display Specification.md` (mode reference) |
+| Tracking issue | #325 (decouple frame production from `VideoWindow` presentation; closed as superseded) and epic #405 (video pipeline implementation) |
+| Builds on | Historical baseline: `main` as of 2026-11-11, with `VideoDevice` (soft switches, `VBlankOccurred`, `CyclesPerFrame = 17030`), `DisplayMemorySnapshot`, `Pocket2VideoRenderer` (deleted in step 8c), `CharacterDevice`, and `VideoWindow` with the #316–#323 fixes. |
+| Related | PR #377 (first attempt at #325; superseded by this spec, see §16), #319 / #320 (stale attachment), #323 (closed window rendering into a disposed buffer), #258 (emulator hot-path performance), #333 / #337 (agent-friendly debugger, headless host), #1021 (planned PocketGS identifier names), #1026 (unified machine window), #1035 (shaded monochrome), #1046 (RGB scanline doubling), #1052 (planned Display Surface), #738 / #987 (planned streamable video shape), #1054 (planned GPU CRT display shaders), `KEYBOARD-SYSTEM-PRD.md` (same layering rules), `specs/video/Apple II Video Display Specification.md` (mode reference) |
 | Supersedes | The frame-production parts of `VideoWindow`, the unused `IVideoSession` (`src/BadMango.Emulator.Rendering/IVideoSession.cs`), `IVideoRenderer`, and `DisplayColorMode`. |
 
 ---
@@ -15,7 +15,7 @@
 
 Define one video pipeline that serves every machine the core will host and every consumer of frames. Machines: the Apple II, II+, IIe, enhanced IIe, and IIc family (Pocket2 today), the IIgs (65816), and the speculative 65832 machine later. Consumers: the debug `VideoWindow`, thumbnails, a recorder, screenshots, the planned UI redo, headless capture for tests, and the MCP/agent host.
 
-The pipeline follows the real hardware, in four layers:
+The pipeline follows the real hardware. Four layers are implemented on `main`:
 
 1. **Video device.** Owns the display soft-switch state and scans the right memory region for the current mode. Scanning memory is a separate step from producing output.
 2. **Output connectors** (`IVideoSignalSource<TSignal>`). Each connector turns the scan into the signal that leaves the machine through one jack:
@@ -27,6 +27,8 @@ The pipeline follows the real hardware, in four layers:
    A machine may have several outputs live at once, like a real IIgs or a IIe with an RGB card.
 3. **Frame providers**, the monitors: `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, `AmberscaleFrameProvider`, `NtscFrameProvider`, and `RgbFrameProvider`. Each turns a signal into BGRA pixels, with whatever artifacts that monitor has. Marker interfaces (`ICompositeSignal`, `IRgbSignal`) and generic constraints mean an impossible pairing, such as an NTSC monitor on an RGB output, does not compile.
 4. **Consumers.** These take frames and put them in a window, a thumbnail, a recorder, a PNG, or a test assertion. A window picks an output connector, then a frame provider.
+
+On `main` today, those frame providers also double each scanline (560×192 to 560×384) and hand that BGRA frame to consumers. A planned **Display Surface** layer (#1052) sits after signal decoding, on the subscriber side. The signal decoder then produces true-resolution BGRA (560×192 for Pocket2 composite and RGB). Each subscriber applies a CRT surface (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), an LCD/LED surface (crisp scaling), or no surface (direct/headless, for example downscaled thumbnails). Optional GPU CRT display shaders (phosphor glow, curvature, shadow mask, presets) are #1054 and would live on that CRT surface. Streaming (#738 / #987) is planned at that true-resolution boundary so a CRT window, an LCD window, and a live thumbnail can each choose their own surface presentation.
 
 **None of these layers runs on the emulator thread.** The hot thread does two cheap things:
 
@@ -76,7 +78,7 @@ Today `VideoWindow` owns the whole pipeline: the VBlank subscription, the snapsh
 
 - Implementing the IIgs, IIc, or 65832 video, or a specific RGB card. This spec fixes their shape (§8) so the Pocket2 work doesn't block them.
 - Intra-frame memory changes (racing the beam, writing a line after it was drawn). v1 snapshots memory at VBlank. The extension point is reserved in the contracts now: a cycle-stamped write log for the video pages, carried by `CapturedFrame` and replayed by the scanner (§7.2, decided Q1). Beam-racing games are a wanted, not urgent, follow-up.
-- Analog monitor effects: color-killer lag, phosphor persistence, bloom, scanline gaps. Phosphor and RGB defaults stay exact. NTSC defaults to `NtscDecoder.FilteredYiq` with crisp text (`MonochromeTextLines = true`) and crisp lo-res (`CrispLoRes = true`). The extension point is reserved: a `FrameProviderOptions` record on every provider, or additional providers (§7.5, decided Q8).
+- Analog monitor effects: color-killer lag, phosphor persistence, bloom, scanline gaps. Phosphor and RGB defaults stay exact. NTSC defaults to `NtscDecoder.FilteredYiq` with crisp text (`MonochromeTextLines = true`) and crisp lo-res (`CrispLoRes = true`). The extension point is reserved: a `FrameProviderOptions` record on every provider, or additional providers (§7.5, decided Q8). #1052 plans to move scanline gaps and other surface cosmetics (phosphor softening, brightness and fine-tuning dials) from those provider options onto Display Surface options. Later CRT effects (phosphor glow, aperture grille / shadow mask, curvature, presets) are the scope of the GPU CRT display shaders story #1054 and would live on the Display Surface.
 - GPU frame providers. Allowed in the UI redo as `IFrameProvider<ICompositeSignal>` implementations, with the CPU providers and their goldens as the reference (decided Q5).
 - An every-frame queue in the main API. The main API stays latest-frame only; recording uses a separate recorder (§11.6, decided Q4).
 - Treating `VideoWindow` as a throwaway debug-only display. It is the unified machine window: the running machine's main UI and control surface (§11.1, #1026).
@@ -119,6 +121,7 @@ flowchart LR
       NTSC["NtscFrameProvider"]
       RGBP["RgbFrameProvider"]
     end
+    SURF["Planned Display Surface (#1052)<br/>CRT / LCD-LED / none<br/>true-resolution stream (#738)"]
   end
 
   subgraph Consumers["Layer 4: consumers"]
@@ -144,13 +147,16 @@ flowchart LR
   C560 --> GREY
   C560 --> NTSC
   RGBO --> RGBP
-  GREY --> VW
-  NTSC --> VW
-  RGBP --> VW
-  NTSC --> TH
-  GREY --> REC
-  NTSC --> SS
+  GREY --> SURF
+  NTSC --> SURF
+  RGBP --> SURF
+  SURF --> VW
+  SURF --> TH
+  SURF --> REC
+  SURF --> SS
 ```
+
+The Display Surface node is planned (#1052). On `main` today the frame providers double scanlines themselves and hand 560×384 BGRA to consumers, so the implemented path is still provider → consumer.
 
 The layers have these responsibilities:
 
@@ -159,8 +165,9 @@ The layers have these responsibilities:
 | 1a. Video device, hot side (`VideoDevice`, plus switch-owning devices such as `CharacterDevice` and the RGB card) | Emulator thread | Display soft-switch state. Appending each change to the switch log. At VBlank, snapshotting video memory and publishing the captured frame. Raising `FrameReady`. Answering floating-bus reads arithmetically. | Scan, generate signals, allocate, take a lock, or call consumer code other than `FrameReady` handlers. |
 | 1b. Video device, scanner (`IVideoScanner`, one per machine family) | Consumer side | Replaying the captured snapshot and switch log to work out, fetch by fetch, which bytes the video circuit read and in which mode, after character generation. | Read live RAM or live switches. It only sees the captured frame. |
 | 2. Output connector (`IVideoSignalSource<TSignal>`) | Consumer side | Turning the scan into the signal on one jack: composite dots and burst, or RGB pixels. | Know about monitors, phosphors, or color decoding. |
-| 3. Frame provider (`IFrameProvider<TSignal>`) | Consumer side | Turning a signal into BGRA the way a given monitor would show it. Stateless and shared. | Know about machines, modes, text, or soft switches. It only sees the signal. |
-| 4. Consumer | Its own thread | Choosing an output and a frame provider, presenting pixels, disposing leases promptly, marshaling to its own thread. | Hold a lease across frames, cache machine internals, or block inside `FrameReady`. |
+| 3. Frame provider (`IFrameProvider<TSignal>`) | Consumer side | Turning a signal into BGRA the way a given monitor would show it. Stateless and shared. On `main` today this also doubles each scanline. | Know about machines, modes, text, or soft switches. It only sees the signal. |
+| Display Surface (planned, #1052) | Subscriber side | Presenting a true-resolution decoded frame on a CRT surface (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), an LCD/LED surface (crisp scaling), or no surface (direct/headless). Optional GPU CRT shaders (#1054) would run here. | Decode the machine signal, or bake one subscriber's surface choice into the shared decoded frame. |
+| 4. Consumer | Its own thread | Choosing an output and a frame provider, presenting pixels, disposing leases promptly, marshaling to its own thread. After #1052, also choosing a Display Surface. | Hold a lease across frames, cache machine internals, or block inside `FrameReady`. |
 
 **Why the hot thread can stay out of it.** The Apple IIe video circuit was *not* independent of the CPU. It shared RAM and the bus with the 6502, fetching a display byte on the alternate clock phase of every CPU cycle. That shared fetch is exactly why floating-bus reads return video data. The IIgs VGC is more independent but is still clock-locked to the system. We can move the work off the hot thread because the output is fully determined by two things: memory contents and the cycle-stamped switch history. The emulator records those cheaply, and everything else is a pure function of the record. The one hardware interaction that must happen on the hot thread, the floating bus, is computed arithmetically from the cycle count (§8.1.6), with no scanner running there.
 
@@ -173,15 +180,15 @@ Machine-side types (layers 1 and 2, the signal marker interfaces, and the frame 
 | Layer | Contract | Pocket2 / IIe implementation | Later |
 |---|---|---|---|
 | 1a | `IVideoDevice` (refactored), `IDisplaySwitchLog`, `CapturedFrame<TState>` | `VideoDevice`, `Pocket2CapturedState` | IIgs VGC device |
-| 1b | `IVideoScanner<TState>`, `ScanFrame` | `Pocket2VideoScanner` | `AppleIIgsVideoScanner` |
-| 2 | `IVideoOutput`, `IVideoSignalSource<TSignal>` | `Composite560Out`; `RgbOut` (from the RGB card) | `AppleIIgsCompositeOut`, `AppleIIgsRgbOut`, conceivably `HdmiOut` / `DisplayPortOut` |
+| 1b | `IVideoScanner<TState>`, `ScanFrame` | `Pocket2VideoScanner` | `PocketGsVideoScanner` |
+| 2 | `IVideoOutput`, `IVideoSignalSource<TSignal>` | `Composite560Out`; `RgbOut` (from the RGB card) | `PocketGsCompositeOut`, `PocketGsRgbOut`, conceivably `HdmiOut` / `DisplayPortOut` |
 | Signals | `IVideoSignal`, `ICompositeSignal`, `IRgbSignal` | `Composite560Signal`, `RgbSignal` | New markers only if a signal has new semantics |
 | 3 | `IFrameProvider<TSignal>` | `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, `AmberscaleFrameProvider`, `NtscFrameProvider`, `RgbFrameProvider` | Fidelity via `FrameProviderOptions` or extra providers (§7.5) |
 | 4 | `VideoFrame` lease | `VideoWindow`, PNG writer, headless host | UI redo, thumbnails, recorder |
 
 Naming rules:
 
-- Outputs are `<Kind>Out`, with a machine prefix only when the machine's output differs (`AppleIIgsCompositeOut`).
+- Outputs are `<Kind>Out`, with a machine prefix only when the machine's output differs (`PocketGsCompositeOut`).
 - Frame providers are `<Look>FrameProvider`.
 - Scanners are `<Machine>VideoScanner`.
 - "Machine" alone is never a prefix for something machine-specific.
@@ -350,7 +357,7 @@ public interface IVideoOutputVisitor<TResult>
 ```
 
 - **Concrete outputs:** `Composite560Out : IVideoSignalSource<ICompositeSignal>`, producing pooled `Composite560Signal` objects, and `RgbOut : IVideoSignalSource<IRgbSignal>`, producing pooled `RgbSignal` objects.
-- **Who maps colors (rule, Josh 2026-11-11).** RGB and newer outputs (`RgbOut`, `AppleIIgsRgbOut`, a future `HdmiOut`/`DisplayPortOut`) emit *finished* BGRA8888. Mapping hardware color numbers to RGB is the output's job, because on real hardware the card or chip did it: the Video-7 drives a fixed 16-color RGBI table (it physically output digital RGBI, and the RGBI-to-BGRA mapping is that table), and the IIgs VGC looks colors up in its 12-bit palette. Composite outputs, by contrast, emit dots, and the monitor (frame provider) decodes color. `RgbFrameProvider` is therefore a pass-through plus optional cosmetic options (§7.5, §9.1).
+- **Who maps colors (rule, Josh 2026-11-11).** RGB and newer outputs (`RgbOut`, `PocketGsRgbOut`, a future `HdmiOut`/`DisplayPortOut`) emit *finished* BGRA8888. Mapping hardware color numbers to RGB is the output's job, because on real hardware the card or chip did it: the Video-7 drives a fixed 16-color RGBI table (it physically output digital RGBI, and the RGBI-to-BGRA mapping is that table), and the IIgs VGC looks colors up in its 12-bit palette. Composite outputs, by contrast, emit dots, and the monitor (frame provider) decodes color. `RgbFrameProvider` is therefore a pass-through plus optional cosmetic options (§7.5, §9.1).
 - **Multiple outputs are normal.** Each output is a machine component (`machine.GetComponents<IVideoOutput>()`). All outputs on a machine share one captured frame and one scan per sequence. Each generates its own signal at most once per sequence.
 - **The composite dot layout (`Composite560Signal`).** 192 lines × 560 dots, one dot per 14.318 MHz dot-clock period of the active line. Each line is 9 64-bit words (576 bits). Dot *x* is bit `x & 63` of word `x >> 6`, LSB-first, matching the order the Apple II shifts video bytes out. Bits 560–575 are zero. A frame is 13,824 bytes of dots plus 192 bytes of line flags. The dot order is defined on word bits and so doesn't depend on byte order. A byte view of the words (`MemoryMarshal.AsBytes(Dots.Span)`, for example for a GPU texture upload) assumes little-endian; code that takes one asserts `BitConverter.IsLittleEndian`.
 - **Why packed bits rather than a byte per dot (107,520 bytes, 7.8× more):**
@@ -691,7 +698,7 @@ The manuals also set HIRES, clear MIXED, and set 80STORE before these sequences.
 
 #### 8.2.4 Output geometry
 
-Every mode emits one `RgbSignal` of **560×192**, stride 560, finished BGRA8888, alpha `0xFF`. The card's pixel clock is the IIe 14.318 MHz dot clock, and 560 is the active-line width already used by `Composite560Out`. Narrower modes are expanded onto that grid so every mode shares one frame size. The signal stays the card's own scanlines. `RgbFrameProvider` doubles each of those scanlines, the same inherent line doubling the composite monitors use, so a 560×192 `RgbSignal` becomes a 560×384 frame (§9.1). A later progressive 15 kHz RGB signal, including a 200-line IIgs Super Hi-Res signal, is doubled the same way: output height is twice the source height.
+Every mode emits one `RgbSignal` of **560×192**, stride 560, finished BGRA8888, alpha `0xFF`. The card's pixel clock is the IIe 14.318 MHz dot clock, and 560 is the active-line width already used by `Composite560Out`. Narrower modes are expanded onto that grid so every mode shares one frame size. The signal stays the card's own scanlines. On `main` today, `RgbFrameProvider` doubles each of those scanlines, the same inherent line doubling the composite monitors use, so a 560×192 `RgbSignal` becomes a 560×384 frame (§9.1, #1046). A later progressive 15 kHz RGB signal, including a 200-line IIgs Super Hi-Res signal, is doubled the same way: output height is twice the source height. #1052 plans to move that doubling, and the other surface cosmetics, from the frame providers to the Display Surface so the decoder stays at true resolution.
 
 | Mode | Native layout | Expansion onto 560×192 |
 |---|---|---|
@@ -782,7 +789,7 @@ Color names match the Video-7 manual §4.4.2 and the AppleColor manual Table 5-3
 ### 8.3 Apple IIgs (placeholder)
 
 - A IIgs scanner captures and replays the IIe-compatible state plus Super Hi-Res: `$E1/2000`–`$E1/9FFF` (pixels, SCBs, palettes), `NEWVIDEO` (`$C029`), `MONOCOLOR` (`$C021`), and the border and text colors (`$C034`, `$C022`). The SCB and palette contents need the video-page write log to change mid-frame (§7.2.1).
-- `AppleIIgsCompositeOut` (`ICompositeSignal`) and `AppleIIgsRgbOut` (`IRgbSignal`) are both live at once, as on the real machine. `AppleIIgsRgbOut` applies the VGC's 12-bit palette (and the fixed IIe-mode colors) and emits finished BGRA (§7.4).
+- `PocketGsCompositeOut` (`ICompositeSignal`) and `PocketGsRgbOut` (`IRgbSignal`) are both live at once, as on the real IIgs. `PocketGsRgbOut` applies the VGC's 12-bit palette (and the fixed IIe-mode colors) and emits finished BGRA (§7.4).
 - In Classic (IIe-compatible) modes, the composite output owns the border. How it reads the Classic Control Panel settings (border and text colors from battery RAM) is future work. Border geometry on each output is deferred (Q3, §17).
 - IIgs floating-bus and VGC timing is deferred (Q9, §17).
 
@@ -798,7 +805,7 @@ The 65832's video hardware isn't defined yet. It plugs in with its own captured 
 |---|---|---|
 | `GreyscaleFrameProvider` (white phosphor), `GreenscaleFrameProvider`, `AmberscaleFrameProvider` | `ICompositeSignal` | Default `MonochromeMode.RawDots`: each dot on → phosphor color, off → black. Burst is ignored, as on a real monochrome monitor. Lo-res and hi-res show as their dot patterns ("greenscale"), not as flat shades. Optional `MonochromeMode.Shaded` takes Rec. 601 luminance from the default NTSC picture on color-burst rows (crisp lo-res, hi-res correction, filtered YIQ otherwise) and interpolates between background and phosphor. Burst-off rows stay raw dots. Crisp text (`MonochromeTextLines`, default on) keeps mixed-mode text rows as raw dots in shaded mode. |
 | `NtscFrameProvider` | `ICompositeSignal` | Default decoder is `NtscDecoder.FilteredYiq`. `NtscDecoder.FourDotWindow` stays available as an optional fast/legacy mode. Decode is per row, using the per-scanline mode signals `ScanlineFlags.Text` and `ScanlineFlags.LoRes`. Crisp text (`MonochromeTextLines`) and crisp lo-res (`CrispLoRes`) are both ON by default and can be turned OFF for a purist picture. Lines without burst: white monochrome, because the monitor's color killer disables chroma. |
-| `RgbFrameProvider` | `IRgbSignal` | Copies the output's finished BGRA and doubles each scanline, the same as the composite monitors. Optional cosmetic options (`RgbOptions`: brightness, scanline gaps) default to an exact copy of each doubled line. `HiResDecode` defaults to selective fill and can recolor 6-color hi-res fetches. Text fetches soften pure black `0xFF000000` to `0xFF101010` and pure white `0xFFFFFFFF` to `0xFFF0F0F0` (§8.2.5) on both copies of a text line. Graphics fetches keep the output's pixels. It never maps the 16-color table. |
+| `RgbFrameProvider` | `IRgbSignal` | Copies the output's finished BGRA and doubles each scanline, the same as the composite monitors. Reserved cosmetic options (`RgbOptions`: brightness, scanline gaps) currently enforce defaults (`1.0f` brightness, scanline gaps off) and throw `NotSupportedException` if overridden, so the provider outputs an exact copy of each doubled line. `HiResDecode` defaults to selective fill and can recolor 6-color hi-res fetches. Text fetches soften pure black `0xFF000000` to `0xFF101010` and pure white `0xFFFFFFFF` to `0xFFF0F0F0` (§8.2.5) on both copies of a text line. Graphics fetches keep the output's pixels. It never maps the 16-color table. |
 
 **`NtscFrameProvider` v1 algorithm:**
 
@@ -809,7 +816,7 @@ The 65832's video hardware isn't defined yet. It plugs in with its own captured 
 - Palette and phosphor values move from `DisplayColors` into the providers.
 - Color-killer lag is still reserved.
 
-**Output geometry:** composite input becomes 560×384, with each scanline doubled, the same frame size the window shows today. RGB input is doubled the same way: a 560×192 `RgbSignal` becomes 560×384, and any other progressive 15 kHz RGB height becomes twice that height. Text softening applies on both copies of a doubled text line.
+**Output geometry:** composite input becomes 560×384, with each scanline doubled, the same frame size the window shows today. RGB input is doubled the same way: a 560×192 `RgbSignal` becomes 560×384, and any other progressive 15 kHz RGB height becomes twice that height. Text softening applies on both copies of a doubled text line. That doubling and text softening are provider behavior on `main` today, while brightness and scanline gaps remain reserved options (providers enforce `1.0f` brightness and gaps off and throw `NotSupportedException` otherwise). #1052 plans to move doubling and those surface cosmetics to the Display Surface, leaving the providers at true resolution (560×192 for Pocket2 composite and RGB).
 
 ### 9.2 Behavior changes from `main`
 
@@ -843,8 +850,8 @@ Text modes through `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, and `Amb
 - `DebugWindowManager` passes the machine's outputs to the window. The window keeps no references to the video device, character device, RAM, or char ROM.
 - **No menu bar.**
 - **Main column.** A 38 px top control bar scoped to the main column, with the monitor-icon toggle (vector `PathIcon`) at its right end; the display canvas; and room for the planned bottom control bar (drive and machine controls).
-- **Display Options panel.** Full height on the right, 270 px wide, collapsed by default. Opening it widens the window (for example `1140×842` → `1410×842` at 2×) so the picture keeps its size. At the top, in order: **Display port** dropdown (the machine's `IVideoOutput`s, starting on `defaultOutput`), **Monitor** dropdown (compatible providers through `Accept(visitor)` and `FrameProviders.For<TSignal>()`, starting on `defaultMonitor`), and **Scale** dropdown (1×–4×, default 2×). Below is a scrollable area with a slim 8 px scrollbar (no arrow buttons) holding fold-down option groups. With `ntsc` selected, an **NTSC options** group holds the **Decoder** dropdown (Filtered / 4-dot) and **Crisp text** and **Crisp lo-res** checkboxes.
-- Changing the display port, monitor, scale, or NTSC options re-presents the latest frame with no machine interaction. Two windows on one machine may use different outputs, monitors, and NTSC settings.
+- **Display Options panel.** Full height on the right, 270 px wide, collapsed by default. Opening it widens the window (for example `1140×842` → `1410×842` at 2×) so the picture keeps its size. At the top, in order: **Display port** dropdown (the machine's `IVideoOutput`s, starting on `defaultOutput`), **Monitor** dropdown (compatible providers through `Accept(visitor)` and `FrameProviders.For<TSignal>()`, starting on `defaultMonitor`), and **Scale** dropdown (1×–4×, default 2×). Below is a scrollable area with a slim 8 px scrollbar (no arrow buttons) holding fold-down option groups. With `ntsc` selected, an **NTSC options** group holds the **Decoder** dropdown (Filtered / 4-dot) and **Crisp text** and **Crisp lo-res** checkboxes. With `rgb` selected, an **RGB options** group holds the **Hi-res decode** dropdown (Selective fill / Pair fill / Isolated bit), matching `RgbOptions.HiResDecode` and `Video7HiResDecode`. With `greyscale`, `greenscale`, or `amberscale` selected, a **Monochrome options** group holds the **Mode** dropdown (Raw dots / Shaded) and **Crisp text**, which is disabled in Raw dots mode, matching `MonochromeOptions` and `MonochromeMode.RawDots` / `MonochromeMode.Shaded`.
+- Changing the display port, monitor, scale, or any of those option groups re-presents the latest frame with no machine interaction. Two windows on one machine may use different outputs, monitors, and monitor settings.
 - **Keyboard focus.** Panel and control-bar controls are non-focusable so the emulated machine keeps keyboard input.
 - **Planned later.** A Preset footer at the bottom of the panel that saves all settings above it, and detaching the panel into its own floating window and re-docking it.
 - **Present path:** in `FrameReady`, the handler coalesces with the existing `vblankPending` flag (renamed `presentPending`) and posts to the UI thread at the existing `VBlankUiPriority` (Normal; the #316 decision). On the UI thread it calls `TryAcquireLatestFrame(provider)` on the typed output, copies `frame.Pixels.Span` straight into the `WriteableBitmap` framebuffer (one copy), and disposes the lease.
@@ -856,11 +863,12 @@ Text modes through `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, and `Amb
 
 - `video refresh` calls `RequestFrame()`.
 - New: `video stats` prints `VideoPipelineStats`.
-- New: `video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>]` acquires the latest frame and writes a PNG. It defaults to the profile's `defaultOutput` and `defaultMonitor`. The NTSC options follow the positional arguments; omitted options use the defaults; using any of them with a monitor other than `ntsc` is an error and writes no file. The PNG encoder lives in a non-Avalonia assembly (`System.IO.Compression` plus a minimal encoder, no new dependency).
+- New: `video screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>]` acquires the latest frame and writes a PNG. It defaults to the profile's `defaultOutput` and `defaultMonitor`. The NTSC, RGB, and monochrome options follow the positional arguments; omitted options use the defaults; using an option with a monitor that does not own it is an error and writes no file. The PNG encoder lives in a non-Avalonia assembly (`System.IO.Compression` plus a minimal encoder, no new dependency).
 - New: `video signal <path> [output]` dumps the raw signal (dots plus line flags, or pixels).
 - New: `video switches` prints the last captured frame's switch log with line and column for each event.
 - `video scale <1-4>` sets the window's integer scale. The default is 2×.
 - `video ntsc decoder <4dot|filtered>`, `video ntsc text <color|crisp>`, and `video ntsc lores <plain|crisp>` set the open window's NTSC options.
+- `video rgb hires <selective|pair|isolated>` sets the open window's RGB hi-res decode.
 - `video mono mode <raw|shaded>` and `video mono text <crisp|dots>` set the open window's monochrome options.
 
 Decisions for the REPL commands (Josh, 2026-12-21):
@@ -886,16 +894,20 @@ Decisions for the REPL commands (Josh, 2026-12-21):
 | 44 | 4 | `uint32` | Payload size in bytes |
 
   The payload starts at offset 48. Kind 1: `Height` lines, each `Stride` `uint64` dot words followed by one `ScanlineFlags` byte, the same line layout as the composite signal goldens; payload size `Height × (Stride × 8 + 1)`. Kind 2: `Height` rows of `Stride` `uint32` BGRA8888 pixels; payload size `Height × Stride × 4`.
-- **`video color <green|amber|white|color>`** stays and selects a monitor by id: `green` → `greenscale`, `amber` → `amberscale`, `white` → `greyscale`, `color` → `ntsc`. Step 8b moves it, `VideoWindowContext.ColorMode` and `VideoWindow.ColorMode` off `DisplayColorMode`, so step 8c can delete `DisplayColorMode`.
+- **`video color <green|amber|white|color>`** stays and selects a monitor by id: `green` → `greenscale`, `amber` → `amberscale`, `white` → `greyscale`, `color` → `ntsc`. Step 8b moved it, `VideoWindowContext.ColorMode`, and `VideoWindow.ColorMode` off `DisplayColorMode`, and step 8c deleted `DisplayColorMode`.
 - **`video scale <1-4>`** sets the open window's integer scale. The default is 2×. Headless, it returns the same error as the other window commands.
 - **`video ntsc decoder <4dot|filtered>`**, **`video ntsc text <color|crisp>`**, and **`video ntsc lores <plain|crisp>`** set the open window's NTSC options. Changing one leaves the others alone. With another monitor selected, the setting is stored and applies when NTSC is next selected. With no window open, they open one with that setting; headless, they return the same error as `video color`.
 - **`video screenshot` NTSC options.** `decoder=<4dot|filtered>`, `text=<color|crisp>`, and `lores=<plain|crisp>` follow the positional arguments, in any order. A screenshot does not read the window's settings; omitted options use the defaults. Using any of them with a monitor other than `ntsc` is an error, as is an unknown, repeated, or malformed option, and no file is written.
+- **`video rgb hires <selective|pair|isolated>`** sets the open window's RGB hi-res decode (`RgbOptions.HiResDecode`). With another monitor selected, the setting is stored and applies when RGB is next selected. With no window open, it opens one with that setting; headless, it returns the same error as `video color`.
+- **`video screenshot` RGB options.** `hires=<selective|pair|isolated>` follows the positional arguments. Using it with a monitor other than `rgb` is an error and writes no file.
 - **`video mono mode <raw|shaded>`** and **`video mono text <crisp|dots>`** set the open window's monochrome options. Changing one leaves the other alone. With another monitor selected, the setting is stored and applies when a greyscale-family monitor is next selected. With no window open, they open one with that setting; headless, they return the same error as `video color`.
 - **`video screenshot` monochrome options.** `mode=<raw|shaded>` and `monotext=<crisp|dots>` follow the positional arguments. Using either with a monitor other than `greyscale`, `greenscale`, or `amberscale` is an error and writes no file.
 
 ### 11.3 MCP / agent host (#333, #337)
 
 The headless host uses the same outputs, providers, and PNG writer as `video screenshot`. No Avalonia is loaded.
+
+Host presentation contracts already exist in `src/BadMango.Emulator.Host.Contracts/Presentation/`: `HostBgraFrame`, `HostCompositeSignal`, `HostMonitorChoice`, `IHostPresentation`, and `IPresentationSubscription`, plus the related sample and state types. Their XML docs defer decode location and wire layout to #738. #738 specifies the streamable shape and where decode runs; #987 implements that shape. Streaming is planned at true resolution, ahead of the Display Surface (#1052), so each subscriber (a CRT window, an LCD/LED window, or a live thumbnail) chooses its own surface presentation. This PRD does not write the streaming spec; that belongs to #738.
 
 ### 11.4 Profile
 
@@ -1026,36 +1038,38 @@ All tests run without Avalonia except the `VideoWindow` ones. Each test runs on 
     - In Debug, a `ReadOnlyMemory<uint>` kept past dispose reads `0xDEADBEEF` once the buffer is freed.
 32. **Recorder pin race.** A consumer thread hammers `TryAcquireLatestFrame` while the recorder pins on every `FrameReady`. Every pinned lease's `Sequence` equals the `FrameReady` sequence (both `ulong`); mismatches are swapped back and counted, never recorded.
 33. **Length rules.** `Provide` with a destination shorter than `Stride × Height` and `CopyEffectiveGlyphs` with fewer than 4,096 bytes throw `ArgumentException`. `DefaultCharacterRom.RomData` copies into two machines' character devices independently (writing one doesn't change the other).
-34. **REPL video commands.** `video refresh` calls `RequestFrame()` with the window closed and headless, and while `Off` captures and succeeds. `video stats` prints every `VideoPipelineStats` counter. `video scale <1-4>` sets the window scale (default 2×). `video ntsc decoder`, `video ntsc text`, and `video ntsc lores` set the open window's NTSC options. `video screenshot` writes a valid PNG matching the frame golden for the same RAM, using the profile defaults when output and monitor are omitted, and honors the NTSC screenshot options (`decoder=`, `text=`, `lores=`) after the positional arguments; omitted options use the defaults, and those options with a monitor other than `ntsc` print an error and write no file. `video signal` writes the version 1 format of §11.2 field by field, and its composite payload equals the signal golden for the same RAM. `video switches` prints each event's raw cycle, scanner line and column, including blanking, and the overflow details for an overflowed log. `IVideoDebugSwitchLog.TryCopyLatestSwitchLog` copies under the hub lock, stays valid after later captures, returns false before the first frame, and leaves `Scans`, `SignalsGenerated` and `FramesProvided` unchanged. `video color` selects the matching monitor, and `Debug.Infrastructure` and `Debug.UI` no longer use `DisplayColorMode`. Unknown output or monitor names, an incompatible output/monitor pair, no frame yet and no video outputs print a clear message and write no file. The status monitor shows the stats.
+34. **REPL video commands.** `video refresh` calls `RequestFrame()` with the window closed and headless, and while `Off` captures and succeeds. `video stats` prints every `VideoPipelineStats` counter. `video scale <1-4>` sets the window scale (default 2×). `video ntsc decoder`, `video ntsc text`, and `video ntsc lores` set the open window's NTSC options. `video rgb hires <selective|pair|isolated>` sets the open window's RGB hi-res decode. `video mono mode` and `video mono text` set the open window's monochrome options. `video screenshot` writes a valid PNG matching the frame golden for the same RAM, using the profile defaults when output and monitor are omitted, and honors the NTSC screenshot options (`decoder=`, `text=`, `lores=`), the RGB screenshot option (`hires=`), and the monochrome screenshot options (`mode=`, `monotext=`) after the positional arguments; omitted options use the defaults, and those options with a monitor that does not own them print an error and write no file. `video signal` writes the version 1 format of §11.2 field by field, and its composite payload equals the signal golden for the same RAM. `video switches` prints each event's raw cycle, scanner line and column, including blanking, and the overflow details for an overflowed log. `IVideoDebugSwitchLog.TryCopyLatestSwitchLog` copies under the hub lock, stays valid after later captures, returns false before the first frame, and leaves `Scans`, `SignalsGenerated` and `FramesProvided` unchanged. `video color` selects the matching monitor, and `Debug.Infrastructure` and `Debug.UI` no longer use `DisplayColorMode`. Unknown output or monitor names, an incompatible output/monitor pair, no frame yet and no video outputs print a clear message and write no file. The status monitor shows the stats.
 
 ## 15. Migration plan
 
-Each step builds and tests green on its own (`dotnet build BackPocketEmulator.slnx -c Release -warnaserror` and `dotnet test`).
+Each step builds and tests green on its own (`dotnet build BackPocketEmulator.slnx -c Release -warnaserror` and `dotnet test`). Steps 1–9, including RGB slices 9a–9d, the unified machine window (#1026), RGB scanline doubling (#1046), and shaded monochrome (#1035), are implemented on `main`.
 
-1. **Reference goldens.** Add the `main` reference frames (§14.1). No production change.
-2. **Contracts and lifecycle.** Add the layer contracts (§7): the signal markers, `IVideoOutput`, `IVideoSignalSource<TSignal>`, `IFrameProvider<TSignal>`, `FrameProviderOptions` and the per-provider options records (exact defaults only), the leases, `CapturedFrame<TState>` (including the reserved, always-empty `WriteLog`), `VideoWriteEvent`/`IVideoWriteLog` (declared, not installed), and `IVideoScanner<TState>`. Make `IMachine : IDisposable` with component disposal in `Machine`. Add `MachineBuilder.AddComponentFactory<T>` and replace `DefaultCharacterRom.GetRomData()` with `RomData` (§7.8). Add lease tests §14.31 and §14.33 against stub pools. Add the compile-time pairing test (§14.3) with stub providers.
-3. **Glyph API.** Add `GlyphVersion` and `CopyEffectiveGlyphs` to `ICharacterDevice` and `CharacterDevice`, with tests for every version bump trigger.
-4. **Hot side of the video device.** Refactor `VideoDevice`:
+1. **Done. Reference goldens.** Add the `main` reference frames (§14.1). No production change.
+2. **Done. Contracts and lifecycle.** Add the layer contracts (§7): the signal markers, `IVideoOutput`, `IVideoSignalSource<TSignal>`, `IFrameProvider<TSignal>`, `FrameProviderOptions` and the per-provider options records (exact defaults only), the leases, `CapturedFrame<TState>` (including the reserved, always-empty `WriteLog`), `VideoWriteEvent`/`IVideoWriteLog` (declared, not installed), and `IVideoScanner<TState>`. Make `IMachine : IDisposable` with component disposal in `Machine`. Add `MachineBuilder.AddComponentFactory<T>` and replace `DefaultCharacterRom.GetRomData()` with `RomData` (§7.8). Add lease tests §14.31 and §14.33 against stub pools. Add the compile-time pairing test (§14.3) with stub providers.
+3. **Done. Glyph API.** Add `GlyphVersion` and `CopyEffectiveGlyphs` to `ICharacterDevice` and `CharacterDevice`, with tests for every version bump trigger.
+4. **Done. Hot side of the video device.** Refactor `VideoDevice`:
    - Add `IDisplaySwitchLog` and record changes from `VideoDevice` and `CharacterDevice`.
    - Capture at VBlank into the triple buffer with the start state and log.
    - Add `ScannerAddress` and route floating-bus reads through it.
    - Tests §14.4, §14.8, and the hot-side parts of §14.23. Rendering still goes through the old path; the window is unchanged.
-5. **Scanner and composite output.** Add `Pocket2VideoScanner`, `ScanFrame`, `Composite560Out`, and `Composite560Signal`. Add the scan and signal goldens and tests §14.5–§14.7, §14.10, §14.17, and §14.27.
-6. **Frame providers.** Add the five providers and `FrameProviders`, moving palette and phosphor values out of `DisplayColors`. Add the frame goldens, the text-mode parity check against `main`, §14.9, and §14.28.
-7. **Hub and registration.**
+5. **Done. Scanner and composite output.** Add `Pocket2VideoScanner`, `ScanFrame`, `Composite560Out`, and `Composite560Signal`. Add the scan and signal goldens and tests §14.5–§14.7, §14.10, §14.17, and §14.27.
+6. **Done. Frame providers.** Add the five providers and `FrameProviders`, moving palette and phosphor values out of `DisplayColors`. Add the frame goldens, the text-mode parity check against `main`, §14.9, and §14.28.
+7. **Done. Hub and registration.**
    - Add `VideoPipelineHub`: the consumer side of the triple buffer, caches under one `System.Threading.Lock`, lease pools, the immutable subscriber array, `RequestFrame`, stats, and logging.
    - Add `WithVideoPipeline(profile)` and register it in `MachineFactory` and the headless host.
    - Rename `colorMode` to `defaultMonitor` and add `defaultOutput` in the profiles and schema.
    - Tests §14.12–§14.16 and §14.18–§14.22, plus §14.25 without the RGB card and §14.31 against the real hub.
-8. **Window, REPL, and layering.**
-   - Switch `VideoWindow` and `DebugWindowManager` to outputs plus providers, with the machine-window layout: a main-column top control bar and a full-height collapsible right Display Options panel (§11.1).
+8. **Done. Window, REPL, and layering.**
+   - Switch `VideoWindow` and `DebugWindowManager` to outputs plus providers, with the machine-window layout: a main-column top control bar and a full-height collapsible right Display Options panel (§11.1, #1026).
    - Split `PixelBuffer` into `IFramePresenter` / `PixelBufferPresenter` in `Rendering` and `IWriteableBitmapPresenter` / `WriteableBitmapPresenter` in `Rendering.Avalonia`, delete `PixelBuffer`, and drop Avalonia from `Rendering`.
    - Add `video stats`, `video screenshot`, `video signal`, and `video switches`.
    - Delete `Pocket2VideoRenderer`, `IVideoRenderer`, `IVideoSession`, `DisplayColorMode`, and `DisplayMemorySnapshot`.
-   - Tests §14.24 and §14.26. **This step completes #325.**
-9. **RGB card (separate epic): Video-7 RGB first.** Add the `rgb-card` motherboard device with the shared 80COL/AN3 mode-protocol decoder, its mode-register switch logging, and `RgbOut` with the Video-7 color table, covering the four DHGR modes plus hi-res, lo-res, text, and the card's foreground/background modes (§8.2). The protocol, modes, and table are recorded in §8.2. Tests §14.11, §14.29, and the rest of §14.25. `RgbFrameProvider` already exists from step 6.
+   - Tests §14.24 and §14.26. **This step completed the work #325 originally tracked.**
+9. **Done. RGB card: Video-7 RGB first.** Add the `rgb-card` motherboard device with the shared 80COL/AN3 mode-protocol decoder, its mode-register switch logging, and `RgbOut` with the Video-7 color table, covering the four DHGR modes plus hi-res, lo-res, text, and the card's foreground/background modes (§8.2). Slices 9a–9d (#415, #984, #985, #986) landed the verified protocol, `RgbOut`/`RgbSignal`, text softening, and the DHGR modes. #1046 doubled RGB monitor scanlines to 560×384. The protocol, modes, and table are recorded in §8.2. Tests §14.11, §14.29, and the rest of §14.25. `RgbFrameProvider` already exists from step 6.
 
-Later, independent of the steps above: the beam-racing write log (§7.2.1) and the every-frame recorder (§11.6), each as its own issue when wanted.
+Shaded monochrome (#1035) is also on `main`: `MonochromeOptions.Mode` defaults to `MonochromeMode.RawDots`, shaded mode is opt-in, and burst-off rows stay raw dots.
+
+Later, independent of the steps above: the beam-racing write log (§7.2.1), the every-frame recorder (§11.6), the Display Surface (#1052), streamable signals and frames (#738 / #987), and GPU CRT display shaders (#1054).
 
 **Reuse from PR #377's branch (`copilot/decouple-frame-production`):**
 
@@ -1067,9 +1081,9 @@ Later, independent of the steps above: the beam-racing write log (§7.2.1) and t
 
 ## 16. Relationship to #325, PR #377, and the UI redo
 
-- This document is the design for #325. Implementation issues for §15 are filed after this PRD is approved; the step-8 PR closes #325. Step 9 (RGB card) is its own epic.
-- PR #377 is superseded. What it gets right (machine-scoped production, state captured at VBlank, the window as a pure consumer) is kept here. Whether to close it or retarget its branch is Josh's call.
-- #323 remains the stopgap for the closed-window bug until step 8 lands.
+- This document is the design that #325 originally tracked. Implementation of §15 steps 1–9 landed under epic #405 after this PRD was approved (PR #398, issue #399). Step 8 completed the work #325 described. Step 9 (RGB card) landed as slices 9a–9d under the same epic.
+- PR #377 is superseded. What it gets right (machine-scoped production, state captured at VBlank, the window as a pure consumer) is kept here.
+- #323 was the stopgap for the closed-window bug until step 8 landed. Step 8 is implemented, and a closed `VideoWindow` now unsubscribes from `FrameReady` only.
 - The UI redo consumes outputs and frame providers as specified in §11.5 and needs no core changes.
 
 ## 17. Open, deferred, and decided questions
@@ -1102,7 +1116,7 @@ None. Every question raised by this PRD so far is decided or deferred.
 | Q7 | **No idealized, fringe-free composite provider.** Providers stay physical; the RGB card is the real path to clean color. | See §7.5, §8.2. |
 | Q8 | **Monitor fidelity: phosphor and RGB stay exact; NTSC defaults to the filtered picture, with room reserved.** Every provider carries an immutable `FrameProviderOptions` record. Phosphor and RGB defaults are exact. NTSC defaults to `NtscDecoder.FilteredYiq` with crisp text and crisp lo-res. Goldens are pinned to the option set they name. Later fidelity work adds option values or additional providers. | See §7.5, §9.1, §14.28. |
 | Q10 | **Video-7 RGB is modeled first**: its four DHGR modes (16-color 140×192, 160×192 color, 560×192 mono, mixed) plus hi-res, lo-res, and text color, selected through the 80COL/AN3 protocol shared with Le Chat Mauve and similar cards, so later cards add modes incrementally. The modeled card also has the foreground/background text and hi-res modes (§8.2.1). | Verified in §8.2 against the Video-7 manuals, the AppleColor manual, patent 4,631,692, and AppleWin's behavior. See §8.2, §15 step 9. |
-| RGB pixels | **RGB and newer outputs emit finished BGRA8888; palette mapping is the output's job.** `RgbOut` applies the Video-7's fixed 16-color RGBI table (the card physically output digital RGBI); `AppleIIgsRgbOut` applies the VGC's 12-bit palette; future HDMI/DisplayPort outputs likewise. `RgbFrameProvider` is a pass-through plus optional cosmetic options. Composite outputs emit dots and the monitor decodes color. | Mirrors the hardware: the card or chip did the color lookup, and an RGB monitor just displays it. See §7.4, §8.2, §8.3, §9.1. |
+| RGB pixels | **RGB and newer outputs emit finished BGRA8888; palette mapping is the output's job.** `RgbOut` applies the Video-7's fixed 16-color RGBI table (the card physically output digital RGBI); `PocketGsRgbOut` applies the VGC's 12-bit palette; future HDMI/DisplayPort outputs likewise. `RgbFrameProvider` is a pass-through plus optional cosmetic options. Composite outputs emit dots and the monitor decodes color. | Mirrors the hardware: the card or chip did the color lookup, and an RGB monitor just displays it. See §7.4, §8.2, §8.3, §9.1. |
 
 ### Decided (Josh, 2026-12-22)
 
@@ -1113,6 +1127,21 @@ None. Every question raised by this PRD so far is decided or deferred.
 | Scanline flags | **Per-scanline mode signals** `ScanlineFlags.Text` and `ScanlineFlags.LoRes` drive the per-row NTSC decode. | See §7.5, §9.1. |
 | Display Options | **NTSC options live in a Display Options panel** shown when NTSC is selected: Decoder (Filtered / 4-dot), Crisp text, and Crisp lo-res. | See §11.1, #1026. |
 | Machine window | **One unified machine window (`VideoWindow`)** is the running machine's main UI and control surface. It uses a main-column top control bar and a full-height collapsible right Display Options panel instead of a menu bar. The debugger can add debugger-specific buttons to the control bars; `bpui` keeps debugger controls off. | See §11.1, §11.5, #1026. |
+
+### Decided (Josh, 2026-12-23)
+
+| # | Decision | Notes |
+|---|---|---|
+| RGB scanlines | **The RGB monitor doubles each scanline to 560×384**, the same inherent line doubling the composite monitors use. `RgbSignal` stays 560×192. Text softening from #985 applies to both copies of a text line. | Implemented by #1046 / PR #1047. See §8.2.4, §9.1. |
+| Shaded monochrome | **Shaded monochrome is opt-in.** Raw dots stay the default (`MonochromeMode.RawDots`). Burst-off rows stay raw dots even in shaded mode. Crisp text applies only in shaded mode. | Implemented by #1035 / PR #1051. See §7.5, §9.1, §11.1, §11.2. |
+
+### Planned (not yet implemented)
+
+| # | Item | Notes |
+|---|---|---|
+| Display Surface | **#1052** plans a subscriber-side Display Surface after true-resolution decode: CRT (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), LCD/LED (crisp scaling), or none (direct/headless). | Not decided behavior on `main`. Today the frame providers double scanlines themselves. See §1, §4, §6. |
+| Streaming | **#738 / #987** plan a streamable true-resolution shape so each subscriber can choose its own surface presentation. Host contracts already exist in `Host.Contracts/Presentation/`. | This PRD does not write the streaming spec. See §11.3. |
+| GPU CRT shaders | **#1054** plans optional GPU CRT display shaders (phosphor glow, curvature, shadow mask, presets) on the CRT Display Surface. | See §4. |
 
 ## 18. Sources
 

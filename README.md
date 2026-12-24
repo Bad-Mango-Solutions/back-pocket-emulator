@@ -54,6 +54,8 @@ back-pocket-emulator/
 ├── src/
 │   ├── BadMango.Emulator.Core/                 # CPU, bus, and emulation; Bus and Emulation namespaces stay
 │   │   └── Cpu/
+│   ├── BadMango.Emulator.Host.Contracts/       # Host API contracts, including Presentation/
+│   ├── BadMango.Emulator.Host/                 # In-process host transport
 │   ├── BadMango.Emulator.Devices/              # Peripherals (video, keyboard, speaker, Disk II, cards)
 │   ├── BadMango.Emulator.Storage/              # Disk images, block media, GCR nibblizing
 │   ├── BadMango.Emulator.Rendering/            # Frame providers and presenters; no Avalonia
@@ -63,11 +65,14 @@ back-pocket-emulator/
 │   ├── BadMango.Emulator.TextEditor/           # Avalonia editor
 │   ├── BadMango.Emulator.Debug.Infrastructure/ # REPL, commands, breakpoints, trace; Debug.Abstractions namespace stays
 │   ├── BadMango.Emulator.Debug.UI/             # Avalonia windows for the console debugger
-│   └── BadMango.Emulator.Debug/                # Console host (emudbg)
+│   ├── BadMango.Emulator.Debug/                # Console host (emudbg)
+│   └── BadMango.Emulator.Debug.Mcp/            # Stdio MCP host (emudbg-mcp)
 │
 ├── tests/
 │   ├── BadMango.Unit.Components/               # Shared test helpers
 │   ├── BadMango.Emulator.Core.Tests/           # CPU, bus, emulation, and Pocket2e tests
+│   ├── BadMango.Emulator.Host.Contracts.Testing/ # Stub loopback used by host-contract tests
+│   ├── BadMango.Emulator.Host.Contracts.Tests/ # Host API loopback tests
 │   ├── BadMango.Emulator.Debug.Infrastructure.Tests/
 │   ├── BadMango.Emulator.Debug.Tests/
 │   ├── BadMango.Emulator.Debug.UI.Tests/
@@ -89,7 +94,7 @@ back-pocket-emulator/
 └── BackPocketEmulator.slnx            # Solution file
 ```
 
-How these projects reference each other is described in [CONTRIBUTING.md](CONTRIBUTING.md#project-structure).
+How these projects reference each other is described in [CONTRIBUTING.md](CONTRIBUTING.md#project-structure). The scanner → output → frame provider pipeline and the unified machine window are specified in [VIDEO-PIPELINE-PRD.md](VIDEO-PIPELINE-PRD.md).
 
 ### Technologies Used
 
@@ -158,6 +163,8 @@ Contributions are welcome! Please see our [Contributing Guide](CONTRIBUTING.md) 
 ### Quick Links
 
 - **[Contributing Guide](CONTRIBUTING.md)** - Comprehensive contribution guidelines
+- **[Architecture](ARCHITECTURE.md)** - Assembly map and architecture index
+- **[Video pipeline](VIDEO-PIPELINE-PRD.md)** - Scanner → output → frame provider pipeline and the unified machine window
 - **[Setup Guide](SETUP_GUIDE.md)** - Repository configuration and branch protection setup
 - **[Security Policy](.github/SECURITY.md)** - How to report security vulnerabilities
 
