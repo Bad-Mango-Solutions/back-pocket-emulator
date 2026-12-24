@@ -13,7 +13,7 @@ using BadMango.Emulator.Devices;
 /// <remarks>
 /// Default options keep the previous window appearance: each true-resolution line is
 /// written twice, gaps stay off, and RGB text fetches soften pure black and white.
-/// A later GPU CRT shader surface can replace this class behind <see cref="IDisplaySurface"/>.
+/// The optional GPU CRT shader pass (#1054) runs after this surface and does not change its pixels.
 /// </remarks>
 public sealed class CrtDisplaySurface : IDisplaySurface
 {

@@ -22,6 +22,25 @@ public sealed class LayeringTests
     }
 
     /// <summary>
+    /// <c>BadMango.Emulator.Rendering</c> references no SkiaSharp assembly.
+    /// </summary>
+    [Test]
+    public void RenderingAssembly_ReferencesNoSkiaSharp()
+    {
+        Assembly assembly = Assembly.Load("BadMango.Emulator.Rendering");
+        string[] skiaReferences = assembly
+            .GetReferencedAssemblies()
+            .Select(reference => reference.Name ?? string.Empty)
+            .Where(name => name.StartsWith("SkiaSharp", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.That(
+            skiaReferences,
+            Is.Empty,
+            $"{assembly.GetName().Name} references {string.Join(", ", skiaReferences)}.");
+    }
+
+    /// <summary>
     /// <c>BadMango.Emulator.Devices</c> references no Avalonia assembly.
     /// </summary>
     [Test]

@@ -90,6 +90,7 @@ public partial class VideoWindow : Window
     private readonly NtscFrameProvider defaultNtscProvider = new();
 
     private readonly IWriteableBitmapPresenter presenter;
+    private readonly CrtShaderRuntime shaderRuntime;
     private IMachine? machine;
     private IVideoOutput[] outputs = [];
     private VideoProfileDefaults? profileDefaults;
@@ -131,9 +132,12 @@ public partial class VideoWindow : Window
     private DisplaySurfaceOptions cachedSurfaceOptions = DisplaySurfaceOptions.DefaultCrt;
     private IDisplaySurface? cachedSurface;
     private uint[] surfaceBuffer = [];
+    private int presentedPixelCount;
     private bool[] hintBuffer = [];
     private int presentedPictureWidth = CanonicalWidth;
     private int presentedPictureHeight = CanonicalHeight;
+    private CrtShaderOptions shaderOptions = CrtShaderOptions.Off;
+    private bool shaderFallbackActive;
 
     // Track Left/Right Alt state separately since Avalonia's KeyModifiers.Alt doesn't distinguish
     private bool leftAltPressed;
@@ -161,10 +165,13 @@ public partial class VideoWindow : Window
         InitializeComponent();
 
         presenter = new WriteableBitmapPresenter(CanonicalWidth, CanonicalHeight);
+        shaderRuntime = new CrtShaderRuntime(this.logger);
         fpsStopwatch = new Stopwatch();
 
         VideoImage.Source = presenter.Bitmap;
         presenter.Clear(BlankPixel);
+        CrtShaderPicture.AttachRuntime(shaderRuntime);
+        CrtShaderPicture.FallbackRequested += OnCrtShaderFallback;
         InitializeDisplayOptionsPanel();
 
         fpsTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -321,6 +328,16 @@ public partial class VideoWindow : Window
     /// Gets the current surface contrast.
     /// </summary>
     internal float SurfaceContrast => surfaceContrast;
+
+    /// <summary>
+    /// Gets the CRT shader options owned by this window.
+    /// </summary>
+    internal CrtShaderOptions ShaderOptions => shaderOptions;
+
+    /// <summary>
+    /// Gets a value indicating whether the CRT shader picture control is visible.
+    /// </summary>
+    internal bool IsShaderPassVisible => CrtShaderPicture.IsVisible;
 
     /// <summary>
     /// Gets the NTSC provider instance used for the current options, or <see langword="null"/>
@@ -730,6 +747,47 @@ public partial class VideoWindow : Window
     }
 
     /// <summary>
+    /// Sets the CRT shader options for this window and re-presents the latest frame.
+    /// </summary>
+    /// <param name="options">The subscriber-owned shader options.</param>
+    /// <remarks>
+    /// Display Options and <c>video crt</c> (#1060) call this method. LCD/LED keeps the
+    /// stored options and does not run the pass. Integer <c>0…100</c> user-facing strengths
+    /// map through <see cref="CrtShaderOptions.PercentToStrength"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
+    internal void SetShaderOptions(CrtShaderOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (isClosed)
+        {
+            return;
+        }
+
+        shaderOptions = options.EnsureConsistent();
+        shaderFallbackActive = false;
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Copies the current presenter bitmap into a tightly packed BGRA buffer.
+    /// </summary>
+    /// <returns>The presented pixels.</returns>
+    internal uint[] CopyPresentedPixels()
+    {
+        if (presentedPixelCount > 0)
+        {
+            return surfaceBuffer.AsSpan(0, presentedPixelCount).ToArray();
+        }
+
+        int width = presenter.Width;
+        int height = presenter.Height;
+        var pixels = new uint[checked(width * height)];
+        Array.Fill(pixels, BlankPixel);
+        return pixels;
+    }
+
+    /// <summary>
     /// Opens or closes the Display Options panel and resizes the window so the picture keeps its size.
     /// </summary>
     /// <param name="open"><see langword="true"/> to open the panel.</param>
@@ -1021,7 +1079,9 @@ public partial class VideoWindow : Window
         UnsubscribeSelectedOutput();
         fpsTimer.Stop();
         fpsStopwatch.Stop();
+        CrtShaderPicture.FallbackRequested -= OnCrtShaderFallback;
         presenter.Dispose();
+        shaderRuntime.Dispose();
     }
 
     /// <summary>
@@ -1161,8 +1221,9 @@ public partial class VideoWindow : Window
         }
 
         presenter.Present(surfaceBuffer.AsSpan(0, presentedLength), presentedGeometry.Stride);
-        VideoImage.InvalidateVisual();
+        presentedPixelCount = presentedLength;
         displayIsBlank = false;
+        PresentShaderOrPlainSurface();
         if (frame.Info.Sequence != lastPresentedSequence)
         {
             lastPresentedSequence = frame.Info.Sequence;
@@ -1211,9 +1272,10 @@ public partial class VideoWindow : Window
         }
 
         presenter.Clear(BlankPixel);
-        VideoImage.InvalidateVisual();
+        presentedPixelCount = 0;
         lastPresentedSequence = 0;
         displayIsBlank = true;
+        PresentShaderOrPlainSurface();
     }
 
     private void UpdateWindowSize()
@@ -1229,6 +1291,8 @@ public partial class VideoWindow : Window
 
         VideoImage.Width = width;
         VideoImage.Height = height;
+        CrtShaderPicture.Width = width;
+        CrtShaderPicture.Height = height;
     }
 
     private void UpdateTrackedModifierState(Key? key, KeyModifiers modifiers, bool isKeyDown)
@@ -1970,6 +2034,39 @@ public partial class VideoWindow : Window
 
         presenter.Resize(width, height);
         VideoImage.Source = presenter.Bitmap;
+        CrtShaderPicture.Source = presenter.Bitmap;
+    }
+
+    private void PresentShaderOrPlainSurface()
+    {
+        bool useShader = surfaceKind == DisplaySurfaceKind.Crt
+            && !shaderOptions.IsOff
+            && !shaderFallbackActive
+            && !displayIsBlank;
+        VideoImage.IsVisible = true;
+        CrtShaderPicture.IsVisible = useShader;
+        if (useShader)
+        {
+            CrtShaderPicture.Source = presenter.Bitmap;
+            CrtShaderPicture.Options = shaderOptions;
+            CrtShaderPicture.Monochrome = IsMonochromeMonitor(selectedMonitorId);
+            CrtShaderPicture.InvalidateVisual();
+            return;
+        }
+
+        VideoImage.InvalidateVisual();
+    }
+
+    private void OnCrtShaderFallback(object? sender, CrtShaderDrawStatus status)
+    {
+        _ = sender;
+        if (status is CrtShaderDrawStatus.DrawnGpu or CrtShaderDrawStatus.DrawnRaster)
+        {
+            return;
+        }
+
+        shaderFallbackActive = true;
+        PresentShaderOrPlainSurface();
     }
 
     private sealed class CompatibleMonitorsVisitor : IVideoOutputVisitor<IReadOnlyList<(string Id, string DisplayName)>>

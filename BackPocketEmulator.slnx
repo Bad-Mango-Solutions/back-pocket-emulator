@@ -135,6 +135,7 @@
     <Project Path="tests/BadMango.Emulator.Host.Contracts.Testing/BadMango.Emulator.Host.Contracts.Testing.csproj" />
     <Project Path="tests/BadMango.Emulator.Host.Contracts.Tests/BadMango.Emulator.Host.Contracts.Tests.csproj" />
     <Project Path="tests/BadMango.Emulator.Rendering.Tests/BadMango.Emulator.Rendering.Tests.csproj" />
+    <Project Path="tests/BadMango.Emulator.Rendering.Avalonia.Tests/BadMango.Emulator.Rendering.Avalonia.Tests.csproj" />
     <Project Path="tests/BadMango.Emulator.Storage.Tests/BadMango.Emulator.Storage.Tests.csproj" />
     <Project Path="tests/BadMango.Emulator.TextEditor.Tests/BadMango.Emulator.TextEditor.Tests.csproj" />
     <Project Path="tests/BadMango.Emulator.UI.Tests/BadMango.Emulator.UI.Tests.csproj" />
