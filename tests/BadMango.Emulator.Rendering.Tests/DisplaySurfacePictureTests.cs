@@ -1,0 +1,145 @@
+// <copyright file="DisplaySurfacePictureTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Rendering.Tests;
+
+using BadMango.Emulator.Devices;
+
+/// <summary>
+/// Shared Display Surface picture dials on CRT and LCD/LED, including integer scale mapping.
+/// </summary>
+[TestFixture]
+public sealed class DisplaySurfacePictureTests
+{
+    /// <summary>
+    /// Neutral defaults copy source pixels bit-for-bit on CRT and LCD/LED.
+    /// </summary>
+    [Test]
+    public void NeutralDials_AreBitForBitPassThrough()
+    {
+        uint[] source = [0xFF112233, 0xFF445566, 0xFF778899, 0xFFAABBCC];
+        var geometry = new VideoFrameGeometry(2, 2, 2);
+        uint[] crt = DisplaySurfaces.Apply(new CrtDisplaySurface(), source, geometry, DisplayFrameHints.None, out _);
+        uint[] lcd = DisplaySurfaces.Apply(new LcdLedDisplaySurface(), source, geometry, DisplayFrameHints.None, out _);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lcd, Is.EqualTo(source));
+            Assert.That(crt[0], Is.EqualTo(source[0]));
+            Assert.That(crt[2], Is.EqualTo(source[0]));
+            Assert.That(crt[4], Is.EqualTo(source[2]));
+            Assert.That(crt[6], Is.EqualTo(source[2]));
+        });
+    }
+
+    /// <summary>
+    /// Integer monitor scales round-trip through the backend float helpers.
+    /// </summary>
+    [Test]
+    public void IntegerScales_RoundTripThroughBackendHelpers()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(DisplaySurfaceOptions.PercentToScale(0), Is.EqualTo(0.0f));
+            Assert.That(DisplaySurfaceOptions.PercentToScale(50), Is.EqualTo(1.0f));
+            Assert.That(DisplaySurfaceOptions.PercentToScale(100), Is.EqualTo(2.0f));
+            Assert.That(DisplaySurfaceOptions.ScaleToPercent(1.0f), Is.EqualTo(50));
+            Assert.That(DisplaySurfaceOptions.PercentToGamma(50), Is.EqualTo(1.0f));
+            Assert.That(DisplaySurfaceOptions.GammaToPercent(DisplaySurfaceOptions.PercentToGamma(25)), Is.EqualTo(25));
+            Assert.That(DisplaySurfaceOptions.SignedPercentToUnit(-100), Is.EqualTo(-1.0f));
+            Assert.That(DisplaySurfaceOptions.UnitToSignedPercent(0.0f), Is.EqualTo(0));
+            Assert.That(DisplaySurfaceOptions.UnitToSignedPercent(DisplaySurfaceOptions.SignedPercentToUnit(40)), Is.EqualTo(40));
+            Assert.Throws<ArgumentOutOfRangeException>(() => DisplaySurfaceOptions.PercentToScale(-1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => DisplaySurfaceOptions.SignedPercentToUnit(101));
+        });
+    }
+
+    /// <summary>
+    /// Surfaces reject out-of-range and non-finite picture dials.
+    /// </summary>
+    [Test]
+    public void Surfaces_RejectInvalidPictureDials()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new CrtDisplaySurface(DisplaySurfaceOptions.DefaultCrt with { Sharpness = float.NaN }));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new CrtDisplaySurface(DisplaySurfaceOptions.DefaultCrt with { Saturation = -0.1f }));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new LcdLedDisplaySurface(DisplaySurfaceOptions.DefaultLcdLed with { Gamma = 0.0f }));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new LcdLedDisplaySurface(DisplaySurfaceOptions.DefaultLcdLed with { Tint = 1.5f }));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new CrtDisplaySurface(DisplaySurfaceOptions.DefaultCrt with { ColorTemperature = float.PositiveInfinity }));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new LcdLedDisplaySurface(DisplaySurfaceOptions.DefaultLcdLed with { Gamma = float.NaN }));
+        });
+    }
+
+    /// <summary>
+    /// Each picture dial changes CRT and LCD pixels the same way, and Direct ignores them.
+    /// </summary>
+    /// <param name="dial">The dial under test.</param>
+    [TestCase("sharpness")]
+    [TestCase("saturation")]
+    [TestCase("tint")]
+    [TestCase("gamma")]
+    [TestCase("temperature")]
+    public void PictureDials_ChangeCrtAndLcdPixels_AndLeaveDirectAlone(string dial)
+    {
+        uint[] source =
+        [
+            0xFF000000, 0xFFFF0000, 0xFF00FF00,
+            0xFF0000FF, 0xFF808080, 0xFFFFFFFF,
+            0xFF204060, 0xFFC0A080, 0xFF102030,
+        ];
+        var geometry = new VideoFrameGeometry(3, 3, 3);
+        DisplaySurfaceOptions crtOptions = WithDial(DisplaySurfaceOptions.DefaultCrt, dial);
+        DisplaySurfaceOptions lcdOptions = WithDial(DisplaySurfaceOptions.DefaultLcdLed, dial);
+        DisplaySurfaceOptions directOptions = WithDial(DisplaySurfaceOptions.DefaultDirect, dial);
+        uint[] crt = DisplaySurfaces.Apply(new CrtDisplaySurface(crtOptions), source, geometry, DisplayFrameHints.None, out _);
+        uint[] lcd = DisplaySurfaces.Apply(new LcdLedDisplaySurface(lcdOptions), source, geometry, DisplayFrameHints.None, out _);
+        uint[] direct = DisplaySurfaces.Apply(new DirectDisplaySurface(directOptions), source, geometry, DisplayFrameHints.None, out _);
+        uint[] identityLcd = DisplaySurfaces.Apply(new LcdLedDisplaySurface(), source, geometry, DisplayFrameHints.None, out _);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lcd, Is.Not.EqualTo(identityLcd));
+            Assert.That(direct, Is.EqualTo(source));
+            Assert.That(crt[0], Is.EqualTo(lcd[0]));
+            Assert.That(ExpectedDirection(dial, source, lcd), Is.True);
+        });
+    }
+
+    private static DisplaySurfaceOptions WithDial(DisplaySurfaceOptions options, string dial) =>
+        dial switch
+        {
+            "sharpness" => options with { Sharpness = 2.0f },
+            "saturation" => options with { Saturation = 0.0f },
+            "tint" => options with { Tint = 0.5f },
+            "gamma" => options with { Gamma = 2.0f },
+            _ => options with { ColorTemperature = 1.0f },
+        };
+
+    private static bool ExpectedDirection(string dial, uint[] source, uint[] presented) =>
+        dial switch
+        {
+            "saturation" => IsGray(presented[1]),
+            "gamma" => Channel(presented[4], 0) < Channel(source[4], 0),
+            "temperature" => Channel(presented[4], 16) > Channel(presented[4], 0),
+            "tint" => presented[1] != source[1],
+            _ => presented[1] != source[1] || presented[4] != source[4],
+        };
+
+    private static bool IsGray(uint pixel)
+    {
+        uint blue = pixel & 0xFFu;
+        uint green = (pixel >> 8) & 0xFFu;
+        uint red = (pixel >> 16) & 0xFFu;
+        return red == green && green == blue;
+    }
+
+    private static uint Channel(uint pixel, int shift) => (pixel >> shift) & 0xFFu;
+}

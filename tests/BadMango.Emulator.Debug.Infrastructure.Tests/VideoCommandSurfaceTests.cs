@@ -38,8 +38,13 @@ public sealed class VideoCommandSurfaceTests
     [TestCase(new[] { "lcd" }, "lcd")]
     [TestCase(new[] { "gaps", "on" }, "gaps")]
     [TestCase(new[] { "soften", "off" }, "soften")]
-    [TestCase(new[] { "brightness", "0.5" }, "brightness")]
-    [TestCase(new[] { "contrast", "1.25" }, "contrast")]
+    [TestCase(new[] { "brightness", "25" }, "brightness")]
+    [TestCase(new[] { "contrast", "75" }, "contrast")]
+    [TestCase(new[] { "sharpness", "80" }, "sharpness")]
+    [TestCase(new[] { "saturation", "20" }, "saturation")]
+    [TestCase(new[] { "tint", "-15" }, "tint")]
+    [TestCase(new[] { "gamma", "40" }, "gamma")]
+    [TestCase(new[] { "temperature", "30" }, "temperature")]
     public void Surface_SetsOnlyTheNamedOption(string[] args, string expected)
     {
         var windowManager = CreateWindowManager();
@@ -73,8 +78,11 @@ public sealed class VideoCommandSurfaceTests
             Assert.That(withWindow.Execute(context, ["surface"]).Success, Is.False);
             Assert.That(withWindow.Execute(context, ["surface", "plasma"]).Success, Is.False);
             Assert.That(withWindow.Execute(context, ["surface", "gaps", "maybe"]).Success, Is.False);
-            Assert.That(withWindow.Execute(context, ["surface", "brightness", "3"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "brightness", "101"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "brightness", "25.5"]).Success, Is.False);
             Assert.That(withWindow.Execute(context, ["surface", "brightness", "NaN"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "tint", "101"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "gamma", "-1"]).Success, Is.False);
             Assert.That(headless.Execute(context, ["surface", "lcd"]).Message, Does.Contain("headless"));
         });
         windowManager.Verify(
@@ -100,7 +108,7 @@ public sealed class VideoCommandSurfaceTests
             var command = new VideoCommand();
             var context = CreateContext(machine);
             CommandResult first = command.Execute(context, ["screenshot", baseline]);
-            CommandResult second = command.Execute(context, ["screenshot", dimmed, "brightness=0.5"]);
+            CommandResult second = command.Execute(context, ["screenshot", dimmed, "brightness=25"]);
             CommandResult repeated = command.Execute(context, ["screenshot", dimmed, "surface=lcd", "surface=crt"]);
 
             Assert.Multiple(() =>
@@ -119,15 +127,52 @@ public sealed class VideoCommandSurfaceTests
         }
     }
 
+    /// <summary>
+    /// Bare <c>video</c> reports the open window's integer surface dials.
+    /// </summary>
+    [Test]
+    public void VideoStatus_ReportsOpenWindowSurfaceDials()
+    {
+        var windowManager = CreateWindowManager();
+        windowManager.Setup(manager => manager.IsWindowOpen("Video")).Returns(true);
+        DisplaySurfaceOptions options = DisplaySurfaceOptions.DefaultCrt with
+        {
+            Brightness = DisplaySurfaceOptions.PercentToScale(25),
+            Tint = DisplaySurfaceOptions.SignedPercentToUnit(-15),
+        };
+        windowManager.Setup(manager => manager.TryGetVideoSurfaceOptions(out options)).Returns(true);
+        using VideoReplMachine fixture = VideoReplMachine.Create();
+        var writer = new StringWriter();
+        var command = new VideoCommand(windowManager.Object);
+        CommandResult result = command.Execute(CreateContext(fixture.Machine, writer), []);
+        string output = writer.ToString();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Message);
+            Assert.That(output, Does.Contain("Surface: crt"));
+            Assert.That(output, Does.Contain("Surface brightness: 25"));
+            Assert.That(output, Does.Contain("Surface contrast: 50"));
+            Assert.That(output, Does.Contain("Surface tint: -15"));
+            Assert.That(output, Does.Contain("Surface gamma: 50"));
+            Assert.That(output, Does.Not.Contain("0.5"));
+        });
+    }
+
     private static bool MatchesPartial(VideoWindowContext context, string expected) =>
         expected switch
         {
             "crt" => context.SurfaceKind == DisplaySurfaceKind.Crt && context.SurfaceScanlineGaps is null,
-            "lcd" => context.SurfaceKind == DisplaySurfaceKind.LcdLed && context.SurfaceBrightness is null,
+            "lcd" => context.SurfaceKind == DisplaySurfaceKind.LcdLed && context.SurfaceBrightnessPercent is null,
             "gaps" => context.SurfaceScanlineGaps == true && context.SurfaceKind is null,
             "soften" => context.SurfacePhosphorSoftening == false && context.SurfaceKind is null,
-            "brightness" => context.SurfaceBrightness == 0.5f && context.SurfaceContrast is null,
-            "contrast" => context.SurfaceContrast == 1.25f && context.SurfaceBrightness is null,
+            "brightness" => context.SurfaceBrightnessPercent == 25 && context.SurfaceContrastPercent is null,
+            "contrast" => context.SurfaceContrastPercent == 75 && context.SurfaceBrightnessPercent is null,
+            "sharpness" => context.SurfaceSharpnessPercent == 80 && context.SurfaceBrightnessPercent is null,
+            "saturation" => context.SurfaceSaturationPercent == 20 && context.SurfaceTintPercent is null,
+            "tint" => context.SurfaceTintPercent == -15 && context.SurfaceGammaPercent is null,
+            "gamma" => context.SurfaceGammaPercent == 40 && context.SurfaceColorTemperaturePercent is null,
+            "temperature" => context.SurfaceColorTemperaturePercent == 30 && context.SurfaceGammaPercent is null,
             _ => false,
         };
 
@@ -138,9 +183,10 @@ public sealed class VideoCommandSurfaceTests
         return windowManager;
     }
 
-    private static DebugContext CreateContext(IMachine machine)
+    private static DebugContext CreateContext(IMachine machine, StringWriter? writer = null)
     {
-        var context = new DebugContext(new CommandDispatcher(), new StringWriter(), new StringWriter());
+        writer ??= new StringWriter();
+        var context = new DebugContext(new CommandDispatcher(), writer, new StringWriter());
         context.AttachMachine(machine);
         return context;
     }

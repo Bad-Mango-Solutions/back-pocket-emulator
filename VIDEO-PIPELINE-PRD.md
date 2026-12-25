@@ -421,8 +421,13 @@ public sealed record DisplaySurfaceOptions
     public DisplaySurfaceKind Kind { get; init; } = DisplaySurfaceKind.Crt;
     public bool ScanlineGaps { get; init; }                                   // CRT cosmetic; false = exact
     public bool PhosphorSoftening { get; init; } = true;                      // CRT RGB text softening
-    public float Brightness { get; init; } = 1.0f;                            // 1.0 = exact pass-through
-    public float Contrast { get; init; } = 1.0f;                              // 1.0 = exact pass-through
+    public float Brightness { get; init; } = 1.0f;                            // 1.0 = exact pass-through; UI/CLI 0…100, 50 neutral
+    public float Contrast { get; init; } = 1.0f;                              // 1.0 = exact pass-through; UI/CLI 0…100, 50 neutral
+    public float Sharpness { get; init; } = 1.0f;                             // 1.0 = exact pass-through; UI/CLI 0…100, 50 neutral
+    public float Saturation { get; init; } = 1.0f;                            // 1.0 = exact pass-through; UI/CLI 0…100, 50 neutral
+    public float Tint { get; init; }                                          // 0.0 = exact pass-through; UI/CLI -100…100, 0 neutral
+    public float Gamma { get; init; } = 1.0f;                                 // 1.0 = exact pass-through; UI/CLI 0…100, 50 neutral
+    public float ColorTemperature { get; init; }                              // 0.0 = exact pass-through; UI/CLI -100…100, 0 neutral
 }
 
 public enum Video7HiResDecode : byte { SelectiveFill, PairFill, IsolatedBit }
@@ -823,7 +828,7 @@ The 65832's video hardware isn't defined yet. It plugs in with its own captured 
 - Palette and phosphor values move from `DisplayColors` into the providers.
 - Color-killer lag is still reserved.
 
-**Output geometry:** composite and RGB providers write true-resolution frames (560×192 for Pocket2). The default CRT Display Surface doubles each scanline to 560×384, the same picture the window showed before #1052. LCD/LED presents the true-resolution frame and stretches it to the same picture area. Direct subscribers consume the decoded frame as-is. Text softening applies on the CRT surface for RGB text fetches, on both copies of a doubled text line. Brightness, contrast, and scanline gaps are Display Surface options.
+**Output geometry:** composite and RGB providers write true-resolution frames (560×192 for Pocket2). The default CRT Display Surface doubles each scanline to 560×384, the same picture the window showed before #1052. LCD/LED presents the true-resolution frame and stretches it to the same picture area. Direct subscribers consume the decoded frame as-is. Text softening applies on the CRT surface for RGB text fetches, on both copies of a doubled text line. Brightness, contrast, sharpness, saturation, tint, gamma, color temperature, and scanline gaps are Display Surface options. Neutral picture dials are a bit-for-bit pass-through. When any dial is off neutral, CRT and LCD/LED apply them in this order: sharpness on the true-resolution neighborhood, then gamma, color temperature, saturation, tint, brightness, and contrast. The Direct surface ignores those dials.
 
 ### 9.2 Behavior changes from `main`
 
@@ -860,6 +865,7 @@ Text modes through `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, and `Amb
 - **Display Options panel.** Full height on the right, 270 px wide, collapsed by default. Opening it widens the window (for example `1140×842` → `1410×842` at 2×) so the picture keeps its size. At the top, in order: **Display port** dropdown (the machine's `IVideoOutput`s, starting on `defaultOutput`), **Monitor** dropdown (compatible providers through `Accept(visitor)` and `FrameProviders.For<TSignal>()`, starting on `defaultMonitor`), and **Scale** dropdown (1×–4×, default 2×). Below is a scrollable area with a slim 8 px scrollbar (no arrow buttons) holding fold-down option groups. With `ntsc` selected, an **NTSC options** group holds the **Decoder** dropdown (Filtered / 4-dot) and **Crisp text** and **Crisp lo-res** checkboxes. With `rgb` selected, an **RGB options** group holds the **Hi-res decode** dropdown (Selective fill / Pair fill / Isolated bit), matching `RgbOptions.HiResDecode` and `Video7HiResDecode`. With `greyscale`, `greenscale`, or `amberscale` selected, a **Monochrome options** group holds the **Mode** dropdown (Raw dots / Shaded) and **Crisp text**, which is disabled in Raw dots mode, matching `MonochromeOptions` and `MonochromeMode.RawDots` / `MonochromeMode.Shaded`.
 - Changing the display port, monitor, scale, or any of those option groups re-presents the latest frame with no machine interaction. Two windows on one machine may use different outputs, monitors, and monitor settings.
 - **Keyboard focus.** Panel and control-bar controls are non-focusable so the emulated machine keeps keyboard input.
+- **Surface options.** The **Surface options** group holds CRT-only Scanline gaps and Phosphor softening, plus integer picture sliders that stay enabled for both CRT and LCD/LED: Brightness, Contrast, Sharpness, Saturation / Color, and Gamma on **0…100** with **50** neutral, and Tint and Color Temperature on **-100…100** with **0** neutral. Readouts are integers with no decimals. Switching surfaces keeps the dial values. **Reset surface dials** restores the neutral defaults without taking keyboard focus from the machine.
 - **CRT effects.** When the CRT surface is selected, a **CRT effects** group holds the preset dropdown (Off / Subtle / Classic CRT / Custom), integer **0…100** Glow, Curvature, and Mask sliders, and the Mask style dropdown (Aperture grille / Shadow mask). The group is hidden for LCD/LED. See [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md).
 - **Planned later.** A Preset footer at the bottom of the panel that saves all settings above it, and detaching the panel into its own floating window and re-docking it.
 - **Present path:** in `FrameReady`, the handler coalesces with the existing `vblankPending` flag (renamed `presentPending`) and posts to the UI thread at the existing `VBlankUiPriority` (Normal; the #316 decision). On the UI thread it calls `TryAcquireLatestFrame(provider)` on the typed output, copies `frame.Pixels.Span` straight into the `WriteableBitmap` framebuffer (one copy), and disposes the lease.
@@ -878,6 +884,7 @@ Text modes through `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, and `Amb
 - `video ntsc decoder <4dot|filtered>`, `video ntsc text <color|crisp>`, and `video ntsc lores <plain|crisp>` set the open window's NTSC options.
 - `video rgb hires <selective|pair|isolated>` sets the open window's RGB hi-res decode.
 - `video mono mode <raw|shaded>` and `video mono text <crisp|dots>` set the open window's monochrome options.
+- `video surface brightness|contrast|sharpness|saturation|gamma <0-100>` and `video surface tint|temperature <-100-100>` set the open window's picture dials using integer monitor scales. Bare `video` reports the open window's surface kind and integer dials.
 - `video crt preset <off|subtle|classic|custom>`, `video crt glow <0-100>`, `video crt curvature <0-100>`, `video crt mask <0-100>`, and `video crt maskstyle <grille|shadow>` set the open window's CRT shader options using integer percents. See [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md).
 
 Decisions for the REPL commands (Josh, 2026-12-21):

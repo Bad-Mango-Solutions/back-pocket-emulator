@@ -35,6 +35,12 @@ public class VideoContractTests
             Assert.That(new DisplaySurfaceOptions().PhosphorSoftening, Is.True);
             Assert.That(new DisplaySurfaceOptions().Brightness, Is.EqualTo(1.0f));
             Assert.That(new DisplaySurfaceOptions().Contrast, Is.EqualTo(1.0f));
+            Assert.That(new DisplaySurfaceOptions().Sharpness, Is.EqualTo(1.0f));
+            Assert.That(new DisplaySurfaceOptions().Saturation, Is.EqualTo(1.0f));
+            Assert.That(new DisplaySurfaceOptions().Tint, Is.EqualTo(0.0f));
+            Assert.That(new DisplaySurfaceOptions().Gamma, Is.EqualTo(1.0f));
+            Assert.That(new DisplaySurfaceOptions().ColorTemperature, Is.EqualTo(0.0f));
+            Assert.That(new DisplaySurfaceOptions().HasNeutralPictureDials, Is.True);
         });
     }
 
