@@ -81,8 +81,14 @@ public sealed class VideoCommandSurfaceTests
             Assert.That(withWindow.Execute(context, ["surface", "brightness", "101"]).Success, Is.False);
             Assert.That(withWindow.Execute(context, ["surface", "brightness", "25.5"]).Success, Is.False);
             Assert.That(withWindow.Execute(context, ["surface", "brightness", "NaN"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "contrast", "101"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "sharpness", "101"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "saturation", "25.5"]).Success, Is.False);
             Assert.That(withWindow.Execute(context, ["surface", "tint", "101"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "tint", "-101"]).Success, Is.False);
             Assert.That(withWindow.Execute(context, ["surface", "gamma", "-1"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "temperature", "101"]).Success, Is.False);
+            Assert.That(withWindow.Execute(context, ["surface", "temperature", "-101"]).Success, Is.False);
             Assert.That(headless.Execute(context, ["surface", "lcd"]).Message, Does.Contain("headless"));
         });
         windowManager.Verify(
@@ -91,10 +97,18 @@ public sealed class VideoCommandSurfaceTests
     }
 
     /// <summary>
-    /// Screenshot surface dials change the presented pixels, and repeated options fail.
+    /// Each screenshot picture dial changes the presented pixels.
     /// </summary>
-    [Test]
-    public void Screenshot_SurfaceDials_ChangePixelsAndRejectRepeats()
+    /// <param name="option">The screenshot dial assignment.</param>
+    [TestCase("brightness=25")]
+    [TestCase("contrast=25")]
+    [TestCase("sharpness=80")]
+    [TestCase("saturation=0")]
+    [TestCase("color=0")]
+    [TestCase("tint=-40")]
+    [TestCase("gamma=25")]
+    [TestCase("temperature=40")]
+    public void Screenshot_SurfaceDial_ChangesPixels(string option)
     {
         using VideoReplMachine fixture = VideoReplMachine.Create();
         IMachine machine = fixture.Machine;
@@ -102,28 +116,103 @@ public sealed class VideoCommandSurfaceTests
         FillHiRes(machine);
 
         string baseline = Path.Join(Path.GetTempPath(), "bpe-video-surface-base-" + Guid.NewGuid().ToString("N") + ".png");
-        string dimmed = Path.Join(Path.GetTempPath(), "bpe-video-surface-dim-" + Guid.NewGuid().ToString("N") + ".png");
+        string adjusted = Path.Join(Path.GetTempPath(), "bpe-video-surface-adj-" + Guid.NewGuid().ToString("N") + ".png");
         try
         {
             var command = new VideoCommand();
             var context = CreateContext(machine);
             CommandResult first = command.Execute(context, ["screenshot", baseline]);
-            CommandResult second = command.Execute(context, ["screenshot", dimmed, "brightness=25"]);
-            CommandResult repeated = command.Execute(context, ["screenshot", dimmed, "surface=lcd", "surface=crt"]);
+            CommandResult second = command.Execute(context, ["screenshot", adjusted, option]);
 
             Assert.Multiple(() =>
             {
                 Assert.That(first.Success, Is.True, first.Message);
                 Assert.That(second.Success, Is.True, second.Message);
-                Assert.That(File.ReadAllBytes(baseline), Is.Not.EqualTo(File.ReadAllBytes(dimmed)));
-                Assert.That(BinaryPrimitives.ReadInt32BigEndian(File.ReadAllBytes(dimmed).AsSpan(20, 4)), Is.EqualTo(384));
-                Assert.That(repeated.Success, Is.False);
+                Assert.That(File.ReadAllBytes(baseline), Is.Not.EqualTo(File.ReadAllBytes(adjusted)));
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(File.ReadAllBytes(adjusted).AsSpan(20, 4)), Is.EqualTo(384));
             });
         }
         finally
         {
             TryDelete(baseline);
-            TryDelete(dimmed);
+            TryDelete(adjusted);
+        }
+    }
+
+    /// <summary>
+    /// Invalid screenshot dials and repeated options fail without writing a usable capture.
+    /// </summary>
+    [Test]
+    public void Screenshot_InvalidDialsAndRepeats_ReturnErrors()
+    {
+        using VideoReplMachine fixture = VideoReplMachine.Create();
+        IMachine machine = fixture.Machine;
+        PowerOnAndPark(machine);
+        FillHiRes(machine);
+
+        string path = Path.Join(Path.GetTempPath(), "bpe-video-surface-bad-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            var command = new VideoCommand();
+            var context = CreateContext(machine);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(command.Execute(context, ["screenshot", path, "brightness=101"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "brightness=25.5"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "sharpness=101"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "saturation=-1"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "tint=101"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "tint=-101"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "gamma=-1"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "temperature=101"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "surface=lcd", "surface=crt"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "sharpness=80", "sharpness=20"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "tint=-15", "tint=15"]).Success, Is.False);
+                Assert.That(command.Execute(context, ["screenshot", path, "color=0", "saturation=0"]).Success, Is.False);
+                Assert.That(File.Exists(path), Is.False);
+            });
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    /// <summary>
+    /// Direct screenshots ignore picture dials and keep the true-resolution pass-through.
+    /// </summary>
+    [Test]
+    public void Screenshot_DirectSurface_IgnoresPictureDials()
+    {
+        using VideoReplMachine fixture = VideoReplMachine.Create();
+        IMachine machine = fixture.Machine;
+        PowerOnAndPark(machine);
+        FillHiRes(machine);
+
+        string baseline = Path.Join(Path.GetTempPath(), "bpe-video-surface-direct-" + Guid.NewGuid().ToString("N") + ".png");
+        string adjusted = Path.Join(Path.GetTempPath(), "bpe-video-surface-direct-adj-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            var command = new VideoCommand();
+            var context = CreateContext(machine);
+            CommandResult first = command.Execute(context, ["screenshot", baseline, "surface=direct"]);
+            CommandResult second = command.Execute(
+                context,
+                ["screenshot", adjusted, "surface=direct", "brightness=25", "tint=-40", "gamma=25"]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(first.Success, Is.True, first.Message);
+                Assert.That(second.Success, Is.True, second.Message);
+                Assert.That(File.ReadAllBytes(baseline), Is.EqualTo(File.ReadAllBytes(adjusted)));
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(File.ReadAllBytes(adjusted).AsSpan(20, 4)), Is.EqualTo(192));
+            });
+        }
+        finally
+        {
+            TryDelete(baseline);
+            TryDelete(adjusted);
         }
     }
 
@@ -138,7 +227,12 @@ public sealed class VideoCommandSurfaceTests
         DisplaySurfaceOptions options = DisplaySurfaceOptions.DefaultCrt with
         {
             Brightness = DisplaySurfaceOptions.PercentToScale(25),
+            Contrast = DisplaySurfaceOptions.PercentToScale(75),
+            Sharpness = DisplaySurfaceOptions.PercentToScale(80),
+            Saturation = DisplaySurfaceOptions.PercentToScale(20),
             Tint = DisplaySurfaceOptions.SignedPercentToUnit(-15),
+            Gamma = DisplaySurfaceOptions.PercentToGamma(40),
+            ColorTemperature = DisplaySurfaceOptions.SignedPercentToUnit(30),
         };
         windowManager.Setup(manager => manager.TryGetVideoSurfaceOptions(out options)).Returns(true);
         using VideoReplMachine fixture = VideoReplMachine.Create();
@@ -152,9 +246,12 @@ public sealed class VideoCommandSurfaceTests
             Assert.That(result.Success, Is.True, result.Message);
             Assert.That(output, Does.Contain("Surface: crt"));
             Assert.That(output, Does.Contain("Surface brightness: 25"));
-            Assert.That(output, Does.Contain("Surface contrast: 50"));
+            Assert.That(output, Does.Contain("Surface contrast: 75"));
+            Assert.That(output, Does.Contain("Surface sharpness: 80"));
+            Assert.That(output, Does.Contain("Surface saturation: 20"));
             Assert.That(output, Does.Contain("Surface tint: -15"));
-            Assert.That(output, Does.Contain("Surface gamma: 50"));
+            Assert.That(output, Does.Contain("Surface gamma: 40"));
+            Assert.That(output, Does.Contain("Surface temperature: 30"));
             Assert.That(output, Does.Not.Contain("0.5"));
         });
     }
