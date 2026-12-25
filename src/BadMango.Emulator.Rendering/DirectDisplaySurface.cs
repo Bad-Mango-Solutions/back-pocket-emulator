@@ -64,6 +64,6 @@ public sealed class DirectDisplaySurface : IDisplaySurface
         ArgumentNullException.ThrowIfNull(hints);
         _ = hints;
         DisplaySurfaceMath.RequireBuffers(source, sourceGeometry, destination, sourceGeometry);
-        LcdLedDisplaySurface.CopyWithDials(source, sourceGeometry, destination, 1.0f, 1.0f);
+        LcdLedDisplaySurface.CopyWithOptions(source, sourceGeometry, destination, DisplaySurfaceOptions.DefaultDirect);
     }
 }

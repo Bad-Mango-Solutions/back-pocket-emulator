@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Rendering;
 
+using System.Buffers;
+
 using BadMango.Emulator.Devices;
 
 /// <summary>
@@ -12,8 +14,8 @@ using BadMango.Emulator.Devices;
 /// <remarks>
 /// The output geometry matches the decoded frame. <see cref="PixelAspectY"/> is 2 so a
 /// Pocket2 window can stretch the crisp frame to the same picture area the CRT surface
-/// occupies. Brightness and contrast still apply. Scanline gaps and phosphor softening
-/// are ignored.
+/// occupies. The shared picture dials still apply. Scanline gaps and phosphor softening
+/// are ignored. Picture dials apply in the order documented on <see cref="DisplaySurfaceMath"/>.
 /// </remarks>
 public sealed class LcdLedDisplaySurface : IDisplaySurface
 {
@@ -33,7 +35,7 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
     /// </summary>
     /// <param name="selection">The surface options. Kind must be LCD/LED.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when brightness or contrast is negative or not finite.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when a picture dial is out of range or not finite.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="selection"/> is not an LCD/LED record.</exception>
     public LcdLedDisplaySurface(DisplaySurfaceOptions selection)
     {
@@ -73,11 +75,50 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
         _ = hints;
         VideoFrameGeometry destinationGeometry = GetOutputGeometry(sourceGeometry);
         DisplaySurfaceMath.RequireBuffers(source, sourceGeometry, destination, destinationGeometry);
-        CopyWithDials(source, sourceGeometry, destination, configured.Brightness, configured.Contrast);
+        CopyWithOptions(source, sourceGeometry, destination, configured);
     }
 
     /// <summary>
-    /// Copies <paramref name="source"/> into <paramref name="destination"/> and applies the dials.
+    /// Copies <paramref name="source"/> into <paramref name="destination"/> and applies the picture dials.
+    /// </summary>
+    /// <param name="source">The true-resolution pixels.</param>
+    /// <param name="geometry">The shared source and destination geometry.</param>
+    /// <param name="destination">The presented pixels.</param>
+    /// <param name="options">The surface options that own the dials.</param>
+    internal static void CopyWithOptions(
+        ReadOnlySpan<uint> source,
+        VideoFrameGeometry geometry,
+        Span<uint> destination,
+        DisplaySurfaceOptions options)
+    {
+        if (options.HasNeutralPictureDials)
+        {
+            CopyIdentity(source, geometry, destination);
+            return;
+        }
+
+        if (!DisplaySurfaceOptions.IsNeutralDial(options.Sharpness, 1.0f) && source.Overlaps(destination))
+        {
+            int length = checked(geometry.Stride * geometry.Height);
+            uint[] rented = ArrayPool<uint>.Shared.Rent(length);
+            try
+            {
+                source.Slice(0, length).CopyTo(rented);
+                CopyAdjusted(rented, geometry, destination, options);
+            }
+            finally
+            {
+                ArrayPool<uint>.Shared.Return(rented);
+            }
+
+            return;
+        }
+
+        CopyAdjusted(source, geometry, destination, options);
+    }
+
+    /// <summary>
+    /// Copies <paramref name="source"/> into <paramref name="destination"/> and applies brightness and contrast.
     /// </summary>
     /// <param name="source">The true-resolution pixels.</param>
     /// <param name="geometry">The shared source and destination geometry.</param>
@@ -91,20 +132,41 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
         float brightness,
         float contrast)
     {
+        CopyWithOptions(
+            source,
+            geometry,
+            destination,
+            DisplaySurfaceOptions.DefaultLcdLed with { Brightness = brightness, Contrast = contrast });
+    }
+
+    private static void CopyAdjusted(
+        ReadOnlySpan<uint> source,
+        VideoFrameGeometry geometry,
+        Span<uint> destination,
+        DisplaySurfaceOptions options)
+    {
+        DisplaySurfaceMath.GetTintRotation(options.Tint, out double tintCos, out double tintSin);
+        for (int y = 0; y < geometry.Height; y++)
+        {
+            Span<uint> destinationRow = destination.Slice(y * geometry.Stride, geometry.Width);
+            for (int x = 0; x < geometry.Width; x++)
+            {
+                uint pixel = DisplaySurfaceMath.ReadSharpened(source, geometry, x, y, options.Sharpness);
+                destinationRow[x] = DisplaySurfaceMath.ApplyPicture(pixel, options, tintCos, tintSin);
+            }
+        }
+    }
+
+    private static void CopyIdentity(
+        ReadOnlySpan<uint> source,
+        VideoFrameGeometry geometry,
+        Span<uint> destination)
+    {
         for (int y = 0; y < geometry.Height; y++)
         {
             ReadOnlySpan<uint> sourceRow = source.Slice(y * geometry.Stride, geometry.Width);
             Span<uint> destinationRow = destination.Slice(y * geometry.Stride, geometry.Width);
-            if (brightness == 1.0f && contrast == 1.0f)
-            {
-                sourceRow.CopyTo(destinationRow);
-                continue;
-            }
-
-            for (int x = 0; x < geometry.Width; x++)
-            {
-                destinationRow[x] = DisplaySurfaceMath.ApplyDials(sourceRow[x], brightness, contrast);
-            }
+            sourceRow.CopyTo(destinationRow);
         }
     }
 

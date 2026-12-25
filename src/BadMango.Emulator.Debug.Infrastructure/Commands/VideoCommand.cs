@@ -69,7 +69,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public string Synopsis =>
-        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|rgb hires <selective|pair|isolated>|mono mode <raw|shaded>|mono text <crisp|dots>|surface <crt|lcd>|surface gaps <on|off>|surface soften <on|off>|surface brightness <n>|surface contrast <n>|crt preset <off|subtle|classic|custom>|crt glow <0-100>|crt curvature <0-100>|crt mask <0-100>|crt maskstyle <grille|shadow>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>] [surface=<crt|lcd|direct>] [gaps=<on|off>] [soften=<on|off>] [brightness=<n>] [contrast=<n>]|signal <path> [output]|switches]";
+        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|rgb hires <selective|pair|isolated>|mono mode <raw|shaded>|mono text <crisp|dots>|surface <crt|lcd>|surface gaps <on|off>|surface soften <on|off>|surface brightness <0-100>|surface contrast <0-100>|surface sharpness <0-100>|surface saturation <0-100>|surface tint <-100-100>|surface gamma <0-100>|surface temperature <-100-100>|crt preset <off|subtle|classic|custom>|crt glow <0-100>|crt curvature <0-100>|crt mask <0-100>|crt maskstyle <grille|shadow>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>] [surface=<crt|lcd|direct>] [gaps=<on|off>] [soften=<on|off>] [brightness=<0-100>] [contrast=<0-100>] [sharpness=<0-100>] [saturation=<0-100>] [tint=<-100-100>] [gamma=<0-100>] [temperature=<-100-100>]|signal <path> [output]|switches]";
 
     /// <inheritdoc/>
     public string DetailedDescription =>
@@ -91,8 +91,13 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "  surface <crt|lcd> - Set the Display Surface on the open window\n" +
         "  surface gaps <on|off> - Set CRT scanline gaps\n" +
         "  surface soften <on|off> - Set CRT phosphor softening\n" +
-        "  surface brightness <n> - Set surface brightness (0-2, default 1)\n" +
-        "  surface contrast <n> - Set surface contrast (0-2, default 1)\n" +
+        "  surface brightness <0-100> - Set surface brightness as an integer percent (50 is identity)\n" +
+        "  surface contrast <0-100> - Set surface contrast as an integer percent (50 is identity)\n" +
+        "  surface sharpness <0-100> - Set surface sharpness as an integer percent (50 is identity)\n" +
+        "  surface saturation <0-100> - Set surface saturation as an integer percent (50 is identity)\n" +
+        "  surface tint <-100-100> - Set surface tint as a signed integer percent (0 is identity)\n" +
+        "  surface gamma <0-100> - Set surface gamma as an integer percent (50 is identity)\n" +
+        "  surface temperature <-100-100> - Set surface color temperature as a signed integer percent (0 is identity)\n" +
         "  crt preset <off|subtle|classic|custom> - Set the CRT shader preset\n" +
         "  crt glow <0-100> - Set CRT glow strength as an integer percent\n" +
         "  crt curvature <0-100> - Set CRT curvature strength as an integer percent\n" +
@@ -101,7 +106,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "  fps      - Toggle FPS display, or 'fps on'/'fps off'\n" +
         "  refresh  - Request a frame capture (works with the window closed)\n" +
         "  stats    - Print video pipeline counters\n" +
-        "  screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>] [surface=<crt|lcd|direct>] [gaps=<on|off>] [soften=<on|off>] [brightness=<n>] [contrast=<n>] - Write the latest frame as PNG\n" +
+        "  screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>] [surface=<crt|lcd|direct>] [gaps=<on|off>] [soften=<on|off>] [brightness=<0-100>] [contrast=<0-100>] [sharpness=<0-100>] [saturation=<0-100>] [tint=<-100-100>] [gamma=<0-100>] [temperature=<-100-100>] - Write the latest frame as PNG\n" +
         "  signal <path> [output] - Write the latest raw signal\n" +
         "  switches - Print the latest captured switch log";
 
@@ -121,8 +126,13 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         new("surface <crt|lcd>", null, "subcommand", "Set the Display Surface on the open window", null),
         new("surface gaps <on|off>", null, "subcommand", "Set CRT scanline gaps", null),
         new("surface soften <on|off>", null, "subcommand", "Set CRT phosphor softening", null),
-        new("surface brightness <n>", null, "subcommand", "Set surface brightness", null),
-        new("surface contrast <n>", null, "subcommand", "Set surface contrast", null),
+        new("surface brightness <0-100>", null, "subcommand", "Set surface brightness as an integer percent", null),
+        new("surface contrast <0-100>", null, "subcommand", "Set surface contrast as an integer percent", null),
+        new("surface sharpness <0-100>", null, "subcommand", "Set surface sharpness as an integer percent", null),
+        new("surface saturation <0-100>", null, "subcommand", "Set surface saturation as an integer percent", null),
+        new("surface tint <-100-100>", null, "subcommand", "Set surface tint as a signed integer percent", null),
+        new("surface gamma <0-100>", null, "subcommand", "Set surface gamma as an integer percent", null),
+        new("surface temperature <-100-100>", null, "subcommand", "Set surface color temperature as a signed integer percent", null),
         new("crt preset <off|subtle|classic|custom>", null, "subcommand", "Set the CRT shader preset", null),
         new("crt glow <0-100>", null, "subcommand", "Set CRT glow strength as an integer percent", null),
         new("crt curvature <0-100>", null, "subcommand", "Set CRT curvature strength as an integer percent", null),
@@ -131,7 +141,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         new("fps [on|off]", null, "subcommand", "Toggle or set FPS display overlay", null),
         new("refresh", null, "subcommand", "Request a frame capture", null),
         new("stats", null, "subcommand", "Print video pipeline counters", null),
-        new("screenshot <path.png> [output] [monitor] [decoder=] [text=] [lores=] [hires=] [mode=] [monotext=] [surface=] [gaps=] [soften=] [brightness=] [contrast=]", null, "subcommand", "Write the latest frame as a PNG", null),
+        new("screenshot <path.png> [output] [monitor] [decoder=] [text=] [lores=] [hires=] [mode=] [monotext=] [surface=] [gaps=] [soften=] [brightness=] [contrast=] [sharpness=] [saturation=] [tint=] [gamma=] [temperature=]", null, "subcommand", "Write the latest frame as a PNG", null),
         new("signal <path> [output]", null, "subcommand", "Write the latest raw signal", null),
         new("switches", null, "subcommand", "Print the latest captured switch log", null),
     ];
@@ -155,6 +165,8 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "video mono text dots    Draw mixed-mode text as shaded dots",
         "video surface lcd       Present the crisp LCD/LED surface",
         "video surface gaps on   Darken CRT scanline gaps",
+        "video surface brightness 25  Dim the open window to 25 percent",
+        "video surface tint -20  Shift surface tint toward green",
         "video crt preset classic  Apply the Classic CRT shader preset",
         "video crt glow 45       Set CRT glow to 45 percent",
         "video crt maskstyle shadow  Use the shadow-mask pattern",
@@ -361,6 +373,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         bool sawSoften = false;
         bool sawBrightness = false;
         bool sawContrast = false;
+        bool sawSharpness = false;
+        bool sawSaturation = false;
+        bool sawTint = false;
+        bool sawGamma = false;
+        bool sawTemperature = false;
         NtscDecoder decoder = NtscDecoder.FilteredYiq;
         bool crispText = true;
         bool crispLoRes = true;
@@ -514,13 +531,23 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
                     return false;
                 }
             }
-            else if (key.Equals("surface", StringComparison.OrdinalIgnoreCase)
-                || key.Equals("gaps", StringComparison.OrdinalIgnoreCase)
-                || key.Equals("soften", StringComparison.OrdinalIgnoreCase)
-                || key.Equals("brightness", StringComparison.OrdinalIgnoreCase)
-                || key.Equals("contrast", StringComparison.OrdinalIgnoreCase))
+            else if (IsScreenshotSurfaceOption(key))
             {
-                if (!TryApplyScreenshotSurfaceOption(key, value, ref surfaceOptions, ref sawSurface, ref sawGaps, ref sawSoften, ref sawBrightness, ref sawContrast, out error))
+                if (!TryApplyScreenshotSurfaceOption(
+                    key,
+                    value,
+                    ref surfaceOptions,
+                    ref sawSurface,
+                    ref sawGaps,
+                    ref sawSoften,
+                    ref sawBrightness,
+                    ref sawContrast,
+                    ref sawSharpness,
+                    ref sawSaturation,
+                    ref sawTint,
+                    ref sawGamma,
+                    ref sawTemperature,
+                    out error))
                 {
                     return false;
                 }
@@ -579,6 +606,32 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         return true;
     }
 
+    private static bool IsScreenshotSurfaceOption(string key) =>
+        key.Equals("surface", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("gaps", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("soften", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("brightness", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("contrast", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("sharpness", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("saturation", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("color", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("tint", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("gamma", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("temperature", StringComparison.OrdinalIgnoreCase)
+        || key.Equals("colortemperature", StringComparison.OrdinalIgnoreCase);
+
+    private static DisplaySurfaceOptions CopyPictureDials(DisplaySurfaceOptions source, DisplaySurfaceOptions destination) =>
+        destination with
+        {
+            Brightness = source.Brightness,
+            Contrast = source.Contrast,
+            Sharpness = source.Sharpness,
+            Saturation = source.Saturation,
+            Tint = source.Tint,
+            Gamma = source.Gamma,
+            ColorTemperature = source.ColorTemperature,
+        };
+
     private static bool TryApplyScreenshotSurfaceOption(
         string key,
         string value,
@@ -588,6 +641,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         ref bool sawSoften,
         ref bool sawBrightness,
         ref bool sawContrast,
+        ref bool sawSharpness,
+        ref bool sawSaturation,
+        ref bool sawTint,
+        ref bool sawGamma,
+        ref bool sawTemperature,
         out string? error)
     {
         error = null;
@@ -615,19 +673,15 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
             surfaceOptions = kind.Value switch
             {
-                DisplaySurfaceKind.LcdLed => DisplaySurfaceOptions.DefaultLcdLed with
-                {
-                    Brightness = surfaceOptions.Brightness,
-                    Contrast = surfaceOptions.Contrast,
-                },
+                DisplaySurfaceKind.LcdLed => CopyPictureDials(surfaceOptions, DisplaySurfaceOptions.DefaultLcdLed),
                 DisplaySurfaceKind.Direct => DisplaySurfaceOptions.DefaultDirect,
-                _ => DisplaySurfaceOptions.DefaultCrt with
-                {
-                    ScanlineGaps = surfaceOptions.ScanlineGaps,
-                    PhosphorSoftening = surfaceOptions.PhosphorSoftening,
-                    Brightness = surfaceOptions.Brightness,
-                    Contrast = surfaceOptions.Contrast,
-                },
+                _ => CopyPictureDials(
+                    surfaceOptions,
+                    DisplaySurfaceOptions.DefaultCrt with
+                    {
+                        ScanlineGaps = surfaceOptions.ScanlineGaps,
+                        PhosphorSoftening = surfaceOptions.PhosphorSoftening,
+                    }),
             };
             return true;
         }
@@ -670,39 +724,156 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             return true;
         }
 
+        return TryApplyScreenshotPictureDial(
+            key,
+            value,
+            ref surfaceOptions,
+            ref sawBrightness,
+            ref sawContrast,
+            ref sawSharpness,
+            ref sawSaturation,
+            ref sawTint,
+            ref sawGamma,
+            ref sawTemperature,
+            out error);
+    }
+
+    private static bool TryApplyScreenshotPictureDial(
+        string key,
+        string value,
+        ref DisplaySurfaceOptions surfaceOptions,
+        ref bool sawBrightness,
+        ref bool sawContrast,
+        ref bool sawSharpness,
+        ref bool sawSaturation,
+        ref bool sawTint,
+        ref bool sawGamma,
+        ref bool sawTemperature,
+        out string? error)
+    {
+        error = null;
         if (key.Equals("brightness", StringComparison.OrdinalIgnoreCase))
         {
-            if (sawBrightness)
+            if (!TryReadScaleDial(key, value, ref sawBrightness, out int percent, out error))
             {
-                error = "Screenshot option 'brightness' was repeated.";
                 return false;
             }
 
-            sawBrightness = true;
-            if (!TryParseDial(value, out float brightness))
-            {
-                error = "Screenshot brightness must be a number from 0 to 2.";
-                return false;
-            }
-
-            surfaceOptions = surfaceOptions with { Brightness = brightness };
+            surfaceOptions = surfaceOptions with { Brightness = DisplaySurfaceOptions.PercentToScale(percent) };
             return true;
         }
 
-        if (sawContrast)
+        if (key.Equals("contrast", StringComparison.OrdinalIgnoreCase))
         {
-            error = "Screenshot option 'contrast' was repeated.";
+            if (!TryReadScaleDial(key, value, ref sawContrast, out int percent, out error))
+            {
+                return false;
+            }
+
+            surfaceOptions = surfaceOptions with { Contrast = DisplaySurfaceOptions.PercentToScale(percent) };
+            return true;
+        }
+
+        if (key.Equals("sharpness", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!TryReadScaleDial(key, value, ref sawSharpness, out int percent, out error))
+            {
+                return false;
+            }
+
+            surfaceOptions = surfaceOptions with { Sharpness = DisplaySurfaceOptions.PercentToScale(percent) };
+            return true;
+        }
+
+        if (key.Equals("saturation", StringComparison.OrdinalIgnoreCase) || key.Equals("color", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!TryReadScaleDial("saturation", value, ref sawSaturation, out int percent, out error))
+            {
+                return false;
+            }
+
+            surfaceOptions = surfaceOptions with { Saturation = DisplaySurfaceOptions.PercentToScale(percent) };
+            return true;
+        }
+
+        if (key.Equals("gamma", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!TryReadScaleDial(key, value, ref sawGamma, out int percent, out error))
+            {
+                return false;
+            }
+
+            surfaceOptions = surfaceOptions with { Gamma = DisplaySurfaceOptions.PercentToGamma(percent) };
+            return true;
+        }
+
+        if (key.Equals("tint", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!TryReadSignedDial(key, value, ref sawTint, out int percent, out error))
+            {
+                return false;
+            }
+
+            surfaceOptions = surfaceOptions with { Tint = DisplaySurfaceOptions.SignedPercentToUnit(percent) };
+            return true;
+        }
+
+        if (!TryReadSignedDial("temperature", value, ref sawTemperature, out int temperaturePercent, out error))
+        {
             return false;
         }
 
-        sawContrast = true;
-        if (!TryParseDial(value, out float contrast))
+        surfaceOptions = surfaceOptions with { ColorTemperature = DisplaySurfaceOptions.SignedPercentToUnit(temperaturePercent) };
+        return true;
+    }
+
+    private static bool TryReadScaleDial(
+        string key,
+        string value,
+        ref bool seen,
+        out int percent,
+        out string? error)
+    {
+        percent = 0;
+        if (seen)
         {
-            error = "Screenshot contrast must be a number from 0 to 2.";
+            error = $"Screenshot option '{key}' was repeated.";
             return false;
         }
 
-        surfaceOptions = surfaceOptions with { Contrast = contrast };
+        seen = true;
+        if (!TryParseSurfacePercent(value, out percent, out error))
+        {
+            error = $"Screenshot {key} must be an integer from 0 to 100.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static bool TryReadSignedDial(
+        string key,
+        string value,
+        ref bool seen,
+        out int percent,
+        out string? error)
+    {
+        percent = 0;
+        if (seen)
+        {
+            error = $"Screenshot option '{key}' was repeated.";
+            return false;
+        }
+
+        seen = true;
+        if (!TryParseSurfaceSignedPercent(value, out percent, out error))
+        {
+            error = $"Screenshot {key} must be an integer from -100 to 100.";
+            return false;
+        }
+
+        error = null;
         return true;
     }
 
@@ -724,11 +895,43 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         return false;
     }
 
-    private static bool TryParseDial(string value, out float dial) =>
-        float.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out dial)
-        && float.IsFinite(dial)
-        && dial >= 0.0f
-        && dial <= 2.0f;
+    private static bool TryParseSurfacePercent(string value, out int percent, out string? error)
+    {
+        if (!int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out percent))
+        {
+            error = $"Surface value '{value}' must be an integer from 0 to 100.";
+            percent = 0;
+            return false;
+        }
+
+        if (percent is < DisplaySurfaceOptions.MinimumPercent or > DisplaySurfaceOptions.MaximumPercent)
+        {
+            error = $"Surface percent must be an integer from {DisplaySurfaceOptions.MinimumPercent} to {DisplaySurfaceOptions.MaximumPercent}.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static bool TryParseSurfaceSignedPercent(string value, out int percent, out string? error)
+    {
+        if (!int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out percent))
+        {
+            error = $"Surface value '{value}' must be an integer from -100 to 100.";
+            percent = 0;
+            return false;
+        }
+
+        if (percent is < DisplaySurfaceOptions.MinimumSignedPercent or > DisplaySurfaceOptions.MaximumSignedPercent)
+        {
+            error = $"Surface signed percent must be an integer from {DisplaySurfaceOptions.MinimumSignedPercent} to {DisplaySurfaceOptions.MaximumSignedPercent}.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
 
     private static bool TryParseCrtPercent(string value, out int percent, out string? error)
     {
@@ -766,6 +969,24 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         context.Output.WriteLine($"CRT mask style: {maskStyle}");
     }
 
+    private static void WriteSurfaceStatus(ICommandContext context, DisplaySurfaceOptions options)
+    {
+        string kind = options.Kind switch
+        {
+            DisplaySurfaceKind.LcdLed => "lcd",
+            DisplaySurfaceKind.Direct => "direct",
+            _ => "crt",
+        };
+        context.Output.WriteLine($"Surface: {kind}");
+        context.Output.WriteLine($"Surface brightness: {DisplaySurfaceOptions.ScaleToPercent(options.Brightness)}");
+        context.Output.WriteLine($"Surface contrast: {DisplaySurfaceOptions.ScaleToPercent(options.Contrast)}");
+        context.Output.WriteLine($"Surface sharpness: {DisplaySurfaceOptions.ScaleToPercent(options.Sharpness)}");
+        context.Output.WriteLine($"Surface saturation: {DisplaySurfaceOptions.ScaleToPercent(options.Saturation)}");
+        context.Output.WriteLine($"Surface tint: {DisplaySurfaceOptions.UnitToSignedPercent(options.Tint)}");
+        context.Output.WriteLine($"Surface gamma: {DisplaySurfaceOptions.GammaToPercent(options.Gamma)}");
+        context.Output.WriteLine($"Surface temperature: {DisplaySurfaceOptions.UnitToSignedPercent(options.ColorTemperature)}");
+    }
+
     private CommandResult ShowStatus(ICommandContext context)
     {
         if (windowManager is null)
@@ -776,6 +997,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
         bool isOpen = windowManager.IsWindowOpen("Video");
         context.Output.WriteLine($"Video window: {(isOpen ? "open" : "closed")}");
+        if (isOpen && windowManager.TryGetVideoSurfaceOptions(out DisplaySurfaceOptions surfaceOptions))
+        {
+            WriteSurfaceStatus(context, surfaceOptions);
+        }
+
         if (isOpen && windowManager.TryGetVideoShaderOptions(out CrtShaderOptions shaderOptions))
         {
             WriteCrtShaderStatus(context, shaderOptions);
@@ -983,9 +1209,10 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
     private CommandResult SetSurfaceOption(ICommandContext context, string[] args)
     {
+        const string usage = "Usage: video surface <crt|lcd> | video surface gaps <on|off> | video surface soften <on|off> | video surface brightness <0-100> | video surface contrast <0-100> | video surface sharpness <0-100> | video surface saturation <0-100> | video surface tint <-100-100> | video surface gamma <0-100> | video surface temperature <-100-100>";
         if (args.Length == 0)
         {
-            return CommandResult.Error("Usage: video surface <crt|lcd> | video surface gaps <on|off> | video surface soften <on|off> | video surface brightness <n> | video surface contrast <n>");
+            return CommandResult.Error(usage);
         }
 
         if (windowManager is null)
@@ -1012,7 +1239,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
         if (args.Length != 2)
         {
-            return CommandResult.Error("Usage: video surface <crt|lcd> | video surface gaps <on|off> | video surface soften <on|off> | video surface brightness <n> | video surface contrast <n>");
+            return CommandResult.Error(usage);
         }
 
         string option = args[0].ToLowerInvariant();
@@ -1031,21 +1258,40 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             return CommandResult.Ok($"Setting surface {option} to {value}...");
         }
 
-        if (option is "brightness" or "contrast")
+        if (option is "brightness" or "contrast" or "sharpness" or "saturation" or "color" or "gamma")
         {
-            if (!TryParseDial(args[1], out float dial))
+            if (!TryParseSurfacePercent(args[1], out int percent, out string? parseError))
             {
-                return CommandResult.Error($"Surface {option} must be a number from 0 to 2.");
+                return CommandResult.Error(parseError ?? $"Surface {option} must be an integer from 0 to 100.");
             }
 
-            Action<VideoWindowContext> configure = option == "brightness"
-                ? videoContext => videoContext.SurfaceBrightness = dial
-                : videoContext => videoContext.SurfaceContrast = dial;
+            Action<VideoWindowContext> configure = option switch
+            {
+                "brightness" => videoContext => videoContext.SurfaceBrightnessPercent = percent,
+                "contrast" => videoContext => videoContext.SurfaceContrastPercent = percent,
+                "sharpness" => videoContext => videoContext.SurfaceSharpnessPercent = percent,
+                "gamma" => videoContext => videoContext.SurfaceGammaPercent = percent,
+                _ => videoContext => videoContext.SurfaceSaturationPercent = percent,
+            };
             _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, configure));
-            return CommandResult.Ok($"Setting surface {option} to {dial.ToString(System.Globalization.CultureInfo.InvariantCulture)}...");
+            return CommandResult.Ok($"Setting surface {option} to {percent}...");
         }
 
-        return CommandResult.Error("Usage: video surface <crt|lcd> | video surface gaps <on|off> | video surface soften <on|off> | video surface brightness <n> | video surface contrast <n>");
+        if (option is "tint" or "temperature" or "colortemperature")
+        {
+            if (!TryParseSurfaceSignedPercent(args[1], out int percent, out string? parseError))
+            {
+                return CommandResult.Error(parseError ?? $"Surface {option} must be an integer from -100 to 100.");
+            }
+
+            Action<VideoWindowContext> configure = option == "tint"
+                ? videoContext => videoContext.SurfaceTintPercent = percent
+                : videoContext => videoContext.SurfaceColorTemperaturePercent = percent;
+            _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, configure));
+            return CommandResult.Ok($"Setting surface {option} to {percent}...");
+        }
+
+        return CommandResult.Error(usage);
     }
 
     private CommandResult SetCrtOption(ICommandContext context, string[] args)

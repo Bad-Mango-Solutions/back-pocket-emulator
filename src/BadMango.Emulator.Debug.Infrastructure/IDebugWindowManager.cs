@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure;
 
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Rendering;
 
 /// <summary>
@@ -109,6 +110,13 @@ public interface IDebugWindowManager
     /// <param name="options">The window's current options when this method returns <see langword="true"/>.</param>
     /// <returns><see langword="true"/> when a video window is open; otherwise, <see langword="false"/>.</returns>
     bool TryGetVideoShaderOptions(out CrtShaderOptions options);
+
+    /// <summary>
+    /// Tries to read the open video window's Display Surface options.
+    /// </summary>
+    /// <param name="options">The window's current surface options when this method returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> when a video window is open; otherwise, <see langword="false"/>.</returns>
+    bool TryGetVideoSurfaceOptions(out DisplaySurfaceOptions options);
 
     /// <summary>
     /// Gets the list of available window types that can be opened.

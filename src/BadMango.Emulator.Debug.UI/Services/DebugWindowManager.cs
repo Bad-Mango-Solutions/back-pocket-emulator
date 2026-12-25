@@ -236,6 +236,21 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
     }
 
     /// <inheritdoc />
+    public bool TryGetVideoSurfaceOptions(out DisplaySurfaceOptions options)
+    {
+        options = DisplaySurfaceOptions.DefaultCrt;
+        if (!this.openWindows.TryGetValue("Video", out Window? window) || window is not VideoWindow videoWindow)
+        {
+            return false;
+        }
+
+        options = Dispatcher.UIThread.CheckAccess()
+            ? videoWindow.SurfaceOptions
+            : Dispatcher.UIThread.InvokeAsync(() => videoWindow.SurfaceOptions).GetAwaiter().GetResult();
+        return true;
+    }
+
+    /// <inheritdoc />
     public IEnumerable<string> GetAvailableWindowTypes()
     {
         return AvailableTypes;
@@ -423,14 +438,39 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
             window.SetSurfacePhosphorSoftening(phosphorSoftening);
         }
 
-        if (videoContext.SurfaceBrightness is { } brightness)
+        if (videoContext.SurfaceBrightnessPercent is { } brightnessPercent)
         {
-            window.SetSurfaceBrightness(brightness);
+            window.SetSurfaceBrightnessPercent(brightnessPercent);
         }
 
-        if (videoContext.SurfaceContrast is { } contrast)
+        if (videoContext.SurfaceContrastPercent is { } contrastPercent)
         {
-            window.SetSurfaceContrast(contrast);
+            window.SetSurfaceContrastPercent(contrastPercent);
+        }
+
+        if (videoContext.SurfaceSharpnessPercent is { } sharpnessPercent)
+        {
+            window.SetSurfaceSharpnessPercent(sharpnessPercent);
+        }
+
+        if (videoContext.SurfaceSaturationPercent is { } saturationPercent)
+        {
+            window.SetSurfaceSaturationPercent(saturationPercent);
+        }
+
+        if (videoContext.SurfaceTintPercent is { } tintPercent)
+        {
+            window.SetSurfaceTintPercent(tintPercent);
+        }
+
+        if (videoContext.SurfaceGammaPercent is { } gammaPercent)
+        {
+            window.SetSurfaceGammaPercent(gammaPercent);
+        }
+
+        if (videoContext.SurfaceColorTemperaturePercent is { } temperaturePercent)
+        {
+            window.SetSurfaceColorTemperaturePercent(temperaturePercent);
         }
 
         if (videoContext.CrtPreset is { } crtPreset)

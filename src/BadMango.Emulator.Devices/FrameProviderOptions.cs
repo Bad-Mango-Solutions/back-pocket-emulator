@@ -10,7 +10,7 @@ namespace BadMango.Emulator.Devices;
 /// </summary>
 /// <remarks>
 /// Signal-level decode choices live on the derived records. Surface cosmetics such as
-/// scanline gaps, phosphor softening, and brightness belong to
+/// scanline gaps, phosphor softening, and picture dials belong to
 /// <c>DisplaySurfaceOptions</c> on the subscriber side.
 /// </remarks>
 public abstract record FrameProviderOptions
