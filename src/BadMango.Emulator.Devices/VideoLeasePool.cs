@@ -117,6 +117,10 @@ internal sealed class VideoLeasePool
     /// <param name="pixels">The pixels copied in when this sequence is published. Ignored when the sequence is already cached.</param>
     /// <param name="frame">The lease when this method returns <see langword="true"/>.</param>
     /// <param name="borderColor">Opaque BGRA8888 border color stored on the published frame. The default is <c>0xFF000000</c>.</param>
+    /// <param name="pixelAspectY">
+    /// Source pixel aspect ratio (PAR) hint stored on the published frame: the vertical-to-horizontal
+    /// shape of one source pixel, not the whole visible display aspect ratio. The default is <c>2</c>.
+    /// </param>
     /// <returns>
     /// <see langword="false"/> when the cached buffer already has 16 holders, when every buffer is held,
     /// or when <paramref name="sequence"/> is older than the cache.
@@ -129,7 +133,8 @@ internal sealed class VideoLeasePool
         int stride,
         ReadOnlySpan<uint> pixels,
         out VideoFrame frame,
-        uint borderColor = 0xFF000000)
+        uint borderColor = 0xFF000000,
+        int pixelAspectY = 2)
     {
         lock (gate)
         {
@@ -170,7 +175,7 @@ internal sealed class VideoLeasePool
                 frameSlots[cachedFrameIndex].DemoteFromCache();
             }
 
-            var info = new VideoFrameInfo(sequence, cycle, width, height, stride, borderColor);
+            var info = new VideoFrameInfo(sequence, cycle, width, height, stride, borderColor, pixelAspectY);
             if (!frameSlots[index].TryPublishFrame(info, pixels))
             {
                 NoteExhausted();
@@ -233,7 +238,7 @@ internal sealed class VideoLeasePool
                 signalSlots[cachedSignalIndex].DemoteFromCache();
             }
 
-            var info = new VideoFrameInfo(signal.Sequence, signal.Cycle, 0, 0, 0, signal.BorderColor);
+            var info = new VideoFrameInfo(signal.Sequence, signal.Cycle, 0, 0, 0, signal.BorderColor, signal.PixelAspectY);
             if (!signalSlots[index].TryPublishSignal(signal, info))
             {
                 NoteExhausted();

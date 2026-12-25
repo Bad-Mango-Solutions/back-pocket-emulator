@@ -287,6 +287,8 @@ public class VideoLeaseSafetyTests
         public ulong Cycle { get; }
 
         public uint BorderColor => 0xFF000000;
+
+        public int PixelAspectY => 2;
     }
 
     private sealed class CollectingSink : ILogEventSink

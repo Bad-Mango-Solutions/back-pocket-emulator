@@ -149,6 +149,36 @@ public sealed class VideoCommandPipelineTests
     }
 
     /// <summary>
+    /// <c>video screenshot</c> on the default CRT surface writes the doubled 560×384 Pocket2e picture.
+    /// </summary>
+    [Test]
+    public void Screenshot_DefaultCrtSurface_WritesDoubledPocket2eHeight()
+    {
+        using VideoReplMachine fixture = VideoReplMachine.Create();
+        IMachine machine = fixture.Machine;
+        PowerOnAndPark(machine);
+        machine.GetComponents<IVideoOutput>().Single().RequestFrame();
+
+        string path = Path.Join(Path.GetTempPath(), "bpe-video-crt-shot-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            var command = new VideoCommand();
+            CommandResult result = command.Execute(CreateContext(machine), ["screenshot", path]);
+            byte[] written = File.ReadAllBytes(path);
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.True, result.Message);
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(written.AsSpan(16, 4)), Is.EqualTo(560));
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(written.AsSpan(20, 4)), Is.EqualTo(384));
+            });
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    /// <summary>
     /// <c>video screenshot</c> with <c>surface=lcd</c> writes the true-resolution 560×192 frame.
     /// </summary>
     [Test]

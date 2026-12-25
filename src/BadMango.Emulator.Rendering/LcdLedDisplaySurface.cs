@@ -12,9 +12,11 @@ using BadMango.Emulator.Devices;
 /// LCD/LED Display Surface. Presents true-resolution pixels without CRT scanline doubling.
 /// </summary>
 /// <remarks>
-/// The output geometry matches the decoded frame. <see cref="PixelAspectY"/> is 2 so a
-/// Pocket2 window can stretch the crisp frame to the same picture area the CRT surface
-/// occupies. The shared picture dials still apply. Scanline gaps and phosphor softening
+/// The output geometry matches the decoded frame. The presented pixel aspect ratio
+/// follows the source pixel aspect ratio (PAR) hint so a Pocket2e 1:2 frame stretches
+/// to the same picture area the CRT surface occupies, while a square-pixel source
+/// stays 1:1. PAR is the shape of one pixel, not the whole visible display aspect
+/// ratio. The shared picture dials still apply. Scanline gaps and phosphor softening
 /// are ignored. Picture dials apply in the order documented on <see cref="DisplaySurfaceMath"/>.
 /// </remarks>
 public sealed class LcdLedDisplaySurface : IDisplaySurface
@@ -51,9 +53,6 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
     /// <inheritdoc />
     public DisplaySurfaceOptions Options => configured;
 
-    /// <inheritdoc />
-    public int PixelAspectY => 2;
-
     /// <summary>
     /// Returns a new surface that uses <paramref name="selection"/>.
     /// </summary>
@@ -62,18 +61,30 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
     public LcdLedDisplaySurface With(DisplaySurfaceOptions selection) => new(selection);
 
     /// <inheritdoc />
-    public VideoFrameGeometry GetOutputGeometry(VideoFrameGeometry source) => source;
+    public int GetPresentedPixelAspectY(int sourcePixelAspectY = 2)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourcePixelAspectY);
+        return sourcePixelAspectY;
+    }
+
+    /// <inheritdoc />
+    public VideoFrameGeometry GetOutputGeometry(VideoFrameGeometry source, int sourcePixelAspectY = 2)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourcePixelAspectY);
+        return source;
+    }
 
     /// <inheritdoc />
     public void Present(
         ReadOnlySpan<uint> source,
         VideoFrameGeometry sourceGeometry,
         DisplayFrameHints hints,
-        Span<uint> destination)
+        Span<uint> destination,
+        int sourcePixelAspectY = 2)
     {
         ArgumentNullException.ThrowIfNull(hints);
         _ = hints;
-        VideoFrameGeometry destinationGeometry = GetOutputGeometry(sourceGeometry);
+        VideoFrameGeometry destinationGeometry = GetOutputGeometry(sourceGeometry, sourcePixelAspectY);
         DisplaySurfaceMath.RequireBuffers(source, sourceGeometry, destination, destinationGeometry);
         CopyWithOptions(source, sourceGeometry, destination, configured);
     }

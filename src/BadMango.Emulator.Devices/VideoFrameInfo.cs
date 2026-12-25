@@ -16,10 +16,17 @@ namespace BadMango.Emulator.Devices;
 /// Opaque BGRA8888 border color for the area outside the active picture.
 /// The default is opaque black <c>0xFF000000</c>.
 /// </param>
+/// <param name="PixelAspectY">
+/// Source pixel aspect ratio (PAR) hint: the vertical-to-horizontal shape of one source pixel.
+/// <c>2</c> means 1:2 non-square dots that are twice as tall as they are wide.
+/// <c>1</c> means square 1:1 pixels. This is not the whole visible display aspect ratio
+/// (DAR) such as 4:3 or 16:9. The default is <c>2</c>, matching Pocket2e.
+/// </param>
 public readonly record struct VideoFrameInfo(
     ulong Sequence,
     ulong Cycle,
     int Width,
     int Height,
     int Stride,
-    uint BorderColor = 0xFF000000);
+    uint BorderColor = 0xFF000000,
+    int PixelAspectY = 2);

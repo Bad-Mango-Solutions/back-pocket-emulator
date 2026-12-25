@@ -82,6 +82,15 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     public uint BorderColor => 0xFF000000;
 
     /// <summary>
+    /// Gets the source pixel aspect ratio (PAR) hint for one RGB pixel.
+    /// </summary>
+    /// <value>
+    /// <c>2</c>: Pocket2e RGB pixels are 1:2, twice as tall as they are wide.
+    /// This is the shape of a single pixel, not the whole visible display aspect ratio.
+    /// </value>
+    public int PixelAspectY => 2;
+
+    /// <summary>
     /// Gets the writable pixel buffer. Generation overwrites every pixel.
     /// </summary>
     internal Span<uint> PixelBuffer => pixels;

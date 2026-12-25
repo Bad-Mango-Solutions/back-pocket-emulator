@@ -77,6 +77,8 @@ public sealed class VideoSignalFileTests
 
         public uint BorderColor => 0xFF000000;
 
+        public int PixelAspectY => 2;
+
         public ReadOnlySpan<bool> TextFetches(int y) => [];
     }
 }

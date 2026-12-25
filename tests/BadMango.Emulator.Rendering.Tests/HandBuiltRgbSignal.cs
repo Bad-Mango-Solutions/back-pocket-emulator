@@ -77,6 +77,15 @@ public sealed class HandBuiltRgbSignal : IRgbSignal
     public uint BorderColor => 0xFF000000;
 
     /// <summary>
+    /// Gets the source pixel aspect ratio (PAR) hint. A hand-built signal reports 1:2 dots.
+    /// </summary>
+    /// <value>
+    /// <c>2</c>: each pixel is twice as tall as it is wide. This is not the whole visible
+    /// display aspect ratio.
+    /// </value>
+    public int PixelAspectY => 2;
+
+    /// <summary>
     /// Gets the named signals stored as RGB frame goldens.
     /// </summary>
     /// <returns>A solid frame, a patterned frame, and a frame whose stride exceeds its width.</returns>

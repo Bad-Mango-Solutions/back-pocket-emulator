@@ -60,19 +60,26 @@ public static class DisplaySurfaces
     /// <param name="sourceGeometry">The decoded geometry.</param>
     /// <param name="hints">Optional text-fetch metadata.</param>
     /// <param name="presentedGeometry">The presented geometry.</param>
+    /// <param name="sourcePixelAspectY">
+    /// Source pixel aspect ratio (PAR) hint: the vertical-to-horizontal shape of one source
+    /// pixel. <c>2</c> is 1:2 non-square dots; <c>1</c> is square 1:1 pixels. This is not
+    /// the whole visible display aspect ratio (DAR) such as 4:3 or 16:9. The default is
+    /// <c>2</c>, matching Pocket2e.
+    /// </param>
     /// <returns>The presented pixels, including any stride padding.</returns>
     public static uint[] Apply(
         IDisplaySurface surface,
         ReadOnlySpan<uint> source,
         VideoFrameGeometry sourceGeometry,
         DisplayFrameHints hints,
-        out VideoFrameGeometry presentedGeometry)
+        out VideoFrameGeometry presentedGeometry,
+        int sourcePixelAspectY = 2)
     {
         ArgumentNullException.ThrowIfNull(surface);
         ArgumentNullException.ThrowIfNull(hints);
-        presentedGeometry = surface.GetOutputGeometry(sourceGeometry);
+        presentedGeometry = surface.GetOutputGeometry(sourceGeometry, sourcePixelAspectY);
         var presented = new uint[checked(presentedGeometry.Stride * presentedGeometry.Height)];
-        surface.Present(source, sourceGeometry, hints, presented);
+        surface.Present(source, sourceGeometry, hints, presented, sourcePixelAspectY);
         return presented;
     }
 }

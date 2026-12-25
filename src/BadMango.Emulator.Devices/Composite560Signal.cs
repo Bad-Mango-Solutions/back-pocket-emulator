@@ -109,6 +109,15 @@ public sealed class Composite560Signal : ICompositeSignal, ISignalPublication, I
     public uint BorderColor => 0xFF000000;
 
     /// <summary>
+    /// Gets the source pixel aspect ratio (PAR) hint for one composite dot.
+    /// </summary>
+    /// <value>
+    /// <c>2</c>: Pocket2e composite dots are 1:2, twice as tall as they are wide.
+    /// This is the shape of a single pixel, not the whole visible display aspect ratio.
+    /// </value>
+    public int PixelAspectY => 2;
+
+    /// <summary>
     /// Gets the writable dot buffer. Generation overwrites every word.
     /// </summary>
     internal Span<ulong> DotBuffer => dots;

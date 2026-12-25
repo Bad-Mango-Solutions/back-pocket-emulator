@@ -31,4 +31,14 @@ public interface IVideoSignal
     /// </summary>
     /// <value>BGRA8888 with alpha <c>0xFF</c>. Pocket2e reports opaque black <c>0xFF000000</c>.</value>
     uint BorderColor { get; }
+
+    /// <summary>
+    /// Gets the source pixel aspect ratio (PAR) hint: the vertical-to-horizontal shape of one source pixel.
+    /// </summary>
+    /// <value>
+    /// <c>2</c> means each source pixel is twice as tall as it is wide (1:2 non-square dots).
+    /// <c>1</c> means square 1:1 pixels. This is the shape of a single pixel, not the whole
+    /// visible display aspect ratio (DAR) such as 4:3 or 16:9. Pocket2e reports <c>2</c>.
+    /// </value>
+    int PixelAspectY { get; }
 }

@@ -97,7 +97,7 @@ public sealed class DisplaySurfaceTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(surface.PixelAspectY, Is.EqualTo(2));
+            Assert.That(surface.GetPresentedPixelAspectY(2), Is.EqualTo(2));
             Assert.That(output, Is.EqualTo(geometry));
             Assert.That(presented, Is.EqualTo(source));
         });
@@ -208,6 +208,68 @@ public sealed class DisplaySurfaceTests
     }
 
     /// <summary>
+    /// Source pixel aspect ratio 2 keeps today's CRT, LCD/LED, and Direct geometry and presented aspect.
+    /// </summary>
+    [Test]
+    public void SourcePixelAspectY2_MatchesTodaysPresentedGeometryAndAspect()
+    {
+        var sourceGeometry = new VideoFrameGeometry(4, 2, 4);
+        uint[] source = [1, 2, 3, 4, 5, 6, 7, 8];
+        var crt = new CrtDisplaySurface();
+        var lcd = new LcdLedDisplaySurface();
+        var direct = new DirectDisplaySurface();
+        uint[] crtPresented = DisplaySurfaces.Apply(crt, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry crtGeometry, 2);
+        uint[] lcdPresented = DisplaySurfaces.Apply(lcd, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry lcdGeometry, 2);
+        uint[] directPresented = DisplaySurfaces.Apply(direct, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry directGeometry, 2);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(crtGeometry.Height, Is.EqualTo(4));
+            Assert.That(crt.GetPresentedPixelAspectY(2), Is.EqualTo(1));
+            Assert.That(crtPresented[0], Is.EqualTo(source[0]));
+            Assert.That(crtPresented[4], Is.EqualTo(source[0]));
+            Assert.That(lcdGeometry, Is.EqualTo(sourceGeometry));
+            Assert.That(lcd.GetPresentedPixelAspectY(2), Is.EqualTo(2));
+            Assert.That(lcdPresented, Is.EqualTo(source));
+            Assert.That(directGeometry, Is.EqualTo(sourceGeometry));
+            Assert.That(direct.GetPresentedPixelAspectY(2), Is.EqualTo(1));
+            Assert.That(directPresented, Is.EqualTo(source));
+        });
+    }
+
+    /// <summary>
+    /// Source pixel aspect ratio 1 keeps native height on every surface and presents at 1:1 pixel aspect.
+    /// </summary>
+    [Test]
+    public void SourcePixelAspectY1_CrtDoesNotDouble_AndSurfacesPresentSquarePixels()
+    {
+        var sourceGeometry = new VideoFrameGeometry(4, 2, 4);
+        uint[] source = [0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF, 0xFF112233, 0xFF445566, 0xFF778899, 0xFFAABBCC];
+        var hints = new DisplayFrameHints(2, 2, new[] { true, false, true, false });
+        var crt = new CrtDisplaySurface();
+        var lcd = new LcdLedDisplaySurface();
+        var direct = new DirectDisplaySurface();
+        uint[] crtPresented = DisplaySurfaces.Apply(crt, source, sourceGeometry, hints, out VideoFrameGeometry crtGeometry, 1);
+        uint[] lcdPresented = DisplaySurfaces.Apply(lcd, source, sourceGeometry, hints, out VideoFrameGeometry lcdGeometry, 1);
+        uint[] directPresented = DisplaySurfaces.Apply(direct, source, sourceGeometry, hints, out VideoFrameGeometry directGeometry, 1);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(crt.GetOutputGeometry(sourceGeometry, 1).Height, Is.EqualTo(2));
+            Assert.That(crtGeometry.Height, Is.EqualTo(2));
+            Assert.That(crt.GetPresentedPixelAspectY(1), Is.EqualTo(1));
+            Assert.That(crtPresented[0], Is.EqualTo(DisplayColors.Black));
+            Assert.That(crtPresented[1], Is.EqualTo(DisplayColors.WhitePhosphor));
+            Assert.That(lcdGeometry, Is.EqualTo(sourceGeometry));
+            Assert.That(lcd.GetPresentedPixelAspectY(1), Is.EqualTo(1));
+            Assert.That(lcdPresented, Is.EqualTo(source));
+            Assert.That(directGeometry, Is.EqualTo(sourceGeometry));
+            Assert.That(direct.GetPresentedPixelAspectY(1), Is.EqualTo(1));
+            Assert.That(directPresented, Is.EqualTo(source));
+        });
+    }
+
+    /// <summary>
     /// Surface constructors reject NaN and infinite dials.
     /// </summary>
     [Test]
@@ -268,6 +330,8 @@ public sealed class DisplaySurfaceTests
         public ulong Cycle => 0;
 
         public uint BorderColor => 0xFF000000;
+
+        public int PixelAspectY => 2;
 
         public int Width => 4;
 

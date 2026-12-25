@@ -1435,17 +1435,18 @@ public partial class VideoWindow : Window
         DisplayFrameHints hints = acquireFrameVisitor.Hints;
         hintBuffer = acquireFrameVisitor.HintBuffer;
         var sourceGeometry = new VideoFrameGeometry(frame.Info.Width, frame.Info.Height, frame.Info.Stride);
-        VideoFrameGeometry presentedGeometry = surface.GetOutputGeometry(sourceGeometry);
+        int sourcePixelAspectY = frame.Info.PixelAspectY;
+        VideoFrameGeometry presentedGeometry = surface.GetOutputGeometry(sourceGeometry, sourcePixelAspectY);
         int presentedLength = checked(presentedGeometry.Stride * presentedGeometry.Height);
         if (surfaceBuffer.Length < presentedLength)
         {
             surfaceBuffer = new uint[presentedLength];
         }
 
-        surface.Present(frame.Pixels.Span, sourceGeometry, hints, surfaceBuffer);
+        surface.Present(frame.Pixels.Span, sourceGeometry, hints, surfaceBuffer, sourcePixelAspectY);
         EnsurePresenterSize(presentedGeometry.Width, presentedGeometry.Height);
         int pictureWidth = presentedGeometry.Width;
-        int pictureHeight = presentedGeometry.Height * surface.PixelAspectY;
+        int pictureHeight = presentedGeometry.Height * surface.GetPresentedPixelAspectY(sourcePixelAspectY);
         if (pictureWidth != presentedPictureWidth || pictureHeight != presentedPictureHeight)
         {
             presentedPictureWidth = pictureWidth;
