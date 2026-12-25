@@ -996,6 +996,10 @@ public sealed class VideoPipelineHubTests
 
         public uint BorderColor { get; set; } = 0xFF000000;
 
+        public int PixelAspectX { get; set; } = 1;
+
+        public int PixelAspectY { get; set; } = 2;
+
         internal ulong ObservedSequence { get; set; }
 
         internal byte Marker { get; set; }

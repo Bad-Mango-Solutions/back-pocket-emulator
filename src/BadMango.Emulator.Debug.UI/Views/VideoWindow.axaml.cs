@@ -1029,6 +1029,32 @@ public partial class VideoWindow : Window
         e.Handled = handled;
     }
 
+    /// <summary>
+    /// Sizes the logical picture from presented pixels and the presented PAR pair.
+    /// </summary>
+    /// <param name="presentedWidth">The presented frame width in pixels.</param>
+    /// <param name="presentedHeight">The presented frame height in pixels.</param>
+    /// <param name="presentedPixelAspectX">Horizontal term of the presented pixel aspect ratio.</param>
+    /// <param name="presentedPixelAspectY">Vertical term of the presented pixel aspect ratio.</param>
+    /// <returns>The logical picture width and height before window scale.</returns>
+    /// <remarks>
+    /// The shorter-scaled axis stays at native size. The other axis stretches by the
+    /// PAR ratio, so a 320×200 frame at 5:6 becomes 320×240 rather than 1600×1200.
+    /// </remarks>
+    private static (int Width, int Height) ComputePictureSize(
+        int presentedWidth,
+        int presentedHeight,
+        int presentedPixelAspectX,
+        int presentedPixelAspectY)
+    {
+        return presentedPixelAspectX <= presentedPixelAspectY
+            ? (presentedWidth, RoundScaled(presentedHeight, presentedPixelAspectY, presentedPixelAspectX))
+            : (RoundScaled(presentedWidth, presentedPixelAspectX, presentedPixelAspectY), presentedHeight);
+    }
+
+    private static int RoundScaled(int native, int numerator, int denominator) =>
+        (int)Math.Round(native * (double)numerator / denominator, MidpointRounding.AwayFromZero);
+
     private static IReadOnlyList<string> ReadComboTags(ComboBox combo)
     {
         List<string> ids = [];
@@ -1435,17 +1461,24 @@ public partial class VideoWindow : Window
         DisplayFrameHints hints = acquireFrameVisitor.Hints;
         hintBuffer = acquireFrameVisitor.HintBuffer;
         var sourceGeometry = new VideoFrameGeometry(frame.Info.Width, frame.Info.Height, frame.Info.Stride);
-        VideoFrameGeometry presentedGeometry = surface.GetOutputGeometry(sourceGeometry);
+        int sourcePixelAspectX = frame.Info.PixelAspectX;
+        int sourcePixelAspectY = frame.Info.PixelAspectY;
+        VideoFrameGeometry presentedGeometry = surface.GetOutputGeometry(sourceGeometry, sourcePixelAspectX, sourcePixelAspectY);
         int presentedLength = checked(presentedGeometry.Stride * presentedGeometry.Height);
         if (surfaceBuffer.Length < presentedLength)
         {
             surfaceBuffer = new uint[presentedLength];
         }
 
-        surface.Present(frame.Pixels.Span, sourceGeometry, hints, surfaceBuffer);
+        surface.Present(frame.Pixels.Span, sourceGeometry, hints, surfaceBuffer, sourcePixelAspectX, sourcePixelAspectY);
         EnsurePresenterSize(presentedGeometry.Width, presentedGeometry.Height);
-        int pictureWidth = presentedGeometry.Width;
-        int pictureHeight = presentedGeometry.Height * surface.PixelAspectY;
+        (int presentedPixelAspectX, int presentedPixelAspectY) =
+            surface.GetPresentedPixelAspect(sourcePixelAspectX, sourcePixelAspectY);
+        (int pictureWidth, int pictureHeight) = ComputePictureSize(
+            presentedGeometry.Width,
+            presentedGeometry.Height,
+            presentedPixelAspectX,
+            presentedPixelAspectY);
         if (pictureWidth != presentedPictureWidth || pictureHeight != presentedPictureHeight)
         {
             presentedPictureWidth = pictureWidth;

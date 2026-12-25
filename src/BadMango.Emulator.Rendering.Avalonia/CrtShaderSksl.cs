@@ -10,7 +10,8 @@ namespace BadMango.Emulator.Rendering.Avalonia;
 internal static class CrtShaderSksl
 {
     /// <summary>
-    /// Gets the runtime-effect source. Width and height are uniforms; nothing is hard-coded to 560×192.
+    /// Gets the runtime-effect source. Width and height are uniforms; nothing is hard-coded to 560×192
+    /// or to a doubled CRT height. The shader samples the presented CRT image as given.
     /// </summary>
     internal static readonly string Source =
         """

@@ -455,7 +455,7 @@ internal sealed class VideoPipelineHub<TState> : IDisposable, IVideoDebugSwitchL
             return false;
         }
 
-        var info = new VideoFrameInfo(captured.Sequence, captured.Cycle, 0, 0, 0, typed.BorderColor);
+        var info = new VideoFrameInfo(captured.Sequence, captured.Cycle, 0, 0, 0, typed.BorderColor, typed.PixelAspectX, typed.PixelAspectY);
         if (!slot.TryPublishSignal(typed, info))
         {
             NotePoolExhausted();
@@ -518,7 +518,9 @@ internal sealed class VideoPipelineHub<TState> : IDisposable, IVideoDebugSwitchL
             geometry.Width,
             geometry.Height,
             geometry.Stride,
-            signal.BorderColor);
+            signal.BorderColor,
+            signal.PixelAspectX,
+            signal.PixelAspectY);
         if (!slot.TryCommitFrame(info))
         {
             NotePoolExhausted();

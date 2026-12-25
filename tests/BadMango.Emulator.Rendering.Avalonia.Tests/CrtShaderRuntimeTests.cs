@@ -169,6 +169,19 @@ public sealed class CrtShaderRuntimeTests
     }
 
     /// <summary>
+    /// The shader draws an undoubled CRT image whose height equals the native source height.
+    /// </summary>
+    [Test]
+    public void RenderRaster_UndoubledCrtHeight_WritesOpaquePixels()
+    {
+        uint[] source = Fill(8, 2, 0xFF44AA22);
+        uint[] drawn = Render(source, 8, 2, 16, 4, 1f, CrtShaderOptions.Subtle);
+
+        Assert.That(drawn.Length, Is.EqualTo(16 * 4));
+        Assert.That(drawn[(2 * 16) + 8] & 0xFF000000u, Is.EqualTo(0xFF000000u));
+    }
+
+    /// <summary>
     /// Disposing a runtime rejects later compiles.
     /// </summary>
     [Test]

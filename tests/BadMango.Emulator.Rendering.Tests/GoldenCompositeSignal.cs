@@ -110,6 +110,24 @@ public sealed class GoldenCompositeSignal : ICompositeSignal
     public uint BorderColor => 0xFF000000;
 
     /// <summary>
+    /// Gets the horizontal term of the source pixel aspect ratio (PAR) hint. A golden reports 1:2 dots.
+    /// </summary>
+    /// <value>
+    /// <c>1</c>: paired with <see cref="PixelAspectY"/> of <c>2</c>. This is not the whole
+    /// visible display aspect ratio.
+    /// </value>
+    public int PixelAspectX => 1;
+
+    /// <summary>
+    /// Gets the vertical term of the source pixel aspect ratio (PAR) hint. A golden reports 1:2 dots.
+    /// </summary>
+    /// <value>
+    /// <c>2</c>: each pixel is twice as tall as it is wide. This is not the whole visible
+    /// display aspect ratio.
+    /// </value>
+    public int PixelAspectY => 2;
+
+    /// <summary>
     /// Builds a full-frame signal whose dots vary and whose burst flags alternate.
     /// </summary>
     /// <returns>A 560-dot signal of <see cref="ScannerAddress.DisplayLines"/> lines.</returns>

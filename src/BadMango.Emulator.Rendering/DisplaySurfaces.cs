@@ -60,19 +60,62 @@ public static class DisplaySurfaces
     /// <param name="sourceGeometry">The decoded geometry.</param>
     /// <param name="hints">Optional text-fetch metadata.</param>
     /// <param name="presentedGeometry">The presented geometry.</param>
+    /// <param name="sourcePixelAspectX">
+    /// Horizontal term of the source pixel aspect ratio (PAR) hint. Together with
+    /// <paramref name="sourcePixelAspectY"/> this is the <c>X:Y</c> shape of one source
+    /// pixel, not the whole visible display aspect ratio (DAR). The default is <c>1</c>.
+    /// </param>
+    /// <param name="sourcePixelAspectY">
+    /// Vertical term of the source pixel aspect ratio (PAR) hint. Together with
+    /// <paramref name="sourcePixelAspectX"/> this is the <c>X:Y</c> shape of one source
+    /// pixel. <c>1:2</c> is Pocket2e; <c>1:1</c> is square. This is not the whole visible
+    /// display aspect ratio (DAR) such as 4:3 or 16:9. The default is <c>2</c>.
+    /// </param>
     /// <returns>The presented pixels, including any stride padding.</returns>
     public static uint[] Apply(
         IDisplaySurface surface,
         ReadOnlySpan<uint> source,
         VideoFrameGeometry sourceGeometry,
         DisplayFrameHints hints,
-        out VideoFrameGeometry presentedGeometry)
+        out VideoFrameGeometry presentedGeometry,
+        int sourcePixelAspectX = 1,
+        int sourcePixelAspectY = 2)
     {
         ArgumentNullException.ThrowIfNull(surface);
         ArgumentNullException.ThrowIfNull(hints);
-        presentedGeometry = surface.GetOutputGeometry(sourceGeometry);
+        presentedGeometry = surface.GetOutputGeometry(sourceGeometry, sourcePixelAspectX, sourcePixelAspectY);
         var presented = new uint[checked(presentedGeometry.Stride * presentedGeometry.Height)];
-        surface.Present(source, sourceGeometry, hints, presented);
+        surface.Present(source, sourceGeometry, hints, presented, sourcePixelAspectX, sourcePixelAspectY);
         return presented;
+    }
+
+    /// <summary>
+    /// Rejects a non-positive source pixel aspect ratio term.
+    /// </summary>
+    /// <param name="sourcePixelAspectX">Horizontal PAR term.</param>
+    /// <param name="sourcePixelAspectY">Vertical PAR term.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when either term is less than 1.
+    /// </exception>
+    public static void RequirePixelAspect(int sourcePixelAspectX, int sourcePixelAspectY)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourcePixelAspectX);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourcePixelAspectY);
+    }
+
+    /// <summary>
+    /// Returns the source PAR pair, or <c>(1, 1)</c> when the two terms are equal.
+    /// </summary>
+    /// <param name="sourcePixelAspectX">Horizontal PAR term.</param>
+    /// <param name="sourcePixelAspectY">Vertical PAR term.</param>
+    /// <returns>The presented source pair.</returns>
+    public static (int PixelAspectX, int PixelAspectY) PresentedSourcePixelAspect(
+        int sourcePixelAspectX,
+        int sourcePixelAspectY)
+    {
+        RequirePixelAspect(sourcePixelAspectX, sourcePixelAspectY);
+        return sourcePixelAspectX == sourcePixelAspectY
+            ? (1, 1)
+            : (sourcePixelAspectX, sourcePixelAspectY);
     }
 }

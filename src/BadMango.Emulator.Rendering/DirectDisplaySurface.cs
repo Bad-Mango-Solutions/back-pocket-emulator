@@ -49,20 +49,36 @@ public sealed class DirectDisplaySurface : IDisplaySurface
     public DisplaySurfaceOptions Options => configured;
 
     /// <inheritdoc />
-    public int PixelAspectY => 1;
+    public (int PixelAspectX, int PixelAspectY) GetPresentedPixelAspect(
+        int sourcePixelAspectX = 1,
+        int sourcePixelAspectY = 2)
+    {
+        DisplaySurfaces.RequirePixelAspect(sourcePixelAspectX, sourcePixelAspectY);
+        return (1, 1);
+    }
 
     /// <inheritdoc />
-    public VideoFrameGeometry GetOutputGeometry(VideoFrameGeometry source) => source;
+    public VideoFrameGeometry GetOutputGeometry(
+        VideoFrameGeometry source,
+        int sourcePixelAspectX = 1,
+        int sourcePixelAspectY = 2)
+    {
+        DisplaySurfaces.RequirePixelAspect(sourcePixelAspectX, sourcePixelAspectY);
+        return source;
+    }
 
     /// <inheritdoc />
     public void Present(
         ReadOnlySpan<uint> source,
         VideoFrameGeometry sourceGeometry,
         DisplayFrameHints hints,
-        Span<uint> destination)
+        Span<uint> destination,
+        int sourcePixelAspectX = 1,
+        int sourcePixelAspectY = 2)
     {
         ArgumentNullException.ThrowIfNull(hints);
         _ = hints;
+        DisplaySurfaces.RequirePixelAspect(sourcePixelAspectX, sourcePixelAspectY);
         DisplaySurfaceMath.RequireBuffers(source, sourceGeometry, destination, sourceGeometry);
         LcdLedDisplaySurface.CopyWithOptions(source, sourceGeometry, destination, DisplaySurfaceOptions.DefaultDirect);
     }

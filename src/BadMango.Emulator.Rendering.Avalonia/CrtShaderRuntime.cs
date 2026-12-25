@@ -223,7 +223,10 @@ public sealed class CrtShaderRuntime : IDisposable
     /// </summary>
     /// <param name="sourcePixels">The CRT surface pixels.</param>
     /// <param name="sourceWidth">The CRT surface width.</param>
-    /// <param name="sourceHeight">The CRT surface height.</param>
+    /// <param name="sourceHeight">
+    /// The presented CRT surface height. This is the doubled height when the source pixel
+    /// aspect ratio is 1:2, and the native decoded height for every other source PAR pair.
+    /// </param>
     /// <param name="sourceStride">The CRT surface stride in pixels.</param>
     /// <param name="physicalWidth">The physical destination width.</param>
     /// <param name="physicalHeight">The physical destination height.</param>
@@ -271,7 +274,10 @@ public sealed class CrtShaderRuntime : IDisposable
     /// </summary>
     /// <param name="sourcePixels">The CRT surface pixels.</param>
     /// <param name="sourceWidth">The CRT surface width.</param>
-    /// <param name="sourceHeight">The CRT surface height.</param>
+    /// <param name="sourceHeight">
+    /// The presented CRT surface height. This is the doubled height when the source pixel
+    /// aspect ratio is 1:2, and the native decoded height for every other source PAR pair.
+    /// </param>
     /// <param name="sourceStride">The CRT surface stride in pixels.</param>
     /// <param name="physicalWidth">The physical destination width.</param>
     /// <param name="physicalHeight">The physical destination height.</param>
@@ -326,7 +332,10 @@ public sealed class CrtShaderRuntime : IDisposable
     /// </summary>
     /// <param name="sourcePixels">The CRT surface pixels.</param>
     /// <param name="sourceWidth">The CRT surface width.</param>
-    /// <param name="sourceHeight">The CRT surface height.</param>
+    /// <param name="sourceHeight">
+    /// The presented CRT surface height. This is the doubled height when the source pixel
+    /// aspect ratio is 1:2, and the native decoded height for every other source PAR pair.
+    /// </param>
     /// <param name="sourceStride">The CRT surface stride in pixels.</param>
     /// <param name="physicalWidth">The physical destination width.</param>
     /// <param name="physicalHeight">The physical destination height.</param>

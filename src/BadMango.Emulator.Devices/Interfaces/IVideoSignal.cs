@@ -31,4 +31,28 @@ public interface IVideoSignal
     /// </summary>
     /// <value>BGRA8888 with alpha <c>0xFF</c>. Pocket2e reports opaque black <c>0xFF000000</c>.</value>
     uint BorderColor { get; }
+
+    /// <summary>
+    /// Gets the horizontal term of the source pixel aspect ratio (PAR) hint.
+    /// </summary>
+    /// <value>
+    /// Together with <see cref="PixelAspectY"/>, this is the horizontal-to-vertical shape of
+    /// one source pixel as the rational pair <c>PixelAspectX : PixelAspectY</c>.
+    /// Pocket2e reports <c>1</c>. This is not the whole visible display aspect ratio (DAR)
+    /// such as 4:3 or 16:9.
+    /// </value>
+    int PixelAspectX { get; }
+
+    /// <summary>
+    /// Gets the vertical term of the source pixel aspect ratio (PAR) hint.
+    /// </summary>
+    /// <value>
+    /// Together with <see cref="PixelAspectX"/>, this is the horizontal-to-vertical shape of
+    /// one source pixel as the rational pair <c>PixelAspectX : PixelAspectY</c>.
+    /// <c>1:2</c> means each source pixel is twice as tall as it is wide.
+    /// <c>1:1</c> means square pixels. <c>2:1</c> means wide pixels. <c>5:6</c> is a
+    /// fractional pair such as VGA 320×200. This is not the whole visible display aspect
+    /// ratio (DAR) such as 4:3 or 16:9. Pocket2e reports <c>2</c>.
+    /// </value>
+    int PixelAspectY { get; }
 }
