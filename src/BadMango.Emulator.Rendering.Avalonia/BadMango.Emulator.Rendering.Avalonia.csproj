@@ -12,6 +12,8 @@
 
   <ItemGroup>
     <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Skia" />
+    <PackageReference Include="Serilog" />
   </ItemGroup>
 
   <ItemGroup>
@@ -20,6 +22,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="BadMango.Emulator.Debug.UI.Tests" />
+    <InternalsVisibleTo Include="BadMango.Emulator.Rendering.Avalonia.Tests" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:rendering="clr-namespace:BadMango.Emulator.Rendering.Avalonia;assembly=BadMango.Emulator.Rendering.Avalonia"
         x:Class="BadMango.Emulator.Debug.UI.Views.VideoWindow"
         Title="Video Display"
         Width="1140"
@@ -89,6 +90,10 @@
                        RenderOptions.BitmapInterpolationMode="None"
                        HorizontalAlignment="Center"
                        VerticalAlignment="Center" />
+                <rendering:CrtShaderView x:Name="CrtShaderPicture"
+                                         IsVisible="False"
+                                         HorizontalAlignment="Center"
+                                         VerticalAlignment="Center" />
 
                 <TextBlock x:Name="FpsDisplay"
                            IsVisible="False"

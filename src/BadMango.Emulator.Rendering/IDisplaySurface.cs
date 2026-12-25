@@ -10,8 +10,8 @@ using BadMango.Emulator.Devices;
 /// Transforms a true-resolution decoded frame into the image a subscriber presents.
 /// </summary>
 /// <remarks>
-/// Implementations are subscriber-side. A future GPU CRT shader surface (#1054) plugs
-/// in here without changing decoder geometry or <see cref="DisplaySurfaceOptions"/>.
+/// Implementations are subscriber-side. The GPU CRT shader pass (#1054) runs after a
+/// CRT surface without changing decoder geometry or <see cref="DisplaySurfaceOptions"/>.
 /// Native frame dimensions come from the source geometry; this layer never assumes
 /// 560×192.
 /// </remarks>
