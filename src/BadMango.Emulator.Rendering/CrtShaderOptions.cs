@@ -277,34 +277,34 @@ public sealed record CrtShaderOptions
     /// <summary>
     /// Returns a copy with a new glow strength. The preset becomes Custom unless the result matches a named preset.
     /// </summary>
-    /// <param name="glowStrength">Glow strength in <c>[0, 1]</c>.</param>
+    /// <param name="newGlowStrength">Glow strength in <c>[0, 1]</c>.</param>
     /// <returns>The updated options.</returns>
-    public CrtShaderOptions WithGlowStrength(float glowStrength) =>
-        SnapPreset(this with { Preset = CrtShaderPreset.Custom, GlowStrength = glowStrength });
+    public CrtShaderOptions WithGlowStrength(float newGlowStrength) =>
+        SnapPreset(this with { Preset = CrtShaderPreset.Custom, GlowStrength = newGlowStrength });
 
     /// <summary>
     /// Returns a copy with a new curvature strength. The preset becomes Custom unless the result matches a named preset.
     /// </summary>
-    /// <param name="curvatureStrength">Curvature strength in <c>[0, 1]</c>.</param>
+    /// <param name="newCurvatureStrength">Curvature strength in <c>[0, 1]</c>.</param>
     /// <returns>The updated options.</returns>
-    public CrtShaderOptions WithCurvatureStrength(float curvatureStrength) =>
-        SnapPreset(this with { Preset = CrtShaderPreset.Custom, CurvatureStrength = curvatureStrength });
+    public CrtShaderOptions WithCurvatureStrength(float newCurvatureStrength) =>
+        SnapPreset(this with { Preset = CrtShaderPreset.Custom, CurvatureStrength = newCurvatureStrength });
 
     /// <summary>
     /// Returns a copy with a new mask strength. The preset becomes Custom unless the result matches a named preset.
     /// </summary>
-    /// <param name="maskStrength">Mask strength in <c>[0, 1]</c>.</param>
+    /// <param name="newMaskStrength">Mask strength in <c>[0, 1]</c>.</param>
     /// <returns>The updated options.</returns>
-    public CrtShaderOptions WithMaskStrength(float maskStrength) =>
-        SnapPreset(this with { Preset = CrtShaderPreset.Custom, MaskStrength = maskStrength });
+    public CrtShaderOptions WithMaskStrength(float newMaskStrength) =>
+        SnapPreset(this with { Preset = CrtShaderPreset.Custom, MaskStrength = newMaskStrength });
 
     /// <summary>
     /// Returns a copy with a new mask style. The preset becomes Custom unless the result matches a named preset.
     /// </summary>
-    /// <param name="maskStyle">The mask pattern.</param>
+    /// <param name="newMaskStyle">The mask pattern.</param>
     /// <returns>The updated options.</returns>
-    public CrtShaderOptions WithMaskStyle(CrtMaskStyle maskStyle) =>
-        SnapPreset(this with { Preset = CrtShaderPreset.Custom, MaskStyle = maskStyle });
+    public CrtShaderOptions WithMaskStyle(CrtMaskStyle newMaskStyle) =>
+        SnapPreset(this with { Preset = CrtShaderPreset.Custom, MaskStyle = newMaskStyle });
 
     /// <summary>
     /// Returns a copy with glow set from a user-facing percent.

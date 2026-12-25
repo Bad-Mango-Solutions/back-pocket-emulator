@@ -17,7 +17,8 @@ using global::Avalonia.Platform;
 /// Presents BGRA8888 frames by copying once into a locked <see cref="WriteableBitmap"/> framebuffer.
 /// </summary>
 /// <remarks>
-/// The presenter owns the bitmap and disposes it. It keeps no CPU-side canvas.
+/// The presenter owns the bitmap and disposes it. It also keeps the last presented
+/// pixels so tests can read the bytes copied into the bitmap.
 /// Row copies respect both the source stride and the locked framebuffer's <c>RowBytes</c>.
 /// </remarks>
 public sealed class WriteableBitmapPresenter : IWriteableBitmapPresenter
@@ -26,6 +27,7 @@ public sealed class WriteableBitmapPresenter : IWriteableBitmapPresenter
     private const double BitmapDpi = 96;
 
     private WriteableBitmap? bitmap;
+    private uint[] presentedPixels = [];
     private bool disposed;
 
     /// <summary>
@@ -79,6 +81,12 @@ public sealed class WriteableBitmapPresenter : IWriteableBitmapPresenter
                 nameof(pixels));
         }
 
+        EnsurePresentedPixels();
+        for (int y = 0; y < Height; y++)
+        {
+            pixels.Slice(y * stride, Width).CopyTo(presentedPixels.AsSpan(y * Width, Width));
+        }
+
         using ILockedFramebuffer framebuffer = bitmap!.Lock();
         CopyRowsToFramebuffer(pixels, stride, framebuffer.Address, framebuffer.RowBytes, Width, Height);
     }
@@ -87,6 +95,8 @@ public sealed class WriteableBitmapPresenter : IWriteableBitmapPresenter
     public void Clear(uint color)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        EnsurePresentedPixels();
+        presentedPixels.AsSpan(0, Width * Height).Fill(color);
         using ILockedFramebuffer framebuffer = bitmap!.Lock();
         FillFramebuffer(framebuffer.Address, framebuffer.RowBytes, Width, Height, color);
     }
@@ -106,11 +116,23 @@ public sealed class WriteableBitmapPresenter : IWriteableBitmapPresenter
         bitmap?.Dispose();
         Width = width;
         Height = height;
+        presentedPixels = new uint[checked(width * height)];
         bitmap = new WriteableBitmap(
             new PixelSize(width, height),
             new Vector(BitmapDpi, BitmapDpi),
             PixelFormat.Bgra8888,
             AlphaFormat.Premul);
+    }
+
+    /// <summary>
+    /// Copies the pixels last written by present or clear.
+    /// </summary>
+    /// <returns>A tightly packed BGRA copy of the presenter contents.</returns>
+    public uint[] CopyPresentedPixels()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        EnsurePresentedPixels();
+        return presentedPixels.AsSpan(0, Width * Height).ToArray();
     }
 
     /// <inheritdoc />
@@ -123,6 +145,7 @@ public sealed class WriteableBitmapPresenter : IWriteableBitmapPresenter
 
         bitmap?.Dispose();
         bitmap = null;
+        presentedPixels = [];
         disposed = true;
     }
 
@@ -183,6 +206,15 @@ public sealed class WriteableBitmapPresenter : IWriteableBitmapPresenter
                 var destRow = new Span<uint>(destBase + (y * destinationRowBytes), width);
                 destRow.Fill(color);
             }
+        }
+    }
+
+    private void EnsurePresentedPixels()
+    {
+        int required = checked(Width * Height);
+        if (presentedPixels.Length < required)
+        {
+            presentedPixels = new uint[required];
         }
     }
 

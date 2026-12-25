@@ -24,12 +24,15 @@ using SkiaSharp;
 public sealed class CrtShaderRuntime : IDisposable
 {
     private readonly ILogger logger;
+    private readonly Lock lifetimeLock = new();
     private SKRuntimeEffect? effect;
     private SKRuntimeEffectUniforms? uniforms;
     private SKRuntimeEffectChildren? children;
     private SKBitmap? sourceBitmap;
     private SKImage? sourceImage;
     private SKSurface? rasterSurface;
+    private int rasterWidth;
+    private int rasterHeight;
     private string? compileError;
     private bool compileAttempted;
     private bool disposed;
@@ -114,8 +117,11 @@ public sealed class CrtShaderRuntime : IDisposable
     /// </summary>
     public void AddDrawLease()
     {
-        ObjectDisposedException.ThrowIf(disposed || disposeRequested, this);
-        Interlocked.Increment(ref drawLeases);
+        lock (lifetimeLock)
+        {
+            ObjectDisposedException.ThrowIf(disposed || disposeRequested, this);
+            drawLeases++;
+        }
     }
 
     /// <summary>
@@ -123,9 +129,13 @@ public sealed class CrtShaderRuntime : IDisposable
     /// </summary>
     public void ReleaseDrawLease()
     {
-        if (Interlocked.Decrement(ref drawLeases) == 0 && disposeRequested)
+        lock (lifetimeLock)
         {
-            DisposeCore();
+            drawLeases--;
+            if (drawLeases == 0 && disposeRequested)
+            {
+                DisposeCore();
+            }
         }
     }
 
@@ -255,10 +265,13 @@ public sealed class CrtShaderRuntime : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        disposeRequested = true;
-        if (Volatile.Read(ref drawLeases) == 0)
+        lock (lifetimeLock)
         {
-            DisposeCore();
+            disposeRequested = true;
+            if (drawLeases == 0)
+            {
+                DisposeCore();
+            }
         }
     }
 
@@ -271,6 +284,8 @@ public sealed class CrtShaderRuntime : IDisposable
 
         rasterSurface?.Dispose();
         rasterSurface = null;
+        rasterWidth = 0;
+        rasterHeight = 0;
         sourceImage?.Dispose();
         sourceImage = null;
         sourceBitmap?.Dispose();
@@ -368,10 +383,7 @@ public sealed class CrtShaderRuntime : IDisposable
 
     private SKSurface EnsureRasterSurface(int width, int height)
     {
-        if (rasterSurface is not null
-            && rasterSurface.PeekPixels() is { } pixmap
-            && pixmap.Width == width
-            && pixmap.Height == height)
+        if (rasterSurface is not null && rasterWidth == width && rasterHeight == height)
         {
             return rasterSurface;
         }
@@ -380,6 +392,8 @@ public sealed class CrtShaderRuntime : IDisposable
         var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
         rasterSurface = SKSurface.Create(info)
             ?? throw new InvalidOperationException($"Unable to create a {width}x{height} raster CRT shader surface.");
+        rasterWidth = width;
+        rasterHeight = height;
         return rasterSurface;
     }
 
@@ -416,7 +430,7 @@ public sealed class CrtShaderRuntime : IDisposable
     private uint[] ReadSurface(SKSurface surface, int width, int height)
     {
         var pixels = new uint[checked(width * height)];
-        SKPixmap pixmap = surface.PeekPixels()
+        using SKPixmap pixmap = surface.PeekPixels()
             ?? throw new InvalidOperationException("The raster CRT shader surface has no pixels.");
         unsafe
         {

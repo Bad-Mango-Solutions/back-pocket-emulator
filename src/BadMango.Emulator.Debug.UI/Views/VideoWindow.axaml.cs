@@ -773,19 +773,10 @@ public partial class VideoWindow : Window
     /// Copies the current presenter bitmap into a tightly packed BGRA buffer.
     /// </summary>
     /// <returns>The presented pixels.</returns>
-    internal uint[] CopyPresentedPixels()
-    {
-        if (presentedPixelCount > 0)
-        {
-            return surfaceBuffer.AsSpan(0, presentedPixelCount).ToArray();
-        }
-
-        int width = presenter.Width;
-        int height = presenter.Height;
-        var pixels = new uint[checked(width * height)];
-        Array.Fill(pixels, BlankPixel);
-        return pixels;
-    }
+    internal uint[] CopyPresentedPixels() =>
+        presenter is WriteableBitmapPresenter bitmapPresenter
+            ? bitmapPresenter.CopyPresentedPixels()
+            : [];
 
     /// <summary>
     /// Opens or closes the Display Options panel and resizes the window so the picture keeps its size.
