@@ -8,12 +8,14 @@ using BadMango.Emulator.Devices;
 
 /// <summary>
 /// CRT Display Surface. Doubles each scanline and applies optional gaps, phosphor
-/// softening, brightness, and contrast.
+/// softening, and the shared picture dials.
 /// </summary>
 /// <remarks>
 /// Default options keep the previous window appearance: each true-resolution line is
-/// written twice, gaps stay off, and RGB text fetches soften pure black and white.
-/// The optional GPU CRT shader pass (#1054) runs after this surface and does not change its pixels.
+/// written twice, gaps stay off, RGB text fetches soften pure black and white, and
+/// every picture dial stays at its neutral pass-through. The optional GPU CRT shader
+/// pass (#1054) runs after this surface and receives the already-adjusted CRT image.
+/// Picture dials apply in the order documented on <see cref="DisplaySurfaceMath"/>.
 /// </remarks>
 public sealed class CrtDisplaySurface : IDisplaySurface
 {
@@ -38,7 +40,7 @@ public sealed class CrtDisplaySurface : IDisplaySurface
     /// </summary>
     /// <param name="selection">The surface options. Kind must be CRT.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="selection"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when brightness or contrast is negative or not finite.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when a picture dial is out of range or not finite.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="selection"/> is not a CRT record.</exception>
     public CrtDisplaySurface(DisplaySurfaceOptions selection)
     {
@@ -82,6 +84,42 @@ public sealed class CrtDisplaySurface : IDisplaySurface
         bool soften = configured.PhosphorSoftening
             && hints.FetchesPerLine > 0
             && width % hints.FetchesPerLine == 0;
+        if (configured.HasNeutralPictureDials)
+        {
+            PresentIdentity(source, sourceGeometry, hints, destination, destinationGeometry, soften, width);
+            return;
+        }
+
+        if (configured.Sharpness != 1.0f)
+        {
+            PresentSharpened(source, sourceGeometry, hints, destination, destinationGeometry, soften, width);
+            return;
+        }
+
+        PresentAdjusted(source, sourceGeometry, hints, destination, destinationGeometry, soften, width);
+    }
+
+    private static DisplaySurfaceOptions Require(DisplaySurfaceOptions selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        if (selection.Kind != DisplaySurfaceKind.Crt)
+        {
+            throw new ArgumentException("CRT surface options must use DisplaySurfaceKind.Crt.", nameof(selection));
+        }
+
+        DisplaySurfaceMath.RequireDials(selection);
+        return selection;
+    }
+
+    private void PresentIdentity(
+        ReadOnlySpan<uint> source,
+        VideoFrameGeometry sourceGeometry,
+        DisplayFrameHints hints,
+        Span<uint> destination,
+        VideoFrameGeometry destinationGeometry,
+        bool soften,
+        int width)
+    {
         int pixelsPerFetch = soften ? width / hints.FetchesPerLine : 0;
         for (int y = 0; y < sourceGeometry.Height; y++)
         {
@@ -97,22 +135,70 @@ public sealed class CrtDisplaySurface : IDisplaySurface
                     pixel = DisplaySurfaceMath.SoftenTextPixel(pixel);
                 }
 
-                pixel = DisplaySurfaceMath.ApplyDials(pixel, configured.Brightness, configured.Contrast);
                 first[x] = pixel;
                 second[x] = configured.ScanlineGaps ? DisplaySurfaceMath.GapPixel(pixel) : pixel;
             }
         }
     }
 
-    private static DisplaySurfaceOptions Require(DisplaySurfaceOptions selection)
+    private void PresentAdjusted(
+        ReadOnlySpan<uint> source,
+        VideoFrameGeometry sourceGeometry,
+        DisplayFrameHints hints,
+        Span<uint> destination,
+        VideoFrameGeometry destinationGeometry,
+        bool soften,
+        int width)
     {
-        ArgumentNullException.ThrowIfNull(selection);
-        if (selection.Kind != DisplaySurfaceKind.Crt)
+        int pixelsPerFetch = soften ? width / hints.FetchesPerLine : 0;
+        for (int y = 0; y < sourceGeometry.Height; y++)
         {
-            throw new ArgumentException("CRT surface options must use DisplaySurfaceKind.Crt.", nameof(selection));
-        }
+            ReadOnlySpan<uint> sourceRow = source.Slice(y * sourceGeometry.Stride, width);
+            Span<uint> first = destination.Slice((y * ScanlineRepeat) * destinationGeometry.Stride, width);
+            Span<uint> second = destination.Slice(((y * ScanlineRepeat) + 1) * destinationGeometry.Stride, width);
+            ReadOnlySpan<bool> fetches = soften ? hints.Line(y) : ReadOnlySpan<bool>.Empty;
+            for (int x = 0; x < width; x++)
+            {
+                uint pixel = sourceRow[x];
+                if (soften && !fetches.IsEmpty && fetches[x / pixelsPerFetch])
+                {
+                    pixel = DisplaySurfaceMath.SoftenTextPixel(pixel);
+                }
 
-        DisplaySurfaceMath.RequireDials(selection);
-        return selection;
+                pixel = DisplaySurfaceMath.ApplyPicture(pixel, configured);
+                first[x] = pixel;
+                second[x] = configured.ScanlineGaps ? DisplaySurfaceMath.GapPixel(pixel) : pixel;
+            }
+        }
+    }
+
+    private void PresentSharpened(
+        ReadOnlySpan<uint> source,
+        VideoFrameGeometry sourceGeometry,
+        DisplayFrameHints hints,
+        Span<uint> destination,
+        VideoFrameGeometry destinationGeometry,
+        bool soften,
+        int width)
+    {
+        uint[] working = new uint[checked(sourceGeometry.Stride * sourceGeometry.Height)];
+        DisplaySurfaceMath.CopyWorkingFrame(source, sourceGeometry, hints, soften, working);
+        for (int y = 0; y < sourceGeometry.Height; y++)
+        {
+            Span<uint> first = destination.Slice((y * ScanlineRepeat) * destinationGeometry.Stride, width);
+            Span<uint> second = destination.Slice(((y * ScanlineRepeat) + 1) * destinationGeometry.Stride, width);
+            for (int x = 0; x < width; x++)
+            {
+                uint pixel = DisplaySurfaceMath.ReadSharpened(
+                    working,
+                    sourceGeometry,
+                    x,
+                    y,
+                    configured.Sharpness);
+                pixel = DisplaySurfaceMath.ApplyPicture(pixel, configured);
+                first[x] = pixel;
+                second[x] = configured.ScanlineGaps ? DisplaySurfaceMath.GapPixel(pixel) : pixel;
+            }
+        }
     }
 }

@@ -8,12 +8,58 @@ namespace BadMango.Emulator.Devices;
 /// Subscriber-owned presentation options for a Display Surface.
 /// </summary>
 /// <remarks>
+/// <para>
 /// Each window or subscriber keeps its own record. Decoder options stay on
 /// <see cref="FrameProviderOptions"/>. Future GPU CRT shaders (#1054) extend this
 /// record or add a derived CRT options type without changing the decoder boundary.
+/// </para>
+/// <para>
+/// Backend picture dials are floats. User-facing Display Options and <c>video surface</c>
+/// controls use integer monitor scales and map with the <c>PercentTo*</c> helpers:
+/// </para>
+/// <list type="bullet">
+/// <item><description>Brightness, Contrast, Sharpness, Saturation, and Gamma: <c>0…100</c>, neutral <c>50</c>.</description></item>
+/// <item><description>Tint and Color Temperature: <c>-100…100</c>, neutral <c>0</c>.</description></item>
+/// </list>
+/// <para>
+/// Brightness, Contrast, Sharpness, and Saturation map <c>percent / 50</c>, so <c>50</c> is
+/// the <c>1.0</c> pass-through and <c>100</c> is twice identity. Gamma maps
+/// <c>2^((percent − 50) / 50)</c>, so <c>0</c> is <c>0.5</c>, <c>50</c> is <c>1.0</c>, and
+/// <c>100</c> is <c>2.0</c>. Tint and Color Temperature map <c>signedPercent / 100</c>.
+/// </para>
 /// </remarks>
 public sealed record DisplaySurfaceOptions
 {
+    /// <summary>
+    /// Lowest user-facing percent for the <c>0…100</c> picture dials.
+    /// </summary>
+    public const int MinimumPercent = 0;
+
+    /// <summary>
+    /// Neutral user-facing percent for Brightness, Contrast, Sharpness, Saturation, and Gamma.
+    /// </summary>
+    public const int NeutralPercent = 50;
+
+    /// <summary>
+    /// Highest user-facing percent for the <c>0…100</c> picture dials.
+    /// </summary>
+    public const int MaximumPercent = 100;
+
+    /// <summary>
+    /// Lowest user-facing signed percent for Tint and Color Temperature.
+    /// </summary>
+    public const int MinimumSignedPercent = -100;
+
+    /// <summary>
+    /// Neutral user-facing signed percent for Tint and Color Temperature.
+    /// </summary>
+    public const int NeutralSignedPercent = 0;
+
+    /// <summary>
+    /// Highest user-facing signed percent for Tint and Color Temperature.
+    /// </summary>
+    public const int MaximumSignedPercent = 100;
+
     /// <summary>
     /// Gets the default CRT options that keep the previous window appearance.
     /// </summary>
@@ -61,12 +107,209 @@ public sealed record DisplaySurfaceOptions
     /// <summary>
     /// Gets the brightness scale applied after surface geometry.
     /// </summary>
-    /// <value><c>1.0</c> is an exact pass-through.</value>
+    /// <value><c>1.0</c> is an exact pass-through. User-facing scale is <c>0…100</c> with <c>50</c> neutral.</value>
     public float Brightness { get; init; } = 1.0f;
 
     /// <summary>
     /// Gets the contrast scale applied around mid-gray after brightness.
     /// </summary>
-    /// <value><c>1.0</c> is an exact pass-through.</value>
+    /// <value><c>1.0</c> is an exact pass-through. User-facing scale is <c>0…100</c> with <c>50</c> neutral.</value>
     public float Contrast { get; init; } = 1.0f;
+
+    /// <summary>
+    /// Gets the sharpness scale applied to spatial neighbors before the color dials.
+    /// </summary>
+    /// <value>
+    /// <c>1.0</c> is an exact pass-through. Values below <c>1.0</c> soften toward a 3×3 average;
+    /// values above <c>1.0</c> apply an unsharp mask. User-facing scale is <c>0…100</c> with <c>50</c> neutral.
+    /// </value>
+    public float Sharpness { get; init; } = 1.0f;
+
+    /// <summary>
+    /// Gets the saturation scale applied around Rec. 601 luma.
+    /// </summary>
+    /// <value>
+    /// <c>1.0</c> is an exact pass-through. <c>0.0</c> is grayscale. User-facing scale is
+    /// <c>0…100</c> with <c>50</c> neutral.
+    /// </value>
+    public float Saturation { get; init; } = 1.0f;
+
+    /// <summary>
+    /// Gets the tint (hue) offset applied in YIQ chroma.
+    /// </summary>
+    /// <value>
+    /// <c>0.0</c> is an exact pass-through. The backend range is <c>[-1, 1]</c>, rotating hue by
+    /// <c>Tint × 180</c> degrees. User-facing scale is <c>-100…100</c> with <c>0</c> neutral.
+    /// </value>
+    public float Tint { get; init; }
+
+    /// <summary>
+    /// Gets the gamma exponent applied to each channel in <c>[0, 1]</c>.
+    /// </summary>
+    /// <value>
+    /// <c>1.0</c> is an exact pass-through. Values above <c>1.0</c> darken midtones; values below
+    /// <c>1.0</c> lift them. User-facing scale is <c>0…100</c> with <c>50</c> neutral.
+    /// </value>
+    public float Gamma { get; init; } = 1.0f;
+
+    /// <summary>
+    /// Gets the color-temperature offset applied as opposing red and blue gains.
+    /// </summary>
+    /// <value>
+    /// <c>0.0</c> is an exact pass-through. The backend range is <c>[-1, 1]</c>. Negative values
+    /// cool the picture (more blue); positive values warm it (more red). User-facing scale is
+    /// <c>-100…100</c> with <c>0</c> neutral.
+    /// </value>
+    public float ColorTemperature { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether every picture dial is at its neutral pass-through default.
+    /// </summary>
+    public bool HasNeutralPictureDials =>
+        Brightness == 1.0f
+        && Contrast == 1.0f
+        && Sharpness == 1.0f
+        && Saturation == 1.0f
+        && Tint == 0.0f
+        && Gamma == 1.0f
+        && ColorTemperature == 0.0f;
+
+    /// <summary>
+    /// Maps a user-facing integer percent in <c>0…100</c> to a scale where <c>50</c> is <c>1.0</c>.
+    /// </summary>
+    /// <param name="percent">The integer percent.</param>
+    /// <returns><c>percent / 50</c>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="percent"/> is outside <c>0…100</c>.</exception>
+    public static float PercentToScale(int percent)
+    {
+        RequirePercent(percent);
+        return percent / (float)NeutralPercent;
+    }
+
+    /// <summary>
+    /// Maps a scale where <c>1.0</c> is identity to the nearest user-facing integer percent.
+    /// </summary>
+    /// <param name="scale">The backend scale.</param>
+    /// <returns>The rounded percent in <c>0…100</c>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="scale"/> is not finite or is negative.
+    /// </exception>
+    public static int ScaleToPercent(float scale)
+    {
+        if (!float.IsFinite(scale) || scale < 0.0f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(scale), scale, "Surface scales must be finite and non-negative.");
+        }
+
+        int percent = (int)Math.Round(scale * NeutralPercent, MidpointRounding.AwayFromZero);
+        return percent < MinimumPercent
+            ? MinimumPercent
+            : percent > MaximumPercent
+                ? MaximumPercent
+                : percent;
+    }
+
+    /// <summary>
+    /// Maps a user-facing gamma percent in <c>0…100</c> to a gamma exponent.
+    /// </summary>
+    /// <param name="percent">The integer percent.</param>
+    /// <returns><c>2^((percent − 50) / 50)</c>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="percent"/> is outside <c>0…100</c>.</exception>
+    public static float PercentToGamma(int percent)
+    {
+        RequirePercent(percent);
+        return MathF.Pow(2f, (percent - NeutralPercent) / (float)NeutralPercent);
+    }
+
+    /// <summary>
+    /// Maps a gamma exponent to the nearest user-facing integer percent.
+    /// </summary>
+    /// <param name="gamma">The backend gamma. <c>1.0</c> is identity.</param>
+    /// <returns>The rounded percent in <c>0…100</c>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="gamma"/> is not finite or is not greater than zero.
+    /// </exception>
+    public static int GammaToPercent(float gamma)
+    {
+        if (!float.IsFinite(gamma) || gamma <= 0.0f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(gamma), gamma, "Gamma must be finite and greater than zero.");
+        }
+
+        int percent = (int)Math.Round(
+            NeutralPercent + (NeutralPercent * MathF.Log2(gamma)),
+            MidpointRounding.AwayFromZero);
+        return percent < MinimumPercent
+            ? MinimumPercent
+            : percent > MaximumPercent
+                ? MaximumPercent
+                : percent;
+    }
+
+    /// <summary>
+    /// Maps a user-facing signed percent in <c>-100…100</c> to a unit offset in <c>[-1, 1]</c>.
+    /// </summary>
+    /// <param name="percent">The integer signed percent.</param>
+    /// <returns><c>percent / 100</c>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="percent"/> is outside <c>-100…100</c>.</exception>
+    public static float SignedPercentToUnit(int percent)
+    {
+        RequireSignedPercent(percent);
+        return percent / (float)MaximumSignedPercent;
+    }
+
+    /// <summary>
+    /// Maps a unit offset in <c>[-1, 1]</c> to the nearest user-facing signed percent.
+    /// </summary>
+    /// <param name="unit">The backend unit offset. <c>0.0</c> is identity.</param>
+    /// <returns>The rounded signed percent in <c>-100…100</c>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="unit"/> is not finite or is outside <c>[-1, 1]</c>.
+    /// </exception>
+    public static int UnitToSignedPercent(float unit)
+    {
+        if (!float.IsFinite(unit) || unit < -1.0f || unit > 1.0f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(unit), unit, "Signed surface units must be finite values in [-1, 1].");
+        }
+
+        int percent = (int)Math.Round(unit * MaximumSignedPercent, MidpointRounding.AwayFromZero);
+        return percent < MinimumSignedPercent
+            ? MinimumSignedPercent
+            : percent > MaximumSignedPercent
+                ? MaximumSignedPercent
+                : percent;
+    }
+
+    /// <summary>
+    /// Rejects a percent outside <c>0…100</c>.
+    /// </summary>
+    /// <param name="percent">The integer percent.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="percent"/> is outside <c>0…100</c>.</exception>
+    public static void RequirePercent(int percent)
+    {
+        if (percent is < MinimumPercent or > MaximumPercent)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(percent),
+                percent,
+                $"Surface percents must be in {MinimumPercent}…{MaximumPercent}.");
+        }
+    }
+
+    /// <summary>
+    /// Rejects a signed percent outside <c>-100…100</c>.
+    /// </summary>
+    /// <param name="percent">The integer signed percent.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="percent"/> is outside <c>-100…100</c>.</exception>
+    public static void RequireSignedPercent(int percent)
+    {
+        if (percent is < MinimumSignedPercent or > MaximumSignedPercent)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(percent),
+                percent,
+                $"Signed surface percents must be in {MinimumSignedPercent}…{MaximumSignedPercent}.");
+        }
+    }
 }
