@@ -90,7 +90,7 @@ public sealed class CrtDisplaySurface : IDisplaySurface
             return;
         }
 
-        if (configured.Sharpness != 1.0f)
+        if (!DisplaySurfaceOptions.IsNeutralDial(configured.Sharpness, 1.0f))
         {
             PresentSharpened(source, sourceGeometry, hints, destination, destinationGeometry, soften, width);
             return;

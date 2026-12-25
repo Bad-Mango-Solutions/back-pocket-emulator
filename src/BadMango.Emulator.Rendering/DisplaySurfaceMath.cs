@@ -107,7 +107,7 @@ internal static class DisplaySurfaceMath
     /// <returns>The adjusted pixel.</returns>
     internal static uint ApplyDials(uint pixel, float brightness, float contrast)
     {
-        if (brightness == 1.0f && contrast == 1.0f)
+        if (DisplaySurfaceOptions.IsNeutralDial(brightness, 1.0f) && DisplaySurfaceOptions.IsNeutralDial(contrast, 1.0f))
         {
             return pixel;
         }
@@ -129,12 +129,12 @@ internal static class DisplaySurfaceMath
     /// <returns>The adjusted pixel.</returns>
     internal static uint ApplyPicture(uint pixel, DisplaySurfaceOptions options)
     {
-        if (options.Gamma == 1.0f
-            && options.ColorTemperature == 0.0f
-            && options.Saturation == 1.0f
-            && options.Tint == 0.0f
-            && options.Brightness == 1.0f
-            && options.Contrast == 1.0f)
+        if (DisplaySurfaceOptions.IsNeutralDial(options.Gamma, 1.0f)
+            && DisplaySurfaceOptions.IsNeutralDial(options.ColorTemperature, 0.0f)
+            && DisplaySurfaceOptions.IsNeutralDial(options.Saturation, 1.0f)
+            && DisplaySurfaceOptions.IsNeutralDial(options.Tint, 0.0f)
+            && DisplaySurfaceOptions.IsNeutralDial(options.Brightness, 1.0f)
+            && DisplaySurfaceOptions.IsNeutralDial(options.Contrast, 1.0f))
         {
             return pixel;
         }
@@ -142,21 +142,21 @@ internal static class DisplaySurfaceMath
         double red = (pixel >> 16) & 0xFFu;
         double green = (pixel >> 8) & 0xFFu;
         double blue = pixel & 0xFFu;
-        if (options.Gamma != 1.0f)
+        if (!DisplaySurfaceOptions.IsNeutralDial(options.Gamma, 1.0f))
         {
             red = ApplyGamma(red, options.Gamma);
             green = ApplyGamma(green, options.Gamma);
             blue = ApplyGamma(blue, options.Gamma);
         }
 
-        if (options.ColorTemperature != 0.0f)
+        if (!DisplaySurfaceOptions.IsNeutralDial(options.ColorTemperature, 0.0f))
         {
             double warm = options.ColorTemperature;
             red *= 1.0 + (TemperatureGain * warm);
             blue *= 1.0 - (TemperatureGain * warm);
         }
 
-        if (options.Saturation != 1.0f)
+        if (!DisplaySurfaceOptions.IsNeutralDial(options.Saturation, 1.0f))
         {
             double luma = (LumaRed * red) + (LumaGreen * green) + (LumaBlue * blue);
             red = luma + ((red - luma) * options.Saturation);
@@ -164,12 +164,12 @@ internal static class DisplaySurfaceMath
             blue = luma + ((blue - luma) * options.Saturation);
         }
 
-        if (options.Tint != 0.0f)
+        if (!DisplaySurfaceOptions.IsNeutralDial(options.Tint, 0.0f))
         {
             ApplyTint(ref red, ref green, ref blue, options.Tint);
         }
 
-        if (options.Brightness != 1.0f || options.Contrast != 1.0f)
+        if (!DisplaySurfaceOptions.IsNeutralDial(options.Brightness, 1.0f) || !DisplaySurfaceOptions.IsNeutralDial(options.Contrast, 1.0f))
         {
             red = ScaleChannelValue(red, options.Brightness, options.Contrast);
             green = ScaleChannelValue(green, options.Brightness, options.Contrast);
@@ -197,7 +197,7 @@ internal static class DisplaySurfaceMath
         float sharpness)
     {
         uint pixel = source[(y * geometry.Stride) + x];
-        if (sharpness == 1.0f)
+        if (DisplaySurfaceOptions.IsNeutralDial(sharpness, 1.0f))
         {
             return pixel;
         }

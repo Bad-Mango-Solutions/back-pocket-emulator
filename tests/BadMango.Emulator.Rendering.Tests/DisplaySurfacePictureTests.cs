@@ -34,6 +34,43 @@ public sealed class DisplaySurfacePictureTests
     }
 
     /// <summary>
+    /// Dials within the neutral tolerance copy source pixels bit-for-bit, while a one-step dial is not neutral.
+    /// </summary>
+    [Test]
+    public void NearNeutralDials_WithinTolerance_AreBitForBitPassThrough()
+    {
+        const float within = 5e-7f;
+        uint[] source = [0xFF112233, 0xFF445566, 0xFF778899, 0xFFAABBCC];
+        var geometry = new VideoFrameGeometry(2, 2, 2);
+        DisplaySurfaceOptions nearCrt = DisplaySurfaceOptions.DefaultCrt with
+        {
+            Brightness = 1.0f + within,
+            Contrast = 1.0f - within,
+            Sharpness = 1.0f + within,
+            Saturation = 1.0f - within,
+            Tint = within,
+            Gamma = 1.0f - within,
+            ColorTemperature = -within,
+        };
+        DisplaySurfaceOptions nearLcd = nearCrt with { Kind = DisplaySurfaceKind.LcdLed, PhosphorSoftening = false };
+        uint[] crt = DisplaySurfaces.Apply(new CrtDisplaySurface(nearCrt), source, geometry, DisplayFrameHints.None, out _);
+        uint[] lcd = DisplaySurfaces.Apply(new LcdLedDisplaySurface(nearLcd), source, geometry, DisplayFrameHints.None, out _);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(nearCrt.HasNeutralPictureDials, Is.True);
+            Assert.That(lcd, Is.EqualTo(source));
+            Assert.That(crt[0], Is.EqualTo(source[0]));
+            Assert.That(crt[2], Is.EqualTo(source[0]));
+            Assert.That(crt[4], Is.EqualTo(source[2]));
+            Assert.That(crt[6], Is.EqualTo(source[2]));
+            Assert.That((nearCrt with { Brightness = DisplaySurfaceOptions.PercentToScale(51) }).HasNeutralPictureDials, Is.False);
+            Assert.That((nearCrt with { Tint = DisplaySurfaceOptions.SignedPercentToUnit(1) }).HasNeutralPictureDials, Is.False);
+            Assert.That((nearCrt with { Gamma = DisplaySurfaceOptions.PercentToGamma(49) }).HasNeutralPictureDials, Is.False);
+        });
+    }
+
+    /// <summary>
     /// Integer monitor scales round-trip through the backend float helpers.
     /// </summary>
     [Test]

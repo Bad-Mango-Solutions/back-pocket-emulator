@@ -61,6 +61,15 @@ public sealed record DisplaySurfaceOptions
     public const int MaximumSignedPercent = 100;
 
     /// <summary>
+    /// Absolute tolerance used when deciding whether a picture dial is at its neutral pass-through value.
+    /// </summary>
+    /// <remarks>
+    /// Far smaller than one user-facing percent step (at least <c>0.01</c> on the backend scale), so a
+    /// dial moved by a single integer step is never treated as neutral.
+    /// </remarks>
+    public const float PictureDialTolerance = 1e-6f;
+
+    /// <summary>
     /// Gets the default CRT options that keep the previous window appearance.
     /// </summary>
     public static DisplaySurfaceOptions DefaultCrt { get; } = new();
@@ -166,13 +175,13 @@ public sealed record DisplaySurfaceOptions
     /// Gets a value indicating whether every picture dial is at its neutral pass-through default.
     /// </summary>
     public bool HasNeutralPictureDials =>
-        Brightness == 1.0f
-        && Contrast == 1.0f
-        && Sharpness == 1.0f
-        && Saturation == 1.0f
-        && Tint == 0.0f
-        && Gamma == 1.0f
-        && ColorTemperature == 0.0f;
+        IsNeutralDial(Brightness, 1.0f)
+        && IsNeutralDial(Contrast, 1.0f)
+        && IsNeutralDial(Sharpness, 1.0f)
+        && IsNeutralDial(Saturation, 1.0f)
+        && IsNeutralDial(Tint, 0.0f)
+        && IsNeutralDial(Gamma, 1.0f)
+        && IsNeutralDial(ColorTemperature, 0.0f);
 
     /// <summary>
     /// Maps a user-facing integer percent in <c>0…100</c> to a scale where <c>50</c> is <c>1.0</c>.
@@ -312,4 +321,14 @@ public sealed record DisplaySurfaceOptions
                 $"Signed surface percents must be in {MinimumSignedPercent}…{MaximumSignedPercent}.");
         }
     }
+
+    /// <summary>
+    /// Determines whether a picture dial is at its neutral pass-through value, within
+    /// <see cref="PictureDialTolerance"/>.
+    /// </summary>
+    /// <param name="value">The backend dial value.</param>
+    /// <param name="neutral">The dial's neutral pass-through value.</param>
+    /// <returns><see langword="true"/> when <paramref name="value"/> is within tolerance of <paramref name="neutral"/>.</returns>
+    internal static bool IsNeutralDial(float value, float neutral) =>
+        MathF.Abs(value - neutral) <= PictureDialTolerance;
 }
