@@ -14,8 +14,11 @@ using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
+using BadMango.Emulator.Rendering;
 
 using Moq;
+
+using Serilog.Core;
 
 /// <summary>
 /// REPL tests for the step 8b video pipeline commands.
@@ -170,6 +173,38 @@ public sealed class VideoCommandPipelineTests
                 Assert.That(result.Success, Is.True, result.Message);
                 Assert.That(BinaryPrimitives.ReadInt32BigEndian(written.AsSpan(16, 4)), Is.EqualTo(560));
                 Assert.That(BinaryPrimitives.ReadInt32BigEndian(written.AsSpan(20, 4)), Is.EqualTo(384));
+            });
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    /// <summary>
+    /// <c>video screenshot</c> on the default CRT surface keeps native height when the source
+    /// pixel aspect ratio is 1.
+    /// </summary>
+    [Test]
+    public void Screenshot_SquarePixelSource_CrtKeepsNativeHeight()
+    {
+        using var output = new SquarePixelRgbOutput();
+        var machine = new Mock<IMachine>();
+        machine.Setup(m => m.GetComponents<IVideoOutput>()).Returns([output]);
+        machine.Setup(m => m.GetComponent<VideoProfileDefaults>())
+            .Returns(new VideoProfileDefaults("rgb", "rgb"));
+
+        string path = Path.Join(Path.GetTempPath(), "bpe-video-par1-shot-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            var command = new VideoCommand();
+            CommandResult result = command.Execute(CreateContext(machine.Object), ["screenshot", path]);
+            byte[] written = File.ReadAllBytes(path);
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.True, result.Message);
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(written.AsSpan(16, 4)), Is.EqualTo(4));
+                Assert.That(BinaryPrimitives.ReadInt32BigEndian(written.AsSpan(20, 4)), Is.EqualTo(2));
             });
         }
         finally
@@ -595,6 +630,68 @@ public sealed class VideoCommandPipelineTests
         if (File.Exists(path))
         {
             File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// RGB output that publishes a 4×2 square-pixel frame for screenshot aspect tests.
+    /// </summary>
+    private sealed class SquarePixelRgbOutput : IVideoSignalSource<IRgbSignal>, IDisposable
+    {
+        private const int Width = 4;
+        private const int Height = 2;
+        private readonly VideoLeasePool pool;
+        private readonly uint[] pixels = new uint[Width * Height];
+
+        internal SquarePixelRgbOutput()
+        {
+            pool = new VideoLeasePool(3, pixels.Length, Logger.None);
+            Array.Fill(pixels, 0xFF336699u);
+        }
+
+        public event Action<ulong>? FrameReady
+        {
+            add
+            {
+            }
+
+            remove
+            {
+            }
+        }
+
+        public string Name => "rgb";
+
+        public Type SignalType => typeof(IRgbSignal);
+
+        public ulong LatestSequence => 1;
+
+        public void RequestFrame()
+        {
+        }
+
+        public VideoPipelineStats GetStats() => default;
+
+        public TResult Accept<TResult>(IVideoOutputVisitor<TResult> visitor)
+        {
+            ArgumentNullException.ThrowIfNull(visitor);
+            return visitor.Visit(this);
+        }
+
+        public bool TryAcquireLatestSignal(out SignalLease<IRgbSignal> signal)
+        {
+            signal = default;
+            return false;
+        }
+
+        public bool TryAcquireLatestFrame(IFrameProvider<IRgbSignal> provider, out VideoFrame frame)
+        {
+            ArgumentNullException.ThrowIfNull(provider);
+            return pool.TryAcquireFrame(1, 1, Width, Height, Width, pixels, out frame, 0xFF000000, 1);
+        }
+
+        public void Dispose()
+        {
         }
     }
 

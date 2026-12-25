@@ -23,6 +23,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="BadMango.Emulator.Devices.Tests" />
     <InternalsVisibleTo Include="BadMango.Emulator.Debug.UI.Tests" />
+    <InternalsVisibleTo Include="BadMango.Emulator.Debug.Infrastructure.Tests" />
     <InternalsVisibleTo Include="BadMango.Emulator.Rendering" />
   </ItemGroup>
 

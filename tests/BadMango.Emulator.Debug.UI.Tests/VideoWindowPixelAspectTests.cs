@@ -74,7 +74,7 @@ public sealed class VideoWindowPixelAspectTests
         window.AttachMachine(machine.Object);
         window.Show();
         Dispatcher.UIThread.RunJobs();
-        Assume.That(window.IsDisplayBlank, Is.False);
+        Assert.That(window.IsDisplayBlank, Is.False);
 
         Assert.Multiple(() =>
         {
