@@ -64,6 +64,7 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
     private readonly IDebugLogEventStream? logEventStream;
     private readonly IDebugContext? debugContext;
     private readonly ConcurrentDictionary<string, Window> openWindows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim showWindowGate = new(1, 1);
     private readonly ILogger logger;
     private readonly IAvaloniaBootstrapper bootstrapper;
     private readonly bool ownsBootstrapper;
@@ -169,6 +170,7 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
             this.bootstrapper.Dispose();
         }
 
+        this.showWindowGate.Dispose();
         disposed = true;
     }
 
@@ -181,51 +183,15 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
     /// <inheritdoc />
     public async Task<bool> ShowWindowAsync(string windowType, object? context)
     {
-        // Ensure Avalonia is initialized
-        this.bootstrapper.EnsureInitialized();
-
-        if (!this.IsAvaloniaRunning)
+        await this.showWindowGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            return false;
+            return await this.ShowWindowCoreAsync(windowType, context).ConfigureAwait(false);
         }
-
-        // TextEditor windows support multiple instances
-        if (windowType.Equals("TextEditor", StringComparison.OrdinalIgnoreCase))
+        finally
         {
-            return await this.ShowTextEditorWindowAsync(context);
+            this.showWindowGate.Release();
         }
-
-        // If window is already open, apply context and bring it to front
-        if (this.openWindows.TryGetValue(windowType, out var existingWindow))
-        {
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                // Apply context to existing window
-                ApplyContextToWindow(existingWindow, context);
-
-                existingWindow.Activate();
-                if (existingWindow.WindowState == WindowState.Minimized)
-                {
-                    existingWindow.WindowState = WindowState.Normal;
-                }
-            });
-            return true;
-        }
-
-        // Create the window on the UI thread
-        var window = await Dispatcher.UIThread.InvokeAsync(() => this.CreateWindow(windowType, context));
-        if (window is null)
-        {
-            return false;
-        }
-
-        // Track the window and handle its closing
-        this.openWindows[windowType] = window;
-        window.Closed += (_, _) => this.openWindows.TryRemove(windowType, out _);
-
-        // Show the window
-        await Dispatcher.UIThread.InvokeAsync(() => window.Show());
-        return true;
     }
 
     /// <inheritdoc />
@@ -603,6 +569,55 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
         // Track the window and handle its closing
         this.openWindows[windowId] = window;
         window.Closed += (_, _) => this.openWindows.TryRemove(windowId, out _);
+
+        // Show the window
+        await Dispatcher.UIThread.InvokeAsync(() => window.Show());
+        return true;
+    }
+
+    private async Task<bool> ShowWindowCoreAsync(string windowType, object? context)
+    {
+        // Ensure Avalonia is initialized
+        this.bootstrapper.EnsureInitialized();
+
+        if (!this.IsAvaloniaRunning)
+        {
+            return false;
+        }
+
+        // TextEditor windows support multiple instances
+        if (windowType.Equals("TextEditor", StringComparison.OrdinalIgnoreCase))
+        {
+            return await this.ShowTextEditorWindowAsync(context);
+        }
+
+        // If window is already open, apply context and bring it to front
+        if (this.openWindows.TryGetValue(windowType, out var existingWindow))
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                // Apply context to existing window
+                ApplyContextToWindow(existingWindow, context);
+
+                existingWindow.Activate();
+                if (existingWindow.WindowState == WindowState.Minimized)
+                {
+                    existingWindow.WindowState = WindowState.Normal;
+                }
+            });
+            return true;
+        }
+
+        // Create the window on the UI thread
+        var window = await Dispatcher.UIThread.InvokeAsync(() => this.CreateWindow(windowType, context));
+        if (window is null)
+        {
+            return false;
+        }
+
+        // Track the window and handle its closing
+        this.openWindows[windowType] = window;
+        window.Closed += (_, _) => this.openWindows.TryRemove(windowType, out _);
 
         // Show the window
         await Dispatcher.UIThread.InvokeAsync(() => window.Show());

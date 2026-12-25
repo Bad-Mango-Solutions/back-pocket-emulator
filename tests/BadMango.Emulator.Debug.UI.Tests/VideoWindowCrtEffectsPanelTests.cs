@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Debug.UI.Tests;
 
+using System.Collections.Concurrent;
 using System.Reflection;
 
 using Avalonia.Controls;
@@ -11,6 +12,7 @@ using Avalonia.Headless.NUnit;
 using Avalonia.Threading;
 
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Debug.UI.Services;
 using BadMango.Emulator.Debug.UI.Views;
@@ -279,6 +281,74 @@ public sealed class VideoWindowCrtEffectsPanelTests
         windowManager.Dispose();
     }
 
+    /// <summary>
+    /// Consecutive CRT commands with a closed window combine on one window.
+    /// </summary>
+    [AvaloniaTest]
+    public void ConsecutiveCrtCommands_WithClosedWindow_ShareOneWindow()
+    {
+        using var windowManager = new DebugWindowManager(null, null, null, new AlreadyRunningBootstrapper());
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        var command = new VideoCommand(windowManager);
+        var context = new DebugContext(new CommandDispatcher(), new StringWriter(), new StringWriter());
+        context.AttachMachine(fixture.Machine);
+
+        Task work = Task.Run(() =>
+        {
+            Assert.That(command.Execute(context, ["crt", "preset", "classic"]).Success, Is.True);
+            Assert.That(command.Execute(context, ["crt", "glow", "10"]).Success, Is.True);
+        });
+
+        VideoWindow? window = null;
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            window = TryGetOpenVideoWindow(windowManager);
+            if (work.IsCompleted && window is not null && window.ShaderOptions.GlowStrength == 0.10f)
+            {
+                break;
+            }
+
+            Thread.Sleep(20);
+        }
+
+        Assert.That(work.IsCompletedSuccessfully, Is.True);
+
+        FieldInfo openWindowsField = typeof(DebugWindowManager).GetField(
+            "openWindows",
+            BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var openWindows = (ConcurrentDictionary<string, Window>)openWindowsField.GetValue(windowManager)!;
+
+        Assert.That(window, Is.Not.Null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(openWindows.Count, Is.EqualTo(1));
+            Assert.That(windowManager.IsWindowOpen("Video"), Is.True);
+            Assert.That(window!.ShaderOptions.Preset, Is.EqualTo(CrtShaderPreset.Custom));
+            Assert.That(window.ShaderOptions.GlowStrength, Is.EqualTo(0.10f));
+            Assert.That(window.ShaderOptions.CurvatureStrength, Is.EqualTo(0.22f));
+            Assert.That(window.ShaderOptions.MaskStrength, Is.EqualTo(0.35f));
+        });
+
+        Task close = windowManager.CloseWindowAsync("Video");
+        for (int attempt = 0; attempt < 50 && !close.IsCompleted; attempt++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(20);
+        }
+
+        Assert.That(close.IsCompletedSuccessfully, Is.True);
+    }
+
+    private static VideoWindow? TryGetOpenVideoWindow(DebugWindowManager windowManager)
+    {
+        FieldInfo openWindowsField = typeof(DebugWindowManager).GetField(
+            "openWindows",
+            BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var openWindows = (ConcurrentDictionary<string, Window>)openWindowsField.GetValue(windowManager)!;
+        return openWindows.TryGetValue("Video", out Window? window) ? window as VideoWindow : null;
+    }
+
     private static VideoWindow ShowPanel()
     {
         var window = new VideoWindow();
@@ -330,6 +400,27 @@ public sealed class VideoWindowCrtEffectsPanelTests
             Frame = frame;
             Hints = DisplayFrameHints.None;
             return true;
+        }
+    }
+
+    private sealed class AlreadyRunningBootstrapper : IAvaloniaBootstrapper
+    {
+        /// <inheritdoc />
+        public bool IsRunning => true;
+
+        /// <inheritdoc />
+        public void EnsureInitialized()
+        {
+        }
+
+        /// <inheritdoc />
+        public void Shutdown()
+        {
+        }
+
+        /// <inheritdoc />
+        public void Dispose()
+        {
         }
     }
 }
