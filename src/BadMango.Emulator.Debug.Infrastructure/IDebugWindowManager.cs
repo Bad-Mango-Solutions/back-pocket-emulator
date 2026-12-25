@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure;
 
+using BadMango.Emulator.Rendering;
+
 /// <summary>
 /// Manages debug popup windows for the console debugger REPL.
 /// </summary>
@@ -100,6 +102,13 @@ public interface IDebugWindowManager
     /// <param name="windowType">The type of window to check.</param>
     /// <returns><c>true</c> if the window is open; otherwise, <c>false</c>.</returns>
     bool IsWindowOpen(string windowType);
+
+    /// <summary>
+    /// Tries to read the open video window's CRT shader options.
+    /// </summary>
+    /// <param name="options">The window's current options when this method returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> when a video window is open; otherwise, <see langword="false"/>.</returns>
+    bool TryGetVideoShaderOptions(out CrtShaderOptions options);
 
     /// <summary>
     /// Gets the list of available window types that can be opened.

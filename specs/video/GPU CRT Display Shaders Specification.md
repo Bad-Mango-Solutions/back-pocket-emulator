@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Design for #1054. Implementation starts after the Display Surface (#1052) lands. |
+| Status | Design for #1054 / #1060. Slice 1 (#1054) and Slice 2 (#1060) expose the GPU pass and the window / `video crt` controls. |
 | Design issue | [#460](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/460) |
 | Implementation story | [#1054](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1054) |
 | Epic | [#405](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/405) |

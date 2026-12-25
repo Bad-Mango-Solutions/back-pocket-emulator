@@ -247,6 +247,21 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
     }
 
     /// <inheritdoc />
+    public bool TryGetVideoShaderOptions(out CrtShaderOptions options)
+    {
+        options = CrtShaderOptions.Off;
+        if (!this.openWindows.TryGetValue("Video", out Window? window) || window is not VideoWindow videoWindow)
+        {
+            return false;
+        }
+
+        options = Dispatcher.UIThread.CheckAccess()
+            ? videoWindow.ShaderOptions
+            : Dispatcher.UIThread.InvokeAsync(() => videoWindow.ShaderOptions).GetAwaiter().GetResult();
+        return true;
+    }
+
+    /// <inheritdoc />
     public IEnumerable<string> GetAvailableWindowTypes()
     {
         return AvailableTypes;
@@ -434,6 +449,31 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
         if (videoContext.SurfaceContrast is { } contrast)
         {
             window.SetSurfaceContrast(contrast);
+        }
+
+        if (videoContext.CrtPreset is { } crtPreset)
+        {
+            window.SetShaderPreset(crtPreset);
+        }
+
+        if (videoContext.CrtGlowPercent is { } glowPercent)
+        {
+            window.SetShaderGlowPercent(glowPercent);
+        }
+
+        if (videoContext.CrtCurvaturePercent is { } curvaturePercent)
+        {
+            window.SetShaderCurvaturePercent(curvaturePercent);
+        }
+
+        if (videoContext.CrtMaskPercent is { } maskPercent)
+        {
+            window.SetShaderMaskPercent(maskPercent);
+        }
+
+        if (videoContext.CrtMaskStyle is { } maskStyle)
+        {
+            window.SetShaderMaskStyle(maskStyle);
         }
 
         // Toggle or set FPS display
