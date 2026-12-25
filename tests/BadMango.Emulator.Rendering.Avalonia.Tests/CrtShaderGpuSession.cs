@@ -54,7 +54,10 @@ internal sealed class CrtShaderGpuSession : IDisposable
             GRContext? existing = GRContext.CreateGl();
             if (existing is not null)
             {
-                return new CrtShaderGpuSession(existing, null, 0, 0, 0);
+                return new CrtShaderGpuSession(existing, null, 0, 0, 0)
+                {
+                    IsHardwareAccelerated = IsHardwareRenderer(),
+                };
             }
         }
         catch (Exception ex) when (ex is InvalidOperationException
@@ -174,7 +177,28 @@ internal sealed class CrtShaderGpuSession : IDisposable
 
     private static bool IsHardwareRenderer()
     {
-        nint value = Egl.GetGlString(0x1F01);
+        nint value = 0;
+        try
+        {
+            value = Egl.GetGlString(0x1F01);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            value = 0;
+        }
+
+        if (value == 0)
+        {
+            try
+            {
+                value = Egl.GetDesktopGlString(0x1F01);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+                return true;
+            }
+        }
+
         if (value == 0)
         {
             return true;
@@ -259,5 +283,8 @@ internal sealed class CrtShaderGpuSession : IDisposable
 
         [DllImport("libGLESv2.so.2", EntryPoint = "glGetString")]
         public static extern nint GetGlString(int name);
+
+        [DllImport("libGL.so.1", EntryPoint = "glGetString")]
+        public static extern nint GetDesktopGlString(int name);
     }
 }

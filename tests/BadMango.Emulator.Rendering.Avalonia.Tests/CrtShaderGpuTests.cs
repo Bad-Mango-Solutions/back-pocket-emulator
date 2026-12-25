@@ -88,9 +88,12 @@ public sealed class CrtShaderGpuTests
     public void GpuClassic_TwoTimesAtDoubleScaling_MeetsFourTimesBudget()
     {
         using CrtShaderGpuSession session = RequireGpuSession();
-        RequireHardwareGpu(session);
         GRContext context = session.Context;
-        MeasureGpuBudget(context, 2, 2f, 4.0);
+        if (session.IsHardwareAccelerated)
+        {
+            MeasureGpuBudget(context, 2, 2f, 4.0);
+        }
+
         uint[] source = CrtShaderGoldenHelper.CreateFrozenFrame();
         using var runtime = new CrtShaderRuntime(Generator.Log().Object);
         uint[] drawn = runtime.RenderGpu(
@@ -104,7 +107,18 @@ public sealed class CrtShaderGpuTests
             CrtShaderOptions.Classic,
             false,
             context);
+        uint[] raster = runtime.RenderRaster(
+            source,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceHeight,
+            CrtShaderGoldenHelper.SourceWidth,
+            2240,
+            1536,
+            2f,
+            CrtShaderOptions.Classic,
+            false);
         Assert.That(drawn.Length, Is.EqualTo(2240 * 1536));
+        AssertGpuCloseToRaster(drawn, raster, 2240);
     }
 
     private static void MeasureGpuBudget(GRContext context, int scale, float renderScaling, double budgetMilliseconds)

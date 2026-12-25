@@ -514,6 +514,10 @@ public sealed class CrtShaderRuntime : IDisposable
         }
 
         gpuSurface?.Dispose();
+        gpuSurface = null;
+        gpuSurfaceContext = null;
+        gpuWidth = 0;
+        gpuHeight = 0;
         var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
         gpuSurface = SKSurface.Create(grContext, false, info)
             ?? throw new InvalidOperationException($"Unable to create a {width}x{height} GPU CRT shader surface.");
