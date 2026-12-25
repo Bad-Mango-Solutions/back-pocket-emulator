@@ -145,12 +145,12 @@ public sealed class VideoWindowPixelAspectTests
     }
 
     /// <summary>
-    /// A fractional 5:6 source sizes the picture from the presented PAR pair.
+    /// A fractional 5:6 source keeps native width and stretches height to 4:3.
     /// </summary>
     [AvaloniaTest]
     public void FractionalPixelSource_SizesPictureFromPresentedPair()
     {
-        using var output = new PixelAspectRgbOutput(5, 6);
+        using var output = new PixelAspectRgbOutput(5, 6, 320, 200);
         var machine = new Mock<IMachine>();
         machine.SetupGet(m => m.State).Returns(MachineState.Stopped);
         machine.Setup(m => m.GetComponents<IVideoOutput>()).Returns([output]);
@@ -167,10 +167,10 @@ public sealed class VideoWindowPixelAspectTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(window.PresentedWidth, Is.EqualTo(4));
-            Assert.That(window.PresentedHeight, Is.EqualTo(2));
-            Assert.That(window.PictureWidth, Is.EqualTo(4 * 5 * 2));
-            Assert.That(window.PictureHeight, Is.EqualTo(2 * 6 * 2));
+            Assert.That(window.PresentedWidth, Is.EqualTo(320));
+            Assert.That(window.PresentedHeight, Is.EqualTo(200));
+            Assert.That(window.PictureWidth, Is.EqualTo(320 * 2));
+            Assert.That(window.PictureHeight, Is.EqualTo(240 * 2));
         });
 
         window.Close();
@@ -178,17 +178,20 @@ public sealed class VideoWindowPixelAspectTests
 
     private sealed class PixelAspectRgbOutput : IVideoSignalSource<IRgbSignal>, IDisposable
     {
-        private const int Width = 4;
-        private const int Height = 2;
+        private readonly int width;
+        private readonly int height;
         private readonly VideoLeasePool pool;
-        private readonly uint[] pixels = new uint[Width * Height];
+        private readonly uint[] pixels;
         private readonly int pixelAspectX;
         private readonly int pixelAspectY;
 
-        internal PixelAspectRgbOutput(int pixelAspectX, int pixelAspectY)
+        internal PixelAspectRgbOutput(int pixelAspectX, int pixelAspectY, int width = 4, int height = 2)
         {
             this.pixelAspectX = pixelAspectX;
             this.pixelAspectY = pixelAspectY;
+            this.width = width;
+            this.height = height;
+            pixels = new uint[width * height];
             pool = new VideoLeasePool(3, pixels.Length, Logger.None);
             Array.Fill(pixels, 0xFF336699u);
         }
@@ -231,7 +234,7 @@ public sealed class VideoWindowPixelAspectTests
         public bool TryAcquireLatestFrame(IFrameProvider<IRgbSignal> provider, out VideoFrame frame)
         {
             ArgumentNullException.ThrowIfNull(provider);
-            return pool.TryAcquireFrame(1, 1, Width, Height, Width, pixels, out frame, 0xFF000000, pixelAspectX, pixelAspectY);
+            return pool.TryAcquireFrame(1, 1, width, height, width, pixels, out frame, 0xFF000000, pixelAspectX, pixelAspectY);
         }
 
         public void Dispose()

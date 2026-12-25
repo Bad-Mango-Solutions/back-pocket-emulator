@@ -1029,6 +1029,32 @@ public partial class VideoWindow : Window
         e.Handled = handled;
     }
 
+    /// <summary>
+    /// Sizes the logical picture from presented pixels and the presented PAR pair.
+    /// </summary>
+    /// <param name="presentedWidth">The presented frame width in pixels.</param>
+    /// <param name="presentedHeight">The presented frame height in pixels.</param>
+    /// <param name="presentedPixelAspectX">Horizontal term of the presented pixel aspect ratio.</param>
+    /// <param name="presentedPixelAspectY">Vertical term of the presented pixel aspect ratio.</param>
+    /// <returns>The logical picture width and height before window scale.</returns>
+    /// <remarks>
+    /// The shorter-scaled axis stays at native size. The other axis stretches by the
+    /// PAR ratio, so a 320×200 frame at 5:6 becomes 320×240 rather than 1600×1200.
+    /// </remarks>
+    private static (int Width, int Height) ComputePictureSize(
+        int presentedWidth,
+        int presentedHeight,
+        int presentedPixelAspectX,
+        int presentedPixelAspectY)
+    {
+        return presentedPixelAspectX <= presentedPixelAspectY
+            ? (presentedWidth, RoundScaled(presentedHeight, presentedPixelAspectY, presentedPixelAspectX))
+            : (RoundScaled(presentedWidth, presentedPixelAspectX, presentedPixelAspectY), presentedHeight);
+    }
+
+    private static int RoundScaled(int native, int numerator, int denominator) =>
+        (int)Math.Round(native * (double)numerator / denominator, MidpointRounding.AwayFromZero);
+
     private static IReadOnlyList<string> ReadComboTags(ComboBox combo)
     {
         List<string> ids = [];
@@ -1448,8 +1474,11 @@ public partial class VideoWindow : Window
         EnsurePresenterSize(presentedGeometry.Width, presentedGeometry.Height);
         (int presentedPixelAspectX, int presentedPixelAspectY) =
             surface.GetPresentedPixelAspect(sourcePixelAspectX, sourcePixelAspectY);
-        int pictureWidth = checked(presentedGeometry.Width * presentedPixelAspectX);
-        int pictureHeight = checked(presentedGeometry.Height * presentedPixelAspectY);
+        (int pictureWidth, int pictureHeight) = ComputePictureSize(
+            presentedGeometry.Width,
+            presentedGeometry.Height,
+            presentedPixelAspectX,
+            presentedPixelAspectY);
         if (pictureWidth != presentedPictureWidth || pictureHeight != presentedPictureHeight)
         {
             presentedPictureWidth = pictureWidth;
