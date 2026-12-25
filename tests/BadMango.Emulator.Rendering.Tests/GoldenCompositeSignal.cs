@@ -104,6 +104,12 @@ public sealed class GoldenCompositeSignal : ICompositeSignal
     public ulong Cycle => 0;
 
     /// <summary>
+    /// Gets the opaque border color. A golden reports opaque black.
+    /// </summary>
+    /// <value>Opaque black <c>0xFF000000</c>.</value>
+    public uint BorderColor => 0xFF000000;
+
+    /// <summary>
     /// Builds a full-frame signal whose dots vary and whose burst flags alternate.
     /// </summary>
     /// <returns>A 560-dot signal of <see cref="ScannerAddress.DisplayLines"/> lines.</returns>

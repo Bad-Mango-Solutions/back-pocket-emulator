@@ -25,4 +25,10 @@ public interface IVideoSignal
     /// </summary>
     /// <value>The VBlank-start cycle, or the cycle of an explicit frame request.</value>
     ulong Cycle { get; }
+
+    /// <summary>
+    /// Gets the opaque border color for the area outside the active picture.
+    /// </summary>
+    /// <value>BGRA8888 with alpha <c>0xFF</c>. Pocket2e reports opaque black <c>0xFF000000</c>.</value>
+    uint BorderColor { get; }
 }

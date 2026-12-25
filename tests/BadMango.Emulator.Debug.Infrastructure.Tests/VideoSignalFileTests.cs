@@ -75,6 +75,8 @@ public sealed class VideoSignalFileTests
 
         public ulong Cycle { get; }
 
+        public uint BorderColor => 0xFF000000;
+
         public ReadOnlySpan<bool> TextFetches(int y) => [];
     }
 }

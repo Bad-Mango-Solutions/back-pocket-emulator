@@ -71,6 +71,12 @@ public sealed class HandBuiltRgbSignal : IRgbSignal
     public ulong Cycle => 0;
 
     /// <summary>
+    /// Gets the opaque border color. A hand-built signal reports opaque black.
+    /// </summary>
+    /// <value>Opaque black <c>0xFF000000</c>.</value>
+    public uint BorderColor => 0xFF000000;
+
+    /// <summary>
     /// Gets the named signals stored as RGB frame goldens.
     /// </summary>
     /// <returns>A solid frame, a patterned frame, and a frame whose stride exceeds its width.</returns>
