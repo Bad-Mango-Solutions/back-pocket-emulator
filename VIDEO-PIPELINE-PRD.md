@@ -6,7 +6,7 @@
 | Owner | Josh |
 | Tracking issue | #325 (decouple frame production from `VideoWindow` presentation; closed as superseded) and epic #405 (video pipeline implementation) |
 | Builds on | Historical baseline: `main` as of 2026-11-11, with `VideoDevice` (soft switches, `VBlankOccurred`, `CyclesPerFrame = 17030`), `DisplayMemorySnapshot`, `Pocket2VideoRenderer` (deleted in step 8c), `CharacterDevice`, and `VideoWindow` with the #316–#323 fixes. |
-| Related | PR #377 (first attempt at #325; superseded by this spec, see §16), #319 / #320 (stale attachment), #323 (closed window rendering into a disposed buffer), #258 (emulator hot-path performance), #333 / #337 (agent-friendly debugger, headless host), #1021 (planned PocketGS identifier names), #1026 (unified machine window), #1035 (shaded monochrome), #1046 (RGB scanline doubling), #1052 (Display Surface), #738 / #987 (planned streamable video shape), #1054 (planned GPU CRT display shaders), [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md) (design for #1054 / #460), `KEYBOARD-SYSTEM-PRD.md` (same layering rules), `specs/video/Apple II Video Display Specification.md` (mode reference) |
+| Related | PR #377 (first attempt at #325; superseded by this spec, see §16), #319 / #320 (stale attachment), #323 (closed window rendering into a disposed buffer), #258 (emulator hot-path performance), #333 / #337 (agent-friendly debugger, headless host), #1021 (planned PocketGS identifier names), #1026 (unified machine window), #1035 (shaded monochrome), #1046 (RGB scanline doubling), #1052 (Display Surface), #738 / #987 (streamable video shape), #1054 (planned GPU CRT display shaders), [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md) (design for #1054 / #460), [`specs/video/Streamable Video Signals and Frames Specification.md`](specs/video/Streamable%20Video%20Signals%20and%20Frames%20Specification.md) (design for #738 / #987), `KEYBOARD-SYSTEM-PRD.md` (same layering rules), `specs/video/Apple II Video Display Specification.md` (mode reference) |
 | Supersedes | The frame-production parts of `VideoWindow`, the unused `IVideoSession` (`src/BadMango.Emulator.Rendering/IVideoSession.cs`), `IVideoRenderer`, and `DisplayColorMode`. |
 
 ---
@@ -28,7 +28,7 @@ The pipeline follows the real hardware. Four layers are implemented on `main`:
 3. **Frame providers**, the monitors: `GreyscaleFrameProvider`, `GreenscaleFrameProvider`, `AmberscaleFrameProvider`, `NtscFrameProvider`, and `RgbFrameProvider`. Each turns a signal into BGRA pixels, with whatever artifacts that monitor has. Marker interfaces (`ICompositeSignal`, `IRgbSignal`) and generic constraints mean an impossible pairing, such as an NTSC monitor on an RGB output, does not compile.
 4. **Consumers.** These take frames and put them in a window, a thumbnail, a recorder, a PNG, or a test assertion. A window picks an output connector, then a frame provider.
 
-Frame providers decode signals to true-resolution BGRA (560×192 for Pocket2 composite and RGB, or whatever native width×height the input signal carries). A **Display Surface** layer (#1052) sits after signal decoding, on the subscriber side. Each subscriber applies a CRT surface (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), an LCD/LED surface (crisp true-resolution pixels), or a direct surface (headless pass-through, for example downscaled thumbnails). Optional GPU CRT display shaders (phosphor glow, curvature, shadow mask, presets) are #1054 and plug into the same `IDisplaySurface` boundary; the design is [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md). Streaming (#738 / #987) is planned at that true-resolution boundary so a CRT window, an LCD window, and a live thumbnail can each choose their own surface presentation.
+Frame providers decode signals to true-resolution BGRA (560×192 for Pocket2 composite and RGB, or whatever native width×height the input signal carries). A **Display Surface** layer (#1052) sits after signal decoding, on the subscriber side. Each subscriber applies a CRT surface (scanline doubling, optional scanline gaps, phosphor softening, brightness and fine-tuning dials), an LCD/LED surface (crisp true-resolution pixels), or a direct surface (headless pass-through, for example downscaled thumbnails). Optional GPU CRT display shaders (phosphor glow, curvature, shadow mask, presets) are #1054 and plug into the same `IDisplaySurface` boundary; the design is [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md). Streaming (#738 / #987) sits at that true-resolution boundary so a CRT window, an LCD window, and a live thumbnail can each choose their own surface presentation. The decode-location decision and the `BPEVSTR1` layout are [`specs/video/Streamable Video Signals and Frames Specification.md`](specs/video/Streamable%20Video%20Signals%20and%20Frames%20Specification.md).
 
 **None of these layers runs on the emulator thread.** The hot thread does two cheap things:
 
@@ -930,7 +930,7 @@ Decisions for the REPL commands (Josh, 2026-12-21):
 
 The headless host uses the same outputs, providers, and PNG writer as `video screenshot`. No Avalonia is loaded.
 
-Host presentation contracts already exist in `src/BadMango.Emulator.Host.Contracts/Presentation/`: `HostBgraFrame`, `HostCompositeSignal`, `HostMonitorChoice`, `IHostPresentation`, and `IPresentationSubscription`, plus the related sample and state types. Their XML docs defer decode location and wire layout to #738. #738 specifies the streamable shape and where decode runs; #987 implements that shape. Streaming is planned at true resolution, ahead of the Display Surface (#1052), so each subscriber (a CRT window, an LCD/LED window, or a live thumbnail) chooses its own surface presentation. This PRD does not write the streaming spec; that belongs to #738.
+Host presentation contracts already exist in `src/BadMango.Emulator.Host.Contracts/Presentation/`: `HostBgraFrame`, `HostCompositeSignal`, `HostMonitorChoice`, `IHostPresentation`, and `IPresentationSubscription`, plus the related sample and state types. Their XML docs defer decode location and wire layout to #738. The streaming spec is [`specs/video/Streamable Video Signals and Frames Specification.md`](specs/video/Streamable%20Video%20Signals%20and%20Frames%20Specification.md): hybrid decode (raw signal always published; client-side decode is the interactive default; optional host default BGRA for thin clients), `BPEVSTR1` layout, and additive host-contract extensions. #987 implements that shape. Streaming sits at true resolution, ahead of the Display Surface (#1052), so each subscriber (a CRT window, an LCD/LED window, or a live thumbnail) chooses its own surface presentation.
 
 ### 11.4 Profile
 
@@ -957,6 +957,16 @@ Video recording and frame-exact agent traces need every frame. The main API stay
 - The recorder's own thread scans, generates signals, and provides frames from the pinned captures (through the same scanner, outputs, and providers), encodes, writes, and disposes the leases, which returns the slots to the pool.
 - If the spare pool is empty (the recorder fell behind), the pin fails, the frame is dropped and counted (`RecorderDroppedFrames`), and the emulator never waits.
 - The recorder is opt-in and off by default. Pinning is internal to the hub and the recorder; the public consumer API stays latest-frame only.
+
+### 11.7 Streamable signals and frames (#738 / #987)
+
+The host/client presentation stream uses the true-resolution boundary in §6. The normative design is [`specs/video/Streamable Video Signals and Frames Specification.md`](specs/video/Streamable%20Video%20Signals%20and%20Frames%20Specification.md). In short:
+
+- Hybrid decode: the host always publishes the raw composite or RGB signal; an interactive client decodes with its own monitor and provider options; the host may also publish a default true-resolution BGRA frame for thin clients.
+- The live layout is `BPEVSTR1`. `BPEVSIG1` stays the version 1 debugger dump and does not bump.
+- `DisplaySurfaceOptions`, `CrtShaderOptions`, and the GPU CRT shader pass stay on the subscriber. They are never baked into the stream.
+- `VideoWindow` and later `bpui` keep leasing from the hub unchanged. A shared-memory client attaches without blocking the emulator thread.
+- #987 implements the codec, the additive `Host.Contracts/Presentation/` extensions, and the round-trip tests. This PRD does not repeat the byte layout.
 
 ## 12. Layering and assemblies
 
@@ -1163,7 +1173,7 @@ None. Every question raised by this PRD so far is decided or deferred.
 
 | # | Item | Notes |
 |---|---|---|
-| Streaming | **#738 / #987** plan a streamable true-resolution shape so each subscriber can choose its own surface presentation. Host contracts already exist in `Host.Contracts/Presentation/`. | This PRD does not write the streaming spec. See §11.3. |
+| Streaming | **#738** specifies the streamable true-resolution shape and hybrid decode location. **#987** implements that shape. Host contracts already exist in `Host.Contracts/Presentation/`. | Design: [`specs/video/Streamable Video Signals and Frames Specification.md`](specs/video/Streamable%20Video%20Signals%20and%20Frames%20Specification.md). See §11.3. |
 | GPU CRT shaders | **#1054** plans optional GPU CRT display shaders (phosphor glow, curvature, shadow mask, presets) on the CRT Display Surface. | Design: [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md) (#460). See §4. |
 
 ## 18. Sources
@@ -1176,6 +1186,7 @@ None. Every question raised by this PRD so far is decided or deferred.
 - AppleWin issue #763, "PAL Color Monitor support": discussion of mixed-mode text fringing on NTSC versus PAL output, quoting Sather p. 8-16. <https://github.com/AppleWin/AppleWin/issues/763>
 - `specs/video/Apple II Video Display Specification.md` in this repository: mode memory layouts and timing.
 - `specs/video/GPU CRT Display Shaders Specification.md` in this repository: design for #1054 (GPU CRT glow, curvature, mask, and presets on the CRT Display Surface).
+- `specs/video/Streamable Video Signals and Frames Specification.md` in this repository: design for #738 / #987 (true-resolution stream layout, hybrid decode location, and host-contract mapping).
 - US patent 4,631,692, Video-7 RGB interface: mode-register clock, power-on state, and the four DHGR interpretations. <https://www.freepatentsonline.com/4631692.html>
 - Video-7 RGB-SL7 manual and Apple Extended 80-Column Text/AppleColor Card manual: mode sequences, F/B modes, text switches, and color names. See §8.2.7.
 - Apple IIgs Technical Note #63, Master Color Values: the RGB values used for the Video-7 color numbers in §8.2.6. <https://apple2.gs/technotes/tn/iigs/TN.IIGS.063.txt>
