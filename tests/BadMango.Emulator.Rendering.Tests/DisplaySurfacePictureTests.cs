@@ -136,17 +136,21 @@ public sealed class DisplaySurfacePictureTests
         DisplaySurfaceOptions crtOptions = WithDial(DisplaySurfaceOptions.DefaultCrt, dial);
         DisplaySurfaceOptions lcdOptions = WithDial(DisplaySurfaceOptions.DefaultLcdLed, dial);
         DisplaySurfaceOptions directOptions = WithDial(DisplaySurfaceOptions.DefaultDirect, dial);
-        uint[] crt = DisplaySurfaces.Apply(new CrtDisplaySurface(crtOptions), source, geometry, DisplayFrameHints.None, out _);
+        uint[] crt = DisplaySurfaces.Apply(new CrtDisplaySurface(crtOptions), source, geometry, DisplayFrameHints.None, out VideoFrameGeometry crtGeometry);
         uint[] lcd = DisplaySurfaces.Apply(new LcdLedDisplaySurface(lcdOptions), source, geometry, DisplayFrameHints.None, out _);
         uint[] direct = DisplaySurfaces.Apply(new DirectDisplaySurface(directOptions), source, geometry, DisplayFrameHints.None, out _);
         uint[] identityLcd = DisplaySurfaces.Apply(new LcdLedDisplaySurface(), source, geometry, DisplayFrameHints.None, out _);
+        uint[] identityCrt = DisplaySurfaces.Apply(new CrtDisplaySurface(), source, geometry, DisplayFrameHints.None, out _);
+        uint[] crtLit = FirstCopies(crt, crtGeometry);
 
         Assert.Multiple(() =>
         {
             Assert.That(lcd, Is.Not.EqualTo(identityLcd));
+            Assert.That(crt, Is.Not.EqualTo(identityCrt));
             Assert.That(direct, Is.EqualTo(source));
-            Assert.That(crt[0], Is.EqualTo(lcd[0]));
+            Assert.That(crtLit, Is.EqualTo(lcd));
             Assert.That(ExpectedDirection(dial, source, lcd), Is.True);
+            Assert.That(ExpectedDirection(dial, source, crtLit), Is.True);
         });
     }
 
@@ -197,4 +201,15 @@ public sealed class DisplaySurfacePictureTests
     }
 
     private static uint Channel(uint pixel, int shift) => (pixel >> shift) & 0xFFu;
+
+    private static uint[] FirstCopies(uint[] crt, VideoFrameGeometry geometry)
+    {
+        var lit = new uint[geometry.Width * (geometry.Height / 2)];
+        for (int y = 0; y < geometry.Height / 2; y++)
+        {
+            Array.Copy(crt, y * 2 * geometry.Stride, lit, y * geometry.Width, geometry.Width);
+        }
+
+        return lit;
+    }
 }
