@@ -1528,9 +1528,9 @@ public partial class VideoWindow : Window
         appliedScreenContainerColor = bgra;
         screenContainerBrush.Color = Color.FromArgb(
             (byte)(bgra >> 24),
-            (byte)bgra,
+            (byte)(bgra >> 16),
             (byte)(bgra >> 8),
-            (byte)(bgra >> 16));
+            (byte)bgra);
     }
 
     private void UpdateWindowSize()

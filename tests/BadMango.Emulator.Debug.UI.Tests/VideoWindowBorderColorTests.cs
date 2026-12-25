@@ -87,7 +87,7 @@ public sealed class VideoWindowBorderColorTests
         Dispatcher.UIThread.RunJobs();
         Assume.That(window.IsDisplayBlank, Is.False);
 
-        Color expected = Color.FromRgb(0xCC, 0x66, 0x33);
+        Color expected = Color.FromRgb(0x33, 0x66, 0xCC);
         Border topBar = window.FindControl<Border>("TopControlBar")!;
         Border options = window.FindControl<Border>("DisplayOptionsPanel")!;
         Assert.Multiple(() =>
