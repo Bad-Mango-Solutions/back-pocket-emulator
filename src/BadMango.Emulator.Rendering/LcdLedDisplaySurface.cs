@@ -61,16 +61,18 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
     public LcdLedDisplaySurface With(DisplaySurfaceOptions selection) => new(selection);
 
     /// <inheritdoc />
-    public int GetPresentedPixelAspectY(int sourcePixelAspectY = 2)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourcePixelAspectY);
-        return sourcePixelAspectY;
-    }
+    public (int PixelAspectX, int PixelAspectY) GetPresentedPixelAspect(
+        int sourcePixelAspectX = 1,
+        int sourcePixelAspectY = 2) =>
+        DisplaySurfaces.PresentedSourcePixelAspect(sourcePixelAspectX, sourcePixelAspectY);
 
     /// <inheritdoc />
-    public VideoFrameGeometry GetOutputGeometry(VideoFrameGeometry source, int sourcePixelAspectY = 2)
+    public VideoFrameGeometry GetOutputGeometry(
+        VideoFrameGeometry source,
+        int sourcePixelAspectX = 1,
+        int sourcePixelAspectY = 2)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourcePixelAspectY);
+        DisplaySurfaces.RequirePixelAspect(sourcePixelAspectX, sourcePixelAspectY);
         return source;
     }
 
@@ -80,11 +82,12 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
         VideoFrameGeometry sourceGeometry,
         DisplayFrameHints hints,
         Span<uint> destination,
+        int sourcePixelAspectX = 1,
         int sourcePixelAspectY = 2)
     {
         ArgumentNullException.ThrowIfNull(hints);
         _ = hints;
-        VideoFrameGeometry destinationGeometry = GetOutputGeometry(sourceGeometry, sourcePixelAspectY);
+        VideoFrameGeometry destinationGeometry = GetOutputGeometry(sourceGeometry, sourcePixelAspectX, sourcePixelAspectY);
         DisplaySurfaceMath.RequireBuffers(source, sourceGeometry, destination, destinationGeometry);
         CopyWithOptions(source, sourceGeometry, destination, configured);
     }

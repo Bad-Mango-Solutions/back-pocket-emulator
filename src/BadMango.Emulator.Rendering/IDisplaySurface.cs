@@ -13,8 +13,8 @@ using BadMango.Emulator.Devices;
 /// Implementations are subscriber-side. The GPU CRT shader pass (#1054) runs after a
 /// CRT surface without changing decoder geometry or <see cref="DisplaySurfaceOptions"/>.
 /// Native frame dimensions come from the source geometry; this layer never assumes
-/// 560×192. Presented geometry and the presented pixel-aspect multiplier come from
-/// both the surface and the source pixel aspect ratio (PAR) hint.
+/// 560×192. Presented geometry and the presented pixel aspect ratio come from both
+/// the surface and the source <c>PixelAspectX : PixelAspectY</c> PAR pair.
 /// </remarks>
 public interface IDisplaySurface
 {
@@ -34,31 +34,45 @@ public interface IDisplaySurface
     DisplaySurfaceOptions Options { get; }
 
     /// <summary>
-    /// Gets the presented pixel aspect ratio multiplier for <paramref name="sourcePixelAspectY"/>.
+    /// Gets the presented pixel aspect ratio pair for the source PAR hint.
     /// </summary>
+    /// <param name="sourcePixelAspectX">
+    /// Horizontal term of the source pixel aspect ratio (PAR) hint. Together with
+    /// <paramref name="sourcePixelAspectY"/> this is the <c>X:Y</c> shape of one source
+    /// pixel, not the whole visible display aspect ratio (DAR) such as 4:3 or 16:9.
+    /// </param>
     /// <param name="sourcePixelAspectY">
-    /// Source pixel aspect ratio (PAR) hint: the vertical-to-horizontal shape of one source
-    /// pixel. <c>2</c> is 1:2 non-square dots; <c>1</c> is square 1:1 pixels. This is not
-    /// the whole visible display aspect ratio (DAR) such as 4:3 or 16:9.
+    /// Vertical term of the source pixel aspect ratio (PAR) hint. Together with
+    /// <paramref name="sourcePixelAspectX"/> this is the <c>X:Y</c> shape of one source
+    /// pixel, not the whole visible display aspect ratio (DAR).
     /// </param>
     /// <returns>
-    /// The vertical stretch a presenter applies to the presented pixels. CRT doubling
-    /// already compensates a source PAR of 2, so CRT returns 1. LCD/LED returns the
-    /// source PAR so a 1:2 frame stretches to the same picture area. Direct returns 1.
+    /// The presented <c>PixelAspectX : PixelAspectY</c> pair a presenter applies to the
+    /// presented pixels. CRT doubling of a 1:2 source yields <c>(1, 1)</c>. LCD/LED
+    /// returns the source pair so a 1:2 frame stretches to the same picture area.
+    /// Direct returns <c>(1, 1)</c>.
     /// </returns>
-    int GetPresentedPixelAspectY(int sourcePixelAspectY = 2);
+    (int PixelAspectX, int PixelAspectY) GetPresentedPixelAspect(
+        int sourcePixelAspectX = 1,
+        int sourcePixelAspectY = 2);
 
     /// <summary>
     /// Gets the pixel geometry <see cref="Present"/> will write for <paramref name="source"/>.
     /// </summary>
     /// <param name="source">The true-resolution decoded geometry.</param>
+    /// <param name="sourcePixelAspectX">
+    /// Horizontal term of the source pixel aspect ratio (PAR) hint. CRT doubles scanlines
+    /// only when <paramref name="sourcePixelAspectY"/> equals twice this value.
+    /// </param>
     /// <param name="sourcePixelAspectY">
-    /// Source pixel aspect ratio (PAR) hint: the vertical-to-horizontal shape of one source
-    /// pixel. CRT doubles scanlines only when this is <c>2</c>. This is not the whole
+    /// Vertical term of the source pixel aspect ratio (PAR) hint. This is not the whole
     /// visible display aspect ratio (DAR).
     /// </param>
     /// <returns>The presented width, height, and stride.</returns>
-    VideoFrameGeometry GetOutputGeometry(VideoFrameGeometry source, int sourcePixelAspectY = 2);
+    VideoFrameGeometry GetOutputGeometry(
+        VideoFrameGeometry source,
+        int sourcePixelAspectX = 1,
+        int sourcePixelAspectY = 2);
 
     /// <summary>
     /// Writes the presented frame for <paramref name="source"/>.
@@ -67,9 +81,12 @@ public interface IDisplaySurface
     /// <param name="sourceGeometry">The decoded geometry.</param>
     /// <param name="hints">Optional text-fetch metadata for CRT phosphor softening.</param>
     /// <param name="destination">The presented destination pixels.</param>
+    /// <param name="sourcePixelAspectX">
+    /// Horizontal term of the source pixel aspect ratio (PAR) hint. CRT doubles scanlines
+    /// only when <paramref name="sourcePixelAspectY"/> equals twice this value.
+    /// </param>
     /// <param name="sourcePixelAspectY">
-    /// Source pixel aspect ratio (PAR) hint: the vertical-to-horizontal shape of one source
-    /// pixel. CRT doubles scanlines only when this is <c>2</c>. This is not the whole
+    /// Vertical term of the source pixel aspect ratio (PAR) hint. This is not the whole
     /// visible display aspect ratio (DAR).
     /// </param>
     void Present(
@@ -77,5 +94,6 @@ public interface IDisplaySurface
         VideoFrameGeometry sourceGeometry,
         DisplayFrameHints hints,
         Span<uint> destination,
+        int sourcePixelAspectX = 1,
         int sourcePixelAspectY = 2);
 }

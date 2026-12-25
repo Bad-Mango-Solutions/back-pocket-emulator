@@ -9,22 +9,23 @@ using System.Buffers;
 using BadMango.Emulator.Devices;
 
 /// <summary>
-/// CRT Display Surface. Doubles each scanline when the source pixel aspect ratio is 2
-/// and applies optional gaps, phosphor softening, and the shared picture dials.
+/// CRT Display Surface. Doubles each scanline when the source pixel aspect ratio is
+/// 1:2 and applies optional gaps, phosphor softening, and the shared picture dials.
 /// </summary>
 /// <remarks>
-/// Default options keep the previous window appearance for a source pixel aspect ratio
-/// of 2: each true-resolution line is written twice, gaps stay off, RGB text fetches
+/// Default options keep the previous window appearance for a source PAR of 1:2:
+/// each true-resolution line is written twice, gaps stay off, RGB text fetches
 /// soften pure black and white, and every picture dial stays at its neutral pass-through.
-/// A square-pixel source (pixel aspect ratio 1) keeps native height; cosmetics still
-/// apply to the undoubled lines. The optional GPU CRT shader pass (#1054) runs after
-/// this surface and receives the already-adjusted CRT image, doubled or not.
-/// Picture dials apply in the order documented on <see cref="DisplaySurfaceMath"/>.
+/// Any other source PAR, including 1:1 square, 2:1 wide, and 5:6 fractional pixels,
+/// keeps native height; cosmetics still apply to the undoubled lines. The optional
+/// GPU CRT shader pass (#1054) runs after this surface and receives the already-adjusted
+/// CRT image, doubled or not. Picture dials apply in the order documented on
+/// <see cref="DisplaySurfaceMath"/>.
 /// </remarks>
 public sealed class CrtDisplaySurface : IDisplaySurface
 {
     /// <summary>
-    /// How many output rows each source scanline becomes when the source pixel aspect ratio is 2.
+    /// How many output rows each source scanline becomes when the source PAR is 1:2.
     /// </summary>
     public const int ScanlineRepeat = 2;
 
@@ -68,15 +69,22 @@ public sealed class CrtDisplaySurface : IDisplaySurface
     public CrtDisplaySurface With(DisplaySurfaceOptions selection) => new(selection);
 
     /// <inheritdoc />
-    public int GetPresentedPixelAspectY(int sourcePixelAspectY = 2)
+    public (int PixelAspectX, int PixelAspectY) GetPresentedPixelAspect(
+        int sourcePixelAspectX = 1,
+        int sourcePixelAspectY = 2)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourcePixelAspectY);
-        return 1;
+        DisplaySurfaces.RequirePixelAspect(sourcePixelAspectX, sourcePixelAspectY);
+        bool squarePresented = ScanlineRepeatFor(sourcePixelAspectX, sourcePixelAspectY) == ScanlineRepeat
+            || sourcePixelAspectX == sourcePixelAspectY;
+        return squarePresented ? (1, 1) : (sourcePixelAspectX, sourcePixelAspectY);
     }
 
     /// <inheritdoc />
-    public VideoFrameGeometry GetOutputGeometry(VideoFrameGeometry source, int sourcePixelAspectY = 2) =>
-        new(source.Width, checked(source.Height * ScanlineRepeatFor(sourcePixelAspectY)), source.Stride);
+    public VideoFrameGeometry GetOutputGeometry(
+        VideoFrameGeometry source,
+        int sourcePixelAspectX = 1,
+        int sourcePixelAspectY = 2) =>
+        new(source.Width, checked(source.Height * ScanlineRepeatFor(sourcePixelAspectX, sourcePixelAspectY)), source.Stride);
 
     /// <inheritdoc />
     public void Present(
@@ -84,11 +92,12 @@ public sealed class CrtDisplaySurface : IDisplaySurface
         VideoFrameGeometry sourceGeometry,
         DisplayFrameHints hints,
         Span<uint> destination,
+        int sourcePixelAspectX = 1,
         int sourcePixelAspectY = 2)
     {
         ArgumentNullException.ThrowIfNull(hints);
-        int repeat = ScanlineRepeatFor(sourcePixelAspectY);
-        VideoFrameGeometry destinationGeometry = GetOutputGeometry(sourceGeometry, sourcePixelAspectY);
+        int repeat = ScanlineRepeatFor(sourcePixelAspectX, sourcePixelAspectY);
+        VideoFrameGeometry destinationGeometry = GetOutputGeometry(sourceGeometry, sourcePixelAspectX, sourcePixelAspectY);
         DisplaySurfaceMath.RequireBuffers(source, sourceGeometry, destination, destinationGeometry);
         int width = sourceGeometry.Width;
         bool soften = configured.PhosphorSoftening
@@ -121,10 +130,10 @@ public sealed class CrtDisplaySurface : IDisplaySurface
         return selection;
     }
 
-    private static int ScanlineRepeatFor(int sourcePixelAspectY)
+    private static int ScanlineRepeatFor(int sourcePixelAspectX, int sourcePixelAspectY)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourcePixelAspectY);
-        return sourcePixelAspectY == 2 ? ScanlineRepeat : 1;
+        DisplaySurfaces.RequirePixelAspect(sourcePixelAspectX, sourcePixelAspectY);
+        return sourcePixelAspectY == checked(sourcePixelAspectX * 2) ? ScanlineRepeat : 1;
     }
 
     private void WritePresentedPixel(

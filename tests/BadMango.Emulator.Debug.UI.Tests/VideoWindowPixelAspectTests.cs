@@ -47,7 +47,9 @@ public sealed class VideoWindowPixelAspectTests
 
         Assert.Multiple(() =>
         {
+            Assert.That(window.PresentedWidth, Is.EqualTo(560));
             Assert.That(window.PresentedHeight, Is.EqualTo(192));
+            Assert.That(window.PictureWidth, Is.EqualTo(560 * 2));
             Assert.That(window.PictureHeight, Is.EqualTo(crtPictureHeight));
             Assert.That(crtPictureHeight, Is.EqualTo(384 * 2));
         });
@@ -61,7 +63,7 @@ public sealed class VideoWindowPixelAspectTests
     [AvaloniaTest]
     public void SquarePixelSource_DoesNotStretchVertically()
     {
-        using var output = new SquarePixelRgbOutput();
+        using var output = new PixelAspectRgbOutput(1, 1);
         var machine = new Mock<IMachine>();
         machine.SetupGet(m => m.State).Returns(MachineState.Stopped);
         machine.Setup(m => m.GetComponents<IVideoOutput>()).Returns([output]);
@@ -81,6 +83,7 @@ public sealed class VideoWindowPixelAspectTests
             Assert.That(window.SurfaceKind, Is.EqualTo(DisplaySurfaceKind.Crt));
             Assert.That(window.PresentedWidth, Is.EqualTo(4));
             Assert.That(window.PresentedHeight, Is.EqualTo(2));
+            Assert.That(window.PictureWidth, Is.EqualTo(4 * 2));
             Assert.That(window.PictureHeight, Is.EqualTo(2 * 2));
         });
 
@@ -91,21 +94,101 @@ public sealed class VideoWindowPixelAspectTests
         Assert.Multiple(() =>
         {
             Assert.That(window.PresentedHeight, Is.EqualTo(2));
+            Assert.That(window.PictureWidth, Is.EqualTo(4 * 2));
             Assert.That(window.PictureHeight, Is.EqualTo(2 * 2));
         });
 
         window.Close();
     }
 
-    private sealed class SquarePixelRgbOutput : IVideoSignalSource<IRgbSignal>, IDisposable
+    /// <summary>
+    /// A wide 2:1 source stretches picture width and keeps native CRT height.
+    /// </summary>
+    [AvaloniaTest]
+    public void WidePixelSource_StretchesPictureWidth()
+    {
+        using var output = new PixelAspectRgbOutput(2, 1);
+        var machine = new Mock<IMachine>();
+        machine.SetupGet(m => m.State).Returns(MachineState.Stopped);
+        machine.Setup(m => m.GetComponents<IVideoOutput>()).Returns([output]);
+        machine.Setup(m => m.GetComponent<VideoProfileDefaults>())
+            .Returns(new VideoProfileDefaults("rgb", "rgb"));
+        machine.Setup(m => m.GetComponent<IKeyboardInput>()).Returns((IKeyboardInput?)null);
+        machine.Setup(m => m.GetComponent<EmulatorKeyboardDevice>()).Returns((EmulatorKeyboardDevice?)null);
+
+        var window = new VideoWindow();
+        window.AttachMachine(machine.Object);
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        Assert.That(window.IsDisplayBlank, Is.False);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(window.PresentedWidth, Is.EqualTo(4));
+            Assert.That(window.PresentedHeight, Is.EqualTo(2));
+            Assert.That(window.PictureWidth, Is.EqualTo(4 * 2 * 2));
+            Assert.That(window.PictureHeight, Is.EqualTo(2 * 2));
+        });
+
+        window.SetSurfaceKind(DisplaySurfaceKind.LcdLed);
+        window.ForceRedraw();
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(window.PresentedHeight, Is.EqualTo(2));
+            Assert.That(window.PictureWidth, Is.EqualTo(4 * 2 * 2));
+            Assert.That(window.PictureHeight, Is.EqualTo(2 * 2));
+        });
+
+        window.Close();
+    }
+
+    /// <summary>
+    /// A fractional 5:6 source sizes the picture from the presented PAR pair.
+    /// </summary>
+    [AvaloniaTest]
+    public void FractionalPixelSource_SizesPictureFromPresentedPair()
+    {
+        using var output = new PixelAspectRgbOutput(5, 6);
+        var machine = new Mock<IMachine>();
+        machine.SetupGet(m => m.State).Returns(MachineState.Stopped);
+        machine.Setup(m => m.GetComponents<IVideoOutput>()).Returns([output]);
+        machine.Setup(m => m.GetComponent<VideoProfileDefaults>())
+            .Returns(new VideoProfileDefaults("rgb", "rgb"));
+        machine.Setup(m => m.GetComponent<IKeyboardInput>()).Returns((IKeyboardInput?)null);
+        machine.Setup(m => m.GetComponent<EmulatorKeyboardDevice>()).Returns((EmulatorKeyboardDevice?)null);
+
+        var window = new VideoWindow();
+        window.AttachMachine(machine.Object);
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        Assert.That(window.IsDisplayBlank, Is.False);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(window.PresentedWidth, Is.EqualTo(4));
+            Assert.That(window.PresentedHeight, Is.EqualTo(2));
+            Assert.That(window.PictureWidth, Is.EqualTo(4 * 5 * 2));
+            Assert.That(window.PictureHeight, Is.EqualTo(2 * 6 * 2));
+        });
+
+        window.Close();
+    }
+
+    private sealed class PixelAspectRgbOutput : IVideoSignalSource<IRgbSignal>, IDisposable
     {
         private const int Width = 4;
         private const int Height = 2;
         private readonly VideoLeasePool pool;
         private readonly uint[] pixels = new uint[Width * Height];
+        private readonly int pixelAspectX;
+        private readonly int pixelAspectY;
 
-        internal SquarePixelRgbOutput()
+        internal PixelAspectRgbOutput(int pixelAspectX, int pixelAspectY)
         {
+            this.pixelAspectX = pixelAspectX;
+            this.pixelAspectY = pixelAspectY;
             pool = new VideoLeasePool(3, pixels.Length, Logger.None);
             Array.Fill(pixels, 0xFF336699u);
         }
@@ -148,7 +231,7 @@ public sealed class VideoWindowPixelAspectTests
         public bool TryAcquireLatestFrame(IFrameProvider<IRgbSignal> provider, out VideoFrame frame)
         {
             ArgumentNullException.ThrowIfNull(provider);
-            return pool.TryAcquireFrame(1, 1, Width, Height, Width, pixels, out frame, 0xFF000000, 1);
+            return pool.TryAcquireFrame(1, 1, Width, Height, Width, pixels, out frame, 0xFF000000, pixelAspectX, pixelAspectY);
         }
 
         public void Dispose()

@@ -288,6 +288,8 @@ public class VideoLeaseSafetyTests
 
         public uint BorderColor => 0xFF000000;
 
+        public int PixelAspectX => 1;
+
         public int PixelAspectY => 2;
     }
 

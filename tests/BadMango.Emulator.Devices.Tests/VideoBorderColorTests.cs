@@ -154,6 +154,8 @@ public sealed class VideoBorderColorTests
 
         public uint BorderColor { get; }
 
+        public int PixelAspectX => 1;
+
         public int PixelAspectY => 2;
 
         public void SetPublication(ulong sequence, ulong cycle)

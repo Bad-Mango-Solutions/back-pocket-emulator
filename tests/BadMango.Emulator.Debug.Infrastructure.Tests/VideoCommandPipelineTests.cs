@@ -687,7 +687,7 @@ public sealed class VideoCommandPipelineTests
         public bool TryAcquireLatestFrame(IFrameProvider<IRgbSignal> provider, out VideoFrame frame)
         {
             ArgumentNullException.ThrowIfNull(provider);
-            return pool.TryAcquireFrame(1, 1, Width, Height, Width, pixels, out frame, 0xFF000000, 1);
+            return pool.TryAcquireFrame(1, 1, Width, Height, Width, pixels, out frame, 0xFF000000, 1, 1);
         }
 
         public void Dispose()

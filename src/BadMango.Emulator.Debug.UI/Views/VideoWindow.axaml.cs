@@ -1435,18 +1435,21 @@ public partial class VideoWindow : Window
         DisplayFrameHints hints = acquireFrameVisitor.Hints;
         hintBuffer = acquireFrameVisitor.HintBuffer;
         var sourceGeometry = new VideoFrameGeometry(frame.Info.Width, frame.Info.Height, frame.Info.Stride);
+        int sourcePixelAspectX = frame.Info.PixelAspectX;
         int sourcePixelAspectY = frame.Info.PixelAspectY;
-        VideoFrameGeometry presentedGeometry = surface.GetOutputGeometry(sourceGeometry, sourcePixelAspectY);
+        VideoFrameGeometry presentedGeometry = surface.GetOutputGeometry(sourceGeometry, sourcePixelAspectX, sourcePixelAspectY);
         int presentedLength = checked(presentedGeometry.Stride * presentedGeometry.Height);
         if (surfaceBuffer.Length < presentedLength)
         {
             surfaceBuffer = new uint[presentedLength];
         }
 
-        surface.Present(frame.Pixels.Span, sourceGeometry, hints, surfaceBuffer, sourcePixelAspectY);
+        surface.Present(frame.Pixels.Span, sourceGeometry, hints, surfaceBuffer, sourcePixelAspectX, sourcePixelAspectY);
         EnsurePresenterSize(presentedGeometry.Width, presentedGeometry.Height);
-        int pictureWidth = presentedGeometry.Width;
-        int pictureHeight = presentedGeometry.Height * surface.GetPresentedPixelAspectY(sourcePixelAspectY);
+        (int presentedPixelAspectX, int presentedPixelAspectY) =
+            surface.GetPresentedPixelAspect(sourcePixelAspectX, sourcePixelAspectY);
+        int pictureWidth = checked(presentedGeometry.Width * presentedPixelAspectX);
+        int pictureHeight = checked(presentedGeometry.Height * presentedPixelAspectY);
         if (pictureWidth != presentedPictureWidth || pictureHeight != presentedPictureHeight)
         {
             presentedPictureWidth = pictureWidth;

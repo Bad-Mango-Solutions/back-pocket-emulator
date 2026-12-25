@@ -109,7 +109,16 @@ public sealed class Composite560Signal : ICompositeSignal, ISignalPublication, I
     public uint BorderColor => 0xFF000000;
 
     /// <summary>
-    /// Gets the source pixel aspect ratio (PAR) hint for one composite dot.
+    /// Gets the horizontal term of the source pixel aspect ratio (PAR) hint for one composite dot.
+    /// </summary>
+    /// <value>
+    /// <c>1</c>: Pocket2e composite dots are 1:2. This is the shape of a single pixel,
+    /// not the whole visible display aspect ratio.
+    /// </value>
+    public int PixelAspectX => 1;
+
+    /// <summary>
+    /// Gets the vertical term of the source pixel aspect ratio (PAR) hint for one composite dot.
     /// </summary>
     /// <value>
     /// <c>2</c>: Pocket2e composite dots are 1:2, twice as tall as they are wide.

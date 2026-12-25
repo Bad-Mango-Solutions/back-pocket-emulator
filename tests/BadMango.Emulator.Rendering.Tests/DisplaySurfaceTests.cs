@@ -97,7 +97,7 @@ public sealed class DisplaySurfaceTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(surface.GetPresentedPixelAspectY(2), Is.EqualTo(2));
+            Assert.That(surface.GetPresentedPixelAspect(1, 2), Is.EqualTo((1, 2)));
             Assert.That(output, Is.EqualTo(geometry));
             Assert.That(presented, Is.EqualTo(source));
         });
@@ -218,21 +218,21 @@ public sealed class DisplaySurfaceTests
         var crt = new CrtDisplaySurface();
         var lcd = new LcdLedDisplaySurface();
         var direct = new DirectDisplaySurface();
-        uint[] crtPresented = DisplaySurfaces.Apply(crt, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry crtGeometry, 2);
-        uint[] lcdPresented = DisplaySurfaces.Apply(lcd, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry lcdGeometry, 2);
-        uint[] directPresented = DisplaySurfaces.Apply(direct, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry directGeometry, 2);
+        uint[] crtPresented = DisplaySurfaces.Apply(crt, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry crtGeometry, 1, 2);
+        uint[] lcdPresented = DisplaySurfaces.Apply(lcd, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry lcdGeometry, 1, 2);
+        uint[] directPresented = DisplaySurfaces.Apply(direct, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry directGeometry, 1, 2);
 
         Assert.Multiple(() =>
         {
             Assert.That(crtGeometry.Height, Is.EqualTo(4));
-            Assert.That(crt.GetPresentedPixelAspectY(2), Is.EqualTo(1));
+            Assert.That(crt.GetPresentedPixelAspect(1, 2), Is.EqualTo((1, 1)));
             Assert.That(crtPresented[0], Is.EqualTo(source[0]));
             Assert.That(crtPresented[4], Is.EqualTo(source[0]));
             Assert.That(lcdGeometry, Is.EqualTo(sourceGeometry));
-            Assert.That(lcd.GetPresentedPixelAspectY(2), Is.EqualTo(2));
+            Assert.That(lcd.GetPresentedPixelAspect(1, 2), Is.EqualTo((1, 2)));
             Assert.That(lcdPresented, Is.EqualTo(source));
             Assert.That(directGeometry, Is.EqualTo(sourceGeometry));
-            Assert.That(direct.GetPresentedPixelAspectY(2), Is.EqualTo(1));
+            Assert.That(direct.GetPresentedPixelAspect(1, 2), Is.EqualTo((1, 1)));
             Assert.That(directPresented, Is.EqualTo(source));
         });
     }
@@ -249,23 +249,75 @@ public sealed class DisplaySurfaceTests
         var crt = new CrtDisplaySurface();
         var lcd = new LcdLedDisplaySurface();
         var direct = new DirectDisplaySurface();
-        uint[] crtPresented = DisplaySurfaces.Apply(crt, source, sourceGeometry, hints, out VideoFrameGeometry crtGeometry, 1);
-        uint[] lcdPresented = DisplaySurfaces.Apply(lcd, source, sourceGeometry, hints, out VideoFrameGeometry lcdGeometry, 1);
-        uint[] directPresented = DisplaySurfaces.Apply(direct, source, sourceGeometry, hints, out VideoFrameGeometry directGeometry, 1);
+        uint[] crtPresented = DisplaySurfaces.Apply(crt, source, sourceGeometry, hints, out VideoFrameGeometry crtGeometry, 1, 1);
+        uint[] lcdPresented = DisplaySurfaces.Apply(lcd, source, sourceGeometry, hints, out VideoFrameGeometry lcdGeometry, 1, 1);
+        uint[] directPresented = DisplaySurfaces.Apply(direct, source, sourceGeometry, hints, out VideoFrameGeometry directGeometry, 1, 1);
 
         Assert.Multiple(() =>
         {
-            Assert.That(crt.GetOutputGeometry(sourceGeometry, 1).Height, Is.EqualTo(2));
+            Assert.That(crt.GetOutputGeometry(sourceGeometry, 1, 1).Height, Is.EqualTo(2));
             Assert.That(crtGeometry.Height, Is.EqualTo(2));
-            Assert.That(crt.GetPresentedPixelAspectY(1), Is.EqualTo(1));
+            Assert.That(crt.GetPresentedPixelAspect(1, 1), Is.EqualTo((1, 1)));
             Assert.That(crtPresented[0], Is.EqualTo(DisplayColors.Black));
             Assert.That(crtPresented[1], Is.EqualTo(DisplayColors.WhitePhosphor));
             Assert.That(lcdGeometry, Is.EqualTo(sourceGeometry));
-            Assert.That(lcd.GetPresentedPixelAspectY(1), Is.EqualTo(1));
+            Assert.That(lcd.GetPresentedPixelAspect(1, 1), Is.EqualTo((1, 1)));
             Assert.That(lcdPresented, Is.EqualTo(source));
             Assert.That(directGeometry, Is.EqualTo(sourceGeometry));
-            Assert.That(direct.GetPresentedPixelAspectY(1), Is.EqualTo(1));
+            Assert.That(direct.GetPresentedPixelAspect(1, 1), Is.EqualTo((1, 1)));
             Assert.That(directPresented, Is.EqualTo(source));
+        });
+    }
+
+    /// <summary>
+    /// Wide 2:1 and fractional 5:6 source PAR pairs keep native CRT height and present the source pair.
+    /// </summary>
+    /// <param name="pixelAspectX">Horizontal source PAR term.</param>
+    /// <param name="pixelAspectY">Vertical source PAR term.</param>
+    [TestCase(2, 1)]
+    [TestCase(5, 6)]
+    public void SourcePixelAspectPair_WideAndFractional_KeepNativeCrtHeight(int pixelAspectX, int pixelAspectY)
+    {
+        var sourceGeometry = new VideoFrameGeometry(4, 2, 4);
+        uint[] source = [1, 2, 3, 4, 5, 6, 7, 8];
+        var crt = new CrtDisplaySurface();
+        var lcd = new LcdLedDisplaySurface();
+        var direct = new DirectDisplaySurface();
+        DisplaySurfaces.Apply(crt, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry crtGeometry, pixelAspectX, pixelAspectY);
+        DisplaySurfaces.Apply(lcd, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry lcdGeometry, pixelAspectX, pixelAspectY);
+        DisplaySurfaces.Apply(direct, source, sourceGeometry, DisplayFrameHints.None, out VideoFrameGeometry directGeometry, pixelAspectX, pixelAspectY);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(crtGeometry, Is.EqualTo(sourceGeometry));
+            Assert.That(crt.GetPresentedPixelAspect(pixelAspectX, pixelAspectY), Is.EqualTo((pixelAspectX, pixelAspectY)));
+            Assert.That(lcdGeometry, Is.EqualTo(sourceGeometry));
+            Assert.That(lcd.GetPresentedPixelAspect(pixelAspectX, pixelAspectY), Is.EqualTo((pixelAspectX, pixelAspectY)));
+            Assert.That(directGeometry, Is.EqualTo(sourceGeometry));
+            Assert.That(direct.GetPresentedPixelAspect(pixelAspectX, pixelAspectY), Is.EqualTo((1, 1)));
+        });
+    }
+
+    /// <summary>
+    /// Square-pixel CRT with scanline gaps keeps native height, leaves even rows unchanged,
+    /// and darkens odd rows.
+    /// </summary>
+    [Test]
+    public void Crt_SquarePixelAspect_ScanlineGaps_DarkenOddRowsWithoutChangingHeight()
+    {
+        uint[] source = [0xFF336699, 0xFF336699, 0xFF336699, 0xFF336699];
+        var geometry = new VideoFrameGeometry(2, 2, 2);
+        var surface = new CrtDisplaySurface(DisplaySurfaceOptions.DefaultCrt with { ScanlineGaps = true });
+        uint[] presented = DisplaySurfaces.Apply(surface, source, geometry, DisplayFrameHints.None, out VideoFrameGeometry output, 1, 1);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(output.Height, Is.EqualTo(2));
+            Assert.That(presented[0], Is.EqualTo(source[0]));
+            Assert.That(presented[1], Is.EqualTo(source[1]));
+            Assert.That(presented[2], Is.Not.EqualTo(presented[0]));
+            Assert.That(presented[2] & 0x00FFFFFFu, Is.LessThan(presented[0] & 0x00FFFFFFu));
+            Assert.That(presented[3] & 0x00FFFFFFu, Is.LessThan(presented[1] & 0x00FFFFFFu));
         });
     }
 
@@ -330,6 +382,8 @@ public sealed class DisplaySurfaceTests
         public ulong Cycle => 0;
 
         public uint BorderColor => 0xFF000000;
+
+        public int PixelAspectX => 1;
 
         public int PixelAspectY => 2;
 

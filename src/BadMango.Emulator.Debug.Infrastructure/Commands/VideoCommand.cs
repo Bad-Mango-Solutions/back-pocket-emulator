@@ -1512,6 +1512,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             sourceGeometry,
             screenshotVisitor.Hints,
             out VideoFrameGeometry presentedGeometry,
+            frame.Info.PixelAspectX,
             frame.Info.PixelAspectY);
         byte[] png = PngWriter.Encode(presented, presentedGeometry.Width, presentedGeometry.Height, presentedGeometry.Stride);
         CommandResult written = WriteFile(path, png);

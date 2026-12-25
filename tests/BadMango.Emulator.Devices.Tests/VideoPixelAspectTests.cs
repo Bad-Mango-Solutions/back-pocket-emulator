@@ -22,17 +22,18 @@ using Serilog.Core;
 public sealed class VideoPixelAspectTests
 {
     /// <summary>
-    /// A default <see cref="VideoFrameInfo"/> reports pixel aspect ratio 2.
+    /// A default <see cref="VideoFrameInfo"/> reports pixel aspect ratio 1:2.
     /// </summary>
     [Test]
-    public void VideoFrameInfo_DefaultPixelAspectY_IsTwo()
+    public void VideoFrameInfo_DefaultPixelAspect_IsOneByTwo()
     {
         var info = new VideoFrameInfo(1, 2, 4, 2, 4);
+        Assert.That(info.PixelAspectX, Is.EqualTo(1));
         Assert.That(info.PixelAspectY, Is.EqualTo(2));
     }
 
     /// <summary>
-    /// Pocket2e composite and RGB signals report pixel aspect ratio 2, and decoded frames carry the same value.
+    /// Pocket2e composite and RGB signals report pixel aspect ratio 1:2, and decoded frames carry the same pair.
     /// </summary>
     [Test]
     public void Pocket2eSignalsAndDecodedFrames_ReportPixelAspectYTwo()
@@ -60,12 +61,19 @@ public sealed class VideoPixelAspectTests
         {
             Assert.Multiple(() =>
             {
+                Assert.That(compositeSignal.Signal.PixelAspectX, Is.EqualTo(1));
                 Assert.That(compositeSignal.Signal.PixelAspectY, Is.EqualTo(2));
+                Assert.That(rgbSignal.Signal.PixelAspectX, Is.EqualTo(1));
                 Assert.That(rgbSignal.Signal.PixelAspectY, Is.EqualTo(2));
+                Assert.That(new Composite560Signal().PixelAspectX, Is.EqualTo(1));
                 Assert.That(new Composite560Signal().PixelAspectY, Is.EqualTo(2));
+                Assert.That(new RgbSignal().PixelAspectX, Is.EqualTo(1));
                 Assert.That(new RgbSignal().PixelAspectY, Is.EqualTo(2));
+                Assert.That(compositeFrame.Info.PixelAspectX, Is.EqualTo(1));
                 Assert.That(compositeFrame.Info.PixelAspectY, Is.EqualTo(2));
+                Assert.That(ntscFrame.Info.PixelAspectX, Is.EqualTo(1));
                 Assert.That(ntscFrame.Info.PixelAspectY, Is.EqualTo(2));
+                Assert.That(rgbFrame.Info.PixelAspectX, Is.EqualTo(1));
                 Assert.That(rgbFrame.Info.PixelAspectY, Is.EqualTo(2));
             });
         }
@@ -79,7 +87,7 @@ public sealed class VideoPixelAspectTests
     public void SquarePixelAspectY_PropagatesThroughHubToSignalAndFrame()
     {
         (VideoDevice video, _) = CreateVideo();
-        var probe = new PixelAspectProbeOutput(1);
+        var probe = new PixelAspectProbeOutput(1, 1);
         using var hub = new VideoPipelineHub<Pocket2CapturedState>(
             video,
             new Pocket2VideoScanner(),
@@ -94,10 +102,59 @@ public sealed class VideoPixelAspectTests
         {
             Assert.Multiple(() =>
             {
+                Assert.That(signal.Signal.PixelAspectX, Is.EqualTo(1));
                 Assert.That(signal.Signal.PixelAspectY, Is.EqualTo(1));
+                Assert.That(frame.Info.PixelAspectX, Is.EqualTo(1));
                 Assert.That(frame.Info.PixelAspectY, Is.EqualTo(1));
                 Assert.That(frame.Info.Sequence, Is.EqualTo(signal.Signal.Sequence));
             });
+        }
+    }
+
+    /// <summary>
+    /// A test signal that reports a wide 2:1 pair reaches the published signal
+    /// and the decoded <see cref="VideoFrameInfo"/>.
+    /// </summary>
+    [Test]
+    public void WidePixelAspect_PropagatesThroughHubToSignalAndFrame()
+    {
+        (VideoDevice video, _) = CreateVideo();
+        var probe = new PixelAspectProbeOutput(2, 1);
+        using var hub = new VideoPipelineHub<Pocket2CapturedState>(
+            video,
+            new Pocket2VideoScanner(),
+            [probe],
+            Logger.None);
+        video.CaptureAndPublishForTest(12);
+
+        Assert.That(hub.TryAcquireSignal(probe, out SignalLease<PixelAspectProbeSignal> signal), Is.True);
+        Assert.That(hub.TryAcquireFrame(probe, new PixelAspectProbeFrameProvider(), out VideoFrame frame), Is.True);
+        using (signal)
+        using (frame)
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(signal.Signal.PixelAspectX, Is.EqualTo(2));
+                Assert.That(signal.Signal.PixelAspectY, Is.EqualTo(1));
+                Assert.That(frame.Info.PixelAspectX, Is.EqualTo(2));
+                Assert.That(frame.Info.PixelAspectY, Is.EqualTo(1));
+            });
+        }
+    }
+
+    /// <summary>
+    /// <see cref="VideoLeasePool"/> stores both PAR terms on a published frame.
+    /// </summary>
+    [Test]
+    public void VideoLeasePool_StoresPixelAspectPairOnPublishedFrame()
+    {
+        var pool = new VideoLeasePool(3, 8, Logger.None);
+        uint[] pixels = [1, 2, 3, 4, 5, 6, 7, 8];
+        Assert.That(pool.TryAcquireFrame(1, 1, 4, 2, 4, pixels, out VideoFrame frame, 0xFF000000, 5, 6), Is.True);
+        using (frame)
+        {
+            Assert.That(frame.Info.PixelAspectX, Is.EqualTo(5));
+            Assert.That(frame.Info.PixelAspectY, Is.EqualTo(6));
         }
     }
 
@@ -140,8 +197,9 @@ public sealed class VideoPixelAspectTests
 
     private sealed class PixelAspectProbeSignal : IVideoSignal, ISignalPublication
     {
-        public PixelAspectProbeSignal(int pixelAspectY)
+        public PixelAspectProbeSignal(int pixelAspectX, int pixelAspectY)
         {
+            PixelAspectX = pixelAspectX;
             PixelAspectY = pixelAspectY;
         }
 
@@ -150,6 +208,8 @@ public sealed class VideoPixelAspectTests
         public ulong Cycle { get; private set; }
 
         public uint BorderColor => 0xFF000000;
+
+        public int PixelAspectX { get; }
 
         public int PixelAspectY { get; }
 
@@ -162,16 +222,18 @@ public sealed class VideoPixelAspectTests
 
     private sealed class PixelAspectProbeOutput : IHubOutput
     {
+        private readonly int pixelAspectX;
         private readonly int pixelAspectY;
 
-        internal PixelAspectProbeOutput(int pixelAspectY)
+        internal PixelAspectProbeOutput(int pixelAspectX, int pixelAspectY)
         {
+            this.pixelAspectX = pixelAspectX;
             this.pixelAspectY = pixelAspectY;
         }
 
         public string Name => "pixel-aspect-probe";
 
-        public IVideoSignal CreateSignal() => new PixelAspectProbeSignal(pixelAspectY);
+        public IVideoSignal CreateSignal() => new PixelAspectProbeSignal(pixelAspectX, pixelAspectY);
 
         public void DispatchFrameReady(ulong sequence)
         {
