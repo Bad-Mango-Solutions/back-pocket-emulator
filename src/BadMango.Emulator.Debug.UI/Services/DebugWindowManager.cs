@@ -197,13 +197,21 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
     /// <inheritdoc />
     public async Task<bool> CloseWindowAsync(string windowType)
     {
-        if (!this.openWindows.TryRemove(windowType, out var window))
+        await this.showWindowGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            return false;
-        }
+            if (!this.openWindows.TryRemove(windowType, out var window))
+            {
+                return false;
+            }
 
-        await Dispatcher.UIThread.InvokeAsync(() => window.Close());
-        return true;
+            await Dispatcher.UIThread.InvokeAsync(() => window.Close());
+            return true;
+        }
+        finally
+        {
+            this.showWindowGate.Release();
+        }
     }
 
     /// <inheritdoc />
@@ -236,12 +244,20 @@ public class DebugWindowManager : IDebugWindowManager, IDisposable
     /// <inheritdoc />
     public async Task CloseAllWindowsAsync()
     {
-        var windowsToClose = this.openWindows.Values.ToList();
-        this.openWindows.Clear();
-
-        foreach (var window in windowsToClose)
+        await this.showWindowGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            await Dispatcher.UIThread.InvokeAsync(() => window.Close());
+            var windowsToClose = this.openWindows.Values.ToList();
+            this.openWindows.Clear();
+
+            foreach (var window in windowsToClose)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => window.Close());
+            }
+        }
+        finally
+        {
+            this.showWindowGate.Release();
         }
     }
 

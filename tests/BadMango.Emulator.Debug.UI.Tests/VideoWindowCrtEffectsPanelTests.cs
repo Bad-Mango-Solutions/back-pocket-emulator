@@ -304,7 +304,9 @@ public sealed class VideoWindowCrtEffectsPanelTests
         {
             Dispatcher.UIThread.RunJobs();
             window = TryGetOpenVideoWindow(windowManager);
-            if (work.IsCompleted && window is not null && window.ShaderOptions.GlowStrength == 0.10f)
+            if (work.IsCompleted
+                && window is not null
+                && CrtShaderOptions.StrengthToPercent(window.ShaderOptions.GlowStrength) == 10)
             {
                 break;
             }
@@ -338,6 +340,57 @@ public sealed class VideoWindowCrtEffectsPanelTests
         }
 
         Assert.That(close.IsCompletedSuccessfully, Is.True);
+    }
+
+    /// <summary>
+    /// A close issued after queued CRT updates leaves the video window closed.
+    /// </summary>
+    [AvaloniaTest]
+    public void CloseAfterQueuedCrtCommands_LeavesWindowClosed()
+    {
+        using var windowManager = new DebugWindowManager(null, null, null, new AlreadyRunningBootstrapper());
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        var command = new VideoCommand(windowManager);
+        var context = new DebugContext(new CommandDispatcher(), new StringWriter(), new StringWriter());
+        context.AttachMachine(fixture.Machine);
+
+        Task open = windowManager.ShowWindowAsync("Video", new VideoWindowContext { Machine = fixture.Machine });
+        PumpUntil(() => open.IsCompleted && windowManager.IsWindowOpen("Video"));
+        Assert.That(open.IsCompletedSuccessfully, Is.True);
+        Assert.That(windowManager.IsWindowOpen("Video"), Is.True);
+
+        Task work = Task.Run(() =>
+        {
+            Assert.That(command.Execute(context, ["crt", "preset", "classic"]).Success, Is.True);
+            Assert.That(command.Execute(context, ["crt", "glow", "10"]).Success, Is.True);
+            Assert.That(command.Execute(context, ["close"]).Success, Is.True);
+        });
+        PumpUntil(() => work.IsCompleted && !windowManager.IsWindowOpen("Video"));
+        PumpUntil(() => true, extraAttempts: 10);
+
+        Assert.That(work.IsCompletedSuccessfully, Is.True);
+        Assert.That(windowManager.IsWindowOpen("Video"), Is.False);
+        Assert.That(TryGetOpenVideoWindow(windowManager), Is.Null);
+    }
+
+    private static void PumpUntil(Func<bool> condition, int extraAttempts = 0)
+    {
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (condition())
+            {
+                for (int extra = 0; extra < extraAttempts; extra++)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(20);
+                }
+
+                return;
+            }
+
+            Thread.Sleep(20);
+        }
     }
 
     private static VideoWindow? TryGetOpenVideoWindow(DebugWindowManager windowManager)
