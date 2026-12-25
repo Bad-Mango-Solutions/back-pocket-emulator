@@ -267,6 +267,8 @@ public sealed class DisplaySurfaceTests
 
         public ulong Cycle => 0;
 
+        public uint BorderColor => 0xFF000000;
+
         public int Width => 4;
 
         public int Height => 2;

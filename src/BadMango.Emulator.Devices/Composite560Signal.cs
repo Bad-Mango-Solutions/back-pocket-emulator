@@ -103,6 +103,12 @@ public sealed class Composite560Signal : ICompositeSignal, ISignalPublication, I
     public ulong Cycle { get => cycleValue; }
 
     /// <summary>
+    /// Gets the opaque border color for the area outside the active picture.
+    /// </summary>
+    /// <value>Opaque black <c>0xFF000000</c>. Pocket2e has no border.</value>
+    public uint BorderColor => 0xFF000000;
+
+    /// <summary>
     /// Gets the writable dot buffer. Generation overwrites every word.
     /// </summary>
     internal Span<ulong> DotBuffer => dots;

@@ -76,6 +76,12 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     public ulong Cycle { get => cycleValue; }
 
     /// <summary>
+    /// Gets the opaque border color for the area outside the active picture.
+    /// </summary>
+    /// <value>Opaque black <c>0xFF000000</c>. Pocket2e has no border.</value>
+    public uint BorderColor => 0xFF000000;
+
+    /// <summary>
     /// Gets the writable pixel buffer. Generation overwrites every pixel.
     /// </summary>
     internal Span<uint> PixelBuffer => pixels;

@@ -994,6 +994,8 @@ public sealed class VideoPipelineHubTests
 
         public ulong Cycle { get; private set; }
 
+        public uint BorderColor { get; set; } = 0xFF000000;
+
         internal ulong ObservedSequence { get; set; }
 
         internal byte Marker { get; set; }

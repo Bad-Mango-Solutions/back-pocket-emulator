@@ -294,6 +294,7 @@ public interface IVideoSignal
 {
     ulong Sequence { get; }
     ulong Cycle { get; }
+    uint BorderColor { get; }                 // BGRA8888, opaque; Pocket2e reports 0xFF000000
 }
 
 public interface ICompositeSignal : IVideoSignal
@@ -464,7 +465,7 @@ public readonly struct VideoFrame : IDisposable
     private readonly FrameSlot? slot;         // pooled, owned by the hub
     private readonly long ticket;             // unique per acquire
 
-    public VideoFrameInfo Info { get; }       // Sequence, Cycle, Width, Height, Stride; always Bgra8888
+    public VideoFrameInfo Info { get; }       // Sequence, Cycle, Width, Height, Stride, BorderColor; always Bgra8888
 
     /// Throws ObjectDisposedException if this lease was released (or is default).
     public ReadOnlyMemory<uint> Pixels =>
@@ -482,8 +483,10 @@ public readonly struct SignalLease<TSignal> : IDisposable where TSignal : class,
     public void Dispose();
 }
 
-public readonly record struct VideoFrameInfo(ulong Sequence, ulong Cycle, int Width, int Height, int Stride);
+public readonly record struct VideoFrameInfo(ulong Sequence, ulong Cycle, int Width, int Height, int Stride, uint BorderColor = 0xFF000000);
 ```
+
+- **Border color.** Every `IVideoSignal` and `VideoFrameInfo` carries `BorderColor` as opaque BGRA8888. `VideoPipelineHub` copies it from the signal when it publishes a signal and when it publishes a decoded frame, so a consumer can read `frame.Info.BorderColor` without leasing the signal. The value is a scalar on the pooled signal and the info struct: no per-frame allocation, no new lock, and no change to pooling or lease lifetimes. Pocket2e `Composite560Signal` and `RgbSignal` report opaque black `0xFF000000`. `$C034` is not bound on Pocket2e for the border; `CharacterDevice` already uses `$C034` as `RDGLYPHRD`. A future PocketGS VGC output can supply the color decoded from `$C034` bits 0–3. `VideoWindow` paints the container behind the screen `Image` with this color and keeps that container black when the display is blank or the machine is off. `BorderColor` is not part of `DisplayFrameHints`.
 
 - **Why a `readonly struct`.** Acquiring allocates nothing. A class lease would allocate per acquire, or, if pooled, a stale reference would point at a recycled lease. A `ref struct` can't cross an `await` or a dispatcher callback. Being `readonly` means no defensive copies under `using var`, `in`, or readonly fields.
 - **Ticket-based release.** A frame buffer is shared: one cached frame can be leased to several consumers at once, so a per-slot generation alone can't tell a second dispose of a copy from a different consumer's release. Instead:

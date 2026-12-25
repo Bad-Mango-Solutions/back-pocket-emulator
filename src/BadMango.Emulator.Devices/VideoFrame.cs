@@ -28,7 +28,7 @@ public readonly struct VideoFrame : IDisposable
     /// </summary>
     /// <param name="slot">The pooled slot.</param>
     /// <param name="ticket">The unique acquire ticket.</param>
-    /// <param name="info">The sequence, cycle, and geometry.</param>
+    /// <param name="info">The sequence, cycle, geometry, and border color.</param>
     internal VideoFrame(FrameSlot slot, long ticket, VideoFrameInfo info)
     {
         ArgumentNullException.ThrowIfNull(slot);
@@ -38,7 +38,7 @@ public readonly struct VideoFrame : IDisposable
     }
 
     /// <summary>
-    /// Gets the sequence, cycle, and geometry. This stays readable after dispose.
+    /// Gets the sequence, cycle, geometry, and border color. This stays readable after dispose.
     /// </summary>
     /// <value>The frame identity captured when the lease was taken.</value>
     public VideoFrameInfo Info { get; }

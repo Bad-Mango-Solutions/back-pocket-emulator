@@ -12,4 +12,14 @@ namespace BadMango.Emulator.Devices;
 /// <param name="Width">The frame width in pixels.</param>
 /// <param name="Height">The frame height in pixels.</param>
 /// <param name="Stride">The row stride in pixels.</param>
-public readonly record struct VideoFrameInfo(ulong Sequence, ulong Cycle, int Width, int Height, int Stride);
+/// <param name="BorderColor">
+/// Opaque BGRA8888 border color for the area outside the active picture.
+/// The default is opaque black <c>0xFF000000</c>.
+/// </param>
+public readonly record struct VideoFrameInfo(
+    ulong Sequence,
+    ulong Cycle,
+    int Width,
+    int Height,
+    int Stride,
+    uint BorderColor = 0xFF000000);

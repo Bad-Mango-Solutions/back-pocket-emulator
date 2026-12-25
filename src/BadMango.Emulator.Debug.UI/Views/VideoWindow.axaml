@@ -63,7 +63,8 @@
 
     <Grid ColumnDefinitions="*,Auto">
         <DockPanel Grid.Column="0">
-            <Border DockPanel.Dock="Top"
+            <Border x:Name="TopControlBar"
+                    DockPanel.Dock="Top"
                     Height="38"
                     Background="#202020"
                     Padding="8,0">
@@ -87,7 +88,8 @@
                 </Grid>
             </Border>
 
-            <Grid>
+            <Grid x:Name="ScreenContainer"
+                  Background="Black">
                 <Image x:Name="VideoImage"
                        Stretch="Fill"
                        RenderOptions.BitmapInterpolationMode="None"

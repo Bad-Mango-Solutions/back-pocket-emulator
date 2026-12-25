@@ -10,6 +10,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
 
 using BadMango.Emulator.Bus;
@@ -64,6 +65,7 @@ public partial class VideoWindow : Window
     private const int TopControlBarHeight = 38;
     private const int DisplayOptionsPanelWidth = 270;
     private const uint BlankPixel = DisplayColors.Black;
+    private const uint OpaqueBlackBorder = 0xFF000000;
     private const string NtscMonitorId = "ntsc";
     private const string RgbMonitorId = "rgb";
     private const string FilteredDecoderLabel = "Filtered";
@@ -97,6 +99,7 @@ public partial class VideoWindow : Window
 
     private readonly IWriteableBitmapPresenter presenter;
     private readonly CrtShaderRuntime shaderRuntime;
+    private readonly SolidColorBrush screenContainerBrush = new(Colors.Black);
     private IMachine? machine;
     private IVideoOutput[] outputs = [];
     private VideoProfileDefaults? profileDefaults;
@@ -149,6 +152,7 @@ public partial class VideoWindow : Window
     private int presentedPictureHeight = CanonicalHeight;
     private CrtShaderOptions shaderOptions = CrtShaderOptions.Off;
     private bool shaderFallbackActive;
+    private uint appliedScreenContainerColor = OpaqueBlackBorder;
 
     // Track Left/Right Alt state separately since Avalonia's KeyModifiers.Alt doesn't distinguish
     private bool leftAltPressed;
@@ -181,6 +185,7 @@ public partial class VideoWindow : Window
 
         VideoImage.Source = presenter.Bitmap;
         presenter.Clear(BlankPixel);
+        ScreenContainer.Background = screenContainerBrush;
         CrtShaderPicture.AttachRuntime(shaderRuntime);
         CrtShaderPicture.FallbackRequested += OnCrtShaderFallback;
         InitializeDisplayOptionsPanel();
@@ -1451,6 +1456,7 @@ public partial class VideoWindow : Window
         presenter.Present(surfaceBuffer.AsSpan(0, presentedLength), presentedGeometry.Stride);
         presentedPixelCount = presentedLength;
         displayIsBlank = false;
+        ApplyScreenContainerBackground(frame.Info.BorderColor);
         PresentShaderOrPlainSurface();
         if (frame.Info.Sequence != lastPresentedSequence)
         {
@@ -1503,7 +1509,28 @@ public partial class VideoWindow : Window
         presentedPixelCount = 0;
         lastPresentedSequence = 0;
         displayIsBlank = true;
+        ApplyScreenContainerBackground(OpaqueBlackBorder);
         PresentShaderOrPlainSurface();
+    }
+
+    /// <summary>
+    /// Paints the screen container with <paramref name="bgra"/> when that color differs
+    /// from the last applied value. Reuses one brush so a present allocates nothing.
+    /// </summary>
+    /// <param name="bgra">Opaque BGRA8888 border color.</param>
+    private void ApplyScreenContainerBackground(uint bgra)
+    {
+        if (bgra == appliedScreenContainerColor)
+        {
+            return;
+        }
+
+        appliedScreenContainerColor = bgra;
+        screenContainerBrush.Color = Color.FromArgb(
+            (byte)(bgra >> 24),
+            (byte)(bgra >> 16),
+            (byte)(bgra >> 8),
+            (byte)bgra);
     }
 
     private void UpdateWindowSize()
