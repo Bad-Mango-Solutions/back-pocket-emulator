@@ -7,8 +7,6 @@ namespace BadMango.Emulator.Rendering.Avalonia.Tests;
 using BadMango.Emulator.Rendering;
 using BadMango.Unit.Components;
 
-using SkiaSharp;
-
 /// <summary>
 /// SkSL compile, raster fallback, and resolution-agnostic CRT shader draws.
 /// </summary>
@@ -183,19 +181,97 @@ public sealed class CrtShaderRuntimeTests
     }
 
     /// <summary>
-    /// GPU versus raster comparison when a GRContext exists. CI skips this case.
+    /// The same 30-frame warm-up and 120-frame loop used by the GPU budget runs on raster and stays correct.
     /// </summary>
-    [Test]
-    [Explicit("Requires a GPU GRContext.")]
-    public void GpuDraw_WhenGrContextExists_StaysCloseToRaster()
+    /// <param name="scale">The integer window scale.</param>
+    /// <param name="goldenFile">The matching raster golden PNG.</param>
+    [TestCase(1, "classic_1x.png")]
+    [TestCase(2, "classic_2x.png")]
+    public void RasterClassic_WarmupAndMeasureLoop_StaysCorrect(int scale, string goldenFile)
     {
-        using GRContext? context = GRContext.CreateGl();
-        if (context is null)
+        uint[] source = CrtShaderGoldenHelper.CreateFrozenFrame();
+        int width = CrtShaderGoldenHelper.SourceWidth * scale;
+        int height = CrtShaderGoldenHelper.SourceHeight * scale;
+        using var runtime = new CrtShaderRuntime(Generator.Log().Object);
+        uint[]? first = null;
+        uint[]? last = null;
+        for (int frame = 0; frame < 150; frame++)
         {
-            Assert.Inconclusive("No GPU GRContext is available.");
+            uint[] drawn = runtime.RenderRaster(
+                source,
+                CrtShaderGoldenHelper.SourceWidth,
+                CrtShaderGoldenHelper.SourceHeight,
+                CrtShaderGoldenHelper.SourceWidth,
+                width,
+                height,
+                1f,
+                CrtShaderOptions.Classic,
+                false);
+            first ??= drawn;
+            last = drawn;
         }
 
-        Assume.That(context, Is.Not.Null);
+        uint[] expected = runtime.RenderRaster(
+            source,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceHeight,
+            CrtShaderGoldenHelper.SourceWidth,
+            width,
+            height,
+            1f,
+            CrtShaderOptions.Classic,
+            false);
+        uint[] golden = CrtShaderGoldenHelper.ReadGolden(CrtShaderGoldenHelper.ResolvePath(goldenFile), width, height);
+        Assert.That(first, Is.Not.Null);
+        Assert.That(last, Is.Not.Null);
+        CrtShaderGoldenHelper.AssertSamePixels(last!, first!, width, $"classic_{scale}x_loop");
+        CrtShaderGoldenHelper.AssertSamePixels(last!, expected, width, $"classic_{scale}x_repeat");
+        CrtShaderGoldenHelper.AssertSamePixels(last!, golden, width, goldenFile);
+        Assert.That(last![(height / 2 * width) + (width / 2)] & 0xFF000000u, Is.EqualTo(0xFF000000u));
+    }
+
+    /// <summary>
+    /// Two runtimes keep independent Classic and Subtle raster output.
+    /// </summary>
+    [Test]
+    public void TwoRuntimes_ClassicAndSubtle_StayIndependent()
+    {
+        uint[] source = CrtShaderGoldenHelper.CreateFrozenFrame();
+        using var classicRuntime = new CrtShaderRuntime(Generator.Log().Object);
+        using var subtleRuntime = new CrtShaderRuntime(Generator.Log().Object);
+        uint[] classic = classicRuntime.RenderRaster(
+            source,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceHeight,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceHeight,
+            1f,
+            CrtShaderOptions.Classic,
+            false);
+        uint[] subtle = subtleRuntime.RenderRaster(
+            source,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceHeight,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceHeight,
+            1f,
+            CrtShaderOptions.Subtle,
+            false);
+        uint[] classicAgain = classicRuntime.RenderRaster(
+            source,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceHeight,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceWidth,
+            CrtShaderGoldenHelper.SourceHeight,
+            1f,
+            CrtShaderOptions.Classic,
+            false);
+
+        Assert.That(classic, Is.Not.EqualTo(subtle));
+        CrtShaderGoldenHelper.AssertSamePixels(classicAgain, classic, CrtShaderGoldenHelper.SourceWidth, "classic_runtime");
     }
 
     private static uint[] Render(

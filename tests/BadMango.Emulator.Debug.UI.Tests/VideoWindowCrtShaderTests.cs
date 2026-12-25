@@ -59,13 +59,65 @@ public sealed class VideoWindowCrtShaderTests
         Dispatcher.UIThread.RunJobs();
 
         uint[] presented = window.CopyPresentedPixels();
-        uint[] expected = RenderPlainCrt(output);
+        uint[] expected = RenderPlainCrt(output, "ntsc");
 
         Assert.That(window.IsDisplayBlank, Is.False);
         Assert.That(
             presented,
             Is.EqualTo(expected),
             $"blank={window.IsDisplayBlank} seq={window.LastPresentedSequence} monitor={window.SelectedMonitorId}");
+        window.Close();
+    }
+
+    /// <summary>
+    /// Effects-off RGB presentation matches an independent CRT surface pass bit for bit.
+    /// </summary>
+    [AvaloniaTest]
+    public void EffectsOff_Rgb_MatchesPlainCrtSurfaceBitForBit()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.CreateWithRgbCard();
+        Pocket2eVideoMachine.PowerOn(fixture.Machine);
+        IVideoOutput output = fixture.Machine.GetComponents<IVideoOutput>().Single(candidate => candidate.Name == "rgb");
+        output.RequestFrame();
+        fixture.Machine.Pause();
+        var window = new VideoWindow();
+        window.AttachMachine(fixture.Machine);
+        window.SelectOutput("rgb");
+        window.Show();
+        window.ForceRedraw();
+        Dispatcher.UIThread.RunJobs();
+
+        uint[] presented = window.CopyPresentedPixels();
+        uint[] expected = RenderPlainCrt(output, "rgb");
+
+        Assert.That(window.SelectedMonitorId, Is.EqualTo("rgb"));
+        Assert.That(presented, Is.EqualTo(expected));
+        window.Close();
+    }
+
+    /// <summary>
+    /// Effects-off greenscale presentation matches an independent CRT surface pass bit for bit.
+    /// </summary>
+    [AvaloniaTest]
+    public void EffectsOff_Greenscale_MatchesPlainCrtSurfaceBitForBit()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        Pocket2eVideoMachine.PowerOn(fixture.Machine);
+        IVideoOutput output = fixture.Machine.GetComponents<IVideoOutput>().Single();
+        output.RequestFrame();
+        fixture.Machine.Pause();
+        var window = new VideoWindow();
+        window.AttachMachine(fixture.Machine);
+        window.SelectMonitor("greenscale");
+        window.Show();
+        window.ForceRedraw();
+        Dispatcher.UIThread.RunJobs();
+
+        uint[] presented = window.CopyPresentedPixels();
+        uint[] expected = RenderPlainCrt(output, "greenscale");
+
+        Assert.That(window.SelectedMonitorId, Is.EqualTo("greenscale"));
+        Assert.That(presented, Is.EqualTo(expected));
         window.Close();
     }
 
@@ -92,7 +144,7 @@ public sealed class VideoWindowCrtShaderTests
         window.ForceRedraw();
         Dispatcher.UIThread.RunJobs();
         uint[] after = window.CopyPresentedPixels();
-        uint[] expected = RenderPlainCrt(output);
+        uint[] expected = RenderPlainCrt(output, "ntsc");
 
         Assert.Multiple(() =>
         {
@@ -132,7 +184,7 @@ public sealed class VideoWindowCrtShaderTests
             Assert.That(window.ShaderOptions, Is.EqualTo(CrtShaderOptions.Classic));
             Assert.That(window.IsShaderPassVisible, Is.False);
             Assert.That(window.PresentedHeight, Is.EqualTo(192));
-            Assert.That(after.Length, Is.EqualTo(before.Length));
+            Assert.That(after, Is.EqualTo(before));
         });
 
         window.Close();
@@ -158,7 +210,7 @@ public sealed class VideoWindowCrtShaderTests
         window.ForceRedraw();
         Dispatcher.UIThread.RunJobs();
         uint[] after = window.CopyPresentedPixels();
-        uint[] expected = RenderPlainCrt(output);
+        uint[] expected = RenderPlainCrt(output, "ntsc");
         Image? image = window.FindControl<Image>("VideoImage");
 
         Assert.Multiple(() =>
@@ -171,12 +223,96 @@ public sealed class VideoWindowCrtShaderTests
         window.Close();
     }
 
-    private static uint[] RenderPlainCrt(IVideoOutput output)
+    /// <summary>
+    /// Classic on one window does not change the other window's Off CRT pixels.
+    /// </summary>
+    [AvaloniaTest]
+    public void TwoWindows_ClassicOnOne_LeavesTheOtherPlainCrt()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        Pocket2eVideoMachine.PowerOn(fixture.Machine);
+        IVideoOutput output = fixture.Machine.GetComponents<IVideoOutput>().Single();
+        output.RequestFrame();
+        fixture.Machine.Pause();
+        var classicWindow = new VideoWindow();
+        var offWindow = new VideoWindow();
+        classicWindow.AttachMachine(fixture.Machine);
+        offWindow.AttachMachine(fixture.Machine);
+        classicWindow.Show();
+        offWindow.Show();
+        Dispatcher.UIThread.RunJobs();
+        uint[] offBefore = offWindow.CopyPresentedPixels();
+
+        classicWindow.SetShaderOptions(CrtShaderOptions.Classic);
+        Dispatcher.UIThread.RunJobs();
+        uint[] offAfter = offWindow.CopyPresentedPixels();
+        uint[] expected = RenderPlainCrt(output, "ntsc");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(classicWindow.ShaderOptions, Is.EqualTo(CrtShaderOptions.Classic));
+            Assert.That(offWindow.ShaderOptions, Is.EqualTo(CrtShaderOptions.Off));
+            Assert.That(offAfter, Is.EqualTo(offBefore));
+            Assert.That(offAfter, Is.EqualTo(expected));
+        });
+
+        classicWindow.Close();
+        offWindow.Close();
+    }
+
+    /// <summary>
+    /// <c>video screenshot</c> stays on the decoder/surface frame when the open window uses Classic CRT.
+    /// </summary>
+    [AvaloniaTest]
+    public void Screenshot_IgnoresOpenWindowCrtShaderOptions()
+    {
+        using Pocket2eVideoMachine fixture = Pocket2eVideoMachine.Create();
+        Pocket2eVideoMachine.PowerOn(fixture.Machine);
+        fixture.Machine.GetComponents<IVideoOutput>().Single().RequestFrame();
+        fixture.Machine.Pause();
+        var window = new VideoWindow();
+        window.AttachMachine(fixture.Machine);
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+
+        string offPath = Path.Join(Path.GetTempPath(), "bpe-crt-shot-off-" + Guid.NewGuid().ToString("N") + ".png");
+        string classicPath = Path.Join(Path.GetTempPath(), "bpe-crt-shot-classic-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            var command = new VideoCommand();
+            var context = new DebugContext(new CommandDispatcher(), new StringWriter(), new StringWriter());
+            context.AttachMachine(fixture.Machine);
+            CommandResult offShot = command.Execute(context, ["screenshot", offPath]);
+            window.SetShaderOptions(CrtShaderOptions.Classic);
+            Dispatcher.UIThread.RunJobs();
+            CommandResult classicShot = command.Execute(context, ["screenshot", classicPath]);
+            byte[] offBytes = File.ReadAllBytes(offPath);
+            byte[] classicBytes = File.ReadAllBytes(classicPath);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(offShot.Success, Is.True, offShot.Message);
+                Assert.That(classicShot.Success, Is.True, classicShot.Message);
+                Assert.That(window.ShaderOptions, Is.EqualTo(CrtShaderOptions.Classic));
+                Assert.That(classicBytes, Is.EqualTo(offBytes));
+            });
+        }
+        finally
+        {
+            TryDelete(offPath);
+            TryDelete(classicPath);
+        }
+
+        window.Close();
+    }
+
+    private static uint[] RenderPlainCrt(IVideoOutput output, string monitorId)
     {
         var visitor = new AcquireFrameVisitor
         {
-            MonitorId = "ntsc",
+            MonitorId = monitorId,
             NtscProvider = new NtscFrameProvider(),
+            NeedHints = string.Equals(monitorId, "rgb", StringComparison.Ordinal),
         };
         Assert.That(output.Accept(visitor), Is.True);
         using VideoFrame frame = visitor.Frame;
@@ -189,11 +325,21 @@ public sealed class VideoWindowCrtShaderTests
             out _);
     }
 
+    private static void TryDelete(string path)
+    {
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+    }
+
     private sealed class AcquireFrameVisitor : IVideoOutputVisitor<bool>
     {
         public string? MonitorId { get; set; }
 
         public NtscFrameProvider? NtscProvider { get; set; }
+
+        public bool NeedHints { get; set; }
 
         public VideoFrame Frame { get; private set; }
 
@@ -207,11 +353,21 @@ public sealed class VideoWindowCrtShaderTests
             if (provider is null || !output.TryAcquireLatestFrame(provider, out VideoFrame frame))
             {
                 Frame = default;
+                Hints = DisplayFrameHints.None;
                 return false;
             }
 
             Frame = frame;
-            Hints = DisplayFrameHints.None;
+            if (output is IVideoSignalSource<IRgbSignal> rgbOutput)
+            {
+                bool[] buffer = [];
+                Hints = DisplayFrameHints.CaptureMatched(rgbOutput, frame.Info.Sequence, NeedHints, ref buffer);
+            }
+            else
+            {
+                Hints = DisplayFrameHints.None;
+            }
+
             return true;
         }
     }

@@ -33,6 +33,10 @@ public sealed class CrtShaderRuntime : IDisposable
     private SKSurface? rasterSurface;
     private int rasterWidth;
     private int rasterHeight;
+    private SKSurface? gpuSurface;
+    private GRContext? gpuSurfaceContext;
+    private int gpuWidth;
+    private int gpuHeight;
     private string? compileError;
     private bool compileAttempted;
     private bool disposed;
@@ -262,6 +266,103 @@ public sealed class CrtShaderRuntime : IDisposable
         return ReadSurface(surface, physicalWidth, physicalHeight);
     }
 
+    /// <summary>
+    /// Draws the shader onto a GPU-backed surface without reading pixels back.
+    /// </summary>
+    /// <param name="sourcePixels">The CRT surface pixels.</param>
+    /// <param name="sourceWidth">The CRT surface width.</param>
+    /// <param name="sourceHeight">The CRT surface height.</param>
+    /// <param name="sourceStride">The CRT surface stride in pixels.</param>
+    /// <param name="physicalWidth">The physical destination width.</param>
+    /// <param name="physicalHeight">The physical destination height.</param>
+    /// <param name="renderScaling">The render scaling used for mask coordinates.</param>
+    /// <param name="options">The shader options.</param>
+    /// <param name="monochrome">Whether the source uses a monochrome phosphor.</param>
+    /// <param name="grContext">The GPU context that owns the destination surface.</param>
+    /// <remarks>
+    /// The timer for the §8 budget covers this draw and the matching <see cref="GRContext"/> flush.
+    /// Pixel readback is excluded so the measurement stays on the shader pass.
+    /// </remarks>
+    public void DrawGpu(
+        ReadOnlySpan<uint> sourcePixels,
+        int sourceWidth,
+        int sourceHeight,
+        int sourceStride,
+        int physicalWidth,
+        int physicalHeight,
+        float renderScaling,
+        CrtShaderOptions options,
+        bool monochrome,
+        GRContext grContext)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(grContext);
+        options.EnsureConsistent();
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourceWidth);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourceHeight);
+        ArgumentOutOfRangeException.ThrowIfLessThan(sourceStride, sourceWidth);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(physicalWidth);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(physicalHeight);
+        if (!TryCompile())
+        {
+            throw new InvalidOperationException(compileError ?? "CRT shader compilation failed.");
+        }
+
+        UploadPixels(sourcePixels, sourceWidth, sourceHeight, sourceStride);
+        float scaling = renderScaling > 0f ? renderScaling : 1f;
+        using SKShader shader = CreateBoundShader(options, monochrome, physicalWidth, physicalHeight, scaling)
+            ?? throw new InvalidOperationException("CRT shader binding failed.");
+        using var paint = new SKPaint { Shader = shader, IsAntialias = false };
+        SKSurface surface = EnsureGpuSurface(grContext, physicalWidth, physicalHeight);
+        surface.Canvas.Clear(SKColors.Black);
+        surface.Canvas.DrawRect(SKRect.Create(physicalWidth, physicalHeight), paint);
+        surface.Flush();
+        grContext.Flush();
+    }
+
+    /// <summary>
+    /// Renders the shader into a packed BGRA buffer using a GPU <see cref="GRContext"/>.
+    /// </summary>
+    /// <param name="sourcePixels">The CRT surface pixels.</param>
+    /// <param name="sourceWidth">The CRT surface width.</param>
+    /// <param name="sourceHeight">The CRT surface height.</param>
+    /// <param name="sourceStride">The CRT surface stride in pixels.</param>
+    /// <param name="physicalWidth">The physical destination width.</param>
+    /// <param name="physicalHeight">The physical destination height.</param>
+    /// <param name="renderScaling">The render scaling used for mask coordinates.</param>
+    /// <param name="options">The shader options.</param>
+    /// <param name="monochrome">Whether the source uses a monochrome phosphor.</param>
+    /// <param name="grContext">The GPU context that owns the destination surface.</param>
+    /// <returns>The physical destination pixels, tightly packed.</returns>
+    public uint[] RenderGpu(
+        ReadOnlySpan<uint> sourcePixels,
+        int sourceWidth,
+        int sourceHeight,
+        int sourceStride,
+        int physicalWidth,
+        int physicalHeight,
+        float renderScaling,
+        CrtShaderOptions options,
+        bool monochrome,
+        GRContext grContext)
+    {
+        DrawGpu(
+            sourcePixels,
+            sourceWidth,
+            sourceHeight,
+            sourceStride,
+            physicalWidth,
+            physicalHeight,
+            renderScaling,
+            options,
+            monochrome,
+            grContext);
+        SKSurface surface = gpuSurface
+            ?? throw new InvalidOperationException("The GPU CRT shader surface was not created.");
+        return ReadGpuSurface(surface, physicalWidth, physicalHeight);
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {
@@ -286,6 +387,11 @@ public sealed class CrtShaderRuntime : IDisposable
         rasterSurface = null;
         rasterWidth = 0;
         rasterHeight = 0;
+        gpuSurface?.Dispose();
+        gpuSurface = null;
+        gpuSurfaceContext = null;
+        gpuWidth = 0;
+        gpuHeight = 0;
         sourceImage?.Dispose();
         sourceImage = null;
         sourceBitmap?.Dispose();
@@ -397,6 +503,26 @@ public sealed class CrtShaderRuntime : IDisposable
         return rasterSurface;
     }
 
+    private SKSurface EnsureGpuSurface(GRContext grContext, int width, int height)
+    {
+        if (gpuSurface is not null
+            && ReferenceEquals(gpuSurfaceContext, grContext)
+            && gpuWidth == width
+            && gpuHeight == height)
+        {
+            return gpuSurface;
+        }
+
+        gpuSurface?.Dispose();
+        var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        gpuSurface = SKSurface.Create(grContext, false, info)
+            ?? throw new InvalidOperationException($"Unable to create a {width}x{height} GPU CRT shader surface.");
+        gpuSurfaceContext = grContext;
+        gpuWidth = width;
+        gpuHeight = height;
+        return gpuSurface;
+    }
+
     private void EnsureSourceBitmap(int width, int height)
     {
         if (sourceBitmap is not null && sourceBitmap.Width == width && sourceBitmap.Height == height)
@@ -440,6 +566,24 @@ public sealed class CrtShaderRuntime : IDisposable
             {
                 var sourceRow = new ReadOnlySpan<uint>(source + (y * stride), width);
                 sourceRow.CopyTo(pixels.AsSpan(y * width, width));
+            }
+        }
+
+        return pixels;
+    }
+
+    private uint[] ReadGpuSurface(SKSurface surface, int width, int height)
+    {
+        var pixels = new uint[checked(width * height)];
+        var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        unsafe
+        {
+            fixed (uint* destination = pixels)
+            {
+                if (!surface.ReadPixels(info, (nint)destination, width * sizeof(uint), 0, 0))
+                {
+                    throw new InvalidOperationException("The GPU CRT shader surface could not be read.");
+                }
             }
         }
 
