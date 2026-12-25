@@ -78,6 +78,12 @@ public partial class VideoWindow : Window
     private const string ShadedLabel = "Shaded";
     private const string CrtSurfaceLabel = "CRT";
     private const string LcdSurfaceLabel = "LCD/LED";
+    private const string CrtPresetOffLabel = "Off";
+    private const string CrtPresetSubtleLabel = "Subtle";
+    private const string CrtPresetClassicLabel = "Classic CRT";
+    private const string CrtPresetCustomLabel = "Custom";
+    private const string CrtMaskGrilleLabel = "Aperture grille";
+    private const string CrtMaskShadowLabel = "Shadow mask";
 
     private readonly ILogger logger;
     private readonly DispatcherTimer fpsTimer;
@@ -766,8 +772,44 @@ public partial class VideoWindow : Window
 
         shaderOptions = options.EnsureConsistent();
         shaderFallbackActive = false;
+        SyncDisplayOptionsPanel();
         PresentLatestFrame();
     }
+
+    /// <summary>
+    /// Applies a named CRT shader preset, or marks the current strengths Custom.
+    /// </summary>
+    /// <param name="preset">The preset to apply.</param>
+    internal void SetShaderPreset(CrtShaderPreset preset) =>
+        SetShaderOptions(shaderOptions.WithPreset(preset));
+
+    /// <summary>
+    /// Sets glow from a user-facing integer percent in <c>0…100</c>.
+    /// </summary>
+    /// <param name="percent">Glow percent.</param>
+    internal void SetShaderGlowPercent(int percent) =>
+        SetShaderOptions(shaderOptions.WithGlowPercent(percent));
+
+    /// <summary>
+    /// Sets curvature from a user-facing integer percent in <c>0…100</c>.
+    /// </summary>
+    /// <param name="percent">Curvature percent.</param>
+    internal void SetShaderCurvaturePercent(int percent) =>
+        SetShaderOptions(shaderOptions.WithCurvaturePercent(percent));
+
+    /// <summary>
+    /// Sets mask strength from a user-facing integer percent in <c>0…100</c>.
+    /// </summary>
+    /// <param name="percent">Mask percent.</param>
+    internal void SetShaderMaskPercent(int percent) =>
+        SetShaderOptions(shaderOptions.WithMaskPercent(percent));
+
+    /// <summary>
+    /// Sets the CRT mask style.
+    /// </summary>
+    /// <param name="maskStyle">The mask pattern.</param>
+    internal void SetShaderMaskStyle(CrtMaskStyle maskStyle) =>
+        SetShaderOptions(shaderOptions.WithMaskStyle(maskStyle));
 
     /// <summary>
     /// Copies the current presenter bitmap into a tightly packed BGRA buffer.
@@ -833,6 +875,16 @@ public partial class VideoWindow : Window
         string.Equals(monitorId, GreyscaleMonitorId, StringComparison.Ordinal)
         || string.Equals(monitorId, GreenscaleMonitorId, StringComparison.Ordinal)
         || string.Equals(monitorId, AmberscaleMonitorId, StringComparison.Ordinal);
+
+    private static int SliderPercent(Slider slider)
+    {
+        int percent = (int)Math.Round(slider.Value, MidpointRounding.AwayFromZero);
+        return percent < CrtShaderOptions.MinimumPercent
+            ? CrtShaderOptions.MinimumPercent
+            : percent > CrtShaderOptions.MaximumPercent
+                ? CrtShaderOptions.MaximumPercent
+                : percent;
+    }
 
     private static int IndexOfComboTag(ComboBox combo, string? tag)
     {
@@ -1504,6 +1556,11 @@ public partial class VideoWindow : Window
         PhosphorSofteningCheckBox.IsCheckedChanged += OnPhosphorSofteningChanged;
         BrightnessSlider.PropertyChanged += OnSurfaceSliderChanged;
         ContrastSlider.PropertyChanged += OnSurfaceSliderChanged;
+        CrtPresetCombo.SelectionChanged += OnCrtPresetChanged;
+        CrtGlowSlider.PropertyChanged += OnCrtSliderChanged;
+        CrtCurvatureSlider.PropertyChanged += OnCrtSliderChanged;
+        CrtMaskSlider.PropertyChanged += OnCrtSliderChanged;
+        CrtMaskStyleCombo.SelectionChanged += OnCrtMaskStyleChanged;
         NtscDecoderCombo.SelectionChanged += OnNtscDecoderChanged;
         RgbHiResDecodeCombo.SelectionChanged += OnRgbHiResDecodeChanged;
         MonochromeModeCombo.SelectionChanged += OnMonochromeModeChanged;
@@ -1514,6 +1571,8 @@ public partial class VideoWindow : Window
         MonitorCombo.DropDownClosed += OnPanelDropDownClosed;
         ScaleCombo.DropDownClosed += OnPanelDropDownClosed;
         SurfaceCombo.DropDownClosed += OnPanelDropDownClosed;
+        CrtPresetCombo.DropDownClosed += OnPanelDropDownClosed;
+        CrtMaskStyleCombo.DropDownClosed += OnPanelDropDownClosed;
         NtscDecoderCombo.DropDownClosed += OnPanelDropDownClosed;
         RgbHiResDecodeCombo.DropDownClosed += OnPanelDropDownClosed;
         MonochromeModeCombo.DropDownClosed += OnPanelDropDownClosed;
@@ -1523,6 +1582,10 @@ public partial class VideoWindow : Window
         RgbOptionsExpander.Collapsed += OnNtscOptionsExpanderToggled;
         MonochromeOptionsExpander.Expanded += OnNtscOptionsExpanderToggled;
         MonochromeOptionsExpander.Collapsed += OnNtscOptionsExpanderToggled;
+        SurfaceOptionsExpander.Expanded += OnNtscOptionsExpanderToggled;
+        SurfaceOptionsExpander.Collapsed += OnNtscOptionsExpanderToggled;
+        CrtEffectsExpander.Expanded += OnNtscOptionsExpanderToggled;
+        CrtEffectsExpander.Collapsed += OnNtscOptionsExpanderToggled;
 
         NtscDecoderCombo.Items.Add(new ComboBoxItem { Content = FilteredDecoderLabel, Tag = NtscDecoder.FilteredYiq, Focusable = false });
         NtscDecoderCombo.Items.Add(new ComboBoxItem { Content = FourDotDecoderLabel, Tag = NtscDecoder.FourDotWindow, Focusable = false });
@@ -1533,6 +1596,12 @@ public partial class VideoWindow : Window
         MonochromeModeCombo.Items.Add(new ComboBoxItem { Content = ShadedLabel, Tag = MonochromeMode.Shaded, Focusable = false });
         SurfaceCombo.Items.Add(new ComboBoxItem { Content = CrtSurfaceLabel, Tag = DisplaySurfaceKind.Crt, Focusable = false });
         SurfaceCombo.Items.Add(new ComboBoxItem { Content = LcdSurfaceLabel, Tag = DisplaySurfaceKind.LcdLed, Focusable = false });
+        CrtPresetCombo.Items.Add(new ComboBoxItem { Content = CrtPresetOffLabel, Tag = CrtShaderPreset.Off, Focusable = false });
+        CrtPresetCombo.Items.Add(new ComboBoxItem { Content = CrtPresetSubtleLabel, Tag = CrtShaderPreset.Subtle, Focusable = false });
+        CrtPresetCombo.Items.Add(new ComboBoxItem { Content = CrtPresetClassicLabel, Tag = CrtShaderPreset.Classic, Focusable = false });
+        CrtPresetCombo.Items.Add(new ComboBoxItem { Content = CrtPresetCustomLabel, Tag = CrtShaderPreset.Custom, Focusable = false });
+        CrtMaskStyleCombo.Items.Add(new ComboBoxItem { Content = CrtMaskGrilleLabel, Tag = CrtMaskStyle.ApertureGrille, Focusable = false });
+        CrtMaskStyleCombo.Items.Add(new ComboBoxItem { Content = CrtMaskShadowLabel, Tag = CrtMaskStyle.ShadowMask, Focusable = false });
 
         for (int value = MinScale; value <= MaxScale; value++)
         {
@@ -1616,6 +1685,7 @@ public partial class VideoWindow : Window
             SyncSelectedIndex(MonitorCombo, IndexOfComboTag(MonitorCombo, selectedMonitorId));
             SyncSelectedIndex(ScaleCombo, scale - MinScale);
             SyncSurfaceControls();
+            SyncCrtShaderControls();
             SyncNtscControls();
             SyncRgbControls();
             SyncMonochromeControls();
@@ -1636,6 +1706,30 @@ public partial class VideoWindow : Window
         PhosphorSofteningCheckBox.IsChecked = surfacePhosphorSoftening;
         BrightnessSlider.Value = surfaceBrightness;
         ContrastSlider.Value = surfaceContrast;
+    }
+
+    private void SyncCrtShaderControls()
+    {
+        bool crtSelected = surfaceKind == DisplaySurfaceKind.Crt;
+        CrtEffectsExpander.IsVisible = crtSelected;
+        int presetIndex = shaderOptions.Preset switch
+        {
+            CrtShaderPreset.Subtle => 1,
+            CrtShaderPreset.Classic => 2,
+            CrtShaderPreset.Custom => 3,
+            _ => 0,
+        };
+        SyncSelectedIndex(CrtPresetCombo, presetIndex);
+        int glowPercent = CrtShaderOptions.StrengthToPercent(shaderOptions.GlowStrength);
+        int curvaturePercent = CrtShaderOptions.StrengthToPercent(shaderOptions.CurvatureStrength);
+        int maskPercent = CrtShaderOptions.StrengthToPercent(shaderOptions.MaskStrength);
+        CrtGlowSlider.Value = glowPercent;
+        CrtCurvatureSlider.Value = curvaturePercent;
+        CrtMaskSlider.Value = maskPercent;
+        CrtGlowValueText.Text = glowPercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        CrtCurvatureValueText.Text = curvaturePercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        CrtMaskValueText.Text = maskPercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        SyncSelectedIndex(CrtMaskStyleCombo, shaderOptions.MaskStyle == CrtMaskStyle.ShadowMask ? 1 : 0);
     }
 
     private IDisplaySurface ResolveSurface()
@@ -1918,6 +2012,61 @@ public partial class VideoWindow : Window
         else if (ReferenceEquals(sender, ContrastSlider))
         {
             SetSurfaceContrast((float)ContrastSlider.Value);
+        }
+    }
+
+    private void OnCrtPresetChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        if (CrtPresetCombo.SelectedItem is ComboBoxItem { Tag: CrtShaderPreset preset })
+        {
+            SetShaderPreset(preset);
+        }
+
+        ReturnFocusToWindow();
+    }
+
+    private void OnCrtMaskStyleChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        if (CrtMaskStyleCombo.SelectedItem is ComboBoxItem { Tag: CrtMaskStyle maskStyle })
+        {
+            SetShaderMaskStyle(maskStyle);
+        }
+
+        ReturnFocusToWindow();
+    }
+
+    private void OnCrtSliderChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (suppressPanelSync || e.Property != Slider.ValueProperty)
+        {
+            return;
+        }
+
+        if (ReferenceEquals(sender, CrtGlowSlider))
+        {
+            SetShaderGlowPercent(SliderPercent(CrtGlowSlider));
+        }
+        else if (ReferenceEquals(sender, CrtCurvatureSlider))
+        {
+            SetShaderCurvaturePercent(SliderPercent(CrtCurvatureSlider));
+        }
+        else if (ReferenceEquals(sender, CrtMaskSlider))
+        {
+            SetShaderMaskPercent(SliderPercent(CrtMaskSlider));
         }
     }
 

@@ -32,6 +32,7 @@ using BadMango.Emulator.Rendering;
 /// <item><description>ntsc decoder|text|lores - Sets an NTSC option on the open window</description></item>
 /// <item><description>mono mode|text - Sets a monochrome option on the open window</description></item>
 /// <item><description>surface - Sets the Display Surface and its dials on the open window</description></item>
+/// <item><description>crt - Sets CRT shader presets and per-effect controls on the open window</description></item>
 /// <item><description>fps [on|off] - Toggles FPS display overlay</description></item>
 /// <item><description>refresh - Captures a frame through <c>RequestFrame()</c></description></item>
 /// <item><description>stats - Prints the pipeline counters</description></item>
@@ -68,7 +69,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public string Synopsis =>
-        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|rgb hires <selective|pair|isolated>|mono mode <raw|shaded>|mono text <crisp|dots>|surface <crt|lcd>|surface gaps <on|off>|surface soften <on|off>|surface brightness <n>|surface contrast <n>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>] [surface=<crt|lcd|direct>] [gaps=<on|off>] [soften=<on|off>] [brightness=<n>] [contrast=<n>]|signal <path> [output]|switches]";
+        "video [open|close|scale <n>|color <mode>|ntsc decoder <4dot|filtered>|ntsc text <color|crisp>|ntsc lores <plain|crisp>|rgb hires <selective|pair|isolated>|mono mode <raw|shaded>|mono text <crisp|dots>|surface <crt|lcd>|surface gaps <on|off>|surface soften <on|off>|surface brightness <n>|surface contrast <n>|crt preset <off|subtle|classic|custom>|crt glow <0-100>|crt curvature <0-100>|crt mask <0-100>|crt maskstyle <grille|shadow>|fps [on|off]|refresh|stats|screenshot <path.png> [output] [monitor] [decoder=<4dot|filtered>] [text=<color|crisp>] [lores=<plain|crisp>] [hires=<selective|pair|isolated>] [mode=<raw|shaded>] [monotext=<crisp|dots>] [surface=<crt|lcd|direct>] [gaps=<on|off>] [soften=<on|off>] [brightness=<n>] [contrast=<n>]|signal <path> [output]|switches]";
 
     /// <inheritdoc/>
     public string DetailedDescription =>
@@ -92,6 +93,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "  surface soften <on|off> - Set CRT phosphor softening\n" +
         "  surface brightness <n> - Set surface brightness (0-2, default 1)\n" +
         "  surface contrast <n> - Set surface contrast (0-2, default 1)\n" +
+        "  crt preset <off|subtle|classic|custom> - Set the CRT shader preset\n" +
+        "  crt glow <0-100> - Set CRT glow strength as an integer percent\n" +
+        "  crt curvature <0-100> - Set CRT curvature strength as an integer percent\n" +
+        "  crt mask <0-100> - Set CRT mask strength as an integer percent\n" +
+        "  crt maskstyle <grille|shadow> - Set CRT mask style\n" +
         "  fps      - Toggle FPS display, or 'fps on'/'fps off'\n" +
         "  refresh  - Request a frame capture (works with the window closed)\n" +
         "  stats    - Print video pipeline counters\n" +
@@ -117,6 +123,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         new("surface soften <on|off>", null, "subcommand", "Set CRT phosphor softening", null),
         new("surface brightness <n>", null, "subcommand", "Set surface brightness", null),
         new("surface contrast <n>", null, "subcommand", "Set surface contrast", null),
+        new("crt preset <off|subtle|classic|custom>", null, "subcommand", "Set the CRT shader preset", null),
+        new("crt glow <0-100>", null, "subcommand", "Set CRT glow strength as an integer percent", null),
+        new("crt curvature <0-100>", null, "subcommand", "Set CRT curvature strength as an integer percent", null),
+        new("crt mask <0-100>", null, "subcommand", "Set CRT mask strength as an integer percent", null),
+        new("crt maskstyle <grille|shadow>", null, "subcommand", "Set CRT mask style", null),
         new("fps [on|off]", null, "subcommand", "Toggle or set FPS display overlay", null),
         new("refresh", null, "subcommand", "Request a frame capture", null),
         new("stats", null, "subcommand", "Print video pipeline counters", null),
@@ -144,6 +155,9 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         "video mono text dots    Draw mixed-mode text as shaded dots",
         "video surface lcd       Present the crisp LCD/LED surface",
         "video surface gaps on   Darken CRT scanline gaps",
+        "video crt preset classic  Apply the Classic CRT shader preset",
+        "video crt glow 45       Set CRT glow to 45 percent",
+        "video crt maskstyle shadow  Use the shadow-mask pattern",
         "video fps               Toggle FPS display",
         "video fps on            Enable FPS display",
         "video refresh           Capture a frame",
@@ -187,6 +201,7 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
             "rgb" => SetRgbOption(context, subArgs),
             "mono" => SetMonoOption(context, subArgs),
             "surface" => SetSurfaceOption(context, subArgs),
+            "crt" => SetCrtOption(context, subArgs),
             "fps" => ToggleFps(context, subArgs),
             "refresh" => RefreshDisplay(context),
             "stats" => ShowStats(context),
@@ -715,6 +730,42 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         && dial >= 0.0f
         && dial <= 2.0f;
 
+    private static bool TryParseCrtPercent(string value, out int percent, out string? error)
+    {
+        if (!int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out percent))
+        {
+            error = $"CRT strength '{value}' must be an integer from 0 to 100.";
+            percent = 0;
+            return false;
+        }
+
+        if (percent is < CrtShaderOptions.MinimumPercent or > CrtShaderOptions.MaximumPercent)
+        {
+            error = $"CRT strength must be an integer from {CrtShaderOptions.MinimumPercent} to {CrtShaderOptions.MaximumPercent}.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static void WriteCrtShaderStatus(ICommandContext context, CrtShaderOptions options)
+    {
+        string preset = options.Preset switch
+        {
+            CrtShaderPreset.Subtle => "subtle",
+            CrtShaderPreset.Classic => "classic",
+            CrtShaderPreset.Custom => "custom",
+            _ => "off",
+        };
+        string maskStyle = options.MaskStyle == CrtMaskStyle.ShadowMask ? "shadow" : "grille";
+        context.Output.WriteLine($"CRT preset: {preset}");
+        context.Output.WriteLine($"CRT glow: {CrtShaderOptions.StrengthToPercent(options.GlowStrength)}");
+        context.Output.WriteLine($"CRT curvature: {CrtShaderOptions.StrengthToPercent(options.CurvatureStrength)}");
+        context.Output.WriteLine($"CRT mask: {CrtShaderOptions.StrengthToPercent(options.MaskStrength)}");
+        context.Output.WriteLine($"CRT mask style: {maskStyle}");
+    }
+
     private CommandResult ShowStatus(ICommandContext context)
     {
         if (windowManager is null)
@@ -725,6 +776,11 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
 
         bool isOpen = windowManager.IsWindowOpen("Video");
         context.Output.WriteLine($"Video window: {(isOpen ? "open" : "closed")}");
+        if (isOpen && windowManager.TryGetVideoShaderOptions(out CrtShaderOptions shaderOptions))
+        {
+            WriteCrtShaderStatus(context, shaderOptions);
+        }
+
         return CommandResult.Ok();
     }
 
@@ -990,6 +1046,77 @@ public sealed class VideoCommand : CommandHandlerBase, ICommandHelp
         }
 
         return CommandResult.Error("Usage: video surface <crt|lcd> | video surface gaps <on|off> | video surface soften <on|off> | video surface brightness <n> | video surface contrast <n>");
+    }
+
+    private CommandResult SetCrtOption(ICommandContext context, string[] args)
+    {
+        const string usage = "Usage: video crt preset <off|subtle|classic|custom> | video crt glow <0-100> | video crt curvature <0-100> | video crt mask <0-100> | video crt maskstyle <grille|shadow>";
+        if (args.Length != 2)
+        {
+            return CommandResult.Error(usage);
+        }
+
+        if (windowManager is null)
+        {
+            return CommandResult.Error("Video window not available in headless mode.");
+        }
+
+        string option = args[0].ToLowerInvariant();
+        string value = args[1];
+        if (option == "preset")
+        {
+            CrtShaderPreset? preset = value.ToLowerInvariant() switch
+            {
+                "off" => CrtShaderPreset.Off,
+                "subtle" => CrtShaderPreset.Subtle,
+                "classic" => CrtShaderPreset.Classic,
+                "custom" => CrtShaderPreset.Custom,
+                _ => null,
+            };
+            if (preset is null)
+            {
+                return CommandResult.Error("CRT preset must be: off, subtle, classic, or custom.");
+            }
+
+            _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, videoContext => videoContext.CrtPreset = preset));
+            return CommandResult.Ok($"Setting CRT preset to {value.ToLowerInvariant()}...");
+        }
+
+        if (option is "glow" or "curvature" or "mask")
+        {
+            if (!TryParseCrtPercent(value, out int percent, out string? percentError))
+            {
+                return CommandResult.Error(percentError!);
+            }
+
+            Action<VideoWindowContext> configure = option switch
+            {
+                "glow" => videoContext => videoContext.CrtGlowPercent = percent,
+                "curvature" => videoContext => videoContext.CrtCurvaturePercent = percent,
+                _ => videoContext => videoContext.CrtMaskPercent = percent,
+            };
+            _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, configure));
+            return CommandResult.Ok($"Setting CRT {option} to {percent}...");
+        }
+
+        if (option is "maskstyle" or "mask-style")
+        {
+            CrtMaskStyle? maskStyle = value.ToLowerInvariant() switch
+            {
+                "grille" => CrtMaskStyle.ApertureGrille,
+                "shadow" => CrtMaskStyle.ShadowMask,
+                _ => null,
+            };
+            if (maskStyle is null)
+            {
+                return CommandResult.Error("CRT mask style must be: grille or shadow.");
+            }
+
+            _ = windowManager.ShowWindowAsync("Video", CreateWindowContext(context, videoContext => videoContext.CrtMaskStyle = maskStyle));
+            return CommandResult.Ok($"Setting CRT mask style to {value.ToLowerInvariant()}...");
+        }
+
+        return CommandResult.Error(usage);
     }
 
     private CommandResult ToggleFps(ICommandContext context, string[] args)

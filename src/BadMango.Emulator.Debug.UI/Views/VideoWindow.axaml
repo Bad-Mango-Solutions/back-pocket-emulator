@@ -39,6 +39,9 @@
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Foreground" Value="#E6E6E6" />
         </Style>
+        <Style Selector="Slider">
+            <Setter Property="Focusable" Value="False" />
+        </Style>
         <Style Selector="Expander">
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Foreground" Value="#E6E6E6" />
@@ -241,6 +244,87 @@
                                             TickFrequency="0.05"
                                             Value="1"
                                             Focusable="False" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Expander>
+                        <Expander x:Name="CrtEffectsExpander"
+                                  Header="CRT effects"
+                                  IsExpanded="True"
+                                  Focusable="False">
+                            <StackPanel Spacing="8" Margin="4,8,4,4">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Preset" Foreground="#B0B0B0" FontSize="12" />
+                                    <ComboBox x:Name="CrtPresetCombo" Focusable="False" />
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="Glow"
+                                                   Foreground="#B0B0B0"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="CrtGlowValueText"
+                                                   Grid.Column="1"
+                                                   Text="0"
+                                                   Foreground="#E6E6E6"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Slider x:Name="CrtGlowSlider"
+                                            Minimum="0"
+                                            Maximum="100"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="0"
+                                            Focusable="False" />
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="Curvature"
+                                                   Foreground="#B0B0B0"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="CrtCurvatureValueText"
+                                                   Grid.Column="1"
+                                                   Text="0"
+                                                   Foreground="#E6E6E6"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Slider x:Name="CrtCurvatureSlider"
+                                            Minimum="0"
+                                            Maximum="100"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="0"
+                                            Focusable="False" />
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="Mask"
+                                                   Foreground="#B0B0B0"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="CrtMaskValueText"
+                                                   Grid.Column="1"
+                                                   Text="0"
+                                                   Foreground="#E6E6E6"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Slider x:Name="CrtMaskSlider"
+                                            Minimum="0"
+                                            Maximum="100"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="0"
+                                            Focusable="False" />
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Mask style" Foreground="#B0B0B0" FontSize="12" />
+                                    <ComboBox x:Name="CrtMaskStyleCombo" Focusable="False" />
                                 </StackPanel>
                             </StackPanel>
                         </Expander>

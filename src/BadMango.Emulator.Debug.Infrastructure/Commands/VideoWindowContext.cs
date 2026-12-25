@@ -6,6 +6,7 @@ namespace BadMango.Emulator.Debug.Infrastructure.Commands;
 
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Devices;
+using BadMango.Emulator.Rendering;
 
 /// <summary>
 /// Context data for video window operations.
@@ -96,4 +97,29 @@ public sealed class VideoWindowContext
     /// Gets or sets the surface contrast, or <see langword="null"/> to leave it unchanged.
     /// </summary>
     public float? SurfaceContrast { get; set; }
+
+    /// <summary>
+    /// Gets or sets the CRT shader preset to apply, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public CrtShaderPreset? CrtPreset { get; set; }
+
+    /// <summary>
+    /// Gets or sets the CRT glow percent in <c>0…100</c>, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public int? CrtGlowPercent { get; set; }
+
+    /// <summary>
+    /// Gets or sets the CRT curvature percent in <c>0…100</c>, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public int? CrtCurvaturePercent { get; set; }
+
+    /// <summary>
+    /// Gets or sets the CRT mask percent in <c>0…100</c>, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public int? CrtMaskPercent { get; set; }
+
+    /// <summary>
+    /// Gets or sets the CRT mask style, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public CrtMaskStyle? CrtMaskStyle { get; set; }
 }
