@@ -299,6 +299,22 @@ public sealed class DisplaySurfaceTests
     }
 
     /// <summary>
+    /// A large square PAR pair keeps native CRT height and presents 1:1 without overflowing.
+    /// </summary>
+    [Test]
+    public void Crt_LargeSquarePixelAspect_KeepsNativeHeight()
+    {
+        var sourceGeometry = new VideoFrameGeometry(4, 2, 4);
+        var crt = new CrtDisplaySurface();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(crt.GetOutputGeometry(sourceGeometry, int.MaxValue, int.MaxValue), Is.EqualTo(sourceGeometry));
+            Assert.That(crt.GetPresentedPixelAspect(int.MaxValue, int.MaxValue), Is.EqualTo((1, 1)));
+        });
+    }
+
+    /// <summary>
     /// Square-pixel CRT with scanline gaps keeps native height, leaves even rows unchanged,
     /// and darkens odd rows.
     /// </summary>

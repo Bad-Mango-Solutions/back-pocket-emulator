@@ -133,7 +133,7 @@ public sealed class CrtDisplaySurface : IDisplaySurface
     private static int ScanlineRepeatFor(int sourcePixelAspectX, int sourcePixelAspectY)
     {
         DisplaySurfaces.RequirePixelAspect(sourcePixelAspectX, sourcePixelAspectY);
-        return sourcePixelAspectY == checked(sourcePixelAspectX * 2) ? ScanlineRepeat : 1;
+        return sourcePixelAspectY == (long)sourcePixelAspectX * 2 ? ScanlineRepeat : 1;
     }
 
     private void WritePresentedPixel(
