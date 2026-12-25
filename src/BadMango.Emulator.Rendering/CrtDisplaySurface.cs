@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Rendering;
 
+using System.Buffers;
+
 using BadMango.Emulator.Devices;
 
 /// <summary>
@@ -151,6 +153,7 @@ public sealed class CrtDisplaySurface : IDisplaySurface
         int width)
     {
         int pixelsPerFetch = soften ? width / hints.FetchesPerLine : 0;
+        DisplaySurfaceMath.GetTintRotation(configured.Tint, out double tintCos, out double tintSin);
         for (int y = 0; y < sourceGeometry.Height; y++)
         {
             ReadOnlySpan<uint> sourceRow = source.Slice(y * sourceGeometry.Stride, width);
@@ -165,7 +168,7 @@ public sealed class CrtDisplaySurface : IDisplaySurface
                     pixel = DisplaySurfaceMath.SoftenTextPixel(pixel);
                 }
 
-                pixel = DisplaySurfaceMath.ApplyPicture(pixel, configured);
+                pixel = DisplaySurfaceMath.ApplyPicture(pixel, configured, tintCos, tintSin);
                 first[x] = pixel;
                 second[x] = configured.ScanlineGaps ? DisplaySurfaceMath.GapPixel(pixel) : pixel;
             }
@@ -181,24 +184,33 @@ public sealed class CrtDisplaySurface : IDisplaySurface
         bool soften,
         int width)
     {
-        uint[] working = new uint[checked(sourceGeometry.Stride * sourceGeometry.Height)];
-        DisplaySurfaceMath.CopyWorkingFrame(source, sourceGeometry, hints, soften, working);
-        for (int y = 0; y < sourceGeometry.Height; y++)
+        int length = checked(sourceGeometry.Stride * sourceGeometry.Height);
+        uint[] working = ArrayPool<uint>.Shared.Rent(length);
+        try
         {
-            Span<uint> first = destination.Slice((y * ScanlineRepeat) * destinationGeometry.Stride, width);
-            Span<uint> second = destination.Slice(((y * ScanlineRepeat) + 1) * destinationGeometry.Stride, width);
-            for (int x = 0; x < width; x++)
+            DisplaySurfaceMath.CopyWorkingFrame(source, sourceGeometry, hints, soften, working);
+            DisplaySurfaceMath.GetTintRotation(configured.Tint, out double tintCos, out double tintSin);
+            for (int y = 0; y < sourceGeometry.Height; y++)
             {
-                uint pixel = DisplaySurfaceMath.ReadSharpened(
-                    working,
-                    sourceGeometry,
-                    x,
-                    y,
-                    configured.Sharpness);
-                pixel = DisplaySurfaceMath.ApplyPicture(pixel, configured);
-                first[x] = pixel;
-                second[x] = configured.ScanlineGaps ? DisplaySurfaceMath.GapPixel(pixel) : pixel;
+                Span<uint> first = destination.Slice((y * ScanlineRepeat) * destinationGeometry.Stride, width);
+                Span<uint> second = destination.Slice(((y * ScanlineRepeat) + 1) * destinationGeometry.Stride, width);
+                for (int x = 0; x < width; x++)
+                {
+                    uint pixel = DisplaySurfaceMath.ReadSharpened(
+                        working,
+                        sourceGeometry,
+                        x,
+                        y,
+                        configured.Sharpness);
+                    pixel = DisplaySurfaceMath.ApplyPicture(pixel, configured, tintCos, tintSin);
+                    first[x] = pixel;
+                    second[x] = configured.ScanlineGaps ? DisplaySurfaceMath.GapPixel(pixel) : pixel;
+                }
             }
+        }
+        finally
+        {
+            ArrayPool<uint>.Shared.Return(working);
         }
     }
 }

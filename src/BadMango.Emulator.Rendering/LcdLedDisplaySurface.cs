@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Rendering;
 
+using System.Buffers;
+
 using BadMango.Emulator.Devices;
 
 /// <summary>
@@ -95,15 +97,24 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
             return;
         }
 
-        for (int y = 0; y < geometry.Height; y++)
+        if (!DisplaySurfaceOptions.IsNeutralDial(options.Sharpness, 1.0f) && source.Overlaps(destination))
         {
-            Span<uint> destinationRow = destination.Slice(y * geometry.Stride, geometry.Width);
-            for (int x = 0; x < geometry.Width; x++)
+            int length = checked(geometry.Stride * geometry.Height);
+            uint[] rented = ArrayPool<uint>.Shared.Rent(length);
+            try
             {
-                uint pixel = DisplaySurfaceMath.ReadSharpened(source, geometry, x, y, options.Sharpness);
-                destinationRow[x] = DisplaySurfaceMath.ApplyPicture(pixel, options);
+                source.Slice(0, length).CopyTo(rented);
+                CopyAdjusted(rented, geometry, destination, options);
             }
+            finally
+            {
+                ArrayPool<uint>.Shared.Return(rented);
+            }
+
+            return;
         }
+
+        CopyAdjusted(source, geometry, destination, options);
     }
 
     /// <summary>
@@ -126,6 +137,24 @@ public sealed class LcdLedDisplaySurface : IDisplaySurface
             geometry,
             destination,
             DisplaySurfaceOptions.DefaultLcdLed with { Brightness = brightness, Contrast = contrast });
+    }
+
+    private static void CopyAdjusted(
+        ReadOnlySpan<uint> source,
+        VideoFrameGeometry geometry,
+        Span<uint> destination,
+        DisplaySurfaceOptions options)
+    {
+        DisplaySurfaceMath.GetTintRotation(options.Tint, out double tintCos, out double tintSin);
+        for (int y = 0; y < geometry.Height; y++)
+        {
+            Span<uint> destinationRow = destination.Slice(y * geometry.Stride, geometry.Width);
+            for (int x = 0; x < geometry.Width; x++)
+            {
+                uint pixel = DisplaySurfaceMath.ReadSharpened(source, geometry, x, y, options.Sharpness);
+                destinationRow[x] = DisplaySurfaceMath.ApplyPicture(pixel, options, tintCos, tintSin);
+            }
+        }
     }
 
     private static void CopyIdentity(

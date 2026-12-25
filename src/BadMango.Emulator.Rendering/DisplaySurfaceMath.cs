@@ -129,6 +129,20 @@ internal static class DisplaySurfaceMath
     /// <returns>The adjusted pixel.</returns>
     internal static uint ApplyPicture(uint pixel, DisplaySurfaceOptions options)
     {
+        GetTintRotation(options.Tint, out double tintCos, out double tintSin);
+        return ApplyPicture(pixel, options, tintCos, tintSin);
+    }
+
+    /// <summary>
+    /// Applies the per-pixel picture dials after sharpness, using precomputed tint rotation.
+    /// </summary>
+    /// <param name="pixel">The source pixel, already sharpened when sharpness is not identity.</param>
+    /// <param name="options">The surface options.</param>
+    /// <param name="tintCos">The cosine of the tint rotation.</param>
+    /// <param name="tintSin">The sine of the tint rotation.</param>
+    /// <returns>The adjusted pixel.</returns>
+    internal static uint ApplyPicture(uint pixel, DisplaySurfaceOptions options, double tintCos, double tintSin)
+    {
         if (DisplaySurfaceOptions.IsNeutralDial(options.Gamma, 1.0f)
             && DisplaySurfaceOptions.IsNeutralDial(options.ColorTemperature, 0.0f)
             && DisplaySurfaceOptions.IsNeutralDial(options.Saturation, 1.0f)
@@ -166,7 +180,7 @@ internal static class DisplaySurfaceMath
 
         if (!DisplaySurfaceOptions.IsNeutralDial(options.Tint, 0.0f))
         {
-            ApplyTint(ref red, ref green, ref blue, options.Tint);
+            ApplyTint(ref red, ref green, ref blue, tintCos, tintSin);
         }
 
         if (!DisplaySurfaceOptions.IsNeutralDial(options.Brightness, 1.0f) || !DisplaySurfaceOptions.IsNeutralDial(options.Contrast, 1.0f))
@@ -178,6 +192,19 @@ internal static class DisplaySurfaceMath
         }
 
         return Pack(ClampChannel(red), ClampChannel(green), ClampChannel(blue));
+    }
+
+    /// <summary>
+    /// Computes the YIQ tint rotation for one frame.
+    /// </summary>
+    /// <param name="tint">The tint unit. <c>0.0</c> is identity.</param>
+    /// <param name="cos">The cosine of <c>tint × 180</c> degrees.</param>
+    /// <param name="sin">The sine of <c>tint × 180</c> degrees.</param>
+    internal static void GetTintRotation(float tint, out double cos, out double sin)
+    {
+        double angle = tint * Math.PI;
+        cos = Math.Cos(angle);
+        sin = Math.Sin(angle);
     }
 
     /// <summary>
@@ -290,14 +317,11 @@ internal static class DisplaySurfaceMath
         return Math.Pow(normalized, gamma) * 255.0;
     }
 
-    private static void ApplyTint(ref double red, ref double green, ref double blue, float tint)
+    private static void ApplyTint(ref double red, ref double green, ref double blue, double cos, double sin)
     {
         double y = (0.299 * red) + (0.587 * green) + (0.114 * blue);
         double i = (0.596 * red) - (0.274 * green) - (0.322 * blue);
         double q = (0.211 * red) - (0.523 * green) + (0.312 * blue);
-        double angle = tint * Math.PI;
-        double cos = Math.Cos(angle);
-        double sin = Math.Sin(angle);
         double rotatedI = (i * cos) - (q * sin);
         double rotatedQ = (i * sin) + (q * cos);
         red = y + (0.956 * rotatedI) + (0.621 * rotatedQ);

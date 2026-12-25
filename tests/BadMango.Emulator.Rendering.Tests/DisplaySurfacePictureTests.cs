@@ -150,6 +150,24 @@ public sealed class DisplaySurfacePictureTests
         });
     }
 
+    /// <summary>
+    /// In-place LCD sharpness matches a separate destination buffer.
+    /// </summary>
+    [Test]
+    public void LcdLed_InPlaceSharpness_MatchesSeparateBuffers()
+    {
+        uint[] source = [0xFF000000, 0xFFFFFFFF, 0xFF000000];
+        var geometry = new VideoFrameGeometry(3, 1, 3);
+        var surface = new LcdLedDisplaySurface(DisplaySurfaceOptions.DefaultLcdLed with { Sharpness = 0.0f });
+        uint[] separate = DisplaySurfaces.Apply(surface, source, geometry, DisplayFrameHints.None, out _);
+        uint[] inPlace = [.. source];
+        surface.Present(inPlace, geometry, DisplayFrameHints.None, inPlace);
+
+        Assert.That(inPlace, Is.EqualTo(separate));
+        Assert.That(separate[0] & 0xFFu, Is.EqualTo(separate[1] & 0xFFu));
+        Assert.That(separate[1] & 0xFFu, Is.EqualTo(separate[2] & 0xFFu));
+    }
+
     private static DisplaySurfaceOptions WithDial(DisplaySurfaceOptions options, string dial) =>
         dial switch
         {
