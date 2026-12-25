@@ -135,6 +135,11 @@ public partial class VideoWindow : Window
     private bool surfacePhosphorSoftening = true;
     private float surfaceBrightness = 1.0f;
     private float surfaceContrast = 1.0f;
+    private float surfaceSharpness = 1.0f;
+    private float surfaceSaturation = 1.0f;
+    private float surfaceTint;
+    private float surfaceGamma = 1.0f;
+    private float surfaceColorTemperature;
     private DisplaySurfaceOptions cachedSurfaceOptions = DisplaySurfaceOptions.DefaultCrt;
     private IDisplaySurface? cachedSurface;
     private uint[] surfaceBuffer = [];
@@ -334,6 +339,36 @@ public partial class VideoWindow : Window
     /// Gets the current surface contrast.
     /// </summary>
     internal float SurfaceContrast => surfaceContrast;
+
+    /// <summary>
+    /// Gets the current surface sharpness.
+    /// </summary>
+    internal float SurfaceSharpness => surfaceSharpness;
+
+    /// <summary>
+    /// Gets the current surface saturation.
+    /// </summary>
+    internal float SurfaceSaturation => surfaceSaturation;
+
+    /// <summary>
+    /// Gets the current surface tint.
+    /// </summary>
+    internal float SurfaceTint => surfaceTint;
+
+    /// <summary>
+    /// Gets the current surface gamma.
+    /// </summary>
+    internal float SurfaceGamma => surfaceGamma;
+
+    /// <summary>
+    /// Gets the current surface color temperature.
+    /// </summary>
+    internal float SurfaceColorTemperature => surfaceColorTemperature;
+
+    /// <summary>
+    /// Gets the current subscriber-owned surface options.
+    /// </summary>
+    internal DisplaySurfaceOptions SurfaceOptions => BuildSurfaceOptions();
 
     /// <summary>
     /// Gets the CRT shader options owned by this window.
@@ -716,12 +751,7 @@ public partial class VideoWindow : Window
     /// <param name="brightness">The brightness scale. <c>1.0</c> is identity.</param>
     internal void SetSurfaceBrightness(float brightness)
     {
-        if (isClosed)
-        {
-            return;
-        }
-
-        if (!float.IsFinite(brightness))
+        if (isClosed || !float.IsFinite(brightness))
         {
             return;
         }
@@ -737,17 +767,162 @@ public partial class VideoWindow : Window
     /// <param name="contrast">The contrast scale. <c>1.0</c> is identity.</param>
     internal void SetSurfaceContrast(float contrast)
     {
-        if (isClosed)
-        {
-            return;
-        }
-
-        if (!float.IsFinite(contrast))
+        if (isClosed || !float.IsFinite(contrast))
         {
             return;
         }
 
         surfaceContrast = contrast < 0.0f ? 0.0f : contrast;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets surface sharpness and re-presents the latest frame.
+    /// </summary>
+    /// <param name="sharpness">The sharpness scale. <c>1.0</c> is identity.</param>
+    internal void SetSurfaceSharpness(float sharpness)
+    {
+        if (isClosed || !float.IsFinite(sharpness))
+        {
+            return;
+        }
+
+        surfaceSharpness = sharpness < 0.0f ? 0.0f : sharpness;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets surface saturation and re-presents the latest frame.
+    /// </summary>
+    /// <param name="saturation">The saturation scale. <c>1.0</c> is identity.</param>
+    internal void SetSurfaceSaturation(float saturation)
+    {
+        if (isClosed || !float.IsFinite(saturation))
+        {
+            return;
+        }
+
+        surfaceSaturation = saturation < 0.0f ? 0.0f : saturation;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets surface tint and re-presents the latest frame.
+    /// </summary>
+    /// <param name="tint">The tint unit in <c>[-1, 1]</c>. <c>0.0</c> is identity.</param>
+    internal void SetSurfaceTint(float tint)
+    {
+        if (isClosed || !float.IsFinite(tint))
+        {
+            return;
+        }
+
+        surfaceTint = tint < -1.0f ? -1.0f : tint > 1.0f ? 1.0f : tint;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets surface gamma and re-presents the latest frame.
+    /// </summary>
+    /// <param name="gamma">The gamma exponent. <c>1.0</c> is identity.</param>
+    internal void SetSurfaceGamma(float gamma)
+    {
+        if (isClosed || !float.IsFinite(gamma) || gamma <= 0.0f)
+        {
+            return;
+        }
+
+        surfaceGamma = gamma;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets surface color temperature and re-presents the latest frame.
+    /// </summary>
+    /// <param name="colorTemperature">The temperature unit in <c>[-1, 1]</c>. <c>0.0</c> is identity.</param>
+    internal void SetSurfaceColorTemperature(float colorTemperature)
+    {
+        if (isClosed || !float.IsFinite(colorTemperature))
+        {
+            return;
+        }
+
+        surfaceColorTemperature = colorTemperature < -1.0f ? -1.0f : colorTemperature > 1.0f ? 1.0f : colorTemperature;
+        SyncDisplayOptionsPanel();
+        PresentLatestFrame();
+    }
+
+    /// <summary>
+    /// Sets surface brightness from a user-facing integer percent in <c>0…100</c>.
+    /// </summary>
+    /// <param name="percent">Brightness percent. <c>50</c> is identity.</param>
+    internal void SetSurfaceBrightnessPercent(int percent) =>
+        SetSurfaceBrightness(DisplaySurfaceOptions.PercentToScale(percent));
+
+    /// <summary>
+    /// Sets surface contrast from a user-facing integer percent in <c>0…100</c>.
+    /// </summary>
+    /// <param name="percent">Contrast percent. <c>50</c> is identity.</param>
+    internal void SetSurfaceContrastPercent(int percent) =>
+        SetSurfaceContrast(DisplaySurfaceOptions.PercentToScale(percent));
+
+    /// <summary>
+    /// Sets surface sharpness from a user-facing integer percent in <c>0…100</c>.
+    /// </summary>
+    /// <param name="percent">Sharpness percent. <c>50</c> is identity.</param>
+    internal void SetSurfaceSharpnessPercent(int percent) =>
+        SetSurfaceSharpness(DisplaySurfaceOptions.PercentToScale(percent));
+
+    /// <summary>
+    /// Sets surface saturation from a user-facing integer percent in <c>0…100</c>.
+    /// </summary>
+    /// <param name="percent">Saturation percent. <c>50</c> is identity.</param>
+    internal void SetSurfaceSaturationPercent(int percent) =>
+        SetSurfaceSaturation(DisplaySurfaceOptions.PercentToScale(percent));
+
+    /// <summary>
+    /// Sets surface tint from a user-facing signed percent in <c>-100…100</c>.
+    /// </summary>
+    /// <param name="percent">Tint percent. <c>0</c> is identity.</param>
+    internal void SetSurfaceTintPercent(int percent) =>
+        SetSurfaceTint(DisplaySurfaceOptions.SignedPercentToUnit(percent));
+
+    /// <summary>
+    /// Sets surface gamma from a user-facing integer percent in <c>0…100</c>.
+    /// </summary>
+    /// <param name="percent">Gamma percent. <c>50</c> is identity.</param>
+    internal void SetSurfaceGammaPercent(int percent) =>
+        SetSurfaceGamma(DisplaySurfaceOptions.PercentToGamma(percent));
+
+    /// <summary>
+    /// Sets surface color temperature from a user-facing signed percent in <c>-100…100</c>.
+    /// </summary>
+    /// <param name="percent">Color-temperature percent. <c>0</c> is identity.</param>
+    internal void SetSurfaceColorTemperaturePercent(int percent) =>
+        SetSurfaceColorTemperature(DisplaySurfaceOptions.SignedPercentToUnit(percent));
+
+    /// <summary>
+    /// Restores every surface picture dial to its neutral default and re-presents the latest frame.
+    /// </summary>
+    internal void ResetSurfaceDials()
+    {
+        if (isClosed)
+        {
+            return;
+        }
+
+        surfaceBrightness = 1.0f;
+        surfaceContrast = 1.0f;
+        surfaceSharpness = 1.0f;
+        surfaceSaturation = 1.0f;
+        surfaceTint = 0.0f;
+        surfaceGamma = 1.0f;
+        surfaceColorTemperature = 0.0f;
         SyncDisplayOptionsPanel();
         PresentLatestFrame();
     }
@@ -879,10 +1054,20 @@ public partial class VideoWindow : Window
     private static int SliderPercent(Slider slider)
     {
         int percent = (int)Math.Round(slider.Value, MidpointRounding.AwayFromZero);
-        return percent < CrtShaderOptions.MinimumPercent
-            ? CrtShaderOptions.MinimumPercent
-            : percent > CrtShaderOptions.MaximumPercent
-                ? CrtShaderOptions.MaximumPercent
+        return percent < DisplaySurfaceOptions.MinimumPercent
+            ? DisplaySurfaceOptions.MinimumPercent
+            : percent > DisplaySurfaceOptions.MaximumPercent
+                ? DisplaySurfaceOptions.MaximumPercent
+                : percent;
+    }
+
+    private static int SliderSignedPercent(Slider slider)
+    {
+        int percent = (int)Math.Round(slider.Value, MidpointRounding.AwayFromZero);
+        return percent < DisplaySurfaceOptions.MinimumSignedPercent
+            ? DisplaySurfaceOptions.MinimumSignedPercent
+            : percent > DisplaySurfaceOptions.MaximumSignedPercent
+                ? DisplaySurfaceOptions.MaximumSignedPercent
                 : percent;
     }
 
@@ -1556,6 +1741,12 @@ public partial class VideoWindow : Window
         PhosphorSofteningCheckBox.IsCheckedChanged += OnPhosphorSofteningChanged;
         BrightnessSlider.PropertyChanged += OnSurfaceSliderChanged;
         ContrastSlider.PropertyChanged += OnSurfaceSliderChanged;
+        SharpnessSlider.PropertyChanged += OnSurfaceSliderChanged;
+        SaturationSlider.PropertyChanged += OnSurfaceSliderChanged;
+        TintSlider.PropertyChanged += OnSurfaceSliderChanged;
+        GammaSlider.PropertyChanged += OnSurfaceSliderChanged;
+        ColorTemperatureSlider.PropertyChanged += OnSurfaceSliderChanged;
+        ResetSurfaceDialsButton.Click += OnResetSurfaceDialsClick;
         CrtPresetCombo.SelectionChanged += OnCrtPresetChanged;
         CrtGlowSlider.PropertyChanged += OnCrtSliderChanged;
         CrtCurvatureSlider.PropertyChanged += OnCrtSliderChanged;
@@ -1704,8 +1895,35 @@ public partial class VideoWindow : Window
         PhosphorSofteningCheckBox.IsEnabled = crtSelected;
         ScanlineGapsCheckBox.IsChecked = surfaceScanlineGaps;
         PhosphorSofteningCheckBox.IsChecked = surfacePhosphorSoftening;
-        BrightnessSlider.Value = surfaceBrightness;
-        ContrastSlider.Value = surfaceContrast;
+        int brightnessPercent = DisplaySurfaceOptions.ScaleToPercent(surfaceBrightness);
+        int contrastPercent = DisplaySurfaceOptions.ScaleToPercent(surfaceContrast);
+        int sharpnessPercent = DisplaySurfaceOptions.ScaleToPercent(surfaceSharpness);
+        int saturationPercent = DisplaySurfaceOptions.ScaleToPercent(surfaceSaturation);
+        int tintPercent = DisplaySurfaceOptions.UnitToSignedPercent(surfaceTint);
+        int gammaPercent = DisplaySurfaceOptions.GammaToPercent(surfaceGamma);
+        int temperaturePercent = DisplaySurfaceOptions.UnitToSignedPercent(surfaceColorTemperature);
+        BrightnessSlider.Value = brightnessPercent;
+        ContrastSlider.Value = contrastPercent;
+        SharpnessSlider.Value = sharpnessPercent;
+        SaturationSlider.Value = saturationPercent;
+        TintSlider.Value = tintPercent;
+        GammaSlider.Value = gammaPercent;
+        ColorTemperatureSlider.Value = temperaturePercent;
+        BrightnessValueText.Text = brightnessPercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        ContrastValueText.Text = contrastPercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        SharpnessValueText.Text = sharpnessPercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        SaturationValueText.Text = saturationPercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        TintValueText.Text = tintPercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        GammaValueText.Text = gammaPercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        ColorTemperatureValueText.Text = temperaturePercent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        BrightnessSlider.IsEnabled = true;
+        ContrastSlider.IsEnabled = true;
+        SharpnessSlider.IsEnabled = true;
+        SaturationSlider.IsEnabled = true;
+        TintSlider.IsEnabled = true;
+        GammaSlider.IsEnabled = true;
+        ColorTemperatureSlider.IsEnabled = true;
+        ResetSurfaceDialsButton.IsEnabled = true;
     }
 
     private void SyncCrtShaderControls()
@@ -1732,14 +1950,18 @@ public partial class VideoWindow : Window
         SyncSelectedIndex(CrtMaskStyleCombo, shaderOptions.MaskStyle == CrtMaskStyle.ShadowMask ? 1 : 0);
     }
 
-    private IDisplaySurface ResolveSurface()
-    {
-        var options = surfaceKind switch
+    private DisplaySurfaceOptions BuildSurfaceOptions() =>
+        surfaceKind switch
         {
             DisplaySurfaceKind.LcdLed => DisplaySurfaceOptions.DefaultLcdLed with
             {
                 Brightness = surfaceBrightness,
                 Contrast = surfaceContrast,
+                Sharpness = surfaceSharpness,
+                Saturation = surfaceSaturation,
+                Tint = surfaceTint,
+                Gamma = surfaceGamma,
+                ColorTemperature = surfaceColorTemperature,
             },
             DisplaySurfaceKind.Direct => DisplaySurfaceOptions.DefaultDirect,
             _ => new DisplaySurfaceOptions
@@ -1749,8 +1971,17 @@ public partial class VideoWindow : Window
                 PhosphorSoftening = surfacePhosphorSoftening,
                 Brightness = surfaceBrightness,
                 Contrast = surfaceContrast,
+                Sharpness = surfaceSharpness,
+                Saturation = surfaceSaturation,
+                Tint = surfaceTint,
+                Gamma = surfaceGamma,
+                ColorTemperature = surfaceColorTemperature,
             },
         };
+
+    private IDisplaySurface ResolveSurface()
+    {
+        DisplaySurfaceOptions options = BuildSurfaceOptions();
 
         if (cachedSurface is not null && cachedSurfaceOptions.Equals(options))
         {
@@ -2007,12 +2238,47 @@ public partial class VideoWindow : Window
 
         if (ReferenceEquals(sender, BrightnessSlider))
         {
-            SetSurfaceBrightness((float)BrightnessSlider.Value);
+            SetSurfaceBrightnessPercent(SliderPercent(BrightnessSlider));
         }
         else if (ReferenceEquals(sender, ContrastSlider))
         {
-            SetSurfaceContrast((float)ContrastSlider.Value);
+            SetSurfaceContrastPercent(SliderPercent(ContrastSlider));
         }
+        else if (ReferenceEquals(sender, SharpnessSlider))
+        {
+            SetSurfaceSharpnessPercent(SliderPercent(SharpnessSlider));
+        }
+        else if (ReferenceEquals(sender, SaturationSlider))
+        {
+            SetSurfaceSaturationPercent(SliderPercent(SaturationSlider));
+        }
+        else if (ReferenceEquals(sender, TintSlider))
+        {
+            SetSurfaceTintPercent(SliderSignedPercent(TintSlider));
+        }
+        else if (ReferenceEquals(sender, GammaSlider))
+        {
+            SetSurfaceGammaPercent(SliderPercent(GammaSlider));
+        }
+        else if (ReferenceEquals(sender, ColorTemperatureSlider))
+        {
+            SetSurfaceColorTemperaturePercent(SliderSignedPercent(ColorTemperatureSlider));
+        }
+
+        ReturnFocusToWindow();
+    }
+
+    private void OnResetSurfaceDialsClick(object? sender, RoutedEventArgs e)
+    {
+        _ = sender;
+        _ = e;
+        if (suppressPanelSync)
+        {
+            return;
+        }
+
+        ResetSurfaceDials();
+        ReturnFocusToWindow();
     }
 
     private void OnCrtPresetChanged(object? sender, SelectionChangedEventArgs e)

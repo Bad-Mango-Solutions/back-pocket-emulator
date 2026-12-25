@@ -89,14 +89,39 @@ public sealed class VideoWindowContext
     public bool? SurfacePhosphorSoftening { get; set; }
 
     /// <summary>
-    /// Gets or sets the surface brightness, or <see langword="null"/> to leave it unchanged.
+    /// Gets or sets the surface brightness percent in <c>0…100</c>, or <see langword="null"/> to leave it unchanged.
     /// </summary>
-    public float? SurfaceBrightness { get; set; }
+    public int? SurfaceBrightnessPercent { get; set; }
 
     /// <summary>
-    /// Gets or sets the surface contrast, or <see langword="null"/> to leave it unchanged.
+    /// Gets or sets the surface contrast percent in <c>0…100</c>, or <see langword="null"/> to leave it unchanged.
     /// </summary>
-    public float? SurfaceContrast { get; set; }
+    public int? SurfaceContrastPercent { get; set; }
+
+    /// <summary>
+    /// Gets or sets the surface sharpness percent in <c>0…100</c>, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public int? SurfaceSharpnessPercent { get; set; }
+
+    /// <summary>
+    /// Gets or sets the surface saturation percent in <c>0…100</c>, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public int? SurfaceSaturationPercent { get; set; }
+
+    /// <summary>
+    /// Gets or sets the surface tint percent in <c>-100…100</c>, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public int? SurfaceTintPercent { get; set; }
+
+    /// <summary>
+    /// Gets or sets the surface gamma percent in <c>0…100</c>, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public int? SurfaceGammaPercent { get; set; }
+
+    /// <summary>
+    /// Gets or sets the surface color-temperature percent in <c>-100…100</c>, or <see langword="null"/> to leave it unchanged.
+    /// </summary>
+    public int? SurfaceColorTemperaturePercent { get; set; }
 
     /// <summary>
     /// Gets or sets the CRT shader preset to apply, or <see langword="null"/> to leave it unchanged.

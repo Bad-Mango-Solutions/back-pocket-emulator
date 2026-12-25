@@ -228,23 +228,163 @@
                                           IsChecked="True"
                                           Focusable="False" />
                                 <StackPanel Spacing="4">
-                                    <TextBlock Text="Brightness" Foreground="#B0B0B0" FontSize="12" />
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="Brightness"
+                                                   Foreground="#B0B0B0"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="BrightnessValueText"
+                                                   Grid.Column="1"
+                                                   Text="50"
+                                                   Foreground="#E6E6E6"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
                                     <Slider x:Name="BrightnessSlider"
                                             Minimum="0"
-                                            Maximum="2"
-                                            TickFrequency="0.05"
-                                            Value="1"
+                                            Maximum="100"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="50"
                                             Focusable="False" />
                                 </StackPanel>
                                 <StackPanel Spacing="4">
-                                    <TextBlock Text="Contrast" Foreground="#B0B0B0" FontSize="12" />
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="Contrast"
+                                                   Foreground="#B0B0B0"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="ContrastValueText"
+                                                   Grid.Column="1"
+                                                   Text="50"
+                                                   Foreground="#E6E6E6"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
                                     <Slider x:Name="ContrastSlider"
                                             Minimum="0"
-                                            Maximum="2"
-                                            TickFrequency="0.05"
-                                            Value="1"
+                                            Maximum="100"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="50"
                                             Focusable="False" />
                                 </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="Sharpness"
+                                                   Foreground="#B0B0B0"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="SharpnessValueText"
+                                                   Grid.Column="1"
+                                                   Text="50"
+                                                   Foreground="#E6E6E6"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Slider x:Name="SharpnessSlider"
+                                            Minimum="0"
+                                            Maximum="100"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="50"
+                                            Focusable="False" />
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="Saturation / Color"
+                                                   Foreground="#B0B0B0"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="SaturationValueText"
+                                                   Grid.Column="1"
+                                                   Text="50"
+                                                   Foreground="#E6E6E6"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Slider x:Name="SaturationSlider"
+                                            Minimum="0"
+                                            Maximum="100"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="50"
+                                            Focusable="False" />
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="Tint"
+                                                   Foreground="#B0B0B0"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TintValueText"
+                                                   Grid.Column="1"
+                                                   Text="0"
+                                                   Foreground="#E6E6E6"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Slider x:Name="TintSlider"
+                                            Minimum="-100"
+                                            Maximum="100"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="0"
+                                            Focusable="False" />
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="Gamma"
+                                                   Foreground="#B0B0B0"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="GammaValueText"
+                                                   Grid.Column="1"
+                                                   Text="50"
+                                                   Foreground="#E6E6E6"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Slider x:Name="GammaSlider"
+                                            Minimum="0"
+                                            Maximum="100"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="50"
+                                            Focusable="False" />
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="Color Temperature"
+                                                   Foreground="#B0B0B0"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="ColorTemperatureValueText"
+                                                   Grid.Column="1"
+                                                   Text="0"
+                                                   Foreground="#E6E6E6"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Slider x:Name="ColorTemperatureSlider"
+                                            Minimum="-100"
+                                            Maximum="100"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="0"
+                                            Focusable="False" />
+                                </StackPanel>
+                                <Button x:Name="ResetSurfaceDialsButton"
+                                        Content="Reset surface dials"
+                                        HorizontalAlignment="Stretch"
+                                        Focusable="False" />
                             </StackPanel>
                         </Expander>
                         <Expander x:Name="CrtEffectsExpander"
