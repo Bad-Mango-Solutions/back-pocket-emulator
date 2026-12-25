@@ -31,7 +31,8 @@ public sealed class CrtShaderGpuTests
     [TestCase(4)]
     public void GpuDraw_Classic_StaysCloseToRaster(int scale)
     {
-        using GRContext context = RequireGpuContext();
+        using CrtShaderGpuSession session = RequireGpuSession();
+        GRContext context = session.Context;
         uint[] source = CrtShaderGoldenHelper.CreateFrozenFrame();
         int width = CrtShaderGoldenHelper.SourceWidth * scale;
         int height = CrtShaderGoldenHelper.SourceHeight * scale;
@@ -74,8 +75,9 @@ public sealed class CrtShaderGpuTests
     [TestCase(4, 4.0)]
     public void GpuClassic_FrameTime_MeetsBudget(int scale, double budgetMilliseconds)
     {
-        using GRContext context = RequireGpuContext();
-        MeasureGpuBudget(context, scale, 1f, budgetMilliseconds);
+        using CrtShaderGpuSession session = RequireGpuSession();
+        RequireHardwareGpu(session);
+        MeasureGpuBudget(session.Context, scale, 1f, budgetMilliseconds);
     }
 
     /// <summary>
@@ -85,7 +87,9 @@ public sealed class CrtShaderGpuTests
     [Explicit("Requires a GPU GRContext.")]
     public void GpuClassic_TwoTimesAtDoubleScaling_MeetsFourTimesBudget()
     {
-        using GRContext context = RequireGpuContext();
+        using CrtShaderGpuSession session = RequireGpuSession();
+        RequireHardwareGpu(session);
+        GRContext context = session.Context;
         MeasureGpuBudget(context, 2, 2f, 4.0);
         uint[] source = CrtShaderGoldenHelper.CreateFrozenFrame();
         using var runtime = new CrtShaderRuntime(Generator.Log().Object);
@@ -106,8 +110,8 @@ public sealed class CrtShaderGpuTests
     private static void MeasureGpuBudget(GRContext context, int scale, float renderScaling, double budgetMilliseconds)
     {
         uint[] source = CrtShaderGoldenHelper.CreateFrozenFrame();
-        int physicalWidth = (int)Math.Round(CrtShaderGoldenHelper.SourceWidth * scale * renderScaling);
-        int physicalHeight = (int)Math.Round(CrtShaderGoldenHelper.SourceHeight * scale * renderScaling);
+        int physicalWidth = (int)Math.Round((double)CrtShaderGoldenHelper.SourceWidth * scale * renderScaling);
+        int physicalHeight = (int)Math.Round((double)CrtShaderGoldenHelper.SourceHeight * scale * renderScaling);
         using var runtime = new CrtShaderRuntime(Generator.Log().Object);
         for (int frame = 0; frame < WarmupFrames; frame++)
         {
@@ -169,29 +173,26 @@ public sealed class CrtShaderGpuTests
         });
     }
 
-    private static GRContext RequireGpuContext()
+    private static CrtShaderGpuSession RequireGpuSession()
     {
-        GRContext? context = null;
-        try
-        {
-            context = GRContext.CreateGl();
-        }
-        catch (Exception ex) when (ex is InvalidOperationException
-            or DllNotFoundException
-            or EntryPointNotFoundException
-            or TypeInitializationException
-            or BadImageFormatException)
-        {
-            context = null;
-        }
-
-        if (context is null)
+        CrtShaderGpuSession? session = CrtShaderGpuSession.TryCreate();
+        if (session is null)
         {
             Assert.Inconclusive("No GPU GRContext is available.");
         }
 
-        Assume.That(context, Is.Not.Null, "No GPU GRContext is available.");
-        return context!;
+        Assume.That(session, Is.Not.Null, "No GPU GRContext is available.");
+        return session!;
+    }
+
+    private static void RequireHardwareGpu(CrtShaderGpuSession session)
+    {
+        if (!session.IsHardwareAccelerated)
+        {
+            Assert.Inconclusive("The available GRContext is a software GL renderer.");
+        }
+
+        Assume.That(session.IsHardwareAccelerated, Is.True, "The available GRContext is a software GL renderer.");
     }
 
     private static void AssertGpuCloseToRaster(uint[] gpu, uint[] raster, int width)

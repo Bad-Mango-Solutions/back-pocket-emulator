@@ -280,7 +280,7 @@ public sealed class CrtShaderRuntime : IDisposable
     /// <param name="monochrome">Whether the source uses a monochrome phosphor.</param>
     /// <param name="grContext">The GPU context that owns the destination surface.</param>
     /// <remarks>
-    /// The timer for the §8 budget covers this draw and the matching <see cref="GRContext"/> flush.
+    /// The timer for the §8 budget covers this draw and a synchronous GPU wait.
     /// Pixel readback is excluded so the measurement stays on the shader pass.
     /// </remarks>
     public void DrawGpu(
@@ -317,8 +317,8 @@ public sealed class CrtShaderRuntime : IDisposable
         SKSurface surface = EnsureGpuSurface(grContext, physicalWidth, physicalHeight);
         surface.Canvas.Clear(SKColors.Black);
         surface.Canvas.DrawRect(SKRect.Create(physicalWidth, physicalHeight), paint);
-        surface.Flush();
-        grContext.Flush();
+        surface.Flush(true, true);
+        grContext.Flush(true, true);
     }
 
     /// <summary>

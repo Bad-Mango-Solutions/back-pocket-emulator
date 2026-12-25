@@ -279,7 +279,16 @@ public sealed class VideoWindowCrtShaderTests
         string classicPath = Path.Join(Path.GetTempPath(), "bpe-crt-shot-classic-" + Guid.NewGuid().ToString("N") + ".png");
         try
         {
-            var command = new VideoCommand();
+            var windowManager = new Mock<IDebugWindowManager>();
+            windowManager.Setup(manager => manager.IsWindowOpen("Video")).Returns(true);
+            windowManager
+                .Setup(manager => manager.TryGetVideoShaderOptions(out It.Ref<CrtShaderOptions>.IsAny))
+                .Returns((out CrtShaderOptions options) =>
+                {
+                    options = window.ShaderOptions;
+                    return true;
+                });
+            var command = new VideoCommand(windowManager.Object);
             var context = new DebugContext(new CommandDispatcher(), new StringWriter(), new StringWriter());
             context.AttachMachine(fixture.Machine);
             CommandResult offShot = command.Execute(context, ["screenshot", offPath]);
