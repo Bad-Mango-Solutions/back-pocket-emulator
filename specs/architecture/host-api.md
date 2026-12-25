@@ -4,7 +4,7 @@
 
 **Covers:** Where the contracts live, machine addressing, threading, versioning, the control, presentation, and input planes, the debugger extension, and which parts of `IDebugSession` and `IMachineIoSession` stay on the debug session.
 
-**Does not cover:** Rewiring `emudbg` or `bpui`, an out-of-process transport, the AppleMouse card, the #738 wire encoding, or deleting anything on the #566 list.
+**Does not cover:** Rewiring `emudbg` or `bpui`, an out-of-process transport, the AppleMouse card, the `BPEVSTR1` wire encoding (see the streaming spec), or deleting anything on the #566 list.
 
 This is the decision record for [#734](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/734), under [#733](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/733). The UI rules it implements are in [`bpui Three-Hub Design.md`](../ui/bpui%20Three-Hub%20Design.md) section 5.3 and the host API table in section 13. The issue's ".NET 10" line is stale. The repo targets `net11.0`.
 
@@ -84,11 +84,11 @@ Attach and detach are on the control plane. They are idempotent.
 | Output | What is published | Monitor choice |
 | --- | --- | --- |
 | Composite | A raw `HostCompositeSignal`, a finished `HostBgraFrame`, or both | Mono, Green, Amber, NTSC. Per window. |
-| RGB | A finished `HostBgraFrame` only | RGB, locked |
+| RGB | A finished `HostBgraFrame`, and a raw `HostRgbSignal` when the client may decode | RGB, locked |
 
 Two windows on one composite source can show different monitors and still share the latest sample. Latest-wins is the last publish, not the greatest sequence number. The stub hands back the same object. It does not copy pixels.
 
-The logical composite layout, once #410 lands, is `Composite560Signal`: 192 lines by 560 dots plus 192 line-flag bytes, from VIDEO-PIPELINE-PRD §7.4. This contract does not require those dimensions. [#738](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/738) owns the shared-memory and network encoding, and where monitor decode runs. Until then the in-process value is `HostPresentationSample`.
+The logical composite layout is `Composite560Signal`: 192 lines by 560 dots plus 192 line-flag bytes, from VIDEO-PIPELINE-PRD §7.4. This contract does not require those dimensions. The shared-memory and network encoding, and where monitor decode runs, are [`specs/video/Streamable Video Signals and Frames Specification.md`](../video/Streamable%20Video%20Signals%20and%20Frames%20Specification.md) (#738). Until #987 lands, the in-process value is `HostPresentationSample`.
 
 `GetScreenText` and `GetVideoState` are snapshots for an agent. They are not the pixel stream and they do not reference the video device.
 
