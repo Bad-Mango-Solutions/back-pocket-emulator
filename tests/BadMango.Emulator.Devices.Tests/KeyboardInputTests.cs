@@ -460,6 +460,31 @@ public sealed class KeyboardInputTests
     }
 
     /// <summary>
+    /// Verifies that modifier and Reset key-downs apply immediately while a character strobe
+    /// is unread, because they do not overwrite the <c>$C000</c> latch.
+    /// </summary>
+    [Test]
+    public void LiveKeys_UnreadStrobe_ModifierAndResetApplyImmediately()
+    {
+        var harness = CreateKeyboard();
+        harness.Input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+        harness.Scheduler.DispatchDue();
+        Assume.That(ReadC000(harness), Is.EqualTo((byte)('a' | 0x80)));
+
+        harness.Input.KeyDown(KeyboardKey.LeftShift, KeyboardModifiers.Shift);
+        harness.Input.KeyDown(KeyboardKey.Reset, KeyboardModifiers.Control);
+        harness.Scheduler.DispatchDue();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ReadC000(harness), Is.EqualTo((byte)('a' | 0x80)), "The unread A latch stays in place");
+            Assert.That(harness.Keyboard.Modifiers, Is.EqualTo(KeyboardModifiers.Control));
+            Assert.That(harness.Input.Journal.Any(entry => entry.Event.Kind == InputEventKind.KeyDown && entry.Event.Key == KeyboardKey.LeftShift), Is.True);
+            Assert.That(harness.Input.Journal.Any(entry => entry.Event.Kind == InputEventKind.KeyDown && entry.Event.Key == KeyboardKey.Reset), Is.True);
+        });
+    }
+
+    /// <summary>
     /// Verifies that a guest that never reads <c>$C000</c>/<c>$C010</c> does not wedge the
     /// live queue: after the bounded wait the next key is applied, and extra key-downs
     /// past the FIFO cap are dropped.
@@ -502,6 +527,29 @@ public sealed class KeyboardInputTests
             Assert.That(capped.Input.Journal.Any(entry => entry.Event.Kind == InputEventKind.KeyDown && entry.Event.Key == KeyboardKey.B), Is.False, "Key-downs past the FIFO cap are dropped");
             Assert.That(capped.Input.Journal.Count(entry => entry.Event.Kind == InputEventKind.KeyUp && entry.Event.Key == KeyboardKey.A), Is.EqualTo(1), "A key-up still enqueues when the FIFO is at its cap");
         });
+    }
+
+    /// <summary>
+    /// Verifies that alternating live down/up pairs cannot grow the pending FIFO without bound
+    /// while the machine has not yet applied the queue.
+    /// </summary>
+    [Test]
+    public void LiveKeys_AlternatingDownUp_DoesNotGrowQueueWithoutBound()
+    {
+        var harness = CreateKeyboard();
+        for (int i = 0; i < 200; i++)
+        {
+            harness.Input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+            harness.Input.KeyUp(KeyboardKey.A, KeyboardModifiers.None);
+            Assert.That(harness.Input.PendingCount, Is.LessThanOrEqualTo(KeyboardInput.MaxPendingEventsHard));
+        }
+
+        Assert.That(harness.Input.PendingCount, Is.LessThanOrEqualTo(KeyboardInput.MaxPendingEventsHard));
+
+        harness.Scheduler.DispatchDue();
+        harness.Scheduler.Advance(MillisecondsToCycles(KeyboardInput.LiveStrobeWaitMaxMs) * 4);
+
+        Assert.That(harness.Keyboard.HasKeyDown, Is.False, "The final release must still reach the keyboard");
     }
 
     /// <summary>
@@ -671,6 +719,8 @@ public sealed class KeyboardInputTests
         public bool Ready { get; set; } = true;
 
         public bool IsReadyForTypedKey => Ready;
+
+        public bool LatchesHostKeyDown(KeyboardKey key, KeyboardModifiers modifiers) => CountsAsHeld(key);
 
         public void OnHostKeyDown(KeyboardKey key, KeyboardModifiers modifiers)
         {

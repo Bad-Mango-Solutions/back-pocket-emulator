@@ -21,17 +21,20 @@ using Interfaces;
 /// <see cref="KeyDown"/>, <see cref="KeyUp"/>, <see cref="TypeText"/> and <see cref="CancelTyping"/>
 /// append to a lock-protected FIFO and <see cref="IMachineDispatcher.Post"/> one drain. The drain
 /// schedules <see cref="ScheduledEventKind.DeferredWork"/> that applies live events one at a time
-/// in FIFO order. A live key-down waits while <see cref="IHostKeyboardSink.IsReadyForTypedKey"/>
-/// is false, polling on later deferred-work turns, so an unread latch is not overwritten.
-/// Key-up, typing, and cancel items at the head of the queue apply without that wait.
+/// in FIFO order. A live latch-producing key-down waits while
+/// <see cref="IHostKeyboardSink.IsReadyForTypedKey"/> is false, polling on later deferred-work
+/// turns, so an unread latch is not overwritten. Modifier, Reset, and other non-latching
+/// key-downs, plus key-up, typing, and cancel items, apply without that wait.
 /// Input is never applied directly from the calling thread. When the dispatcher is
 /// <see langword="null"/>, the drain runs inline and still applies through
 /// <see cref="ScheduledEventKind.DeferredWork"/>.
 /// </para>
 /// <para>
-/// If the guest never clears the strobe, a live key-down is applied after
+/// If the guest never clears the strobe, a live latch-producing key-down is applied after
 /// <see cref="LiveStrobeWaitMaxMs"/> so the queue cannot wedge. The pending FIFO is capped at
-/// <see cref="MaxPendingEvents"/>; extra key-downs are dropped, and key-ups still enqueue.
+/// <see cref="MaxPendingEvents"/>; extra key-downs are dropped. Key-ups still enqueue, and when
+/// the FIFO is at the cap they coalesce with a trailing release or cancel an unapplied press of
+/// the same key so alternating down/up pairs cannot grow the queue without bound.
 /// </para>
 /// <para>
 /// A <see cref="KeyDown"/> for a key already in the live held set is treated as host auto-repeat
@@ -66,9 +69,15 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
     internal const int LiveStrobeWaitMaxMs = 100;
 
     /// <summary>
-    /// Maximum number of queued host work items. Extra key-downs are dropped; key-ups still enqueue.
+    /// Maximum number of queued host work items. Extra key-downs are dropped; key-ups still enqueue
+    /// by coalescing or making room.
     /// </summary>
     internal const int MaxPendingEvents = 64;
+
+    /// <summary>
+    /// Hard cap on queued host work items, including key-ups admitted after the key-down cap.
+    /// </summary>
+    internal const int MaxPendingEventsHard = 128;
 
     /// <summary>
     /// Host-clock gap, in milliseconds, after which a key-down for a still-held key is treated as
@@ -170,6 +179,20 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
             lock (gate)
             {
                 return new JournalView(entries.ToArray());
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of host work items waiting to be applied.
+    /// </summary>
+    internal int PendingCount
+    {
+        get
+        {
+            lock (gate)
+            {
+                return pending.Count;
             }
         }
     }
@@ -288,15 +311,11 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
 
             item = item.WithHostMs(hostClockMs());
 
-            // Bound the FIFO so a guest that is not reading cannot grow it without limit.
-            // Key-ups, typing, and cancel still enqueue so a dropped key-down cannot stick AKD
-            // and so CancelTyping / TypeText receipts stay consistent with the work that ran.
-            if (item.Kind == WorkKind.KeyDown && pending.Count >= MaxPendingEvents)
+            if (!TryAdmit(item))
             {
                 return;
             }
 
-            pending.Enqueue(item);
             post = !drainPosted;
             drainPosted = true;
         }
@@ -304,6 +323,97 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
         if (post)
         {
             PostDrain();
+        }
+    }
+
+    private bool TryAdmit(WorkItem item)
+    {
+        if (item.Kind == WorkKind.KeyDown)
+        {
+            if (pending.Count >= MaxPendingEvents)
+            {
+                return false;
+            }
+
+            pending.Enqueue(item);
+            return true;
+        }
+
+        if (pending.Count < MaxPendingEvents)
+        {
+            pending.Enqueue(item);
+            return true;
+        }
+
+        if (item.Kind == WorkKind.KeyUp && TryCoalesceRelease(item))
+        {
+            return true;
+        }
+
+        if (pending.Count >= MaxPendingEventsHard && !TryDropOldestPressOrRelease())
+        {
+            return item.Kind is WorkKind.Type or WorkKind.Cancel && ForceEnqueue(item);
+        }
+
+        pending.Enqueue(item);
+        return true;
+    }
+
+    private bool TryCoalesceRelease(WorkItem item)
+    {
+        if (pending.Count == 0)
+        {
+            return false;
+        }
+
+        WorkItem[] items = pending.ToArray();
+        WorkItem last = items[^1];
+        if ((last.Kind == WorkKind.KeyUp || last.Kind == WorkKind.KeyDown) && last.Key == item.Key)
+        {
+            items[^1] = item;
+            ReplacePending(items);
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryDropOldestPressOrRelease()
+    {
+        WorkItem[] items = pending.ToArray();
+        int drop = Array.FindIndex(items, candidate => candidate.Kind is WorkKind.KeyDown or WorkKind.KeyUp);
+        if (drop < 0)
+        {
+            return false;
+        }
+
+        var kept = new WorkItem[items.Length - 1];
+        if (drop > 0)
+        {
+            Array.Copy(items, 0, kept, 0, drop);
+        }
+
+        if (drop < items.Length - 1)
+        {
+            Array.Copy(items, drop + 1, kept, drop, items.Length - drop - 1);
+        }
+
+        ReplacePending(kept);
+        return true;
+    }
+
+    private bool ForceEnqueue(WorkItem item)
+    {
+        pending.Enqueue(item);
+        return true;
+    }
+
+    private void ReplacePending(WorkItem[] items)
+    {
+        pending.Clear();
+        foreach (WorkItem item in items)
+        {
+            pending.Enqueue(item);
         }
     }
 
@@ -340,7 +450,10 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
                 item = pending.Peek();
             }
 
-            if (item.Kind == WorkKind.KeyDown && !sink.IsReadyForTypedKey && !IsIgnorableLiveRepeat(item))
+            if (item.Kind == WorkKind.KeyDown
+                && sink.LatchesHostKeyDown(item.Key, item.Modifiers)
+                && !sink.IsReadyForTypedKey
+                && !IsIgnorableLiveRepeat(item))
             {
                 if (!liveWaitActive)
                 {

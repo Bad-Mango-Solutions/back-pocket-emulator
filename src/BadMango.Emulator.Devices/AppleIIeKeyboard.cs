@@ -323,6 +323,10 @@ public sealed class AppleIIeKeyboard : IKeyboardDevice, IHostKeyboardSink, ISoft
     }
 
     /// <inheritdoc />
+    public bool LatchesHostKeyDown(KeyboardKey key, KeyboardModifiers modifiers) =>
+        key != KeyboardKey.Reset && translator.Translate(key, modifiers) is not null;
+
+    /// <inheritdoc />
     public void OnHostKeyDown(KeyboardKey key, KeyboardModifiers modifiers)
     {
         this.modifiers = modifiers;
