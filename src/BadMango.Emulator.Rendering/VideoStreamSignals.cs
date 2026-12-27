@@ -88,6 +88,7 @@ public static class VideoStreamSignals
         var rgb = new RgbSignal();
         MemoryMarshal.Cast<byte, uint>(signal.Bgra.Span[..pixelBytes]).CopyTo(rgb.PixelBuffer);
         ((ISignalPublication)rgb).SetPublication(signal.Sequence, signal.Cycle);
+        rgb.SetDisplayMetadata(signal.BorderColor, signal.PixelAspectX, signal.PixelAspectY);
         if (signal.FetchesPerLine <= 0 || signal.TextFetches.IsEmpty)
         {
             return rgb;

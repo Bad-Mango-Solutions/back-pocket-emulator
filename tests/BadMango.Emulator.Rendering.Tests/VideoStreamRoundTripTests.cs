@@ -242,6 +242,10 @@ public sealed class VideoStreamRoundTripTests
         Assert.That(decodedRgb.BorderColor, Is.EqualTo(0xFF102030u));
         Assert.That(decodedRgb.PixelAspectX, Is.EqualTo(2));
         Assert.That(decodedRgb.PixelAspectY, Is.EqualTo(1));
+        RgbSignal reconstructed = VideoStreamSignals.ToRgbSignal(decodedRgb);
+        Assert.That(reconstructed.BorderColor, Is.EqualTo(0xFF102030u));
+        Assert.That(reconstructed.PixelAspectX, Is.EqualTo(2));
+        Assert.That(reconstructed.PixelAspectY, Is.EqualTo(1));
 
         var pixels = new uint[rgb.Stride * rgb.Height];
         new RgbFrameProvider().Provide(rgb, pixels);

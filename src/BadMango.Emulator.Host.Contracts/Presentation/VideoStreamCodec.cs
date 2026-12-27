@@ -103,6 +103,7 @@ public static class VideoStreamCodec
         EnsureLittleEndian();
         ValidateIdentity(identity);
         ValidateComposite(signal);
+        ValidateMetadata(signal.BorderColor, signal.PixelAspectX, signal.PixelAspectY);
         int height = signal.Height;
         int stride = signal.StrideWords;
         int payloadSize = checked(height * ((stride * BytesPerDotWord) + 1));
@@ -148,6 +149,7 @@ public static class VideoStreamCodec
         EnsureLittleEndian();
         ValidateIdentity(identity);
         ValidateRgb(signal);
+        ValidateMetadata(signal.BorderColor, signal.PixelAspectX, signal.PixelAspectY);
         bool sideData = HasRgbSideData(signal);
         int height = signal.Height;
         int stride = signal.Stride;
@@ -210,7 +212,8 @@ public static class VideoStreamCodec
         EnsureLittleEndian();
         ValidateIdentity(identity);
         ValidateFrame(frame);
-        bool hints = frame.HintFetchesPerLine > 0 && frame.HintLineCount > 0 && !frame.TextFetches.IsEmpty;
+        ValidateMetadata(frame.BorderColor, frame.PixelAspectX, frame.PixelAspectY);
+        bool hints = HasCompleteHints(frame);
         int stridePixels = frame.StrideBytes / BytesPerPixel;
         int pixelBytes = checked(frame.Height * frame.StrideBytes);
         int hintBytes = hints ? PackedBitBytes(frame.HintLineCount, frame.HintFetchesPerLine) : 0;
@@ -473,6 +476,11 @@ public static class VideoStreamCodec
             throw new InvalidDataException("BPEVSTR1 geometry must be positive.");
         }
 
+        if (header.Width > int.MaxValue || header.Height > int.MaxValue || header.Stride > int.MaxValue)
+        {
+            throw new InvalidDataException("BPEVSTR1 geometry exceeds the supported integer range.");
+        }
+
         if (header.PixelAspectX <= 0 || header.PixelAspectY <= 0)
         {
             throw new InvalidDataException("BPEVSTR1 pixel aspect terms must be positive.");
@@ -504,7 +512,7 @@ public static class VideoStreamCodec
         switch (header.Kind)
         {
             case VideoStreamKind.CompositeSignal:
-                int minWords = (width + 63) / 64;
+                int minWords = (int)(((long)width + 63) / 64);
                 if (stride < minWords)
                 {
                     throw new InvalidDataException("Composite stride is shorter than the packed dot width.");
@@ -593,6 +601,12 @@ public static class VideoStreamCodec
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.Width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.Height);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.StrideWords);
+        int minWords = (int)(((long)signal.Width + 63) / 64);
+        if (signal.StrideWords < minWords)
+        {
+            throw new ArgumentException("Composite stride is shorter than the packed dot width.", nameof(signal));
+        }
+
         int dotsBytes = checked(signal.Height * signal.StrideWords * BytesPerDotWord);
         if (signal.Dots.Length != dotsBytes)
         {
@@ -620,9 +634,16 @@ public static class VideoStreamCodec
             throw new ArgumentException("RGB pixels are shorter than stride times height.", nameof(signal));
         }
 
-        if (!HasRgbSideData(signal))
+        if (!HasAnyRgbSideData(signal))
         {
             return;
+        }
+
+        if (!HasRgbSideData(signal)
+            || signal.FetchesPerLine > ushort.MaxValue
+            || signal.HiResColumns > ushort.MaxValue)
+        {
+            throw new ArgumentException("RGB side data must be a complete set whose counts fit the wire header.", nameof(signal));
         }
 
         int packed = PackedBitBytes(signal.Height, signal.FetchesPerLine);
@@ -660,6 +681,47 @@ public static class VideoStreamCodec
         && !signal.SixColorFetches.IsEmpty
         && !signal.HiResBits.IsEmpty
         && !signal.HiResPalette.IsEmpty;
+
+    private static bool HasAnyRgbSideData(HostRgbSignal signal) =>
+        signal.FetchesPerLine > 0
+        || signal.HiResColumns > 0
+        || !signal.TextFetches.IsEmpty
+        || !signal.SixColorFetches.IsEmpty
+        || !signal.HiResBits.IsEmpty
+        || !signal.HiResPalette.IsEmpty;
+
+    private static bool HasCompleteHints(HostBgraFrame frame)
+    {
+        bool any = frame.HintFetchesPerLine > 0 || frame.HintLineCount > 0 || !frame.TextFetches.IsEmpty;
+        if (!any)
+        {
+            return false;
+        }
+
+        if (frame.HintFetchesPerLine <= 0
+            || frame.HintLineCount <= 0
+            || frame.HintFetchesPerLine > ushort.MaxValue
+            || frame.HintLineCount > ushort.MaxValue
+            || frame.TextFetches.Length < PackedBitBytes(frame.HintLineCount, frame.HintFetchesPerLine))
+        {
+            throw new ArgumentException("Display hints must be a complete packed plane whose counts fit the wire header.", nameof(frame));
+        }
+
+        return true;
+    }
+
+    private static void ValidateMetadata(uint borderColor, int pixelAspectX, int pixelAspectY)
+    {
+        if ((borderColor & 0xFF000000) != 0xFF000000)
+        {
+            throw new ArgumentException("Border color must be opaque.");
+        }
+
+        if (pixelAspectX <= 0 || pixelAspectY <= 0)
+        {
+            throw new ArgumentException("Pixel aspect terms must be positive.");
+        }
+    }
 
     private static void EnsureLittleEndian()
     {

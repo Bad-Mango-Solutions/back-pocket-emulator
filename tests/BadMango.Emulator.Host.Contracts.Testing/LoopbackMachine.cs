@@ -253,6 +253,11 @@ internal sealed class LoopbackMachine
     internal Dictionary<string, HostPresentationSample> LatestByOutput { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Gets publish timing for each output name.
+    /// </summary>
+    internal Dictionary<string, LoopbackOutputTiming> TimingByOutput { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// Gets or sets the timestamp of the previous frame publish.
     /// </summary>
     internal long LastFrameTimestamp { get; set; }

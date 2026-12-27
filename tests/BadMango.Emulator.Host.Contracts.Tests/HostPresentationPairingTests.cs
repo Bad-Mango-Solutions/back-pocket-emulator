@@ -145,6 +145,8 @@ public sealed class HostPresentationPairingTests
         Assert.That(compositeRead, Is.SameAs(compositeSample));
         Assert.That(rgb.TryReadLatest(out HostPresentationSample? rgbRead), Is.True);
         Assert.That(rgbRead, Is.SameAs(rgbSample));
+        Assert.That(composite.Timing.LastSequence, Is.EqualTo(1ul));
+        Assert.That(rgb.Timing.LastSequence, Is.EqualTo(2ul));
 
         using VideoStreamPacket packet = VideoStreamCodec.EncodeComposite(compositeSample.Signal!, new VideoStreamIdentity(id.Value, "composite", 0));
         packet.EnsureIdentity(id.Value, composite.OutputName);

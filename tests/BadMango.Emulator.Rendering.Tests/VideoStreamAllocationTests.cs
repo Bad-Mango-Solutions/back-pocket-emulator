@@ -87,6 +87,7 @@ public sealed class VideoStreamAllocationTests
         Assert.That(latest.Sample, Is.SameAs(sample2));
 
         held.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => _ = held.Sample);
         Assert.That(first.Disposed, Is.True);
         Assert.That(second.Disposed, Is.False);
 
@@ -140,6 +141,8 @@ public sealed class VideoStreamAllocationTests
         Assert.That(mappedFirst.Sample.RgbSignal.HiResPalette.ToArray(), Is.EqualTo(palette));
         Assert.That(mappedFirst.Sample.RgbSignal.TextFetches.ToArray(), Is.EqualTo(text));
         Assert.That(mappedSecond.Sample.RgbSignal!.HiResPalette.Span[0], Is.EqualTo(0));
+        Assert.That(mappedFirst.Sample.Frame, Is.Not.Null);
+        Assert.That(mappedFirst.Sample.Kind, Is.EqualTo(HostVideoKind.Rgb));
     }
 
     /// <summary>

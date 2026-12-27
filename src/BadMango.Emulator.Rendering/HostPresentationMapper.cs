@@ -116,8 +116,21 @@ public sealed class HostPresentationMapper
                 signal.PixelAspectY);
         }
 
+        HostBgraFrame frame = new(
+            signal.Sequence,
+            signal.Cycle,
+            signal.Width,
+            signal.Height,
+            signal.Stride * 4,
+            bgra,
+            signal.BorderColor,
+            signal.PixelAspectX,
+            signal.PixelAspectY,
+            host.FetchesPerLine,
+            host.FetchesPerLine > 0 ? signal.Height : 0,
+            host.TextFetches);
         return new HostMappedSample(
-            new HostPresentationSample(HostVideoKind.Rgb, signal.Sequence, signal.Cycle, null, null, HostPresentationDefaults.RgbOutputName, host),
+            new HostPresentationSample(HostVideoKind.Rgb, signal.Sequence, signal.Cycle, frame, null, HostPresentationDefaults.RgbOutputName, host),
             owned);
     }
 
@@ -126,9 +139,16 @@ public sealed class HostPresentationMapper
     /// </summary>
     /// <param name="frame">The leased frame.</param>
     /// <param name="hints">Display hints, or <see cref="DisplayFrameHints.None"/>.</param>
+    /// <param name="kind">The output kind that produced the frame.</param>
+    /// <param name="outputName">The output name that produced the frame.</param>
     /// <returns>The mapped sample and its owned hint buffer.</returns>
-    public HostMappedSample WrapFrame(VideoFrame frame, DisplayFrameHints hints)
+    public HostMappedSample WrapFrame(
+        VideoFrame frame,
+        DisplayFrameHints hints,
+        HostVideoKind kind,
+        string outputName)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputName);
         ArgumentNullException.ThrowIfNull(hints);
         VideoFrameInfo info = frame.Info;
         ReadOnlyMemory<byte> bgra = UnmanagedByteMemory.AsBytes(frame.Pixels, ref framePixels);
@@ -169,7 +189,7 @@ public sealed class HostPresentationMapper
         }
 
         return new HostMappedSample(
-            new HostPresentationSample(HostVideoKind.Composite, info.Sequence, info.Cycle, host, null),
+            new HostPresentationSample(kind, info.Sequence, info.Cycle, host, null, outputName),
             owned);
     }
 

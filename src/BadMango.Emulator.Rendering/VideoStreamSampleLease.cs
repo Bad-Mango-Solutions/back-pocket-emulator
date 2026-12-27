@@ -31,7 +31,6 @@ public readonly struct VideoStreamSampleLease : IDisposable
         this.slot = slot;
         this.entry = entry;
         this.ticket = ticket;
-        Sample = entry.Sample;
     }
 
     /// <summary>
@@ -39,7 +38,10 @@ public readonly struct VideoStreamSampleLease : IDisposable
     /// </summary>
     /// <value>The sample captured when the lease was taken.</value>
     /// <exception cref="ObjectDisposedException">Thrown when this lease was released or is <c>default</c>.</exception>
-    public HostPresentationSample Sample { get; }
+    public HostPresentationSample Sample =>
+        IsHeld
+            ? entry!.Sample
+            : throw new ObjectDisposedException(nameof(VideoStreamSampleLease));
 
     /// <summary>
     /// Gets a value indicating whether this lease still holds the sample.

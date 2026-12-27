@@ -120,6 +120,25 @@ public sealed class VideoStreamCodecTests
     }
 
     /// <summary>
+    /// Encode rejects metadata and geometry that Decode would refuse.
+    /// </summary>
+    [Test]
+    public void Encode_RejectsUnreadableMetadataAndGeometry()
+    {
+        HostCompositeSignal shortStride = new(1, 1, 65, 1, new byte[8], new byte[] { 0 }, StrideWords: 1);
+        Assert.Throws<ArgumentException>(() => VideoStreamCodec.EncodeComposite(shortStride, Identity));
+
+        HostBgraFrame badPar = new(1, 1, 1, 1, 4, new byte[] { 0, 0, 0, 0xFF }, PixelAspectX: 0);
+        Assert.Throws<ArgumentException>(() => VideoStreamCodec.EncodeFrame(badPar, Identity));
+
+        HostBgraFrame hugeHints = new(1, 1, 1, 1, 4, new byte[] { 0, 0, 0, 0xFF }, HintFetchesPerLine: 65536, HintLineCount: 1, TextFetches: new byte[8192]);
+        Assert.Throws<ArgumentException>(() => VideoStreamCodec.EncodeFrame(hugeHints, Identity));
+
+        HostRgbSignal partial = new(1, 1, 1, 1, 1, new byte[] { 1, 2, 3, 4 }, 1, 0, new byte[] { 1 }, default, default, default);
+        Assert.Throws<ArgumentException>(() => VideoStreamCodec.EncodeRgb(partial, new VideoStreamIdentity("m", "rgb", 0)));
+    }
+
+    /// <summary>
     /// Two machines and two outputs write distinct identity headers. A mismatched subscription is rejected.
     /// </summary>
     [Test]

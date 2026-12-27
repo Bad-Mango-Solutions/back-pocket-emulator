@@ -83,20 +83,21 @@ public sealed partial class LoopbackHostSession
         Update(machineId, machine =>
         {
             ValidateSample(machine, sample);
+            string outputName = ResolveSampleOutput(machine, sample).Name;
             long now = Stopwatch.GetTimestamp();
-            if (machine.LastFrameTimestamp != 0)
+            machine.TimingByOutput.TryGetValue(outputName, out LoopbackOutputTiming timing);
+            double? fps = timing.FramesPerSecond;
+            if (timing.LastTimestamp != 0)
             {
-                double seconds = (now - machine.LastFrameTimestamp) / (double)Stopwatch.Frequency;
+                double seconds = (now - timing.LastTimestamp) / (double)Stopwatch.Frequency;
                 if (seconds > 0)
                 {
-                    machine.FramesPerSecond = 1.0 / seconds;
+                    fps = 1.0 / seconds;
                 }
             }
 
-            machine.LastFrameTimestamp = now;
-            machine.LastSequence = sample.Sequence;
-            machine.LastCycle = sample.Cycle;
-            machine.LatestByOutput[ResolveSampleOutput(machine, sample).Name] = sample;
+            machine.TimingByOutput[outputName] = new LoopbackOutputTiming(now, fps, sample.Sequence, sample.Cycle);
+            machine.LatestByOutput[outputName] = sample;
         });
     }
 
@@ -273,7 +274,12 @@ public sealed partial class LoopbackHostSession
             }
 
             LoopbackMachine machine = subscription.Machine;
-            return new HostPresentationTiming(machine.FramesPerSecond, machine.LastSequence, machine.LastCycle);
+            if (!machine.TimingByOutput.TryGetValue(subscription.OutputName, out LoopbackOutputTiming timing))
+            {
+                return default;
+            }
+
+            return new HostPresentationTiming(timing.FramesPerSecond, timing.LastSequence, timing.LastCycle);
         }
     }
 
