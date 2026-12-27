@@ -720,7 +720,7 @@ public sealed class KeyboardInputTests
 
         public bool IsReadyForTypedKey => Ready;
 
-        public bool LatchesHostKeyDown(KeyboardKey key, KeyboardModifiers modifiers) => CountsAsHeld(key);
+        public bool LatchesHostKeyDown(KeyboardKey key, KeyboardModifiers keyModifiers) => CountsAsHeld(key);
 
         public void OnHostKeyDown(KeyboardKey key, KeyboardModifiers modifiers)
         {
