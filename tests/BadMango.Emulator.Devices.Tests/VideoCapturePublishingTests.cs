@@ -365,20 +365,29 @@ public sealed class VideoCapturePublishingTests
     /// <summary>
     /// Verifies capture, publish, and notification allocate zero bytes after warm-up.
     /// </summary>
+    /// <remarks>
+    /// Warm-up runs past the tiered-compilation call-count threshold so measurement sees
+    /// steady-state code. A blocking collect before the counter starts drops this thread's
+    /// allocation context; otherwise a background GC can report that context's unused
+    /// remainder as allocated bytes. The assertion still fails if capture or publish
+    /// allocates in steady state.
+    /// </remarks>
     [Test]
     public void CapturePublish_AllocatesZeroBytes_For1000IterationsAfterWarmup()
     {
         var fixture = CaptureFixture.Create(withMainProvider: true);
         fixture.Video.CapturePublished += static _ => { };
-        for (int i = 0; i < 16; i++)
+        const int warmupIterations = 128;
+        for (int i = 0; i < warmupIterations; i++)
         {
             fixture.Video.CaptureAndPublishForTest((ulong)i);
         }
 
+        CollectBeforeMeasure();
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 1000; i++)
         {
-            fixture.Video.CaptureAndPublishForTest((ulong)(i + 16));
+            fixture.Video.CaptureAndPublishForTest((ulong)(i + warmupIterations));
         }
 
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -474,6 +483,13 @@ public sealed class VideoCapturePublishingTests
         fixture.AdvanceToNextVBlankStart();
         long elapsed = Stopwatch.GetTimestamp() - start;
         return elapsed * 1_000_000d / Stopwatch.Frequency;
+    }
+
+    private static void CollectBeforeMeasure()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
     }
 
     private sealed class CaptureFixture
