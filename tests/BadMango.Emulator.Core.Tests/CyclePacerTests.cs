@@ -254,6 +254,10 @@ public class CyclePacerTests
                     5.0,
                     HybridCyclePacerWaiter.FineCoarseSleepSafetyMilliseconds),
                 Is.EqualTo(4));
+            Assert.That(
+                HybridCyclePacerWaiter.ClampCoarseSleepMilliseconds(999),
+                Is.EqualTo(HybridCyclePacerWaiter.MaxCoarseSleepChunkMilliseconds));
+            Assert.That(HybridCyclePacerWaiter.ClampCoarseSleepMilliseconds(4), Is.EqualTo(4));
         });
     }
 

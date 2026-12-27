@@ -683,6 +683,38 @@ public class MachineStatsProviderTests
         });
     }
 
+    /// <summary>
+    /// A cycle-counter reset rebases instruction accounting so TotalInstructions keeps advancing.
+    /// </summary>
+    [Test]
+    public void Sample_WhenCyclesDecrease_RebasesInstructionBaseline()
+    {
+        const long frequency = 1_000_000;
+        long now = 0;
+        ulong cycles = 0;
+        var machine = CreateMutableCycleMachine(() => cycles, clockSpeedHz: 1_020_484);
+        var provider = new MachineStatsProvider(machine.Object, null, () => now, frequency);
+
+        now += 20_000;
+        cycles = 60_000;
+        provider.Sample();
+        ulong instructionsBeforeReset = provider.TotalInstructions;
+
+        now += 20_000;
+        cycles = 3_000;
+        provider.Sample();
+
+        now += 20_000;
+        cycles = 9_000;
+        provider.Sample();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(instructionsBeforeReset, Is.GreaterThan(0UL));
+            Assert.That(provider.TotalInstructions, Is.GreaterThan(instructionsBeforeReset));
+        });
+    }
+
     private static Mock<IMachine> CreateMutableCycleMachine(Func<ulong> cycles, long clockSpeedHz)
     {
         var mockCpu = new Mock<ICpu>();

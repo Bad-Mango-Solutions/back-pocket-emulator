@@ -52,6 +52,12 @@ internal sealed class HybridCyclePacerWaiter : ICyclePacerWaiter
     /// </summary>
     internal const double FineCoarseSleepSafetyMilliseconds = 1.0;
 
+    /// <summary>
+    /// Maximum coarse-sleep chunk, in milliseconds, so pause, stop, and clock-speed changes
+    /// are observed without waiting out a long <see cref="Task.Delay(int)"/>.
+    /// </summary>
+    internal const int MaxCoarseSleepChunkMilliseconds = 8;
+
     private readonly double coarseSleepThresholdMilliseconds;
     private readonly double coarseSleepSafetyMilliseconds;
 
@@ -115,9 +121,10 @@ internal sealed class HybridCyclePacerWaiter : ICyclePacerWaiter
             CyclePacerWaitKind kind = ClassifyWait(remainingMilliseconds, coarseSleepThresholdMilliseconds);
             if (kind == CyclePacerWaitKind.CoarseSleep)
             {
-                int sleepMs = ComputeCoarseSleepMilliseconds(
-                    remainingMilliseconds,
-                    coarseSleepSafetyMilliseconds);
+                int sleepMs = ClampCoarseSleepMilliseconds(
+                    ComputeCoarseSleepMilliseconds(
+                        remainingMilliseconds,
+                        coarseSleepSafetyMilliseconds));
                 if (sleepMs >= 1)
                 {
                     await Task.Delay(sleepMs, cancellationToken).ConfigureAwait(false);
@@ -172,5 +179,18 @@ internal sealed class HybridCyclePacerWaiter : ICyclePacerWaiter
     {
         int sleepMs = (int)(remainingMilliseconds - coarseSleepSafetyMilliseconds);
         return sleepMs >= 1 ? sleepMs : 0;
+    }
+
+    /// <summary>
+    /// Caps a coarse-sleep request so abort checks run at least every
+    /// <see cref="MaxCoarseSleepChunkMilliseconds"/>.
+    /// </summary>
+    /// <param name="sleepMilliseconds">The uncapped coarse-sleep request.</param>
+    /// <returns>The bounded sleep duration.</returns>
+    internal static int ClampCoarseSleepMilliseconds(int sleepMilliseconds)
+    {
+        return sleepMilliseconds > MaxCoarseSleepChunkMilliseconds
+            ? MaxCoarseSleepChunkMilliseconds
+            : sleepMilliseconds;
     }
 }

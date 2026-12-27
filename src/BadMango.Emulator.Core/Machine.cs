@@ -158,6 +158,12 @@ public sealed class Machine : IMachine
     private int disposeState;
 
     /// <summary>
+    /// Clock rate captured for the in-progress pacer wait. A mismatch aborts the wait so a
+    /// runtime <see cref="ClockSpeedHz"/> change can rebase without sitting on a stale deadline.
+    /// </summary>
+    private long paceWaitClockHz;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="Machine"/> class.
     /// </summary>
     /// <param name="cpu">The CPU instance.</param>
@@ -1167,13 +1173,13 @@ public sealed class Machine : IMachine
                 }
 
                 clockSpeed = ClockSpeedHz;
-                bool waited = await pacer.PaceAsync(sliceCycles, clockSpeed, shouldContinue, cancellationToken)
+                paceWaitClockHz = clockSpeed;
+                await pacer.PaceAsync(sliceCycles, clockSpeed, shouldContinue, cancellationToken)
                     .ConfigureAwait(false);
 
-                if (!waited)
-                {
-                    await Task.Yield();
-                }
+                // Always hand off asynchronously so ResumeAsync/RunAsync return to the caller
+                // even when the pacer wait itself completed by spinning on this thread.
+                await Task.Yield();
             }
 
             // If we exited the loop, transition to appropriate state
@@ -1204,11 +1210,14 @@ public sealed class Machine : IMachine
     /// Returns <see langword="true"/> while the run loop should keep waiting in the pacer.
     /// </summary>
     /// <returns>
-    /// <see langword="true"/> when the machine is still running and the CPU has not been asked to stop.
+    /// <see langword="true"/> when the machine is still running, the CPU has not been asked to stop,
+    /// and <see cref="ClockSpeedHz"/> still matches the rate this wait was started with.
     /// </returns>
     private bool ContinuePaceWait()
     {
-        return state == MachineState.Running && !Cpu.IsStopRequested;
+        return state == MachineState.Running
+            && !Cpu.IsStopRequested
+            && ClockSpeedHz == paceWaitClockHz;
     }
 
     /// <summary>

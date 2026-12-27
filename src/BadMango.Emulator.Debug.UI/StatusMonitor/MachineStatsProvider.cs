@@ -278,6 +278,8 @@ public sealed class MachineStatsProvider : IMachineStatsProvider, IDisposable
             if (currentCycles < sampleCycleCounts[lastIndex])
             {
                 ClearSampleRing();
+                lastInstructionCycles = currentCycles;
+                lastInstructionTicks = currentTicks;
             }
         }
 
