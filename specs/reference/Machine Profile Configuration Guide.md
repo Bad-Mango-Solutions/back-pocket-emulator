@@ -4,10 +4,10 @@
 
 | Field        | Value                                              |
 |--------------|----------------------------------------------------|
-| Version      | 1.1                                                |
-| Date         | 2026-12-07                                         |
+| Version      | 1.3                                                |
+| Date         | 2026-12-27                                         |
 | Status       | Initial Draft                                      |
-| Applies To   | Pocket2e (Apple IIe), including the DrivePort card |
+| Applies To   | Pocket2e (Apple IIe), including DrivePort and the PocketSerial design keys |
 
 ---
 
@@ -454,7 +454,7 @@ For backward compatibility, profiles may still provide only `cards` with no name
 | Field | Description |
 |-------|-------------|
 | `slot` | Slot number (1-7). Guest software sees this as the logical slot |
-| `type` | Card type identifier. `driveport` is documented below. It does not replace `disk-ii-compatible`, `smartport`, or `scsi` |
+| `type` | Card type identifier. `driveport` is documented below. It does not replace `disk-ii-compatible`, `smartport`, or `scsi`. `pocketserial` is the serial slot card; its keys are documented below |
 | `id` | Optional alias for a disk controller this card exposes. Commands accept `<id>:<unit>` as well as `<slot>:<unit>`. A profile card registers its own `slot` plus its `id`; profiles have no syntax for extra logical slots. An integer is reserved for a logical slot |
 | `preset` | Preset configuration name |
 | `config` | Card-specific configuration |
@@ -566,6 +566,87 @@ The `workstation` card is not implemented yet, but the profile shape reserves a 
 ```
 
 For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePort subsection below. That table is shared by SmartPort, SCSI, workstation, and DrivePort.
+
+#### PocketSerial
+
+`pocketserial` is the project-native serial slot card. The normative contract is [`PocketSerial Serial Port Specification.md`](PocketSerial%20Serial%20Port%20Specification.md). The card is not implemented yet. This section records the profile keys that implementation stories will add to the schema. Current checked-in profiles leave slot 2 empty; they are not changed by the design.
+
+```json
+{
+    "slot": 2,
+    "type": "pocketserial",
+    "config": {
+        "firmware": "stub",
+        "jumper": "modem",
+        "cable": "straight-modem",
+        "linePolicy": "transport-default",
+        "transport": {
+            "kind": "local-ready"
+        }
+    }
+}
+```
+
+| Key | Meaning |
+|-----|---------|
+| `firmware` | `stub` (default), `user-rom`, or `traps` |
+| `rom` | User-supplied 256-byte slot ROM name or path. Required when `firmware` is `user-rom`. Apple and third-party ROM bytes are never committed |
+| `expansionRom` | Optional user-supplied 2048-byte expansion ROM |
+| `jumper` | `modem` (default) or `terminal`. `terminal` swaps TXD/RXD and the DTE/DCE control lines |
+| `cable` | `straight-modem` (default for a generic card), `proline-ssc`, or `null-modem`. ProLine and Hayes configurations use `proline-ssc` |
+| `externalBaud` | Receive rate when RCS selects the external clock, and transmit rate when SBR is `0000`. Default 9600 |
+| `receiveBufferBytes` | Card receive FIFO size. Default 2048 |
+| `linePolicy` | `transport-default` (default), `hold-carrier`, `follow-session`, or `pulse-carrier` |
+| `dip.sw1` / `dip.sw2` | DIP defaults. Communications mode, interrupts on, and RS-232C DCD are the defaults |
+| `transport.kind` | `null`, `local-ready` (default), `loopback`, `tcp-listener`, `tcp-client`, `hayes`, `host-serial`, or `printer-sink` |
+| `transport.bind` / `transport.port` | TCP listener bind address and port. Default `127.0.0.1` and 6502 |
+| `transport.mode` | `raw` or `telnet` |
+| `transport.stripNullAfterCr` / `transport.stripLfAfterCr` | Drop `$00` or `$0A` immediately after `$0D`, including across reads |
+| `transport.host` | TCP client or Hayes dial host |
+| `transport.dialTargets` | Named Hayes dial targets |
+| `transport.listenPort` | Hayes inbound listen port |
+| `transport.path` | Host serial device or PTY path |
+| `transport.dtrHangup` / `transport.honorRts` | Default true |
+| `transport.maxClients` | TCP listener client cap. Default 1 |
+
+TCP listener in slot 2, with the ProLine cable:
+
+```json
+{
+    "slot": 2,
+    "type": "pocketserial",
+    "config": {
+        "jumper": "modem",
+        "cable": "proline-ssc",
+        "transport": {
+            "kind": "tcp-listener",
+            "bind": "127.0.0.1",
+            "port": 6502,
+            "mode": "telnet",
+            "stripNullAfterCr": true
+        }
+    }
+}
+```
+
+Hayes modem in slot 2:
+
+```json
+{
+    "slot": 2,
+    "type": "pocketserial",
+    "config": {
+        "jumper": "modem",
+        "cable": "proline-ssc",
+        "linePolicy": "follow-session",
+        "transport": {
+            "kind": "hayes",
+            "listenPort": 6502,
+            "mode": "telnet"
+        }
+    }
+}
+```
 
 #### DrivePort
 
@@ -900,3 +981,5 @@ This allows 80 characters per line using the standard 40-column memory layout in
 - [Apple II Language Card Technical Reference](Apple%20II%20Language%20Card%20Technical%20Reference%20and%20Memory%20Mapping%20Analysis.md)
 - [DISK-EMULATION-PRD.md](../../DISK-EMULATION-PRD.md) §13.5 for SmartPort unit-0 status and the STATUS / READ transferred-byte count
 - [`schemas/machine-profile.schema.json`](../../schemas/machine-profile.schema.json)
+- [PocketSerial Serial Port Specification](PocketSerial%20Serial%20Port%20Specification.md)
+- [Apple II Serial Communications Specification](Apple%20II%20Serial%20Communications%20Specification.md) (superseded)
