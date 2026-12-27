@@ -82,7 +82,7 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
     public PocketSerialCard(PocketSerialConfig config, ILogger? logger)
     {
         ArgumentNullException.ThrowIfNull(config);
-        this.config = Normalize(config);
+        this.config = Normalize(config.Clone());
         this.logger = logger?.ForContext<PocketSerialCard>();
         acia = new Acia6551(this.config.ExternalBaud);
         acia.IrqStateChanged += OnAciaIrqStateChanged;
@@ -178,7 +178,16 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
     public bool DcdAsserted => dcdAsserted;
 
     /// <summary>
-    /// Gets the bytes delivered on the disconnected transmit seam since construction or the last clear.
+    /// Gets or sets a value indicating whether the disconnected path retains transmitted bytes.
+    /// </summary>
+    /// <remarks>
+    /// Capture is off by default so sustained guest output is discarded instead of growing host memory.
+    /// Tests enable it to observe the transmit seam.
+    /// </remarks>
+    public bool CaptureTransmittedBytes { get; set; }
+
+    /// <summary>
+    /// Gets the bytes retained while <see cref="CaptureTransmittedBytes"/> is enabled.
     /// </summary>
     public IReadOnlyList<byte> TransmittedBytes => transmittedBytes;
 
@@ -407,7 +416,13 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
         IrqStateChanged?.Invoke(pending);
     }
 
-    private void OnByteTransmitted(byte value) => transmittedBytes.Add(value);
+    private void OnByteTransmitted(byte value)
+    {
+        if (CaptureTransmittedBytes)
+        {
+            transmittedBytes.Add(value);
+        }
+    }
 
     private void WarnIfUnknownTransport()
     {

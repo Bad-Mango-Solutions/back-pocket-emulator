@@ -329,6 +329,59 @@ public sealed class Acia6551Tests
     }
 
     /// <summary>
+    /// Verifies echo does not emit a byte while CTS is not asserted.
+    /// </summary>
+    [Test]
+    public void EchoMode_CtsNotAsserted_DoesNotTransmit()
+    {
+        var acia = new Acia6551();
+        var transmitted = new List<byte>();
+        acia.ByteTransmitted += transmitted.Add;
+        acia.WriteCommand(0x11, sideEffectFree: false);
+        acia.SetLineInputs(cts: false, dsr: true, dcd: true);
+
+        Assert.That(acia.ReceiveByte(0x5A), Is.True);
+        Assert.That(transmitted, Is.Empty);
+        Assert.That(acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(Acia6551.StatusRdrf));
+    }
+
+    /// <summary>
+    /// Verifies a pending incoming break sets FE on the next received null, not on an intervening data byte.
+    /// </summary>
+    [Test]
+    public void IncomingBreak_SetsFramingErrorOnNextReceivedNull()
+    {
+        var acia = EnabledAcia();
+        acia.ReportIncomingBreak();
+        acia.ReceiveByte(0x41);
+        acia.ReadData(sideEffectFree: false);
+        Assert.That(acia.PeekStatus() & Acia6551.StatusFe, Is.EqualTo(0));
+
+        acia.ReceiveByte(0x00);
+        Assert.That(acia.PeekStatus() & Acia6551.StatusFe, Is.EqualTo(Acia6551.StatusFe));
+    }
+
+    /// <summary>
+    /// Verifies a later receive re-raises IRQ while RDRF remains set after a status read.
+    /// </summary>
+    [Test]
+    public void ReceiveByte_OverrunAfterStatusRead_ReevaluatesReceiveIrq()
+    {
+        var acia = EnabledAcia();
+        acia.ReceiveByte(0x01);
+        acia.ReadStatus(sideEffectFree: false);
+        Assert.That(acia.IrqPending, Is.False);
+
+        acia.ReceiveByte(0x02);
+        Assert.Multiple(() =>
+        {
+            Assert.That(acia.IrqPending, Is.True);
+            Assert.That(acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(Acia6551.StatusRdrf));
+            Assert.That(acia.PeekStatus() & Acia6551.StatusOvrn, Is.EqualTo(Acia6551.StatusOvrn));
+        });
+    }
+
+    /// <summary>
     /// Verifies transmitter control 11 asserts break and RTS.
     /// </summary>
     [Test]

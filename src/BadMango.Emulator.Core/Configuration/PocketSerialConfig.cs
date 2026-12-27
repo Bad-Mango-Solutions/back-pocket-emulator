@@ -94,6 +94,67 @@ public sealed class PocketSerialConfig
     public PocketSerialLoopbackConfig Loopback { get; set; } = new();
 
     /// <summary>
+    /// Creates an independent copy of this configuration and its nested objects.
+    /// </summary>
+    /// <returns>A deep copy that a card can own without sharing mutable settings.</returns>
+    public PocketSerialConfig Clone()
+    {
+        PocketSerialDipConfig dip = Dip ?? new PocketSerialDipConfig();
+        PocketSerialDipSw1Config sw1 = dip.Sw1 ?? new PocketSerialDipSw1Config();
+        PocketSerialDipSw2Config sw2 = dip.Sw2 ?? new PocketSerialDipSw2Config();
+        PocketSerialTransportConfig transport = Transport ?? new PocketSerialTransportConfig();
+        PocketSerialLoopbackConfig loopback = Loopback ?? new PocketSerialLoopbackConfig();
+        return new PocketSerialConfig
+        {
+            Firmware = Firmware,
+            Rom = Rom,
+            ExpansionRom = ExpansionRom,
+            Jumper = Jumper,
+            Cable = Cable,
+            ExternalBaud = ExternalBaud,
+            ReceiveBufferBytes = ReceiveBufferBytes,
+            LinePolicy = LinePolicy,
+            Dip = new PocketSerialDipConfig
+            {
+                Sw1 = new PocketSerialDipSw1Config
+                {
+                    Baud = sw1.Baud,
+                    Mode = sw1.Mode,
+                    DcdSource = sw1.DcdSource,
+                },
+                Sw2 = new PocketSerialDipSw2Config
+                {
+                    StopBits = sw2.StopBits,
+                    DelayAfterCr = sw2.DelayAfterCr,
+                    LineWidth = sw2.LineWidth,
+                    LfAfterCr = sw2.LfAfterCr,
+                    Interrupts = sw2.Interrupts,
+                    SctsForDcd = sw2.SctsForDcd,
+                },
+            },
+            Transport = new PocketSerialTransportConfig
+            {
+                Kind = transport.Kind,
+                Bind = transport.Bind,
+                Port = transport.Port,
+                Host = transport.Host,
+                Mode = transport.Mode,
+                StripNullAfterCr = transport.StripNullAfterCr,
+                StripLfAfterCr = transport.StripLfAfterCr,
+                MaxClients = transport.MaxClients,
+                DtrHangup = transport.DtrHangup,
+                HonorRts = transport.HonorRts,
+                ListenPort = transport.ListenPort,
+                Path = transport.Path,
+            },
+            Loopback = new PocketSerialLoopbackConfig
+            {
+                CrossLines = loopback.CrossLines,
+            },
+        };
+    }
+
+    /// <summary>
     /// DIP-switch configuration for a PocketSerial card.
     /// </summary>
     public sealed class PocketSerialDipConfig

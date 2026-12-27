@@ -167,8 +167,10 @@ public sealed class PocketSerialCardTests
     {
         var dispatcher = new IOPageDispatcher();
         var slots = new SlotManager(dispatcher);
-        using var slot1 = new PocketSerialCard();
-        using var slot2 = new PocketSerialCard();
+        var shared = new PocketSerialConfig();
+        using var slot1 = new PocketSerialCard(shared);
+        using var slot2 = new PocketSerialCard(shared);
+        slot1.Config.Dip.Sw1.Baud = 1200;
         slots.Install(1, slot1);
         slots.Install(2, slot2);
 
@@ -186,6 +188,9 @@ public sealed class PocketSerialCardTests
             Assert.That(slot2.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
             Assert.That(slot1.Acia, Is.Not.SameAs(slot2.Acia));
             Assert.That(slot1.Config, Is.Not.SameAs(slot2.Config));
+            Assert.That(slot1.Config.Dip.Sw1.Baud, Is.EqualTo(1200));
+            Assert.That(slot2.Config.Dip.Sw1.Baud, Is.EqualTo(9600));
+            Assert.That(dispatcher.Read(0x91, DataRead(0xC091)), Is.Not.EqualTo(dispatcher.Read(0xA1, DataRead(0xC0A1))));
         });
     }
 
@@ -387,7 +392,7 @@ public sealed class PocketSerialCardTests
         {
             var dispatcher = new IOPageDispatcher();
             var slots = new SlotManager(dispatcher);
-            var card = new PocketSerialCard();
+            var card = new PocketSerialCard { CaptureTransmittedBytes = true };
             slots.Install(slot, card);
             return new CardHarness(card, dispatcher, slot);
         }

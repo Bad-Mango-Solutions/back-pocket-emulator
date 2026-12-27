@@ -434,12 +434,16 @@ public sealed class Acia6551
             return false;
         }
 
-        bool incomingBreak = pendingIncomingBreak;
-        pendingIncomingBreak = false;
-        bool fe = framingErrorOnByte || (incomingBreak && value == 0x00);
+        bool fe = framingErrorOnByte;
+        if (pendingIncomingBreak && value == 0x00)
+        {
+            fe = true;
+            pendingIncomingBreak = false;
+        }
+
         bool pe = parityErrorOnByte;
 
-        if (EchoEnabled)
+        if (EchoEnabled && ctsAsserted)
         {
             ByteTransmitted?.Invoke(value);
         }
@@ -448,6 +452,7 @@ public sealed class Acia6551
         {
             overrun = true;
             errorsAwaitDataRead = false;
+            EvaluateIrq(raiseIfCondition: true);
             return true;
         }
 
