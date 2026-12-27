@@ -13,7 +13,7 @@ using BadMango.Emulator.Host.Contracts;
 [TestFixture]
 public sealed class VideoStreamAllocationTests
 {
-    private static volatile int sink;
+    private volatile int sink;
 
     /// <summary>
     /// Wrapping a leased composite signal on the hot path allocates 0 B after warm-up.
