@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\BadMango.Emulator.Core\BadMango.Emulator.Core.csproj" />
     <ProjectReference Include="..\BadMango.Emulator.Devices\BadMango.Emulator.Devices.csproj" />
+    <ProjectReference Include="..\BadMango.Emulator.Host.Contracts\BadMango.Emulator.Host.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>

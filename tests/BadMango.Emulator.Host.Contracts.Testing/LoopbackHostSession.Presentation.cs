@@ -16,13 +16,24 @@ public sealed partial class LoopbackHostSession
     /// <inheritdoc />
     public IPresentationSubscription Subscribe(MachineId machineId, string windowId, HostMonitorChoice? monitor = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(windowId);
         LoopbackMachine machine = Find(machineId);
-        HostMonitorChoice choice = monitor ?? DefaultMonitor(machine.OutputKind);
-        if (!MonitorFits(machine.OutputKind, choice))
-        {
-            throw new InvalidOperationException($"Monitor {choice} does not match a {machine.OutputKind} output.");
-        }
+        return Subscribe(machineId, windowId, DefaultOutput(machine).Name, monitor, options: null);
+    }
+
+    /// <inheritdoc />
+    public IPresentationSubscription Subscribe(
+        MachineId machineId,
+        string windowId,
+        string outputName,
+        HostMonitorChoice? monitor = null,
+        HostProviderOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(windowId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputName);
+        LoopbackMachine machine = Find(machineId);
+        HostVideoOutputInfo output = FindOutput(machine, outputName);
+        HostMonitorChoice choice = monitor ?? HostPresentationPairing.DefaultMonitor(output.Kind);
+        HostProviderOptions resolved = HostPresentationPairing.RequireOptions(output.Kind, choice, options);
 
         lock (machine.Gate)
         {
@@ -32,9 +43,20 @@ public sealed partial class LoopbackHostSession
                 throw new ArgumentException($"Window '{windowId}' is already subscribed.", nameof(windowId));
             }
 
-            LoopbackSubscription subscription = new(this, machine, windowId, choice);
+            LoopbackSubscription subscription = new(this, machine, windowId, output, choice, resolved);
             machine.Subscriptions.Add(subscription);
             return subscription;
+        }
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<HostVideoOutputInfo> ListOutputs(MachineId machineId)
+    {
+        LoopbackMachine machine = Find(machineId);
+        lock (machine.Gate)
+        {
+            EnsureLive(machine);
+            return machine.Outputs;
         }
     }
 
@@ -121,6 +143,33 @@ public sealed partial class LoopbackHostSession
     }
 
     /// <inheritdoc />
+    public void SetOutputs(MachineId machineId, IReadOnlyList<HostVideoOutputInfo> outputs)
+    {
+        ArgumentNullException.ThrowIfNull(outputs);
+        if (outputs.Count == 0)
+        {
+            throw new ArgumentException("A machine needs at least one live output.", nameof(outputs));
+        }
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var copy = new HostVideoOutputInfo[outputs.Count];
+        for (int i = 0; i < outputs.Count; i++)
+        {
+            HostVideoOutputInfo output = outputs[i];
+            ArgumentNullException.ThrowIfNull(output);
+            ArgumentException.ThrowIfNullOrWhiteSpace(output.Name);
+            if (!names.Add(output.Name))
+            {
+                throw new ArgumentException($"Output '{output.Name}' is listed twice.", nameof(outputs));
+            }
+
+            copy[i] = output;
+        }
+
+        Update(machineId, machine => machine.Outputs = copy);
+    }
+
+    /// <inheritdoc />
     public void SetVideoState(MachineId machineId, HostVideoState state)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -140,25 +189,17 @@ public sealed partial class LoopbackHostSession
     /// </summary>
     /// <param name="subscription">The window.</param>
     /// <param name="monitor">The choice.</param>
+    /// <param name="options">The options, or <see langword="null"/> for the defaults of <paramref name="monitor"/>.</param>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="monitor"/> is not defined.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the choice does not match the output.</exception>
     /// <exception cref="ObjectDisposedException">Thrown when the subscription is disposed.</exception>
-    internal void ChangeMonitor(LoopbackSubscription subscription, HostMonitorChoice monitor)
+    internal void ChangeMonitor(LoopbackSubscription subscription, HostMonitorChoice monitor, HostProviderOptions? options)
     {
-        if (!Enum.IsDefined(monitor))
-        {
-            throw new ArgumentOutOfRangeException(nameof(monitor), monitor, "The monitor choice is not defined.");
-        }
-
+        HostProviderOptions resolved = HostPresentationPairing.RequireOptions(subscription.OutputKind, monitor, options);
         lock (subscription.Machine.Gate)
         {
             EnsureSubscription(subscription);
-            if (!MonitorFits(subscription.Machine.OutputKind, monitor))
-            {
-                throw new InvalidOperationException($"Monitor {monitor} does not match a {subscription.Machine.OutputKind} output.");
-            }
-
-            subscription.ApplyMonitor(monitor);
+            subscription.ApplyMonitor(monitor, resolved);
         }
     }
 
@@ -255,37 +296,85 @@ public sealed partial class LoopbackHostSession
         }
     }
 
-    private static HostMonitorChoice DefaultMonitor(HostVideoKind output)
-    {
-        return output == HostVideoKind.Rgb ? HostMonitorChoice.Rgb : HostMonitorChoice.Ntsc;
-    }
+    private static HostVideoOutputInfo DefaultOutput(LoopbackMachine machine) => machine.Outputs[0];
 
-    private static bool MonitorFits(HostVideoKind output, HostMonitorChoice monitor)
+    private static HostVideoOutputInfo FindOutput(LoopbackMachine machine, string outputName)
     {
-        if (output == HostVideoKind.Rgb)
+        foreach (HostVideoOutputInfo output in machine.Outputs)
         {
-            return monitor == HostMonitorChoice.Rgb;
+            if (string.Equals(output.Name, outputName, StringComparison.Ordinal))
+            {
+                return output;
+            }
         }
 
-        return monitor is HostMonitorChoice.Mono or HostMonitorChoice.Green or HostMonitorChoice.Amber or HostMonitorChoice.Ntsc;
+        throw new InvalidOperationException($"Output '{outputName}' is not live on this machine.");
+    }
+
+    private static HostVideoOutputInfo ResolveSampleOutput(LoopbackMachine machine, HostPresentationSample sample)
+    {
+        string name = string.IsNullOrWhiteSpace(sample.OutputName)
+            ? HostPresentationPairing.DefaultOutputName(sample.Kind)
+            : sample.OutputName;
+        foreach (HostVideoOutputInfo output in machine.Outputs)
+        {
+            if (string.Equals(output.Name, name, StringComparison.Ordinal))
+            {
+                return output;
+            }
+        }
+
+        if (string.Equals(sample.OutputName, HostPresentationDefaults.CompositeOutputName, StringComparison.Ordinal))
+        {
+            foreach (HostVideoOutputInfo output in machine.Outputs)
+            {
+                if (output.Kind == sample.Kind)
+                {
+                    return output;
+                }
+            }
+        }
+
+        throw new InvalidOperationException("The sample output does not match the machine.");
     }
 
     private static void ValidateSample(LoopbackMachine machine, HostPresentationSample sample)
     {
-        if (!Enum.IsDefined(sample.Kind) || sample.Kind != machine.OutputKind)
+        if (!Enum.IsDefined(sample.Kind))
         {
             throw new InvalidOperationException("The sample output does not match the machine.");
+        }
+
+        HostVideoOutputInfo output = ResolveSampleOutput(machine, sample);
+        if (sample.Kind != output.Kind)
+        {
+            throw new InvalidOperationException("The sample output does not match the machine.");
+        }
+
+        if (sample.Frame is null && sample.Signal is null && sample.RgbSignal is null)
+        {
+            throw new InvalidOperationException("A sample needs a raw signal, a decoded frame, or both.");
         }
 
         if (sample.Kind == HostVideoKind.Rgb)
         {
             if (sample.Frame is null || sample.Signal is not null)
             {
-                throw new InvalidOperationException("An RGB sample is a finished BGRA frame and has no raw signal.");
+                throw new InvalidOperationException("An RGB sample is a finished BGRA frame and has no composite signal.");
             }
 
             ValidateFrame(sample.Frame);
+            if (sample.RgbSignal is not null)
+            {
+                ValidateRgb(sample.RgbSignal);
+            }
+
             return;
+        }
+
+        if (sample.RgbSignal is not null)
+        {
+            throw new InvalidOperationException("A composite sample has no RGB signal.");
         }
 
         if (sample.Frame is null && sample.Signal is null)
@@ -323,14 +412,31 @@ public sealed partial class LoopbackHostSession
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.Width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.Height);
-        if (signal.Dots.Length == 0)
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.StrideWords);
+        int dotsBytes = checked(signal.Height * signal.StrideWords * 8);
+        if (signal.Dots.Length != dotsBytes)
         {
-            throw new ArgumentException("The composite dots are empty.", nameof(signal));
+            throw new ArgumentException("The composite dots length must equal height times stride words times 8.", nameof(signal));
         }
 
         if (signal.LineFlags.Length < signal.Height)
         {
             throw new ArgumentException("The line flags are shorter than the height.", nameof(signal));
+        }
+    }
+
+    private static void ValidateRgb(HostRgbSignal signal)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.Width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.Height);
+        if (signal.Stride < signal.Width)
+        {
+            throw new ArgumentException("The RGB stride is shorter than the width.", nameof(signal));
+        }
+
+        if (signal.Bgra.Length < checked(signal.Stride * signal.Height * 4))
+        {
+            throw new ArgumentException("The RGB buffer is shorter than stride times height.", nameof(signal));
         }
     }
 

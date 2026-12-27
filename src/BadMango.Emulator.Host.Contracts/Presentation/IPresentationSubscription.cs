@@ -15,7 +15,7 @@ namespace BadMango.Emulator.Host.Contracts;
 /// </para>
 /// <para>
 /// The loopback returns the published object. It does not copy pixels or PCM. A later transport
-/// copies at the IPC or network boundary. Issue #738 owns that encoding.
+/// copies at the IPC or network boundary. The uncompressed layout is <c>BPEVSTR1</c>.
 /// </para>
 /// </remarks>
 public interface IPresentationSubscription : IDisposable
@@ -31,9 +31,24 @@ public interface IPresentationSubscription : IDisposable
     string WindowId { get; }
 
     /// <summary>
+    /// Gets the output this window is bound to.
+    /// </summary>
+    string OutputName { get; }
+
+    /// <summary>
+    /// Gets the signal kind of <see cref="OutputName"/>.
+    /// </summary>
+    HostVideoKind OutputKind { get; }
+
+    /// <summary>
     /// Gets the monitor choice for this window.
     /// </summary>
     HostMonitorChoice Monitor { get; }
+
+    /// <summary>
+    /// Gets the provider options for this window.
+    /// </summary>
+    HostProviderOptions ProviderOptions { get; }
 
     /// <summary>
     /// Gets the PCM format for this machine.
@@ -55,6 +70,18 @@ public interface IPresentationSubscription : IDisposable
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown when the subscription or the session is disposed.</exception>
     void SetMonitor(HostMonitorChoice monitor);
+
+    /// <summary>
+    /// Sets the monitor choice and provider options for this window.
+    /// </summary>
+    /// <param name="monitor">The choice.</param>
+    /// <param name="options">The options. They must belong to <paramref name="monitor"/>.</param>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the choice does not match the output, or the options do not belong to the monitor.
+    /// </exception>
+    /// <exception cref="NotSupportedException">Thrown when an option value is unknown or unimplemented.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown when the subscription or the session is disposed.</exception>
+    void SetMonitor(HostMonitorChoice monitor, HostProviderOptions options);
 
     /// <summary>
     /// Reads the latest sample without removing it.

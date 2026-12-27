@@ -44,6 +44,13 @@ internal sealed class LoopbackMachine
         CpuSummary = spec.CpuSummary;
         SchedulerSummary = spec.SchedulerSummary;
         Video = new HostVideoState(spec.OutputKind, Text: true, Mixed: false, Page2: false, HiRes: false, EightyColumns: false, AltCharSet: false);
+        Outputs =
+        [
+            new HostVideoOutputInfo(
+                HostPresentationPairing.DefaultOutputName(spec.OutputKind),
+                0,
+                spec.OutputKind),
+        ];
     }
 
     /// <summary>
@@ -82,9 +89,14 @@ internal sealed class LoopbackMachine
     internal long NominalClockHz { get; }
 
     /// <summary>
-    /// Gets the video output kind.
+    /// Gets the video output kind of the default output.
     /// </summary>
     internal HostVideoKind OutputKind { get; }
+
+    /// <summary>
+    /// Gets or sets the live outputs. The default is one output matching <see cref="OutputKind"/>.
+    /// </summary>
+    internal HostVideoOutputInfo[] Outputs { get; set; }
 
     /// <summary>
     /// Gets the CPU summary.

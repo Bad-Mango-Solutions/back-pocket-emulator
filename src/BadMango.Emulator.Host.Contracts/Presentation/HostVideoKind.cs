@@ -14,11 +14,12 @@ using System.Text.Json.Serialization;
 /// Composite outputs emit a raw signal (dots and line flags). The client may decode it,
 /// which is how two windows on one machine can show Green and Amber at the same time.
 /// The host may also publish a default decoded BGRA frame. RGB outputs emit finished BGRA
-/// and the display choice is locked. The streamable wire shape is issue #738.
+/// and a raw <see cref="HostRgbSignal"/> when the client may decode. The display choice is locked.
+/// The streamable wire shape is <c>BPEVSTR1</c>.
 /// </para>
 /// <para>
-/// The logical composite layout, once #410 lands, is 192 lines by 560 dots plus 192 line-flag
-/// bytes (<c>Composite560Signal</c>). This contract does not require those dimensions. The
+/// The logical composite layout is 192 lines by 560 dots plus 192 line-flag bytes
+/// (<c>Composite560Signal</c>). This contract does not require those dimensions. The
 /// loopback accepts the sample the publisher supplies.
 /// </para>
 /// </remarks>
@@ -31,7 +32,7 @@ public enum HostVideoKind
     Composite,
 
     /// <summary>
-    /// Finished BGRA. The monitor does not decode.
+    /// Finished BGRA, optionally with a raw RGB signal a decoding client can use.
     /// </summary>
     Rgb,
 }

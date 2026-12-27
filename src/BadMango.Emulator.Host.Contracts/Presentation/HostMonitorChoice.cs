@@ -7,7 +7,7 @@ namespace BadMango.Emulator.Host.Contracts;
 using System.Text.Json.Serialization;
 
 /// <summary>
-/// The display choice for one window. Where the choice is decoded is issue #738.
+/// The display choice for one window. Interactive windows decode locally from the latest raw signal.
 /// </summary>
 /// <remarks>
 /// Composite accepts Mono, Green, Amber, and NTSC. RGB accepts only <see cref="Rgb"/>.
