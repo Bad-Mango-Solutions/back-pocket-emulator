@@ -19,6 +19,9 @@ public sealed class VideoStreamPacket : IDisposable
     private readonly int length;
     private readonly bool rented;
     private byte[]? buffer;
+    private HostCompositeSignal? composite;
+    private HostRgbSignal? rgb;
+    private HostBgraFrame? frame;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="VideoStreamPacket"/> class.
@@ -94,11 +97,17 @@ public sealed class VideoStreamPacket : IDisposable
             throw new InvalidOperationException("The packet is not a composite signal.");
         }
 
+        if (composite is not null)
+        {
+            _ = Bytes;
+            return composite;
+        }
+
         ReadOnlyMemory<byte> payload = Payload;
         int height = (int)Header.Height;
         int strideWords = (int)Header.Stride;
         int dotsBytes = checked(height * strideWords * 8);
-        return new HostCompositeSignal(
+        composite = new HostCompositeSignal(
             Header.Sequence,
             Header.Cycle,
             (int)Header.Width,
@@ -109,6 +118,7 @@ public sealed class VideoStreamPacket : IDisposable
             Header.BorderColor,
             Header.PixelAspectX,
             Header.PixelAspectY);
+        return composite;
     }
 
     /// <summary>
@@ -124,6 +134,12 @@ public sealed class VideoStreamPacket : IDisposable
             throw new InvalidOperationException("The packet is not an RGB signal.");
         }
 
+        if (rgb is not null)
+        {
+            _ = Bytes;
+            return rgb;
+        }
+
         ReadOnlyMemory<byte> payload = Payload;
         int height = (int)Header.Height;
         int stride = (int)Header.Stride;
@@ -131,7 +147,7 @@ public sealed class VideoStreamPacket : IDisposable
         ReadOnlyMemory<byte> bgra = payload[..pixelBytes];
         if (!Header.HasRgbSideData)
         {
-            return new HostRgbSignal(
+            rgb = new HostRgbSignal(
                 Header.Sequence,
                 Header.Cycle,
                 (int)Header.Width,
@@ -147,6 +163,7 @@ public sealed class VideoStreamPacket : IDisposable
                 Header.BorderColor,
                 Header.PixelAspectX,
                 Header.PixelAspectY);
+            return rgb;
         }
 
         int fetches = Header.FetchesPerLine;
@@ -162,7 +179,7 @@ public sealed class VideoStreamPacket : IDisposable
         ReadOnlyMemory<byte> bits = payload.Slice(offset, hiResBytes);
         offset += hiResBytes;
         ReadOnlyMemory<byte> palette = payload.Slice(offset, paletteBytes);
-        return new HostRgbSignal(
+        rgb = new HostRgbSignal(
             Header.Sequence,
             Header.Cycle,
             (int)Header.Width,
@@ -178,6 +195,7 @@ public sealed class VideoStreamPacket : IDisposable
             Header.BorderColor,
             Header.PixelAspectX,
             Header.PixelAspectY);
+        return rgb;
     }
 
     /// <summary>
@@ -193,6 +211,12 @@ public sealed class VideoStreamPacket : IDisposable
             throw new InvalidOperationException("The packet is not a decoded frame.");
         }
 
+        if (frame is not null)
+        {
+            _ = Bytes;
+            return frame;
+        }
+
         ReadOnlyMemory<byte> payload = Payload;
         int height = (int)Header.Height;
         int stride = (int)Header.Stride;
@@ -200,7 +224,7 @@ public sealed class VideoStreamPacket : IDisposable
         ReadOnlyMemory<byte> hints = Header.HasDisplayHints
             ? payload[pixelBytes..]
             : ReadOnlyMemory<byte>.Empty;
-        return new HostBgraFrame(
+        frame = new HostBgraFrame(
             Header.Sequence,
             Header.Cycle,
             (int)Header.Width,
@@ -213,6 +237,7 @@ public sealed class VideoStreamPacket : IDisposable
             Header.HintFetchesPerLine,
             Header.HintLineCount,
             hints);
+        return frame;
     }
 
     /// <inheritdoc />

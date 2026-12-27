@@ -37,7 +37,7 @@ public sealed class VideoStreamRoundTripTests
             Assert.That(decoded.Dots.ToArray(), Is.EqualTo(golden.Dots.ToArray()));
             Assert.That(decoded.LineFlags.ToArray(), Is.EqualTo(golden.LineFlags.ToArray()));
             Assert.That(host.Dots.ToArray(), Is.EqualTo(packet.Payload.Span[..host.Dots.Length].ToArray()));
-            Assert.That(golden.LineFlags.ToArray().Any(flag => flag.HasFlag(ScanlineFlags.ColorBurst) || flag.HasFlag(ScanlineFlags.Text) || flag.HasFlag(ScanlineFlags.LoRes) || flag == ScanlineFlags.None), Is.True);
+            Assert.That(decoded.LineFlags.ToArray(), Is.EqualTo(golden.LineFlags.ToArray()));
         });
     }
 
@@ -130,18 +130,32 @@ public sealed class VideoStreamRoundTripTests
     [Test]
     public void HostProviderOptions_MatchDevicesDecode()
     {
+        using var session = new BadMango.Emulator.Host.Contracts.Testing.LoopbackHostTransport().Connect(HostApi.Version);
+        session.Control.UpsertProfile(new HostProfileDocument("pocket", "Pocket", "{}"));
+        MachineId id = session.Control.CreateInstance(new HostInstanceSpec("Workshop", "pocket"));
+        ((BadMango.Emulator.Host.Contracts.Testing.ILoopbackMachineEdge)session).SetOutputs(
+            id,
+            [
+                new HostVideoOutputInfo("composite", 0, HostVideoKind.Composite),
+                new HostVideoOutputInfo("rgb", 1, HostVideoKind.Rgb),
+            ]);
+
         GoldenCompositeSignal composite = GoldenCompositeSignal.ExerciseFrame();
-        HostProviderOptions ntscHost = HostPresentationMapping.FromNtscOptions(new NtscOptions { Decoder = NtscDecoder.FourDotWindow, CrispLoRes = false });
-        NtscOptions ntsc = HostPresentationMapping.ToNtscOptions(ntscHost);
-        AssertCompositeParity(composite, composite, new NtscFrameProvider(ntsc));
+        using VideoStreamPacket compositePacket = VideoStreamSignals.EncodeComposite(composite, CompositeIdentity);
+        var streamedComposite = new StreamedCompositeSignal(compositePacket.ToCompositeSignal());
 
-        HostProviderOptions monoHost = HostPresentationMapping.FromMonochromeOptions(
-            HostMonitorChoice.Amber,
-            new MonochromeOptions { Mode = MonochromeMode.Shaded, MonochromeTextLines = false });
-        Assert.That(HostPresentationMapping.ToMonochromeOptions(monoHost).Mode, Is.EqualTo(MonochromeMode.Shaded));
+        AssertOptionsParity(session, id, "composite", HostMonitorChoice.Ntsc, HostPresentationMapping.FromNtscOptions(new NtscOptions { Decoder = NtscDecoder.FourDotWindow, CrispLoRes = false }), composite, streamedComposite);
+        AssertOptionsParity(session, id, "composite", HostMonitorChoice.Ntsc, HostPresentationMapping.FromNtscOptions(new NtscOptions { Decoder = NtscDecoder.FilteredYiq, MonochromeTextLines = false }), composite, streamedComposite);
+        AssertOptionsParity(session, id, "composite", HostMonitorChoice.Mono, HostPresentationMapping.FromMonochromeOptions(HostMonitorChoice.Mono, new MonochromeOptions { Mode = MonochromeMode.RawDots }), composite, streamedComposite);
+        AssertOptionsParity(session, id, "composite", HostMonitorChoice.Green, HostPresentationMapping.FromMonochromeOptions(HostMonitorChoice.Green, new MonochromeOptions { Mode = MonochromeMode.Shaded, MonochromeTextLines = false }), composite, streamedComposite);
+        AssertOptionsParity(session, id, "composite", HostMonitorChoice.Amber, HostPresentationMapping.FromMonochromeOptions(HostMonitorChoice.Amber, new MonochromeOptions { Mode = MonochromeMode.Shaded }), composite, streamedComposite);
 
-        HostProviderOptions rgbHost = HostPresentationMapping.FromRgbOptions(new RgbOptions { HiResDecode = Video7HiResDecode.PairFill });
-        Assert.That(HostPresentationMapping.ToRgbOptions(rgbHost).HiResDecode, Is.EqualTo(Video7HiResDecode.PairFill));
+        RgbSignal rgb = BuildRgbSignal();
+        using VideoStreamPacket rgbPacket = VideoStreamSignals.EncodeRgb(rgb, RgbIdentity);
+        RgbSignal streamedRgb = VideoStreamSignals.ToRgbSignal(rgbPacket.ToRgbSignal());
+        AssertRgbOptionsParity(session, id, HostPresentationMapping.FromRgbOptions(new RgbOptions { HiResDecode = Video7HiResDecode.SelectiveFill }), rgb, streamedRgb);
+        AssertRgbOptionsParity(session, id, HostPresentationMapping.FromRgbOptions(new RgbOptions { HiResDecode = Video7HiResDecode.PairFill }), rgb, streamedRgb);
+        AssertRgbOptionsParity(session, id, HostPresentationMapping.FromRgbOptions(new RgbOptions { HiResDecode = Video7HiResDecode.IsolatedBit }), rgb, streamedRgb);
     }
 
     /// <summary>
@@ -178,6 +192,8 @@ public sealed class VideoStreamRoundTripTests
             Assert.That(decoded.TextFetches.ToArray(), Is.EqualTo(hints.TextFetches.ToArray()));
             Assert.That(packet.ToBgraFrame().Width, Is.EqualTo(560));
             Assert.That(packet.ToBgraFrame().Height, Is.EqualTo(192));
+            Assert.That(packet.Header.Width, Is.EqualTo(560u));
+            Assert.That(packet.Header.Height, Is.EqualTo(192u));
         });
 
         GoldenCompositeSignal composite = GoldenCompositeSignal.ExerciseFrame();
@@ -187,7 +203,12 @@ public sealed class VideoStreamRoundTripTests
         using VideoStreamPacket compositePacket = VideoStreamSignals.EncodeFrame(compositeFrame, CompositeIdentity);
         Assert.That(compositePacket.Header.HasDisplayHints, Is.False);
         Assert.That(VideoStreamSignals.ToHints(compositePacket.ToBgraFrame()), Is.SameAs(DisplayFrameHints.None));
+        Assert.That(compositePacket.Header.Width, Is.EqualTo(560u));
+        Assert.That(compositePacket.Header.Height, Is.EqualTo(192u));
         Assert.That(compositePacket.Bytes.Span.IndexOf("ScanlineGaps"u8), Is.EqualTo(-1));
+        Assert.That(compositePacket.Bytes.Span.IndexOf("PhosphorSoftening"u8), Is.EqualTo(-1));
+        Assert.That(compositePacket.Bytes.Span.IndexOf("CrtShader"u8), Is.EqualTo(-1));
+        Assert.That(compositePacket.Bytes.Span.IndexOf("DisplaySurface"u8), Is.EqualTo(-1));
     }
 
     /// <summary>
@@ -203,12 +224,87 @@ public sealed class VideoStreamRoundTripTests
         Assert.That(host.PixelAspectX, Is.EqualTo(1));
         Assert.That(host.PixelAspectY, Is.EqualTo(2));
 
-        HostCompositeSignal custom = host with { BorderColor = 0xFF102030, PixelAspectX = 5, PixelAspectY = 6 };
-        using VideoStreamPacket customPacket = VideoStreamCodec.EncodeComposite(custom, CompositeIdentity);
-        HostCompositeSignal decoded = customPacket.ToCompositeSignal();
+        AssertPar(host, 1, 1);
+        AssertPar(host, 1, 2);
+        AssertPar(host, 5, 6);
+        AssertPar(host, 2, 1);
+
+        RgbSignal rgb = BuildRgbSignal();
+        using VideoStreamPacket rgbPacket = VideoStreamSignals.EncodeRgb(rgb, RgbIdentity);
+        HostRgbSignal rgbHost = rgbPacket.ToRgbSignal();
+        Assert.That(rgbHost.BorderColor, Is.EqualTo(rgb.BorderColor));
+        Assert.That(rgbHost.PixelAspectX, Is.EqualTo(rgb.PixelAspectX));
+        Assert.That(rgbHost.PixelAspectY, Is.EqualTo(rgb.PixelAspectY));
+
+        HostRgbSignal customRgb = rgbHost with { BorderColor = 0xFF102030, PixelAspectX = 2, PixelAspectY = 1 };
+        using VideoStreamPacket customRgbPacket = VideoStreamCodec.EncodeRgb(customRgb, RgbIdentity);
+        HostRgbSignal decodedRgb = customRgbPacket.ToRgbSignal();
+        Assert.That(decodedRgb.BorderColor, Is.EqualTo(0xFF102030u));
+        Assert.That(decodedRgb.PixelAspectX, Is.EqualTo(2));
+        Assert.That(decodedRgb.PixelAspectY, Is.EqualTo(1));
+
+        var pixels = new uint[rgb.Stride * rgb.Height];
+        new RgbFrameProvider().Provide(rgb, pixels);
+        HostBgraFrame frame = new(
+            rgb.Sequence,
+            rgb.Cycle,
+            rgb.Width,
+            rgb.Height,
+            rgb.Stride * 4,
+            MemoryMarshal.AsBytes<uint>(pixels.AsSpan()).ToArray(),
+            rgb.BorderColor,
+            rgb.PixelAspectX,
+            rgb.PixelAspectY);
+        using VideoStreamPacket framePacket = VideoStreamSignals.EncodeFrame(frame, RgbIdentity);
+        HostBgraFrame decodedFrame = framePacket.ToBgraFrame();
+        Assert.That(decodedFrame.BorderColor, Is.EqualTo(0xFF000000u));
+        Assert.That(decodedFrame.PixelAspectX, Is.EqualTo(1));
+        Assert.That(decodedFrame.PixelAspectY, Is.EqualTo(2));
+    }
+
+    private static void AssertPar(HostCompositeSignal host, int x, int y)
+    {
+        HostCompositeSignal custom = host with { BorderColor = 0xFF102030, PixelAspectX = x, PixelAspectY = y };
+        using VideoStreamPacket packet = VideoStreamCodec.EncodeComposite(custom, CompositeIdentity);
+        HostCompositeSignal decoded = packet.ToCompositeSignal();
         Assert.That(decoded.BorderColor, Is.EqualTo(0xFF102030u));
-        Assert.That(decoded.PixelAspectX, Is.EqualTo(5));
-        Assert.That(decoded.PixelAspectY, Is.EqualTo(6));
+        Assert.That(decoded.PixelAspectX, Is.EqualTo(x));
+        Assert.That(decoded.PixelAspectY, Is.EqualTo(y));
+    }
+
+    private static void AssertOptionsParity(
+        IHostSession session,
+        MachineId id,
+        string outputName,
+        HostMonitorChoice monitor,
+        HostProviderOptions options,
+        ICompositeSignal source,
+        ICompositeSignal streamed)
+    {
+        using IPresentationSubscription window = session.Presentation.Subscribe(id, outputName + monitor + options.Decoder + options.MonochromeMode + options.MonochromeTextLines, outputName, monitor, options);
+        window.SetMonitor(monitor, options);
+        Assert.That(window.ProviderOptions, Is.EqualTo(options));
+        IFrameProvider<ICompositeSignal> provider = monitor switch
+        {
+            HostMonitorChoice.Ntsc => new NtscFrameProvider(HostPresentationMapping.ToNtscOptions(window.ProviderOptions)),
+            HostMonitorChoice.Green => new GreenscaleFrameProvider(HostPresentationMapping.ToMonochromeOptions(window.ProviderOptions)),
+            HostMonitorChoice.Amber => new AmberscaleFrameProvider(HostPresentationMapping.ToMonochromeOptions(window.ProviderOptions)),
+            _ => new GreyscaleFrameProvider(HostPresentationMapping.ToMonochromeOptions(window.ProviderOptions)),
+        };
+        AssertCompositeParity(source, streamed, provider);
+    }
+
+    private static void AssertRgbOptionsParity(
+        IHostSession session,
+        MachineId id,
+        HostProviderOptions options,
+        IRgbSignal source,
+        IRgbSignal streamed)
+    {
+        using IPresentationSubscription window = session.Presentation.Subscribe(id, "rgb" + options.HiResDecode, "rgb", HostMonitorChoice.Rgb, options);
+        window.SetMonitor(HostMonitorChoice.Rgb, options);
+        Assert.That(window.ProviderOptions, Is.EqualTo(options));
+        AssertRgbParity(source, streamed, new RgbFrameProvider(HostPresentationMapping.ToRgbOptions(window.ProviderOptions)));
     }
 
     private static void AssertCompositeParity(

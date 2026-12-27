@@ -96,7 +96,7 @@ public sealed partial class LoopbackHostSession
             machine.LastFrameTimestamp = now;
             machine.LastSequence = sample.Sequence;
             machine.LastCycle = sample.Cycle;
-            machine.Latest = sample;
+            machine.LatestByOutput[ResolveSampleOutput(machine, sample).Name] = sample;
         });
     }
 
@@ -219,8 +219,7 @@ public sealed partial class LoopbackHostSession
                 return false;
             }
 
-            sample = subscription.Machine.Latest;
-            return sample is not null;
+            return subscription.Machine.LatestByOutput.TryGetValue(subscription.OutputName, out sample);
         }
     }
 

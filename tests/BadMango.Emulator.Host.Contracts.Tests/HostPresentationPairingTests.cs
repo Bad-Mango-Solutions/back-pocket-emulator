@@ -104,4 +104,50 @@ public sealed class HostPresentationPairingTests
         Assert.That(slow.TryReadLatest(out HostPresentationSample? latest), Is.True);
         Assert.That(latest!.Sequence, Is.EqualTo(5ul));
     }
+
+    /// <summary>
+    /// Composite and RGB outputs on one machine keep independent latest samples.
+    /// </summary>
+    [Test]
+    public void MultiOutput_ReadersSeeOnlyTheirOutputSample()
+    {
+        using LoopbackHostSession session = HostSessions.Open();
+        MachineId id = HostSessions.Add(session, "Workshop");
+        ILoopbackMachineEdge edge = session;
+        edge.SetOutputs(
+            id,
+            [
+                new HostVideoOutputInfo("composite", 0, HostVideoKind.Composite),
+                new HostVideoOutputInfo("rgb", 1, HostVideoKind.Rgb),
+            ]);
+
+        using IPresentationSubscription composite = session.Presentation.Subscribe(id, "comp", "composite", HostMonitorChoice.Ntsc);
+        using IPresentationSubscription rgb = session.Presentation.Subscribe(id, "rgb", "rgb", HostMonitorChoice.Rgb);
+
+        HostPresentationSample compositeSample = new(
+            HostVideoKind.Composite,
+            1,
+            10,
+            null,
+            new HostCompositeSignal(1, 10, 8, 1, new byte[72], new byte[] { 0x01 }),
+            "composite");
+        HostPresentationSample rgbSample = new(
+            HostVideoKind.Rgb,
+            2,
+            20,
+            new HostBgraFrame(2, 20, 1, 1, 4, new byte[] { 9, 8, 7, 6 }),
+            null,
+            "rgb");
+        edge.PublishFrame(id, compositeSample);
+        edge.PublishFrame(id, rgbSample);
+
+        Assert.That(composite.TryReadLatest(out HostPresentationSample? compositeRead), Is.True);
+        Assert.That(compositeRead, Is.SameAs(compositeSample));
+        Assert.That(rgb.TryReadLatest(out HostPresentationSample? rgbRead), Is.True);
+        Assert.That(rgbRead, Is.SameAs(rgbSample));
+
+        using VideoStreamPacket packet = VideoStreamCodec.EncodeComposite(compositeSample.Signal!, new VideoStreamIdentity(id.Value, "composite", 0));
+        packet.EnsureIdentity(id.Value, composite.OutputName);
+        Assert.Throws<InvalidOperationException>(() => packet.EnsureIdentity(id.Value, rgb.OutputName));
+    }
 }

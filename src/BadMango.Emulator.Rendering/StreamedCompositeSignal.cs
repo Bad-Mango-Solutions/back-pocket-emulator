@@ -32,6 +32,20 @@ public sealed class StreamedCompositeSignal : ICompositeSignal
             throw new NotSupportedException("A streamed composite signal requires a little-endian host.");
         }
 
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.Width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.Height);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(signal.StrideWords);
+        int dotsBytes = checked(signal.Height * signal.StrideWords * 8);
+        if (signal.Dots.Length != dotsBytes)
+        {
+            throw new ArgumentException("Composite dots length must equal height times stride words times 8.", nameof(signal));
+        }
+
+        if (signal.LineFlags.Length < signal.Height)
+        {
+            throw new ArgumentException("Line flags are shorter than the height.", nameof(signal));
+        }
+
         Sequence = signal.Sequence;
         Cycle = signal.Cycle;
         DotsPerLine = signal.Width;

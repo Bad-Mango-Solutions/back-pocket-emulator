@@ -45,17 +45,15 @@ public static class HostPresentationMapping
     }
 
     /// <summary>
-    /// Wraps a leased RGB signal. Pixels view the lease. Side data is packed into <paramref name="sideData"/>.
+    /// Wraps a leased RGB signal. Pixels view the lease. Side data is packed into a dedicated buffer.
     /// </summary>
     /// <param name="signal">The leased RGB signal.</param>
-    /// <param name="sideData">Reusable packed side-data storage. Grown when the signal needs a larger buffer.</param>
     /// <returns>The host RGB signal.</returns>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> or <paramref name="sideData"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="signal"/> is <see langword="null"/>.</exception>
     /// <exception cref="NotSupportedException">Thrown when the host is not little-endian.</exception>
-    public static HostRgbSignal WrapRgb(IRgbSignal signal, ref byte[] sideData)
+    public static HostRgbSignal WrapRgb(IRgbSignal signal)
     {
         ArgumentNullException.ThrowIfNull(signal);
-        ArgumentNullException.ThrowIfNull(sideData);
         EnsureLittleEndian();
         ReadOnlyMemory<byte> bgra = UnmanagedByteMemory.AsBytes(signal.Pixels);
         if (signal is not RgbSignal rgb)
@@ -83,13 +81,8 @@ public static class HostPresentationMapping
         int packed = VideoStreamCodec.PackedBitBytes(rgb.Height, fetches);
         int hiResBytes = rgb.Height * columns;
         int paletteBytes = rgb.Height * fetches;
-        int needed = packed + packed + hiResBytes + paletteBytes;
-        if (sideData.Length < needed)
-        {
-            sideData = new byte[needed];
-        }
-
-        PackRgbSideData(rgb, fetches, columns, sideData.AsSpan(0, needed));
+        var sideData = new byte[packed + packed + hiResBytes + paletteBytes];
+        PackRgbSideData(rgb, fetches, columns, sideData);
         return new HostRgbSignal(
             rgb.Sequence,
             rgb.Cycle,
@@ -109,17 +102,15 @@ public static class HostPresentationMapping
     }
 
     /// <summary>
-    /// Wraps a leased true-resolution frame. Pixels view the lease. Hints are packed into <paramref name="hintBytes"/>.
+    /// Wraps a leased true-resolution frame. Pixels view the lease. Hints are packed into a dedicated buffer.
     /// </summary>
     /// <param name="frame">The leased frame.</param>
     /// <param name="hints">Display hints, or <see cref="DisplayFrameHints.None"/>.</param>
-    /// <param name="hintBytes">Reusable packed hint storage.</param>
     /// <returns>The host frame.</returns>
     /// <exception cref="NotSupportedException">Thrown when the host is not little-endian.</exception>
-    public static HostBgraFrame WrapFrame(VideoFrame frame, DisplayFrameHints hints, ref byte[] hintBytes)
+    public static HostBgraFrame WrapFrame(VideoFrame frame, DisplayFrameHints hints)
     {
         ArgumentNullException.ThrowIfNull(hints);
-        ArgumentNullException.ThrowIfNull(hintBytes);
         EnsureLittleEndian();
         VideoFrameInfo info = frame.Info;
         ReadOnlyMemory<byte> bgra = UnmanagedByteMemory.AsBytes(frame.Pixels);
@@ -139,12 +130,8 @@ public static class HostPresentationMapping
         }
 
         int packed = VideoStreamCodec.PackedBitBytes(hints.LineCount, hints.FetchesPerLine);
-        if (hintBytes.Length < packed)
-        {
-            hintBytes = new byte[packed];
-        }
-
-        PackBools(hints.TextFetches.Span, hintBytes.AsSpan(0, packed));
+        var hintBytes = new byte[packed];
+        PackBools(hints.TextFetches.Span, hintBytes);
         return new HostBgraFrame(
             info.Sequence,
             info.Cycle,
@@ -157,7 +144,7 @@ public static class HostPresentationMapping
             info.PixelAspectY,
             hints.FetchesPerLine,
             hints.LineCount,
-            hintBytes.AsMemory(0, packed));
+            hintBytes);
     }
 
     /// <summary>
@@ -260,7 +247,14 @@ public static class HostPresentationMapping
     public static HostProviderOptions FromRgbOptions(RgbOptions options) =>
         new(HostMonitorChoice.Rgb, HiResDecode: (byte)options.HiResDecode);
 
-    private static void PackRgbSideData(RgbSignal rgb, int fetches, int columns, Span<byte> destination)
+    /// <summary>
+    /// Packs RGB side-data planes into <paramref name="destination"/>.
+    /// </summary>
+    /// <param name="rgb">The RGB signal.</param>
+    /// <param name="fetches">Fetches per line.</param>
+    /// <param name="columns">Hi-res columns per line.</param>
+    /// <param name="destination">The packed destination.</param>
+    internal static void PackRgbSideData(RgbSignal rgb, int fetches, int columns, Span<byte> destination)
     {
         int packed = VideoStreamCodec.PackedBitBytes(rgb.Height, fetches);
         Span<byte> text = destination[..packed];

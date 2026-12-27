@@ -32,8 +32,7 @@ public static class VideoStreamSignals
     /// <returns>The owned packet.</returns>
     public static VideoStreamPacket EncodeRgb(IRgbSignal signal, VideoStreamIdentity identity)
     {
-        byte[] sideData = [];
-        return VideoStreamCodec.EncodeRgb(HostPresentationMapping.WrapRgb(signal, ref sideData), identity);
+        return VideoStreamCodec.EncodeRgb(HostPresentationMapping.WrapRgb(signal), identity);
     }
 
     /// <summary>
@@ -45,8 +44,7 @@ public static class VideoStreamSignals
     /// <returns>The owned packet.</returns>
     public static VideoStreamPacket EncodeFrame(VideoFrame frame, DisplayFrameHints hints, VideoStreamIdentity identity)
     {
-        byte[] hintBytes = [];
-        return VideoStreamCodec.EncodeFrame(HostPresentationMapping.WrapFrame(frame, hints, ref hintBytes), identity);
+        return VideoStreamCodec.EncodeFrame(HostPresentationMapping.WrapFrame(frame, hints), identity);
     }
 
     /// <summary>
@@ -81,8 +79,14 @@ public static class VideoStreamSignals
             throw new ArgumentException("Streamed RGB reconstruction currently requires the Pocket2e 560×192 layout.", nameof(signal));
         }
 
+        int pixelBytes = checked(signal.Stride * signal.Height * 4);
+        if (signal.Bgra.Length < pixelBytes)
+        {
+            throw new ArgumentException("RGB pixels are shorter than stride times height.", nameof(signal));
+        }
+
         var rgb = new RgbSignal();
-        MemoryMarshal.Cast<byte, uint>(signal.Bgra.Span[..(signal.Stride * signal.Height * 4)]).CopyTo(rgb.PixelBuffer);
+        MemoryMarshal.Cast<byte, uint>(signal.Bgra.Span[..pixelBytes]).CopyTo(rgb.PixelBuffer);
         ((ISignalPublication)rgb).SetPublication(signal.Sequence, signal.Cycle);
         if (signal.FetchesPerLine <= 0 || signal.TextFetches.IsEmpty)
         {
@@ -91,6 +95,17 @@ public static class VideoStreamSignals
 
         int fetches = signal.FetchesPerLine;
         int columns = signal.HiResColumns;
+        int packed = VideoStreamCodec.PackedBitBytes(signal.Height, fetches);
+        if (fetches != ScannerAddress.FetchesPerLine
+            || columns != RgbSignal.HiResColumns
+            || signal.TextFetches.Length < packed
+            || signal.SixColorFetches.Length < packed
+            || signal.HiResBits.Length < checked(signal.Height * columns)
+            || signal.HiResPalette.Length < checked(signal.Height * fetches))
+        {
+            throw new ArgumentException("RGB side-data planes are shorter than the Pocket2e layout.", nameof(signal));
+        }
+
         var text = new bool[fetches];
         var six = new bool[fetches];
         for (int y = 0; y < signal.Height; y++)
@@ -122,6 +137,12 @@ public static class VideoStreamSignals
         }
 
         int length = checked(frame.HintLineCount * frame.HintFetchesPerLine);
+        int packed = VideoStreamCodec.PackedBitBytes(frame.HintLineCount, frame.HintFetchesPerLine);
+        if (frame.TextFetches.Length < packed)
+        {
+            throw new ArgumentException("Packed display hints are shorter than the hint geometry.", nameof(frame));
+        }
+
         var flags = new bool[length];
         HostPresentationMapping.UnpackBools(frame.TextFetches.Span, flags);
         return new DisplayFrameHints(frame.HintFetchesPerLine, frame.HintLineCount, flags);

@@ -335,6 +335,11 @@ public static class VideoStreamCodec
         }
 
         ushort version = BinaryPrimitives.ReadUInt16LittleEndian(packet[VersionOffset..]);
+        if (version != FormatVersion)
+        {
+            throw new InvalidDataException($"BPEVSTR1 version {version} is not supported.");
+        }
+
         ushort kindValue = BinaryPrimitives.ReadUInt16LittleEndian(packet[KindOffset..]);
         uint headerSize = BinaryPrimitives.ReadUInt32LittleEndian(packet[HeaderSizeOffset..]);
         uint flags = BinaryPrimitives.ReadUInt32LittleEndian(packet[FlagsOffset..]);

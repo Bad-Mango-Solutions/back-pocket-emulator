@@ -248,9 +248,9 @@ internal sealed class LoopbackMachine
     internal List<LoopbackSubscription> Subscriptions { get; } = [];
 
     /// <summary>
-    /// Gets or sets the latest presentation sample.
+    /// Gets the latest presentation sample for each output name.
     /// </summary>
-    internal HostPresentationSample? Latest { get; set; }
+    internal Dictionary<string, HostPresentationSample> LatestByOutput { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Gets or sets the timestamp of the previous frame publish.
