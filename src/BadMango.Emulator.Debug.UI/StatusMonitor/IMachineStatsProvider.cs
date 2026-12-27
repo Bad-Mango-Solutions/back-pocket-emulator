@@ -100,13 +100,19 @@ public interface IMachineStatsProvider
     /// <summary>
     /// Gets the estimated MHz based on actual execution rate.
     /// </summary>
-    /// <value>The actual MHz being achieved.</value>
+    /// <value>
+    /// The actual MHz being achieved, smoothed over a short rolling window so a single
+    /// delayed slice does not swing the readout.
+    /// </value>
     double ActualMHz { get; }
 
     /// <summary>
     /// Gets the target MHz for the emulated system.
     /// </summary>
-    /// <value>The target clock speed (e.g., 1.0227 for Apple IIe).</value>
+    /// <value>
+    /// <see cref="IMachine.ClockSpeedHz"/> converted to MHz. Zero when the machine is
+    /// unthrottled (<see cref="IMachine.ClockSpeedHz"/> is 0).
+    /// </value>
     double TargetMHz { get; }
 
     /// <summary>

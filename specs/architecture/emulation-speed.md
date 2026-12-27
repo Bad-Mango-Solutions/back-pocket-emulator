@@ -14,13 +14,15 @@ Disk acceleration, when enabled, selects unthrottled pacing on a motor-on reques
 
 ### Throttle loop
 
-[`IMachine.ClockSpeedHz`](../../src/BadMango.Emulator.Core/Interfaces/IMachine.cs) is the throttle target in hertz. Zero means unthrottled. [`Machine.RunAsync`](../../src/BadMango.Emulator.Core/Machine.cs) and `ResumeAsync` both enter `ExecuteLoopAsync`. That loop calls `RunSlice`, then, when `ClockSpeedHz > 0`, compares a `Stopwatch` with the cycles accumulated since the window opened:
+[`IMachine.ClockSpeedHz`](../../src/BadMango.Emulator.Core/Interfaces/IMachine.cs) is the throttle target in hertz. Zero means unthrottled. [`Machine.RunAsync`](../../src/BadMango.Emulator.Core/Machine.cs) and `ResumeAsync` both enter `ExecuteLoopAsync`. That loop calls `RunSlice`, then, when `ClockSpeedHz > 0`, hands the slice to [`CyclePacer`](../../src/BadMango.Emulator.Core/CyclePacer.cs):
 
-- `expectedMs = throttleCycleBase * 1000.0 / clockSpeed`
-- Sleep when the machine is at least 1 ms ahead (`Task.Delay`).
-- When the machine falls more than 100 ms behind, restart the stopwatch and zero `throttleCycleBase` so a pause does not become a catch-up burst.
+- Slice size is about 1 ms of guest time (`clockSpeedHz / 1000`), clamped to 10,000 cycles.
+- The pacer compares a high-resolution timestamp with the cycles accumulated since the window opened and waits when the guest is ahead.
+- The waiter coarse-sleeps only when the remainder exceeds OS timer granularity (about 15.6 ms on Windows), leaving a safety margin, then yields and spins the sub-millisecond tail.
+- A `ClockSpeedHz` change, including a switch to or from 0, rebases the window so the new rate does not inherit a stale baseline.
+- When the machine falls more than 100 ms behind, the window is rebased so a pause does not become a catch-up burst.
 
-`RunSlice` returns after `YieldIntervalCycles` (10,000) cycles, or earlier on WAI-with-nothing-scheduled, STP/halt, or a stop request. [`Machine.Run`](../../src/BadMango.Emulator.Core/Machine.cs) calls the same slice in a tight loop and never sleeps. `Step` advances one instruction. Neither path reads `ClockSpeedHz`.
+`RunSlice` returns after the pacer's slice budget, or earlier on WAI-with-nothing-scheduled, STP/halt, or a stop request. Unthrottled `RunAsync` still yields every 10,000 cycles. [`Machine.Run`](../../src/BadMango.Emulator.Core/Machine.cs) calls the same slice in a tight loop and never sleeps. `Step` advances one instruction. Neither path reads `ClockSpeedHz`.
 
 ### Profile clock versus throttle
 

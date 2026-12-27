@@ -1127,10 +1127,10 @@ public class MachineTests
     /// Verifies that throttling slows execution when clock speed is set.
     /// </summary>
     /// <remarks>
-    /// This test configures a very low clock speed so that 10,000 cycles
-    /// (the yield interval) should take significant wall-clock time. It then
-    /// verifies that execution completes in a time range consistent with
-    /// throttling rather than running flat-out.
+    /// This test configures a very low clock speed so that each paced slice
+    /// takes significant wall-clock time. It then verifies that execution
+    /// completes in a time range consistent with throttling rather than
+    /// running flat-out.
     /// </remarks>
     /// <returns>A task that represents the asynchronous operation of the test.</returns>
     [Test]

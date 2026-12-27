@@ -35,14 +35,20 @@ using BadMango.Emulator.Devices.Interfaces;
 public sealed class MachineStatsProvider : IMachineStatsProvider, IDisposable
 {
     /// <summary>
-    /// Target clock speed for Apple IIe (1.0227 MHz).
-    /// </summary>
-    private const double AppleIIeClockMHz = 1.0227;
-
-    /// <summary>
     /// Minimum sampling interval in seconds to avoid division by very small numbers.
     /// </summary>
     private const double MinSampleIntervalSeconds = 0.001;
+
+    /// <summary>
+    /// Rolling window used to smooth <see cref="ActualMHz"/>, in seconds.
+    /// </summary>
+    private const double ActualMHzWindowSeconds = 0.350;
+
+    /// <summary>
+    /// Capacity of the rolling sample ring. Sized for ~60 Hz sampling across the window
+    /// with headroom for faster callers.
+    /// </summary>
+    private const int SampleCapacity = 128;
 
     /// <summary>
     /// Estimated average cycles per instruction for 65C02 processor.
@@ -54,11 +60,16 @@ public sealed class MachineStatsProvider : IMachineStatsProvider, IDisposable
     private readonly IMachine machine;
     private readonly IGuestOsStageSource? stageSource;
     private readonly IVideoDevice? videoDevice;
-    private readonly Stopwatch stopwatch;
+    private readonly Func<long> timestampProvider;
+    private readonly long timestampFrequency;
     private readonly List<IStatusWindowExtension> extensions = [];
+    private readonly long[] sampleTimestamps = new long[SampleCapacity];
+    private readonly ulong[] sampleCycleCounts = new ulong[SampleCapacity];
 
-    private ulong lastCycles;
-    private long lastSampleTicks;
+    private int sampleCount;
+    private int sampleStart;
+    private ulong lastInstructionCycles;
+    private long lastInstructionTicks;
     private double instructionsPerSecond;
     private double averageCyclesPerInstruction;
     private double actualMHz;
@@ -81,13 +92,42 @@ public sealed class MachineStatsProvider : IMachineStatsProvider, IDisposable
     /// </param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="machine"/> is null.</exception>
     public MachineStatsProvider(IMachine machine, IGuestOsStageSource? stageSource = null)
+        : this(machine, stageSource, Stopwatch.GetTimestamp, Stopwatch.Frequency)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MachineStatsProvider"/> class
+    /// with an explicit timestamp source.
+    /// </summary>
+    /// <param name="machine">The machine to monitor.</param>
+    /// <param name="stageSource">
+    /// Boot stage to display. When not <see langword="null"/>, this value is used as given.
+    /// When <see langword="null"/>, the machine's boot monitor is used when present.
+    /// </param>
+    /// <param name="timestampProvider">Returns the current timestamp in <paramref name="timestampFrequency"/> ticks.</param>
+    /// <param name="timestampFrequency">The number of timestamp ticks per second.</param>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown when <paramref name="machine"/> or <paramref name="timestampProvider"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="timestampFrequency"/> is not positive.
+    /// </exception>
+    internal MachineStatsProvider(
+        IMachine machine,
+        IGuestOsStageSource? stageSource,
+        Func<long> timestampProvider,
+        long timestampFrequency)
     {
         ArgumentNullException.ThrowIfNull(machine);
+        ArgumentNullException.ThrowIfNull(timestampProvider);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timestampFrequency);
 
         this.machine = machine;
         this.stageSource = stageSource;
+        this.timestampProvider = timestampProvider;
+        this.timestampFrequency = timestampFrequency;
         videoDevice = machine.GetComponent<IVideoDevice>();
-        stopwatch = Stopwatch.StartNew();
 
         // Subscribe to state changes to track WAI state
         machine.StateChanged += OnMachineStateChanged;
@@ -160,7 +200,14 @@ public sealed class MachineStatsProvider : IMachineStatsProvider, IDisposable
         State == MachineState.Off ? 0 : actualMHz;
 
     /// <inheritdoc/>
-    public double TargetMHz => AppleIIeClockMHz;
+    public double TargetMHz
+    {
+        get
+        {
+            long clockSpeedHz = machine.ClockSpeedHz;
+            return clockSpeedHz > 0 ? clockSpeedHz / 1_000_000.0 : 0;
+        }
+    }
 
     /// <inheritdoc/>
     public double CpuUtilization => cpuUtilization;
@@ -222,69 +269,89 @@ public sealed class MachineStatsProvider : IMachineStatsProvider, IDisposable
     {
         guestOsCached = false;
 
-        var currentTicks = stopwatch.ElapsedTicks;
-        var currentCycles = TotalCycles;
+        long currentTicks = timestampProvider();
+        ulong currentCycles = TotalCycles;
 
-        // Calculate elapsed time in seconds
-        var elapsedTicks = currentTicks - lastSampleTicks;
-        var elapsedSeconds = elapsedTicks / (double)Stopwatch.Frequency;
-
-        if (elapsedSeconds > MinSampleIntervalSeconds)
+        if (sampleCount > 0)
         {
-            // Calculate cycles per second
-            var deltaCycles = currentCycles - lastCycles;
-            var cyclesPerSecond = deltaCycles / elapsedSeconds;
-
-            // Convert to MHz
-            actualMHz = cyclesPerSecond / 1_000_000.0;
-
-            // Estimate CPU utilization based on actual vs target speed
-            // If running faster than target, cap at 100%
-            cpuUtilization = Math.Min(100.0, (actualMHz / TargetMHz) * 100.0);
-
-            // Track WAI state for utilization adjustment
-            if (IsWaitingForInterrupt)
+            int lastIndex = (sampleStart + sampleCount - 1) % SampleCapacity;
+            if (currentCycles < sampleCycleCounts[lastIndex])
             {
-                if (waiStartTime == null)
-                {
-                    waiStartTime = DateTime.UtcNow;
-                }
-
-                // When in WAI, cycles don't advance but CPU isn't really "busy"
-                cpuUtilization = 0;
+                ClearSampleRing();
             }
-            else
+        }
+
+        AppendSample(currentTicks, currentCycles);
+        TrimSampleWindow(currentTicks);
+
+        if (sampleCount < 2)
+        {
+            return;
+        }
+
+        int oldestIndex = sampleStart;
+        int newestIndex = (sampleStart + sampleCount - 1) % SampleCapacity;
+        long elapsedTicks = sampleTimestamps[newestIndex] - sampleTimestamps[oldestIndex];
+        double elapsedSeconds = elapsedTicks / (double)timestampFrequency;
+        if (elapsedSeconds <= MinSampleIntervalSeconds)
+        {
+            return;
+        }
+
+        ulong deltaCycles = sampleCycleCounts[newestIndex] - sampleCycleCounts[oldestIndex];
+        double cyclesPerSecond = deltaCycles / elapsedSeconds;
+        actualMHz = cyclesPerSecond / 1_000_000.0;
+
+        double targetMHz = TargetMHz;
+        cpuUtilization = targetMHz > 0
+            ? Math.Min(100.0, (actualMHz / targetMHz) * 100.0)
+            : (actualMHz > 0 ? 100.0 : 0);
+
+        if (IsWaitingForInterrupt)
+        {
+            if (waiStartTime == null)
             {
-                waiStartTime = null;
+                waiStartTime = DateTime.UtcNow;
             }
 
-            // Estimate IPS based on average CPI for 65C02
-            instructionsPerSecond = cyclesPerSecond / EstimatedAverageCpi;
-            TotalInstructions += (ulong)(instructionsPerSecond * elapsedSeconds);
+            cpuUtilization = 0;
+        }
+        else
+        {
+            waiStartTime = null;
+        }
 
-            // Calculate average CPI
-            if (instructionsPerSecond > 0)
-            {
-                averageCyclesPerInstruction = cyclesPerSecond / instructionsPerSecond;
-            }
+        instructionsPerSecond = cyclesPerSecond / EstimatedAverageCpi;
 
-            // Update tracking
-            lastCycles = currentCycles;
-            lastSampleTicks = currentTicks;
+        long instructionDeltaTicks = currentTicks - lastInstructionTicks;
+        double instructionDeltaSeconds = instructionDeltaTicks / (double)timestampFrequency;
+        if (instructionDeltaSeconds > MinSampleIntervalSeconds && currentCycles >= lastInstructionCycles)
+        {
+            ulong instructionDeltaCycles = currentCycles - lastInstructionCycles;
+            TotalInstructions += (ulong)(instructionDeltaCycles / EstimatedAverageCpi);
+            lastInstructionCycles = currentCycles;
+            lastInstructionTicks = currentTicks;
+        }
+
+        if (instructionsPerSecond > 0)
+        {
+            averageCyclesPerInstruction = cyclesPerSecond / instructionsPerSecond;
         }
     }
 
     /// <inheritdoc/>
     public void ResetStats()
     {
-        lastCycles = TotalCycles;
-        lastSampleTicks = stopwatch.ElapsedTicks;
+        ClearSampleRing();
         instructionsPerSecond = 0;
         averageCyclesPerInstruction = 0;
         actualMHz = 0;
         cpuUtilization = 0;
         TotalInstructions = 0;
         waiStartTime = null;
+        lastInstructionCycles = TotalCycles;
+        lastInstructionTicks = timestampProvider();
+        AppendSample(lastInstructionTicks, lastInstructionCycles);
     }
 
     /// <inheritdoc/>
@@ -314,5 +381,43 @@ public sealed class MachineStatsProvider : IMachineStatsProvider, IDisposable
         {
             waiStartTime = null;
         }
+    }
+
+    private void AppendSample(long timestamp, ulong cycles)
+    {
+        if (sampleCount < SampleCapacity)
+        {
+            int index = (sampleStart + sampleCount) % SampleCapacity;
+            sampleTimestamps[index] = timestamp;
+            sampleCycleCounts[index] = cycles;
+            sampleCount++;
+            return;
+        }
+
+        sampleTimestamps[sampleStart] = timestamp;
+        sampleCycleCounts[sampleStart] = cycles;
+        sampleStart = (sampleStart + 1) % SampleCapacity;
+    }
+
+    private void TrimSampleWindow(long currentTicks)
+    {
+        long windowTicks = (long)(ActualMHzWindowSeconds * timestampFrequency);
+        while (sampleCount > 2)
+        {
+            long oldestTicks = sampleTimestamps[sampleStart];
+            if (currentTicks - oldestTicks <= windowTicks)
+            {
+                break;
+            }
+
+            sampleStart = (sampleStart + 1) % SampleCapacity;
+            sampleCount--;
+        }
+    }
+
+    private void ClearSampleRing()
+    {
+        sampleCount = 0;
+        sampleStart = 0;
     }
 }

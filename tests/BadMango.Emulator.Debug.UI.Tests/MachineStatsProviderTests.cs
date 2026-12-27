@@ -125,17 +125,44 @@ public class MachineStatsProviderTests
     }
 
     /// <summary>
-    /// Verifies that TargetMHz returns expected Apple IIe clock speed.
+    /// Verifies that TargetMHz is derived from the machine clock speed.
     /// </summary>
     [Test]
-    public void TargetMHz_ReturnsAppleIIeClockSpeed()
+    public void TargetMHz_ReturnsMachineClockSpeed()
     {
-        var machine = CreateMockMachine();
+        var machine = CreateMockMachine(clockSpeedHz: 1_020_484);
 
         var provider = new MachineStatsProvider(machine.Object);
 
-        // Apple IIe runs at approximately 1.0227 MHz
-        Assert.That(provider.TargetMHz, Is.EqualTo(1.0227).Within(0.001));
+        Assert.That(provider.TargetMHz, Is.EqualTo(1.020484).Within(0.0000001));
+    }
+
+    /// <summary>
+    /// Unthrottled machines report a zero target rather than a hardcoded stock clock.
+    /// </summary>
+    [Test]
+    public void TargetMHz_WhenClockSpeedIsZero_ReturnsZero()
+    {
+        var machine = CreateMockMachine(clockSpeedHz: 0);
+
+        var provider = new MachineStatsProvider(machine.Object);
+
+        Assert.That(provider.TargetMHz, Is.EqualTo(0));
+    }
+
+    /// <summary>
+    /// TargetMHz tracks runtime clock-speed changes.
+    /// </summary>
+    [Test]
+    public void TargetMHz_FollowsRuntimeClockSpeedChanges()
+    {
+        var machine = CreateMockMachine(clockSpeedHz: 1_020_484);
+        var provider = new MachineStatsProvider(machine.Object);
+
+        Assert.That(provider.TargetMHz, Is.EqualTo(1.020484).Within(0.0000001));
+
+        machine.Setup(m => m.ClockSpeedHz).Returns(2_800_000);
+        Assert.That(provider.TargetMHz, Is.EqualTo(2.8).Within(0.0000001));
     }
 
     /// <summary>
@@ -537,6 +564,144 @@ public class MachineStatsProviderTests
         detector.Verify(d => d.Detect(), Times.Exactly(2));
     }
 
+    /// <summary>
+    /// Steady cycle progress over the rolling window reports a stable ActualMHz near the guest rate.
+    /// </summary>
+    [Test]
+    public void Sample_SteadyProgress_ActualMHzSettlesOnRollingWindow()
+    {
+        const long frequency = 1_000_000;
+        const long clockHz = 1_020_484;
+        long now = 0;
+        ulong cycles = 0;
+        var machine = CreateMutableCycleMachine(() => cycles, clockHz);
+        var provider = new MachineStatsProvider(machine.Object, null, () => now, frequency);
+
+        const long sampleTicks = 16_667;
+        for (int i = 0; i < 30; i++)
+        {
+            now += sampleTicks;
+            cycles += (ulong)(clockHz * sampleTicks / frequency);
+            provider.Sample();
+        }
+
+        Assert.That(provider.ActualMHz, Is.EqualTo(1.020484).Within(0.01));
+    }
+
+    /// <summary>
+    /// A single burst sample does not yank ActualMHz to the instantaneous rate.
+    /// </summary>
+    [Test]
+    public void Sample_SingleBurst_DoesNotSwingActualMHzToInstantaneousRate()
+    {
+        const long frequency = 1_000_000;
+        const long clockHz = 1_020_484;
+        long now = 0;
+        ulong cycles = 0;
+        var machine = CreateMutableCycleMachine(() => cycles, clockHz);
+        var provider = new MachineStatsProvider(machine.Object, null, () => now, frequency);
+
+        const long sampleTicks = 16_667;
+        for (int i = 0; i < 24; i++)
+        {
+            now += sampleTicks;
+            cycles += (ulong)(clockHz * sampleTicks / frequency);
+            provider.Sample();
+        }
+
+        double settled = provider.ActualMHz;
+        now += sampleTicks;
+        cycles += (ulong)(clockHz * sampleTicks / frequency) * 4;
+        provider.Sample();
+
+        double instantaneousBurstMHz = 1.020484 * 4;
+        Assert.Multiple(() =>
+        {
+            Assert.That(settled, Is.EqualTo(1.020484).Within(0.01));
+            Assert.That(provider.ActualMHz, Is.GreaterThan(settled));
+            Assert.That(provider.ActualMHz, Is.LessThan(instantaneousBurstMHz * 0.75));
+        });
+    }
+
+    /// <summary>
+    /// When cycles stop, the rolling window pulls ActualMHz down instead of holding the last spike.
+    /// </summary>
+    [Test]
+    public void Sample_WhenCyclesPause_ActualMHzFallsAcrossTheWindow()
+    {
+        const long frequency = 1_000_000;
+        const long clockHz = 1_020_484;
+        long now = 0;
+        ulong cycles = 0;
+        var machine = CreateMutableCycleMachine(() => cycles, clockHz);
+        var provider = new MachineStatsProvider(machine.Object, null, () => now, frequency);
+
+        const long sampleTicks = 16_667;
+        for (int i = 0; i < 24; i++)
+        {
+            now += sampleTicks;
+            cycles += (ulong)(clockHz * sampleTicks / frequency);
+            provider.Sample();
+        }
+
+        double running = provider.ActualMHz;
+        for (int i = 0; i < 24; i++)
+        {
+            now += sampleTicks;
+            provider.Sample();
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(running, Is.EqualTo(1.020484).Within(0.01));
+            Assert.That(provider.ActualMHz, Is.LessThan(0.05));
+        });
+    }
+
+    /// <summary>
+    /// Unthrottled execution reports utilization without dividing by a zero target.
+    /// </summary>
+    [Test]
+    public void Sample_UnthrottledTarget_DoesNotDivideByZero()
+    {
+        const long frequency = 1_000_000;
+        long now = 0;
+        ulong cycles = 0;
+        var machine = CreateMutableCycleMachine(() => cycles, clockSpeedHz: 0);
+        machine.Setup(m => m.State).Returns(MachineState.Running);
+        var provider = new MachineStatsProvider(machine.Object, null, () => now, frequency);
+
+        now += 20_000;
+        cycles += 40_000;
+        provider.Sample();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(provider.TargetMHz, Is.EqualTo(0));
+            Assert.That(provider.ActualMHz, Is.GreaterThan(0));
+            Assert.That(provider.CpuUtilization, Is.EqualTo(100.0));
+        });
+    }
+
+    private static Mock<IMachine> CreateMutableCycleMachine(Func<ulong> cycles, long clockSpeedHz)
+    {
+        var mockCpu = new Mock<ICpu>();
+        mockCpu.Setup(c => c.GetRegisters()).Returns(new Registers());
+        mockCpu.Setup(c => c.IsWaitingForInterrupt).Returns(false);
+        mockCpu.Setup(c => c.GetCycles()).Returns(cycles);
+
+        var scheduler = new Mock<IScheduler>();
+        scheduler.Setup(s => s.PendingEventCount).Returns(0);
+
+        var machine = new Mock<IMachine>();
+        machine.Setup(m => m.Cpu).Returns(mockCpu.Object);
+        machine.Setup(m => m.Scheduler).Returns(scheduler.Object);
+        machine.Setup(m => m.State).Returns(MachineState.Running);
+        machine.Setup(m => m.ClockSpeedHz).Returns(clockSpeedHz);
+        machine.Setup(m => m.Now).Returns(() => new Core.Cycle(cycles()));
+        return machine;
+    }
+
     private static Mock<IMachine> CreateMockMachine(
         MachineState state = MachineState.Stopped,
         bool isWai = false,
@@ -544,7 +709,8 @@ public class MachineStatsProviderTests
         IScheduler? scheduler = null,
         IVideoDevice? videoDevice = null,
         IGuestOsDetector? guestOsDetector = null,
-        IBootSequenceMonitor? bootMonitor = null)
+        IBootSequenceMonitor? bootMonitor = null,
+        long clockSpeedHz = 1_020_484)
     {
         var mockCpu = new Mock<ICpu>();
         mockCpu.Setup(c => c.GetRegisters()).Returns(new Registers());
@@ -567,6 +733,7 @@ public class MachineStatsProviderTests
         machine.Setup(m => m.Scheduler).Returns(mockScheduler.Object);
         machine.Setup(m => m.State).Returns(state);
         machine.Setup(m => m.Now).Returns(new Core.Cycle(cycles));
+        machine.Setup(m => m.ClockSpeedHz).Returns(clockSpeedHz);
 
         if (videoDevice != null)
         {
