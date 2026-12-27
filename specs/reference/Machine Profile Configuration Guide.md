@@ -4,7 +4,7 @@
 
 | Field        | Value                                              |
 |--------------|----------------------------------------------------|
-| Version      | 1.2                                                |
+| Version      | 1.3                                                |
 | Date         | 2026-12-27                                         |
 | Status       | Initial Draft                                      |
 | Applies To   | Pocket2e (Apple IIe), including DrivePort and the PocketSerial design keys |
@@ -578,6 +578,7 @@ For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePo
     "config": {
         "firmware": "stub",
         "jumper": "modem",
+        "cable": "straight-modem",
         "linePolicy": "transport-default",
         "transport": {
             "kind": "local-ready"
@@ -591,8 +592,9 @@ For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePo
 | `firmware` | `stub` (default), `user-rom`, or `traps` |
 | `rom` | User-supplied 256-byte slot ROM name or path. Required when `firmware` is `user-rom`. Apple and third-party ROM bytes are never committed |
 | `expansionRom` | Optional user-supplied 2048-byte expansion ROM |
-| `jumper` | `modem` (default) or `terminal` |
-| `externalBaud` | Rate used when the 6551 control register selects the external clock. Default 9600 |
+| `jumper` | `modem` (default) or `terminal`. `terminal` swaps TXD/RXD and the DTE/DCE control lines |
+| `cable` | `straight-modem` (default for a generic card), `proline-ssc`, or `null-modem`. ProLine and Hayes configurations use `proline-ssc` |
+| `externalBaud` | Receive rate when RCS selects the external clock, and transmit rate when SBR is `0000`. Default 9600 |
 | `receiveBufferBytes` | Card receive FIFO size. Default 2048 |
 | `linePolicy` | `transport-default` (default), `hold-carrier`, `follow-session`, or `pulse-carrier` |
 | `dip.sw1` / `dip.sw2` | DIP defaults. Communications mode, interrupts on, and RS-232C DCD are the defaults |
@@ -607,19 +609,40 @@ For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePo
 | `transport.dtrHangup` / `transport.honorRts` | Default true |
 | `transport.maxClients` | TCP listener client cap. Default 1 |
 
-TCP listener in slot 2:
+TCP listener in slot 2, with the ProLine cable:
 
 ```json
 {
     "slot": 2,
     "type": "pocketserial",
     "config": {
+        "jumper": "modem",
+        "cable": "proline-ssc",
         "transport": {
             "kind": "tcp-listener",
             "bind": "127.0.0.1",
             "port": 6502,
             "mode": "telnet",
             "stripNullAfterCr": true
+        }
+    }
+}
+```
+
+Hayes modem in slot 2:
+
+```json
+{
+    "slot": 2,
+    "type": "pocketserial",
+    "config": {
+        "jumper": "modem",
+        "cable": "proline-ssc",
+        "linePolicy": "follow-session",
+        "transport": {
+            "kind": "hayes",
+            "listenPort": 6502,
+            "mode": "telnet"
         }
     }
 }
