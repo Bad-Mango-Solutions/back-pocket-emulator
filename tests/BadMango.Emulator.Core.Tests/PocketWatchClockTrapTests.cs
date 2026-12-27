@@ -33,6 +33,58 @@ public class PocketWatchClockTrapTests
     private const byte WriteEntry = 0x0B;
 
     /// <summary>
+    /// Guest driver that latches PocketWatch, reads <c>$0200</c>, converts the first five
+    /// <c>TCLOCK.S</c> fields, and stores ProDOS <c>DATE</c>/<c>TIME</c> for year 1986.
+    /// </summary>
+    private static readonly byte[] TclockConvertProgram =
+    [
+        0x20, 0x0B, 0xC4,             // JSR $C40B
+        0x20, 0x08, 0xC4,             // JSR $C408
+        0xA0, 0x00,                   // LDY #$00 ; month
+        0x20, 0x60, 0x03,             // JSR Convert
+        0x85, 0x07,                   // STA $07
+        0xA0, 0x06,                   // LDY #$06 ; day
+        0x20, 0x60, 0x03,             // JSR Convert
+        0x85, 0x08,                   // STA $08
+        0xA0, 0x09,                   // LDY #$09 ; hour
+        0x20, 0x60, 0x03,             // JSR Convert
+        0x85, 0x09,                   // STA $09
+        0xA0, 0x0C,                   // LDY #$0C ; minute
+        0x20, 0x60, 0x03,             // JSR Convert
+        0x85, 0x0A,                   // STA $0A
+        0xA9, 0x00,                   // LDA #$00
+        0x8D, 0x91, 0xBF,             // STA $BF91
+        0xA5, 0x07,                   // LDA $07
+        0x0A, 0x0A, 0x0A, 0x0A, 0x0A, // ASL x5 ; month << 5
+        0x2E, 0x91, 0xBF,             // ROL $BF91
+        0x05, 0x08,                   // ORA $08
+        0x8D, 0x90, 0xBF,             // STA $BF90
+        0xA9, 0x56,                   // LDA #86
+        0x0A,                         // ASL ; year << 1
+        0x0D, 0x91, 0xBF,             // ORA $BF91
+        0x8D, 0x91, 0xBF,             // STA $BF91
+        0xA5, 0x0A,                   // LDA $0A
+        0x8D, 0x92, 0xBF,             // STA $BF92
+        0xA5, 0x09,                   // LDA $09
+        0x8D, 0x93, 0xBF,             // STA $BF93
+        0xDB,                         // STP
+        0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA,
+        0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA,
+        0xEA, 0xEA,                   // pad to Convert at $0360
+        0xB9, 0x00, 0x02,             // Convert: LDA $0200,Y
+        0x29, 0x07,                   // AND #$07
+        0x85, 0x06,                   // STA $06
+        0x0A,                         // ASL
+        0x0A,                         // ASL
+        0x65, 0x06,                   // ADC $06
+        0x0A,                         // ASL
+        0x79, 0x01, 0x02,             // ADC $0201,Y
+        0x38,                         // SEC
+        0xE9, 0xB0,                   // SBC #$B0
+        0x60,                         // RTS
+    ];
+
+    /// <summary>
     /// Verifies that <see cref="DeviceFactoryExtensions.RegisterPocketWatchCardFactory"/>
     /// installs the frozen time from the profile card config.
     /// </summary>
@@ -220,7 +272,7 @@ public class PocketWatchClockTrapTests
     }
 
     /// <summary>
-    /// Verifies that the 17-byte clock string still packs ProDOS <c>DATE</c>/<c>TIME</c> at <c>$BF90</c>–<c>$BF93</c>.
+    /// Verifies that guest <c>TCLOCK.S</c> conversion of the 17-byte string writes <c>DATE</c>/<c>TIME</c> at <c>$BF90</c>–<c>$BF93</c>.
     /// </summary>
     [Test]
     public void ClockEntries_ProDosGlobals_MatchPackedDateTime()
@@ -231,32 +283,22 @@ public class PocketWatchClockTrapTests
         machine.PowerOnAsync().GetAwaiter().GetResult();
 
         var cpu = machine.Cpu;
-        WriteProgram(cpu, 0x20, 0x0B, 0xC4, 0x20, 0x08, 0xC4, 0xDB);
+        Fill(cpu, DateLo, 4, 0x11);
+        WriteProgram(cpu, TclockConvertProgram);
         cpu.SetPC(ProgramAddress);
-        machine.Step();
-        machine.Step();
-        machine.Step();
-        machine.Step();
+        for (var step = 0; step < 80 && cpu.Read8(cpu.GetPC()) != 0xDB; step++)
+        {
+            machine.Step();
+        }
 
         var frozen = new DateTime(1986, 6, 15, 10, 30, 0);
         ProDosDateTime packed = ProDosDateTime.Pack(frozen);
-        int month = ProDosField(cpu, 0);
-        int day = ProDosField(cpu, 6);
-        int hour = ProDosField(cpu, 9);
-        int minute = ProDosField(cpu, 12);
-        ProDosDateTime fromBuffer = ProDosDateTime.Pack(new DateTime(frozen.Year, month, day, hour, minute, ProDosField(cpu, 15)));
-        cpu.Write8(DateLo, fromBuffer.DateLo);
-        cpu.Write8(DateLo + 1, fromBuffer.DateHi);
-        cpu.Write8(TimeLo, fromBuffer.Minute);
-        cpu.Write8(TimeLo + 1, fromBuffer.Hour);
 
         Assert.Multiple(() =>
         {
+            Assert.That(cpu.Read8(cpu.GetPC()), Is.EqualTo(0xDB), "The guest conversion should reach STP.");
             Assert.That(ReadAscii(cpu, TimeBuffer, TimeLength), Is.EqualTo(ExpectedTime));
-            Assert.That(month, Is.EqualTo(frozen.Month));
-            Assert.That(day, Is.EqualTo(frozen.Day));
-            Assert.That(hour, Is.EqualTo(frozen.Hour));
-            Assert.That(minute, Is.EqualTo(frozen.Minute));
+            Assert.That(ProDosField(cpu, 15), Is.EqualTo(frozen.Second), "Seconds stay in the GETLN buffer.");
             Assert.That(cpu.Read8(DateLo), Is.EqualTo(packed.DateLo));
             Assert.That(cpu.Read8(DateLo + 1), Is.EqualTo(packed.DateHi));
             Assert.That(cpu.Read8(TimeLo), Is.EqualTo(packed.Minute));
