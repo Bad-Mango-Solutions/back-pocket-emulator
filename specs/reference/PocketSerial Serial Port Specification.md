@@ -1,0 +1,824 @@
+# PocketSerial Serial Port Specification
+
+## Document information
+
+| Field | Value |
+| --- | --- |
+| Version | 1.0 |
+| Date | 2026-12-27 |
+| Status | Normative design for epic [#449](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/449) |
+| Design issue | [#450](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/450) |
+| Applies to | Pocket2e slot serial. Pocket2c and PocketGS serial ports are out of scope except §16 |
+| Path | `specs/reference/PocketSerial Serial Port Specification.md` |
+
+This path sits with the other peripheral references under `specs/reference/`. Architecture pages stay summaries of implemented seams. This document is the contract those pages and the Machine Profile Configuration Guide point at.
+
+The older draft [`Apple II Serial Communications Specification.md`](Apple%20II%20Serial%20Communications%20Specification.md) is superseded. That draft remains only as a historical pointer. Its register map and DSR/DCD polarity are wrong; §3 and §4 of this document replace them.
+
+## 1. Purpose
+
+PocketSerial is a complete serial port for the emulated machine:
+
+- a register-accurate 6551 ACIA on a slot card, with Super Serial Card-compatible I/O decode, DIP-switch reads, and firmware options that never commit Apple or third-party ROM bytes;
+- interrupt delivery through `SignalLine.IRQ` that matches the ProDOS interrupt-handler convention;
+- scheduler-driven baud pacing and buffering;
+- a host-service transport boundary for bytes and modem-control lines.
+
+When the epic's stories are implemented against this spec, the port must support ProLine 3.0 for local console use and for remote callers. The ten ProLine requirements in §14 are the acceptance contract.
+
+Apple product names appear only in descriptive and compatibility prose. Code identifiers, profile `type` values, config keys, and type names are project-native, following `pocketwatch`, `driveport`, and `smartport`.
+
+## 2. Names
+
+| Kind | Name |
+| --- | --- |
+| Profile card `type` | `pocketserial` |
+| Slot-card class | `PocketSerialCard` |
+| ACIA model | `Acia6551` |
+| Clean-room slot ROM | `PocketSerialRom` |
+| Transport interface | `ISerialTransport` |
+| Transport factory | `ISerialTransportFactory` |
+| Profile config object | `PocketSerialConfig` |
+| Debug command | `serial` (`[DeviceDebugCommand]`) |
+| Device type string | `PocketSerial` |
+
+`[DeviceType("superserial")]` is not a project-native name and must not be used.
+
+Transport `kind` values: `null`, `local-ready`, `loopback`, `tcp-listener`, `tcp-client`, `hayes`, `host-serial`, `printer-sink`.
+
+Line-policy values: `transport-default`, `hold-carrier`, `follow-session`, `pulse-carrier`.
+
+Firmware-mode values: `stub`, `user-rom`, `traps`.
+
+Jumper values: `modem`, `terminal`.
+
+## 3. Current machine seams
+
+Implementation lives on these existing types. This spec does not change them; it says how PocketSerial uses them.
+
+| Seam | Role for PocketSerial |
+| --- | --- |
+| [`ISlotCard`](../../src/BadMango.Emulator.Core/Interfaces/ISlotCard.cs) | `PocketSerialCard` occupies slots 1–7. `IOHandlers` cover `$C0n0`–`$C0nF`. `ROMRegion` is `$Cn00`–`$CnFF`. `ExpansionROMRegion` is `$C800`–`$CFFF`. |
+| [`SlotIOHandlers`](../../src/BadMango.Emulator.Core/SlotIOHandlers.cs) | Per-offset read/write handlers. Every one of the 16 offsets gets a handler so a present card never returns the floating-bus byte. |
+| [`SlotManager`](../../src/BadMango.Emulator.Core/SlotManager.cs) | Installs those handlers through `IOPageDispatcher.InstallSlotHandlers`. |
+| [`IOPageDispatcher`](../../src/BadMango.Emulator.Core/IOPageDispatcher.cs) | `$C000`–`$C0FF` dispatch. An unhandled read returns `IFloatingBusSource`. |
+| [`CompositeIOTarget`](../../src/BadMango.Emulator.Core/CompositeIOTarget.cs) | Routes `$C000`–`$CFFF`, including slot ROM and expansion-ROM selection. |
+| [`IFloatingBusSource`](../../src/BadMango.Emulator.Core/Interfaces/IFloatingBusSource.cs) | Empty-slot I/O reads. On `jmp-apple2` with nothing in slot 2, ProLine status polls mostly see `$A0`, and sometimes a byte with bit 6 set. |
+| [`PocketWatchCard`](../../src/BadMango.Emulator.Devices/PocketWatchCard.cs) | Model for a slot card built from profile `config` through `FromProfileConfig`, a generated stub ROM, and slot-dependent call traps. |
+| [`DeviceFactoryRegistry`](../../src/BadMango.Emulator.Devices/DeviceFactoryRegistry.cs) / [`DeviceFactoryExtensions`](../../src/BadMango.Emulator.Devices/DeviceFactoryExtensions.cs) | `[DeviceType("pocketserial")]` discovery. The discovered factory must pass the card `config` to `PocketSerialCard.FromProfileConfig`, as `pocketwatch` does. |
+| Signal bus | The card asserts and deasserts `SignalLine.IRQ` with its own device id from the machine device registry. The line stays asserted while any source holds it. See [`specs/architecture/signals.md`](../architecture/signals.md). |
+| [`IScheduler`](../../src/BadMango.Emulator.Core/Interfaces/IScheduler.cs) / [`IScheduledDevice`](../../src/BadMango.Emulator.Core/Interfaces/IScheduledDevice.cs) | Baud pacing uses `ScheduledEventKind.DeviceTimer`. Host bytes and line changes use `ScheduledEventKind.DeferredWork`. |
+| [`IMachineDispatcher`](../../src/BadMango.Emulator.Core/Interfaces/IMachineDispatcher.cs) | Transport threads `Post` onto the machine thread. The posted drain schedules `DeferredWork`, matching [`KeyboardInput`](../../src/BadMango.Emulator.Devices/KeyboardInput.cs). |
+| [`ITrapRegistry`](../../src/BadMango.Emulator.Core/Interfaces/ITrapRegistry.cs) | Firmware traps, when `firmware` is `traps`. A built machine's registry starts empty. |
+| [`DeviceDebugCommand`](../../src/BadMango.Emulator.Devices/DeviceDebugCommandAttribute.cs) | `serial` commands in `BadMango.Emulator.Debug.Infrastructure/Commands/DeviceCommands`. |
+| [`schemas/machine-profile.schema.json`](../../schemas/machine-profile.schema.json) | Slot cards under `devices.slots.cards[]`. Implementation stories add a closed `pocketserial` `config` shape. This design PR does not change the schema. |
+
+`PocketSerialCard` implements `ISlotCard`, `IScheduledDevice`, `IResetReceiver`, and `IDisposable`. It lives in `BadMango.Emulator.Devices`. Transports that open sockets, PTYs, or files live on the host-service boundary described by the [bpui Three-Hub Design](../ui/bpui%20Three-Hub%20Design.md) ("Printer and serial"). The device model sees only `ISerialTransport`.
+
+`IPeripheral` already extends `IScheduledDevice`, so `Initialize(IEventContext)` is the place the card stores the scheduler, signal bus, trap registry, machine dispatcher, and device id.
+
+No static mutable state. Each card instance owns its ACIA, buffers, transport, and trace ring. Shared factories are immutable after construction.
+
+## 4. Slot I/O map
+
+Slot `n` occupies `$C080 + n×$10`. Slot 2 is `$C0A0`–`$C0AF`.
+
+The Super Serial Card places the 6551 at `$C0n8`–`$C0nB`. `$C0n1` and `$C0n2` are DIP-switch registers. The superseded draft's `+$00`–`+$03` map is wrong.
+
+| Address | Read | Write |
+| --- | --- | --- |
+| `$C0n0` | `$00` | ignored |
+| `$C0n1` | SW1 (§6.1) | ignored |
+| `$C0n2` | SW2 and CTS (§6.2) | ignored |
+| `$C0n3`–`$C0n7` | `$00` | ignored |
+| `$C0n8` | receive data | transmit data |
+| `$C0n9` | status | programmed reset (data ignored) |
+| `$C0nA` | command | command |
+| `$C0nB` | control | control |
+| `$C0nC`–`$C0nF` | `$00` | ignored |
+
+A present card drives every offset. Unused offsets return `$00` and ignore writes. They do not fall through to `IFloatingBusSource`.
+
+Side-effect-free accesses (`BusAccess` debug/peek) return the current register or DIP value and do not clear RDRF, IRQ, or error bits, do not load the transmit register, and do not programmed-reset the ACIA.
+
+## 5. Acia6551 register model
+
+The model follows the Synertek SY6551. Guest-visible bits are normative.
+
+### 5.1 Data register (`$C0n8`)
+
+A read returns the receive holding register and clears RDRF (status bit 3). If the holding register was empty, the read returns the last received byte, or `$00` if none has been received since reset.
+
+A write loads the transmit holding register and clears TDRE (status bit 4). A second write before the holding register moves into the shifter overwrites the holding register. The overwritten byte is lost. Software that waits for TDRE, as ProLine does, does not hit this path.
+
+### 5.2 Status register (`$C0n9` read)
+
+| Bit | Name | Meaning |
+| --- | --- | --- |
+| 7 | IRQ | 1 = this ACIA has an interrupt pending |
+| 6 | DSR | **Active low.** 0 = DSR asserted (ready). 1 = DSR not asserted |
+| 5 | DCD | **Active low.** 0 = DCD asserted (carrier present). 1 = DCD not asserted |
+| 4 | TDRE | 1 = transmit holding register empty |
+| 3 | RDRF | 1 = receive holding register full |
+| 2 | OVRN | 1 = overrun |
+| 1 | FE | 1 = framing error |
+| 0 | PE | 1 = parity error |
+
+The superseded draft's claim that DSR and DCD are "active" when set is wrong. On the 6551 both bits are active low. ProLine treats a set bit 6 (or bit 5 when configured) as carrier lost.
+
+Which bits a status read clears:
+
+| Bit | Status read |
+| --- | --- |
+| IRQ (7) | Cleared. The card deasserts its `SignalLine.IRQ` source if no interrupt condition remains after the clear. If the condition is still true, the next evaluation may set IRQ again. |
+| DSR (6), DCD (5) | Not cleared. They reflect the current pins. |
+| TDRE (4) | Not cleared. A transmit-data write clears it. |
+| RDRF (3) | Not cleared. A receive-data read clears it. |
+| OVRN, FE, PE (2–0) | Not cleared by the status read. They clear when software reads the receive data register and the next completed reception is error-free. Programmed reset clears OVRN only. Hardware reset clears all three. |
+
+Parity, framing, and overrun do not themselves raise IRQ.
+
+### 5.3 Programmed reset (`$C0n9` write)
+
+A write of any value:
+
+- clears command bits 0–4 (DTR off, receive IRQ disabled, transmitter control `00`, echo off);
+- leaves command bits 5–7 (parity) unchanged;
+- leaves the control register unchanged;
+- clears OVRN;
+- clears IRQ and deasserts this card's IRQ source;
+- leaves DSR, DCD, TDRE, RDRF, FE, and PE as they were, except that IRQ is cleared;
+- forces RTS high (not ready to send) because transmitter control becomes `00`;
+- forces DTR high (ACIA disabled) because command bit 0 becomes 0.
+
+### 5.4 Command register (`$C0nA`)
+
+Readable and writable.
+
+| Bit | Name | Function |
+| --- | --- | --- |
+| 0 | DTR | 1 = DTR asserted (pin low), receiver enabled, interrupt logic enabled. 0 = DTR not asserted, receiver disabled, all ACIA interrupts disabled |
+| 1 | IRD | Receive IRQ disable. 0 = a set RDRF may raise IRQ. 1 = RDRF does not raise IRQ |
+| 2–3 | TIC | Transmitter control (§5.4.1) |
+| 4 | ECH | Echo. 1 = echo mode, and only when bits 2–3 are `00` |
+| 5–7 | PAR | Parity (§5.4.2) |
+
+ProLine's observed command `$09` is DTR on, receive IRQ enabled (bit 1 clear), RTS asserted, transmit IRQ disabled. That matches this table: bit 1 is a disable, so `$09` enables receive interrupts.
+
+#### 5.4.1 Transmitter control (bits 2–3)
+
+| Bits 3–2 | Transmitter | RTS pin | Transmit IRQ | Break |
+| --- | --- | --- | --- | --- |
+| `00` | Disabled | High (not ready) | Off | Off |
+| `01` | Enabled | Low (ready) | On | Off |
+| `10` | Enabled | Low (ready) | Off | Off |
+| `11` | Disabled | Low (ready) | Off | TxD held in space |
+
+ProLine handshake `$03` deasserts RTS by clearing bits 2–3 (`00`) and asserts RTS again by setting bit 3 (`10`).
+
+#### 5.4.2 Parity (bits 5–7)
+
+| Bits 7–5 | Mode |
+| --- | --- |
+| `000` | Odd parity |
+| `001` | Even parity |
+| `010` | Mark parity transmitted, parity check disabled |
+| `011` | Space parity transmitted, parity check disabled |
+| `1xx` | No parity |
+
+### 5.5 Control register (`$C0nB`)
+
+Readable and writable.
+
+| Bit | Name | Function |
+| --- | --- | --- |
+| 0–3 | SBR | Baud selection (§5.5.1) |
+| 4 | RCS | 1 = receiver clock is the on-chip baud generator. 0 = receiver clock is the external 16× clock |
+| 5–6 | WL | Word length: `00` = 8, `01` = 7, `10` = 6, `11` = 5 |
+| 7 | SBN | Stop bits. 0 = 1 stop bit. 1 = 2 stop bits, except 1.5 stop bits when word length is 5 and parity is disabled, and 1 stop bit when word length is 8 and parity is enabled |
+
+#### 5.5.1 Baud selection (bits 0–3)
+
+| Bits 3–0 | Rate |
+| --- | --- |
+| `0000` | 16× external clock |
+| `0001` | 50 |
+| `0010` | 75 |
+| `0011` | 109.92 |
+| `0100` | 134.58 |
+| `0101` | 150 |
+| `0110` | 300 |
+| `0111` | 600 |
+| `1000` | 1200 |
+| `1001` | 1800 |
+| `1010` | 2400 |
+| `1011` | 3600 |
+| `1100` | 4800 |
+| `1101` | 7200 |
+| `1110` | 9600 |
+| `1111` | 19200 |
+
+When bits 0–3 are `0000`, or RCS is 0, the card uses `config.externalBaud` (default 9600) as the effective bit rate. The profile value is the guest-visible rate, not the 16× pin clock.
+
+### 5.6 Power-on and hardware reset
+
+Hardware reset (`RES`, and machine reset / `IResetReceiver`) sets:
+
+| Register | Value |
+| --- | --- |
+| Status | IRQ 0, TDRE 1, RDRF 0, OVRN 0, FE 0, PE 0. DSR and DCD reflect the current pins |
+| Command | `$00` |
+| Control | `$00` |
+| Receive holding | empty |
+| Transmit holding and shifter | empty |
+| IRQ source | deasserted |
+
+Control `$00` means 16× external clock, RCS external, 8 data bits, 1 stop bit. Firmware and guest software are expected to write control before using the port. ProLine's Serial 3.1 driver writes the 6551 registers itself.
+
+Power-on is the same as hardware reset, then the attached transport applies its idle line state (§9).
+
+### 5.7 DTR low
+
+When command bit 0 is 0:
+
+- the receiver ignores incoming frames and does not set RDRF;
+- receive, transmit, and DSR/DCD-transition interrupts are disabled;
+- the card deasserts its IRQ source;
+- DTR toward the transport is not asserted.
+
+TDRE and the transmitter still follow transmitter-control and CTS rules, so a guest that drops DTR while transmitting can finish the byte already in the shifter. Transports that treat DTR drop as hangup act when bit 0 falls from 1 to 0 (§9).
+
+### 5.8 Echo, parity, word length, and break
+
+Echo mode retransmits each received data bit on TxD when echo is enabled and transmitter control is `00`. Echoed bits are not loaded from the transmit holding register. Guest software can observe echo only as bytes that appear on the transport's outbound side without a transmit-data write. Tests cover that observation. ProLine does not enable echo.
+
+Parity, word length, and stop bits change the frame size used for baud pacing (§8). A frame is one start bit, the data bits, an optional parity bit, and the stop bits.
+
+When the transport delivers whole bytes, as every required transport does, parity and framing errors are not synthesized from the bit stream. Debug injection may set PE or FE on a received byte so software that inspects those bits can be tested. Overrun is synthesized (§8.3).
+
+Break (transmitter control `11`) holds the outbound line in space for as long as that control value remains. The transport sees `Break` true for that interval. A transport that cannot represent break still observes the flag; it may ignore it. Incoming break from a transport sets FE on the next received null if the transport reports break; otherwise incoming break is not synthesized.
+
+### 5.9 CTS
+
+The 6551 has no CTS status bit. CTS is an input pin. The transmitter runs only while CTS is asserted (pin low). If CTS is not asserted, a byte may sit in the holding register with TDRE clear, and the shifter does not start.
+
+`$C0n2` bit 0 reports CTS: 0 = CTS asserted, 1 = CTS not asserted.
+
+ProLine's modem cable ties the modem's DCD to CTS at the card, so CTS stays asserted whenever that DCD is asserted. Default transports keep CTS asserted while the card is present, matching that cable. A transport may deassert CTS for backpressure. Debug commands may set CTS.
+
+## 6. DIP switches, jumper, and firmware
+
+### 6.1 SW1 at `$C0n1`
+
+A closed (ON) switch reads as 0. An open (OFF) switch reads as 1. Bits 2 and 3 read as 0.
+
+| Read bit | Switch | Role |
+| --- | --- | --- |
+| 7 | SW1-1 | Baud |
+| 6 | SW1-2 | Baud |
+| 5 | SW1-3 | Baud |
+| 4 | SW1-4 | Baud |
+| 3 | — | Always 0 |
+| 2 | — | Always 0 |
+| 1 | SW1-5 | Firmware mode |
+| 0 | SW1-6 | Firmware mode |
+
+SW1-7 is not readable. It participates in the DCD/SCTS wiring choice with SW2-7.
+
+Firmware mode from SW1-5 and SW1-6:
+
+| SW1-5 | SW1-6 | Mode |
+| --- | --- | --- |
+| OFF | ON | Printer |
+| ON | ON | Communications |
+| ON | OFF | SIC P8 emulation |
+| OFF | OFF | SIC P8A emulation |
+
+Default SW1 baud is 9600. Default firmware mode is Communications (SW1-5 ON, SW1-6 ON), matching ProLine.
+
+Guest software that programs the 6551 directly, including ProLine Serial 3.1, does not have to read SW1. Firmware uses SW1 when the guest enters the slot ROM.
+
+### 6.2 SW2 at `$C0n2`
+
+| Read bit | Source | Role |
+| --- | --- | --- |
+| 7 | SW2-1 | 0 = ON. Stop-bit default used by firmware |
+| 6 | — | Always 0 |
+| 5 | SW2-2 | 0 = ON. Firmware delay after CR |
+| 4 | — | Always 0 |
+| 3 | SW2-3 | Line width, with SW2-4 |
+| 2 | SW2-4 | Line width |
+| 1 | SW2-5 | 0 = ON. Firmware generates LF after CR |
+| 0 | CTS | 0 = CTS asserted |
+
+SW2-6 is not readable. ON connects ACIA IRQ to the Apple II IRQ line. OFF leaves ACIA IRQ disconnected. Default is ON, matching ProLine ("interrupts on"). When SW2-6 is OFF, the card never asserts `SignalLine.IRQ`. Status bit 7 still reports the ACIA IRQ flag.
+
+SW2-7 is not readable. Default is OFF, with SW1-7 ON, so DB-25 DCD feeds the ACIA DCD pin ("RS-232C signals on").
+
+### 6.3 Jumper
+
+`config.jumper` is `modem` (default) or `terminal`. The Super Serial Card jumper block points to Modem for ProLine. The jumper swaps DTE/DCE wiring. PocketSerial models that as a transport-facing swap of the lines the jumper crosses. Byte order is unchanged. Default transports already present DCE-side DSR, DCD, and CTS toward the card, which is the Modem position.
+
+### 6.4 Firmware strategy
+
+No Apple or third-party ROM bytes are committed.
+
+`config.firmware`:
+
+| Value | `$Cn00`–`$CnFF` | `$C800`–`$CFFF` | Traps |
+| --- | --- | --- | --- |
+| `stub` (default) | Generated `PocketSerialRom` | Generated 2 KiB stub, `$00` fill with an RTS at `$CFFF` | none |
+| `user-rom` | 256-byte image from `config.rom` (a `memory.rom-images` name or a host path the implementation story documents) | 2048-byte image from `config.expansionRom` when supplied; otherwise the stub | none, unless the user image is known to need them |
+| `traps` | Same generated stub as `stub` | Same generated expansion stub | Slot-dependent call traps at the Pascal 1.1 entry points |
+
+`PocketSerialRom` identification bytes, which Pascal 1.1 uses to recognize a serial firmware card:
+
+| Address | Value |
+| --- | --- |
+| `$Cn05` | `$38` |
+| `$Cn07` | `$18` |
+| `$Cn0B` | `$01` |
+| `$Cn0C` | `$31` |
+| `$Cn11` | `$85` (nonzero: optional Pascal 1.1 control and interrupt entries are not supported) |
+
+Pascal 1.1 entry offsets live at `$Cn0D` (init), `$Cn0E` (read), `$Cn0F` (write), and `$Cn10` (status). The stub points those offsets at RTS unless `firmware` is `traps`. The rest of the page is a NOP slide into RTS. These identification bytes are interface facts, not copied firmware.
+
+`traps` implements Pascal 1.1 INIT, READ, WRITE, and STATUS well enough for a guest that calls those entries to send and receive bytes through `Acia6551`. BASIC `PR#n` / `IN#n` firmware commands (`Ctrl-A` / `Ctrl-I`) are not required for ProLine. They may be added later without changing the register model.
+
+ProLine Serial 3.1, as loaded, does not read `$C0n1`/`$C0n2` and does not call `$Cn00` or `$C800`. Firmware is therefore not on the ProLine path. Firmware matters for Pascal, for `PR#` printer use, and for any guest that boots or initializes through the slot ROM.
+
+A missing or unreadable user ROM fails machine build with a clear error. It does not silently fall back to a copyrighted image.
+
+## 7. Interrupts
+
+### 7.1 ACIA interrupt conditions
+
+The ACIA sets status bit 7 and the card asserts `SignalLine.IRQ` with its device id when SW2-6 is ON, command bit 0 is 1, and any of these is true:
+
+- receive IRQ enabled (command bit 1 = 0) and RDRF set;
+- transmit IRQ enabled (transmitter control `01`) and TDRE set;
+- DSR or DCD changes state. The 6551 raises this IRQ when DTR is on, independent of the receive-IRQ disable bit.
+
+The card holds its IRQ source while status bit 7 is set. It deasserts that source when status bit 7 clears and no other condition immediately sets it again.
+
+### 7.2 When IRQ is released
+
+Status bit 7 clears, and the card re-evaluates the IRQ source, when:
+
+- software reads the status register;
+- software disables the interrupt that caused it (receive IRQ disable, transmitter control not `01`, or DTR off);
+- programmed reset or hardware reset.
+
+A receive-data read clears RDRF. If the handler reads status first, IRQ is already clear. If a second byte is already waiting, RDRF stays set only after that next byte is clocked into the holding register (§8).
+
+### 7.3 CPU, ProDOS, and the handler convention
+
+The 65C02 takes IRQ when `SignalLine.IRQ` is asserted and the interrupt mask is clear. Hardware loads PC from `$FFFE`/`$FFFF`. Apple II / ProDOS software then reaches the RAM vector at `$03FE`. The emulator does not own `$03FE`; guest ROM or ProDOS writes it.
+
+ProDOS `ALLOC_INTERRUPT` (`$40`) installs a handler that:
+
+- preserves registers;
+- returns with carry clear when it handled the interrupt;
+- returns with carry set when the interrupt is not its own.
+
+ProLine Serial 3.1 registers such a handler. The handler starts with `CLD`, reads status, and returns with carry set when bit 7 is clear. When IRQ and RDRF are both set, it reads the data register into a 256-byte receive ring.
+
+The emulator does not implement a ProDOS interrupt table. It delivers a level IRQ on the signal bus. Guest ProDOS, once loaded from user-supplied or otherwise lawfully present media, dispatches through `$03FE`. Tests that need that dispatch use our own handler installed at `$03FE`, or an `[Explicit]` ProLine run.
+
+Interrupt delivery must work for this receive path. Polling-only support is not enough. Issue #969's statement that ProLine most likely polls, and that IRQ can be a follow-up, is superseded by the finding that Serial 3.1 is interrupt-driven.
+
+While the CPU interrupt mask is set, the line may stay asserted. The handler runs after `CLI`. ProLine's polled status path, used with interrupts disabled, still sees RDRF and can read the data register.
+
+## 8. Baud pacing and buffering
+
+### 8.1 Frame time
+
+Let `cpuClockHz` be the machine CPU clock (Pocket2e default 1,020,484). Let `baud` be the effective rate from §5.5.1. Let `frameBits` be start + data + parity + stop.
+
+```
+cyclesPerFrame = max(1, round(cpuClockHz * frameBits / baud))
+```
+
+Transmit and receive each have their own shifter deadline on `IScheduler`, using `ScheduledEventKind.DeviceTimer`. A control-register write that changes baud or frame size reschedules a transfer that has not yet finished from the current cycle; it does not rewrite bytes already delivered.
+
+### 8.2 Transmit path
+
+1. A data write loads the holding register and clears TDRE.
+2. If the shifter is idle, CTS is asserted, and transmitter control enables the transmitter (`01` or `10`), the holding register moves to the shifter, TDRE sets, and a transmit IRQ may raise.
+3. After `cyclesPerFrame`, the shifter delivers the byte to `ISerialTransport` and becomes idle.
+4. If the transport cannot accept the byte, the card keeps it and retries on a later `DeviceTimer`. TDRE stays set once the holding register is free, matching the 6551: TDRE means the holding register can accept a byte, not that the remote peer has consumed it.
+
+XON (`$11`) and XOFF (`$13`) are ordinary data bytes. The card does not interpret them. ProLine handshake `$02` sends them itself.
+
+### 8.3 Receive path
+
+The transport pushes bytes into a card receive FIFO (default 2048 bytes, `config.receiveBufferBytes`). A `DeviceTimer` clocks one FIFO byte into the receive holding register when RDRF is clear, DTR is on, and DCD is asserted. That sets RDRF and may raise receive IRQ.
+
+If a frame completes while RDRF is still set, OVRN sets and the new byte is lost. The previous holding-register byte remains.
+
+If DCD is not asserted, the receiver does not clock bytes into the holding register. Bytes may remain in the FIFO until DCD asserts, unless the transport discards them on disconnect (`follow-session` and `pulse-carrier` discard unread FIFO bytes on carrier loss so a later session does not see the previous caller's data).
+
+### 8.4 Host speed, headless runs, and backpressure
+
+Pacing is in emulated cycles. Running faster or slower than real time, or unthrottled, does not change guest-visible baud. A guest that waits for TDRE or RDRF sees the same cycle counts.
+
+The receive FIFO absorbs host bursts. When the FIFO is full, the transport stops reading the peer (TCP window, serial read pause). When the guest deasserts RTS, transports that honor RTS flow control stop delivering new bytes into the FIFO. Bytes already in the FIFO still clock in at baud rate.
+
+When the machine is paused, transport threads may fill the FIFO up to its cap and then apply backpressure. They do not clock the ACIA. Clocking happens only on the machine thread.
+
+### 8.5 Flow control as the guest sees it
+
+RTS follows transmitter control: `00` means RTS not asserted; `01`, `10`, and `11` mean RTS asserted. The transport is told of every RTS change.
+
+CTS gates the 6551 transmitter (§5.9).
+
+ProLine's default handshake in the loaded Serial 3.1 driver was `$03`, RTS/CTS. Handshake `$02` is XON/XOFF. Both must be able to run without data loss when the peer honors the same method. Requirement 7 covers that.
+
+## 9. Transport boundary
+
+### 9.1 Interface
+
+`ISerialTransport` is the host-service contract. The card calls it only on the machine thread, except where a method is documented as thread-safe for enqueue.
+
+Toward the card (transport → ACIA / DIP CTS):
+
+- received bytes;
+- DSR, DCD, CTS asserted or not;
+- RI asserted or not (card-visible for debug and for transports; the 6551 has no RI status bit);
+- optional break and optional PE/FE on a byte.
+
+From the card (ACIA → transport):
+
+- transmitted bytes;
+- DTR asserted or not;
+- RTS asserted or not;
+- break.
+
+Line booleans in this interface are logical asserted/not-asserted. The ACIA converts DSR and DCD to the active-low status bits.
+
+Suggested shape (implementation stories may refine names, not the contract):
+
+```csharp
+public interface ISerialTransport : IDisposable
+{
+    string Kind { get; }
+
+    void Start(ISerialTransportHost host);
+
+    void Stop();
+
+    bool TryEnqueueTransmit(byte value);
+
+    void SetDtr(bool asserted);
+
+    void SetRts(bool asserted);
+
+    void SetBreak(bool asserted);
+}
+
+public interface ISerialTransportHost
+{
+    void PostReceive(byte value);
+
+    void PostLines(SerialLineState lines);
+}
+```
+
+`ISerialTransportHost.PostReceive` and `PostLines` are thread-safe. They enqueue and `IMachineDispatcher.Post` a drain. The drain schedules `ScheduledEventKind.DeferredWork` that applies the queue on the machine thread, then the ACIA receive timer clocks bytes at baud rate. Transport I/O never touches the scheduler, the signal bus, or ACIA registers from a host thread.
+
+`Start` receives the host. `Stop` runs on machine teardown and drops listeners, sockets, and threads. `IDisposable` is idempotent.
+
+`ISerialTransportFactory` creates a transport from `PocketSerialConfig`. Tests inject a factory. Production hosts supply TCP, Hayes, printer, and optional host-serial implementations.
+
+### 9.2 Threading
+
+1. A host thread reads a socket, PTY, or test script.
+2. It calls `PostReceive` / `PostLines`.
+3. The machine dispatcher runs the drain at an instruction boundary.
+4. Deferred work appends to the card FIFO and updates line pins.
+5. The ACIA timer, baud pacing, IRQ, and register side effects run on the machine thread.
+
+`IScheduler.FlushPending` keeps `DeferredWork` by default, so a RESET does not drop already-posted host bytes. Power-off flushes them. The card's reset handler clears ACIA state and asks the transport to re-apply idle lines.
+
+### 9.3 Line-state policy
+
+ProLine treats deasserted DSR as carrier lost, including during a local `login:` with no remote caller. An inbound caller must still be detected, answered, and later seen as carrier loss. Those needs pull in different directions if DSR simply means "a TCP client is connected." Issue #970's rule — DSR set while a client is connected, clear on disconnect — is not sufficient for local `login:`.
+
+The spec chooses a per-transport default, overridable with `config.linePolicy`.
+
+| Policy | Idle (no remote session) | Inbound arrival | Session up | Remote disconnect |
+| --- | --- | --- | --- | --- |
+| `hold-carrier` | DSR, DCD, CTS asserted. RI not asserted | No inbound path | same | same |
+| `follow-session` | DSR and DCD not asserted. CTS asserted. RI not asserted | DSR and DCD assert. RI may pulse | DSR, DCD, CTS asserted | DSR and DCD deassert |
+| `pulse-carrier` | DSR, DCD, CTS asserted. RI not asserted | Deassert DSR and DCD for `ringPulseMs` (default 250 ms of emulated time), assert RI for that pulse, then re-assert DSR and DCD | DSR, DCD, CTS asserted | Deassert DSR and DCD, then after the guest hangup path restore the idle asserted state |
+| `transport-default` | Use the transport's default from the table below | | | |
+
+Default policy by transport:
+
+| Transport | Default `linePolicy` |
+| --- | --- |
+| `null` | all lines not asserted, CTS not asserted |
+| `local-ready` | `hold-carrier` |
+| `loopback` | `hold-carrier` |
+| `tcp-listener` | `pulse-carrier` |
+| `tcp-client` | `follow-session` |
+| `hayes` | `follow-session`, with Hayes result codes on the byte stream |
+| `host-serial` | `follow-session` |
+| `printer-sink` | `hold-carrier` |
+
+`pulse-carrier` is the ProLine policy for a TCP listener:
+
+- With no caller, DSR stays asserted, so `Waiting` and local `login:` stay stable (requirements 1–3).
+- An inbound caller drops carrier for one pulse and raises RI. NoModem `& FN 1` can observe the arrival. The 6551 reports the DSR/DCD transition as IRQ when DTR is on.
+- After the pulse, carrier is asserted again so `& PICKUP` and `& WAIT FOR CARRIER` succeed and the caller receives the login prompt (requirement 4).
+- Disconnect drops carrier so ProLine returns to `Waiting` (requirement 5). After the drop is visible for one pulse, idle `pulse-carrier` restores asserted DSR so a later local `login:` still works.
+
+`follow-session` remains available for a profile that wants DSR to mean "socket connected" and that accepts ProLine's force-carrier setting (`sm -s 7`) for local use. It is not the default for `tcp-listener`.
+
+CTS stays asserted in every policy except `null`, unless the transport deasserts it for backpressure or a debug command changes it.
+
+### 9.4 Required transports
+
+#### Null / disconnected (`null`)
+
+No peer. DSR, DCD, CTS, and RI are not asserted. Transmitted bytes are discarded. DTR and RTS are ignored. Use this to represent an unplugged cable.
+
+#### Local-ready (`local-ready`)
+
+A present card with a stable idle line. Default policy `hold-carrier`. This is the case that fails today with an empty slot 2: floating-bus reads make ProLine see lost carrier at `login:`. Transmitted bytes are discarded. Received bytes arrive only through debug injection.
+
+#### Loopback (`loopback`)
+
+Deterministic. Each transmitted byte is queued for receive after the transmit frame time. Default policy `hold-carrier`. Optional `config.loopback.crossLines` (default true) ties RTS to CTS and DTR to DSR and DCD, for tests that drop those outputs. Unit and integration tests use this transport. No sockets.
+
+#### TCP listener (`tcp-listener`)
+
+Inbound connections. Default bind `127.0.0.1`. Default port 6502, overridable. One client at a time by default (`config.transport.maxClients` = 1); a further connection is closed. Modes: `raw` and `telnet` (`config.transport.mode`). Default line policy `pulse-carrier`.
+
+Connect starts the arrival sequence in §9.3. Disconnect drops carrier. Guest DTR drop closes the client (`config.transport.dtrHangup`, default true). RTS drop pauses socket reads when `config.transport.honorRts` is true (default true).
+
+Listen, accept, and socket I/O run off the machine thread.
+
+#### TCP client (`tcp-client`)
+
+Outbound connection to `config.transport.host` and `config.transport.port`. Default policy `follow-session`: carrier asserts when the connection is up and drops when it closes. Used for dial-out without Hayes, and as the byte pipe under `hayes`.
+
+#### Virtual Hayes-compatible modem (`hayes`)
+
+A modem personality on the same transport boundary. It consumes AT commands from the guest while on-hook and idle, returns result codes, and switches to data mode after connect.
+
+Required subset:
+
+| Command | Behavior |
+| --- | --- |
+| `AT` | `OK` |
+| `ATE0` / `ATE1` | echo off / on |
+| `ATV0` / `ATV1` | numeric / verbal codes |
+| `ATQ0` / `ATQ1` | result codes on / off |
+| `ATH` / `ATH0` | hang up |
+| `ATA` | answer a ringing inbound call |
+| `ATD`, `ATDT`, `ATDP` | dial. `host:port` or a named target from `config.transport.dialTargets` opens `tcp-client` or a telnet client |
+| `ATS0=n` | auto-answer after n rings. `S0=0` disables auto-answer |
+| `ATZ` | reset modem state |
+
+Inbound TCP on `config.transport.listenPort` produces `RING` at a 2-second emulated cadence while ringing, asserts RI, and leaves carrier down until `ATA` or auto-answer. Then carrier asserts and `CONNECT` is sent (verbal or numeric per `ATV`). Disconnect sends `NO CARRIER` and drops carrier. DTR drop hangs up when `dtrHangup` is true.
+
+ProLine 3.0 as observed has NoModem 3.1 installed, which does not send Hayes AT commands. Hayes remains required for the epic and for Hayes modemcaps. NoModem uses `tcp-listener` with `pulse-carrier`.
+
+#### Host serial port or PTY (`host-serial`)
+
+Optional. Specified here so a later story can implement it without changing the card. `config.transport.path` names a host serial device or PTY. Bytes and modem-control lines map 1:1 where the host API exposes them. If the host cannot report DSR/DCD/CTS/RI, the transport applies `follow-session` using "port open" as the session. Tests that need a real port or PTY are `[Explicit]`.
+
+#### Printer sink (`printer-sink`)
+
+Serial printer path for epic #449. Bytes the guest transmits are appended to `IPrinterSink`. Default policy `hold-carrier`, CTS asserted, so printer firmware and direct 6551 writes can proceed. DTR drop does not discard already accepted bytes. §13 defines the sink contract. Rendering to PDF, PNG, and text is a follow-on design.
+
+### 9.5 Guest DTR and RTS
+
+| Guest action | Transport effect |
+| --- | --- |
+| DTR asserted | Session may start or continue. Hayes may accept commands |
+| DTR dropped | If `dtrHangup`, `tcp-listener`, `tcp-client`, and `hayes` close the session and apply the disconnect line change. `loopback` with `crossLines` deasserts DSR and DCD |
+| RTS asserted | Peer may send. Listener resumes socket reads |
+| RTS dropped | If `honorRts`, listener pauses socket reads. Loopback with `crossLines` deasserts CTS |
+| Break | Transport `SetBreak`. TCP transports ignore break. Hayes may treat a long break as a modem break; that is optional |
+
+## 10. Telnet and CR filtering
+
+Telnet applies only when `config.transport.mode` is `telnet`.
+
+### 10.1 Input
+
+- IAC IAC (`$FF $FF`) becomes one `$FF` for the guest.
+- IAC WILL, WONT, DO, DONT, and subnegotiation (IAC SB … IAC SE) are removed from the guest stream.
+- Negotiation replies, sent to the client and never to the guest:
+
+| Client | Reply |
+| --- | --- |
+| IAC DO *option* | IAC WONT *option* |
+| IAC DONT *option* | no reply |
+| IAC WILL *option* | IAC DONT *option* |
+| IAC WONT *option* | no reply |
+| IAC SB … IAC SE | no reply; payload discarded |
+| IAC IP, AO, AYT, EC, EL, GA, NOP | ignored |
+| IAC BRK | treated as break if the card is configured to observe incoming break; otherwise ignored |
+
+The listener does not offer BINARY, ECHO, or SGA. Clients fall back to a plain stream.
+
+### 10.2 Output
+
+A guest transmit byte `$FF` is sent to the client as IAC IAC.
+
+### 10.3 Null or LF after CR
+
+`config.transport.stripNullAfterCr` (default true for `tcp-listener`) drops a `$00` immediately after `$0D`.
+
+`config.transport.stripLfAfterCr` (default false) drops a `$0A` immediately after `$0D`.
+
+Both filters keep one pending CR flag across reads, so `$0D` at the end of one socket read and `$00` or `$0A` at the start of the next still strip. Other nulls and line feeds pass through. Raw mode leaves both filters off unless the profile turns them on.
+
+## 11. Machine profile configuration
+
+Card entry:
+
+```json
+{
+  "slot": 2,
+  "type": "pocketserial",
+  "config": {
+    "firmware": "stub",
+    "jumper": "modem",
+    "externalBaud": 9600,
+    "receiveBufferBytes": 2048,
+    "linePolicy": "transport-default",
+    "dip": {
+      "sw1": { "baud": 9600, "mode": "communications", "dcdSource": "dcd" },
+      "sw2": { "stopBits": 1, "delayAfterCr": false, "lineWidth": 80, "lfAfterCr": false, "interrupts": true, "sctsForDcd": false }
+    },
+    "transport": {
+      "kind": "local-ready"
+    }
+  }
+}
+```
+
+Omitted `config` uses those defaults: communications mode, interrupts on, RS-232C DCD, modem jumper, stub firmware, `local-ready`. That default is enough for a present card with stable carrier. Remote callers need an explicit transport.
+
+TCP listener example for slot 2:
+
+```json
+{
+  "slot": 2,
+  "type": "pocketserial",
+  "config": {
+    "transport": {
+      "kind": "tcp-listener",
+      "bind": "127.0.0.1",
+      "port": 6502,
+      "mode": "telnet",
+      "stripNullAfterCr": true,
+      "stripLfAfterCr": false,
+      "maxClients": 1,
+      "dtrHangup": true,
+      "honorRts": true
+    }
+  }
+}
+```
+
+No ProLine-specific profile is required. Checked-in Pocket2e profiles are not changed by this design. Slot 2 is empty on current Pocket2e profiles so a serial card can be added later.
+
+Schema work, owned by an implementation story:
+
+- add `pocketserial` as a closed card `config`;
+- reject unknown keys;
+- require `rom` when `firmware` is `user-rom`;
+- require listen or dial fields for the matching transport `kind`.
+
+This design PR documents the keys in the [Machine Profile Configuration Guide](Machine%20Profile%20Configuration%20Guide.md) and does not edit `schemas/machine-profile.schema.json`.
+
+`PocketSerialCard.FromProfileConfig` follows `PocketWatchCard.FromProfileConfig`: a null, non-object, or unreadable config keeps defaults and logs a warning when a logger is present.
+
+## 12. Debug and observability
+
+Debug commands may inspect internals the guest path does not expose, as memory-bus debug read/write and peek/poke do. Commands post to the machine thread. They live on a `[DeviceDebugCommand]` class named for `serial`.
+
+| Command | Result |
+| --- | --- |
+| `serial status [slot]` | Slot, ACIA data/status/command/control, programmed shadows, IRQ flag, IRQ source asserted or not, SW1/SW2, firmware mode, transport kind, line policy |
+| `serial lines [slot]` | DSR, DCD, CTS, RI, DTR, RTS, break, as asserted or not, plus the active-low status bits the guest would read |
+| `serial buffers [slot]` | Receive FIFO count and a hex dump, transmit holding/shifter state, overrun count |
+| `serial inject [slot] <bytes>` | Push received bytes into the FIFO as the transport would |
+| `serial set-line [slot] dsr\|dcd\|cts\|ri on\|off` | Force a toward-card line until `serial release-lines` |
+| `serial pulse [slot] dsr\|dcd\|cts\|ri [ms]` | Pulse a toward-card line for the given emulated milliseconds |
+| `serial release-lines [slot]` | Return line control to the transport policy |
+| `serial trace [slot] [on\|off\|show]` | Recent register accesses and line changes |
+
+The trace ring is per card, capped (default 256 entries), and holds cycle, address or line name, direction, and value. It is not static.
+
+`--json` output uses the existing `emudbg/v1` envelope when the debug host is in JSON mode.
+
+## 13. Printer boundary
+
+The serial port ends at bytes and modem-control lines. Printer language and page rendering are a follow-on design. This spec defines only the sink contract those stories build on.
+
+```csharp
+public interface IPrinterSink
+{
+    void Write(ReadOnlySpan<byte> bytes);
+
+    void Flush();
+}
+```
+
+`printer-sink` is an `ISerialTransport` that forwards transmitted bytes to an `IPrinterSink`. ImageWriter and Epson ESC/P interpretation, PDF, PNG, and plain-text capture consume that sink. They do not access `Acia6551`.
+
+The parallel printer card is a separate slot device. It may share `IPrinterSink` and the later renderer. It does not share 6551 registers, DIP switches, or `ISerialTransport`.
+
+Serial printer firmware (`PR#n` in printer mode) needs the firmware path in §6.4. Direct 6551 writes need only the register model and `printer-sink`.
+
+[`Apple II Printing Specification.md`](Apple%20II%20Printing%20Specification.md) remains a historical draft until that follow-on design replaces it.
+
+## 14. ProLine compatibility requirements
+
+Each requirement is verifiable. CI covers the hardware and transport halves with synthetic tests. The ProLine halves run only in the opt-in acceptance test in requirement 10.
+
+Findings recorded from ProLine 3.0 modules, disassembly, and `login` traces, confirmed against the ProLine 3.0 manual where the manual speaks:
+
+- Serial 3.1 drives `$C0n8`–`$C0nB` directly. On slot 2 that is `$C0A8`–`$C0AB`.
+- The driver is interrupt-driven through a ProDOS interrupt handler and enables receive interrupts.
+- Default flow control in the loaded driver is RTS/CTS (handshake `$03`). Handshake `$02` is XON/XOFF.
+- Carrier is DSR (status bit 6) by default, or DCD (bit 5) when configured. Both bits are active low.
+- The installed modem module is NoModem 3.1. It does not send Hayes AT commands.
+- `& IOCTL(28)` is `ioMTextOff`, a ModemWorks screen command. `& IOCTL` controls local and remote screen handling, not serial registers.
+- `& READ` at `login:` uses ModemWorks console input, which polls carrier and received bytes as well as the keyboard.
+- With no card in slot 2, floating-bus reads make ProLine see lost carrier at `login:`.
+- The manual requires the SSC jumper at Modem, Communications mode, interrupts on, and RS-232C signals on. The ProLine cable ties modem DCD to CTS and wires real carrier detect to DSR.
+- `sm -s 7` and `& USR 7` force the serial port to report carrier. They are ProLine configuration, not a substitute for a correct idle line state.
+
+Manual wording difference: the ModemWorks 3.1 manual's SSC cable text says DCD is tied to DSR, while the ProLine 3.0 manual and the issue findings say modem DCD is tied to CTS and real carrier is wired to DSR. This spec follows the ProLine manual and the issue findings. CTS stays asserted; ProLine reads DSR for carrier.
+
+Console input needs from the serial port: stable asserted carrier while the session is valid, interrupt-driven or polled receive of caller bytes, and no stray RDRF from an empty slot. Screen handling stays in ModemWorks.
+
+| # | Requirement | Verification |
+| --- | --- | --- |
+| 1 | With the serial card present and no remote caller, ProLine's `Waiting` screen and local `login:` prompt stay stable. `login:` does not fall back to `Waiting` because of a spurious carrier loss. | Unit: `local-ready` and idle `tcp-listener` with `pulse-carrier` keep DSR asserted (status bit 6 clear). Explicit ProLine: boot to `Waiting`, enter local `login:`, wait several seconds, confirm the prompt remains. |
+| 2 | At the local `login:` prompt, `& READ B$` accepts keyboard input, and a typed user name is read. | Explicit ProLine: type a user name at `login:` and confirm it is echoed and accepted. CI stand-in: a guest program that reads `$C000` while also polling `$C0n9` still sees keyboard strobes. |
+| 3 | The console input path's carrier checks see DSR (or DCD, when selected) asserted while the session is valid. | Unit: status bit 6 clear while idle under `hold-carrier` and `pulse-carrier`; bit 5 clear when DCD is asserted. Explicit ProLine: local `login:` does not take the disconnect path. |
+| 4 | An inbound TCP or telnet caller is detected by `login` (`& FN 1` ring, `& PICKUP`, `& WAIT FOR CARRIER`), and the caller receives the ProLine login prompt. | Transport tests: inbound connect runs the `pulse-carrier` arrival sequence. Explicit ProLine: a loopback telnet client connects and receives the login prompt. |
+| 5 | A remote disconnect is seen as carrier loss, and ProLine returns to `Waiting`. | Transport tests: disconnect deasserts DSR. Explicit ProLine: close the client and confirm `Waiting`. |
+| 6 | `& HANGUP` and DTR drop end the remote connection. | Unit/transport: command bit 0 clear closes the TCP client when `dtrHangup` is true. Explicit ProLine: `& HANGUP` drops the caller. |
+| 7 | Interrupt-driven receive delivers caller input to `& READ`, and ProLine's flow control (XON/XOFF or RTS) does not lose data. | Loopback guest program using a ProDOS-style IRQ handler and a 256-byte ring. RTS deassert pauses `tcp-listener` reads. Burst larger than the ring still arrives intact. Explicit ProLine: remote typing reaches the guest. |
+| 8 | Telnet negotiation and a null or LF after CR do not corrupt input. | Telnet unit tests for IAC handling, IAC IAC, split `$0D $00`, and optional `$0D $0A`. Explicit ProLine: a telnet client sending CR NUL still logs in. |
+| 9 | `& IOCTL` and `& INT ON` / `& INT STOP` / `& ON INT GOTO` behave as ProLine expects, with the serial interrupt path working underneath. | Unit: receive IRQ reaches the CPU and a `$03FE` handler can claim it. Explicit ProLine: those commands run without dropping carrier or wedging receive. `& IOCTL` is not required to touch serial registers. |
+| 10 | End-to-end verification: an opt-in `[Explicit]` ProLine acceptance run with user-supplied images covers local login and remote telnet login. ProLine media is licensed for personal use only and is never committed. | `[Explicit]` test. Missing images or ROMs: `Assume.That` or `Assert.Inconclusive`. Never `Assert.Ignore`. Never commit ProLine disks, manuals, or source. |
+
+## 15. Testing strategy
+
+- Unit tests for every register, status bit, reset, DIP read, CTS gate, and interrupt condition, with synthetic data and no ROMs.
+- Loopback tests through a small guest program of our own, including the interrupt-driven receive path, a 256-byte ring, and RTS or XON/XOFF flow control.
+- Transport tests on ephemeral loopback ports, with `try` / `finally` cleanup.
+- Tests that depend on optional host or external preconditions, such as user-supplied firmware, a host serial port, a PTY, or ProLine images, are NUnit `[Explicit]` and report unmet preconditions with `Assume.That` or `Assert.Inconclusive`, never `Assert.Ignore`.
+- No Apple ROM and no ProLine media in the repository.
+- `dotnet build BackPocketEmulator.slnx -c Release -warnaserror` stays the bar for implementation stories. This design change is documentation only.
+
+## 16. Out of scope
+
+- Runtime implementation, profile changes, schema edits, and tests. Those belong to the stories in §17.
+- Apple IIgs Z8530 ports and IIc serial ports. A later design can put those chips behind the same `ISerialTransport` host-service boundary. This spec does not define their registers.
+- Editing issues #969, #970, #971, or #972.
+
+## 17. Follow-up story breakdown
+
+The spec PR proposes this breakdown. It does not edit the existing issues.
+
+| Issue | Proposal | Why |
+| --- | --- | --- |
+| [#969](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/969) Super Serial Card: 6551 ACIA register-level emulation | **Revise** | Keep the register-level card, but rename it to `pocketserial` / `PocketSerialCard` / `Acia6551`. IRQ is required, not conditional: Serial 3.1 is interrupt-driven. Status DSR/DCD are active low. I/O decode is `$C0n8`–`$C0nB` plus DIP reads at `$C0n1`/`$C0n2`. Idle DSR cannot mean "TCP client connected" if the same story's backend is also used for local login. Split IRQ delivery into its own story if #969 would otherwise stay too large; the revised #969 must still require the interrupt conditions in §7. |
+| [#970](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/970) Serial TCP backend | **Revise** | Keep inbound TCP, raw and telnet, and null-after-CR stripping. Replace "DSR follows client connected" with the `pulse-carrier` default for `tcp-listener`. Local console login needs asserted DSR with no client. Document telnet replies from §10. Threading stays dispatcher plus `DeferredWork`. |
+| [#971](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/971) Serial port validation | **Revise** | Keep the self-contained guest program and CI loopback. Add the interrupt-driven receive path, active-low DSR/DCD checks, and `pulse-carrier` arrival/disconnect. Polling-only coverage is not enough. |
+| [#972](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/972) ProLine 3.0 acceptance | **Revise** | Keep `[Explicit]`, user-supplied images, and `Assume.That`. Cover local `Waiting` / `login:` as well as remote telnet login, carrier loss on disconnect, and DTR or `& HANGUP`. Requirement 10 is the acceptance bar. |
+
+New stories under #449:
+
+| Proposed story | Scope |
+| --- | --- |
+| Interrupt delivery for PocketSerial | `SignalLine.IRQ`, SW2-6 gate, DSR/DCD transition IRQ, `$03FE` handler tests with our own guest program |
+| DIP switches, jumper, and firmware modes | `$C0n1`/`$C0n2`, stub / user ROM / traps, Pascal identification bytes, no committed ROM images |
+| Baud pacing and buffering | `DeviceTimer` frame clocks, FIFOs, overrun, CTS, RTS backpressure, unthrottled runs |
+| Transport host-service seam | `ISerialTransport`, factory, dispatcher/`DeferredWork`, `null`, `local-ready`, `loopback` |
+| Line-state policy | `hold-carrier`, `follow-session`, `pulse-carrier`, ProLine idle and arrival rules |
+| TCP client and Hayes modem | Dial-out, AT subset, `RING`/`ATA`/`ATDT host:port`, DTR hangup |
+| Host serial / PTY bridge | Optional `host-serial` behind the same interface |
+| Serial debug commands | §12 |
+| Profile schema and guide | Closed `pocketserial` schema, `FromProfileConfig`, guide examples. Guide prose starts in this design PR; schema lands with the card |
+| Printer sink and renderer | `printer-sink`, `IPrinterSink`, then a follow-on design for ImageWriter / ESC/P to PDF, PNG, and text |
+| Parallel printer card | Separate slot device sharing `IPrinterSink` |
+
+Suggested order: revised #969 with interrupt delivery, DIP/firmware, and pacing; transport seam and line policy; revised #970; revised #971; debug commands and schema; revised #972; Hayes and optional host serial; printer sink and parallel card.
+
+## Document history
+
+| Version | Date | Changes |
+| --- | --- | --- |
+| 1.0 | 2026-12-27 | Normative PocketSerial design for #450 / #449 |

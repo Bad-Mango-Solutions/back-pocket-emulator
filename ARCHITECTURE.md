@@ -103,6 +103,7 @@ Versioned module host support is **not** claimed as implemented yet.
 | --- | --- | --- |
 | Add a new opcode | `src/BadMango.Emulator.Core/Cpu/` | `src/BadMango.Emulator.Core/Cpu/` |
 | Add a new device | `src/BadMango.Emulator.Devices/` | `src/BadMango.Emulator.Devices/` |
+| Serial port (PocketSerial, 6551, transports) | [`specs/reference/PocketSerial Serial Port Specification.md`](specs/reference/PocketSerial%20Serial%20Port%20Specification.md) | Design only until epic [#449](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/449) lands. The older [`Apple II Serial Communications Specification.md`](specs/reference/Apple%20II%20Serial%20Communications%20Specification.md) is superseded |
 | Bus faults (`FaultKind`, fault registers, `ABORT`) | `src/BadMango.Emulator.Core/` + `specs/Bus Fast Path and Fault Registers Specification.md` | `src/BadMango.Emulator.Core/` + `specs/Bus Fast Path and Fault Registers Specification.md` |
 | Soft switches / I/O page behavior | `src/BadMango.Emulator.Devices/` with machine wiring in `src/BadMango.Emulator.Systems/` | `src/BadMango.Emulator.Devices/` with machine wiring in `src/BadMango.Emulator.Systems/` |
 | Host API (control, presentation, input) | `src/BadMango.Emulator.Host.Contracts/` and [`specs/architecture/host-api.md`](specs/architecture/host-api.md) | `src/BadMango.Emulator.Host.Contracts/` and [`specs/architecture/host-api.md`](specs/architecture/host-api.md) |
@@ -134,6 +135,7 @@ The child architecture pages are listed below with their issues and canonical fi
 ## Architecture vs. other docs
 
 - Architecture design/index: this file (`ARCHITECTURE.md`) and the tracked pages above.
+- Serial, modem, and printer host-service design: [`specs/reference/PocketSerial Serial Port Specification.md`](specs/reference/PocketSerial%20Serial%20Port%20Specification.md). Profile keys for the `pocketserial` card are listed in [`specs/reference/Machine Profile Configuration Guide.md`](specs/reference/Machine%20Profile%20Configuration%20Guide.md).
 - Video pipeline design: [`VIDEO-PIPELINE-PRD.md`](VIDEO-PIPELINE-PRD.md), with hardware mode references in [`specs/video/`](specs/video/) and the GPU CRT shader design in [`specs/video/GPU CRT Display Shaders Specification.md`](specs/video/GPU%20CRT%20Display%20Shaders%20Specification.md).
 - Project list and contributor standards: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - Legacy Applesoft BASIC architecture: [back-pocket-basic-legacy](https://github.com/Bad-Mango-Solutions/back-pocket-basic-legacy).
