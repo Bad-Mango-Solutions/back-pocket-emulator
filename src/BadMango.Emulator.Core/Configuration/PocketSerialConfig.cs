@@ -54,8 +54,11 @@ public sealed class PocketSerialConfig
     /// <summary>
     /// Gets or sets the cable wiring: <c>straight-modem</c>, <c>proline-ssc</c>, or <c>null-modem</c>.
     /// </summary>
+    /// <remarks>
+    /// An empty value selects the serial-port specification §6.5.5 default for the configured transport.
+    /// </remarks>
     [JsonPropertyName("cable")]
-    public string Cable { get; set; } = "straight-modem";
+    public string Cable { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the guest-visible baud used when the 6551 selects the 16× external clock.

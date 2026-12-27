@@ -463,6 +463,76 @@ public sealed class PocketSerialTransportTests
     }
 
     /// <summary>
+    /// Verifies loopback crossLines drives card lines through the default null-modem cable.
+    /// </summary>
+    [Test]
+    public void Loopback_CrossLines_MapsFarEndLinesThroughNullModem()
+    {
+        using var card = new PocketSerialCard(Config("loopback", crossLines: true));
+        Assert.That(card.Cable, Is.EqualTo("null-modem"));
+
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.CardCtsAsserted, Is.True);
+            Assert.That(card.CardDsrAsserted, Is.True);
+            Assert.That(card.CardDcdAsserted, Is.True);
+            Assert.That(card.CtsAsserted, Is.True);
+            Assert.That(card.DsrAsserted, Is.True);
+            Assert.That(card.DcdAsserted, Is.True);
+        });
+
+        card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.RtsAsserted, Is.False);
+            Assert.That(card.DtrAsserted, Is.True);
+            Assert.That(card.CardCtsAsserted, Is.False);
+            Assert.That(card.CtsAsserted, Is.False);
+            Assert.That(card.CardDsrAsserted, Is.True);
+            Assert.That(card.DsrAsserted, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// Verifies posted modem-side lines on <c>proline-ssc</c> map through the cable onto the 6551.
+    /// </summary>
+    [Test]
+    public void PostLines_ProlineSsc_MapsModemCtsAndDcdThroughCable()
+    {
+        var config = Config("local-ready");
+        config.Cable = "proline-ssc";
+        using var card = new PocketSerialCard(config);
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+
+        card.PostLines(new SerialLineState(Dsr: false, Dcd: false, Cts: true, Ri: false));
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.Cable, Is.EqualTo("proline-ssc"));
+            Assert.That(card.ModemCtsAsserted, Is.True);
+            Assert.That(card.ModemDcdAsserted, Is.False);
+            Assert.That(card.CardCtsAsserted, Is.True);
+            Assert.That(card.CardDcdAsserted, Is.True);
+            Assert.That(card.CardDsrAsserted, Is.False);
+            Assert.That(card.DcdAsserted, Is.True);
+            Assert.That(card.DsrAsserted, Is.False);
+            Assert.That(card.Acia.PeekStatus() & Acia6551.StatusDsr, Is.EqualTo(Acia6551.StatusDsr));
+            Assert.That(card.InjectReceivedByte(0x42), Is.True);
+        });
+
+        card.Acia.ReadData(sideEffectFree: false);
+        card.PostLines(new SerialLineState(Dsr: true, Dcd: true, Cts: false, Ri: false));
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.CardCtsAsserted, Is.False);
+            Assert.That(card.CardDcdAsserted, Is.False);
+            Assert.That(card.DcdAsserted, Is.False);
+            Assert.That(card.CtsAsserted, Is.False);
+            Assert.That(card.InjectReceivedByte(0x43), Is.False);
+        });
+    }
+
+    /// <summary>
     /// Verifies two cards in different slots each own a separate transport.
     /// </summary>
     [Test]

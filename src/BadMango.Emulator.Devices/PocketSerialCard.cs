@@ -20,15 +20,17 @@ using Serilog;
 /// <remarks>
 /// <para>
 /// The card occupies slots 1–7 and drives every offset <c>$C0n0</c>–<c>$C0nF</c> so a
-/// present card never returns a floating-bus byte. DIP and cable mapping, baud pacing,
-/// and <c>SignalLine.IRQ</c> delivery are later stories. This card binds
-/// <see cref="ISerialTransport"/> for the built-in <c>null</c>, <c>local-ready</c>, and
-/// <c>loopback</c> kinds.
+/// present card never returns a floating-bus byte. DIP reads, jumper and cable mapping,
+/// and firmware modes follow the serial-port specification §6. Baud pacing and
+/// <c>SignalLine.IRQ</c> delivery are later stories; this card exposes SW2-6 through
+/// <see cref="InterruptsEnabled"/> and binds <see cref="ISerialTransport"/> for the
+/// built-in <c>null</c>, <c>local-ready</c>, and <c>loopback</c> kinds.
 /// </para>
 /// <para>
-/// Posted modem-side lines currently map 1:1 onto card CTS, DSR, and <c>/DCD</c> until the
-/// DIP and cable story inserts that mapping. Each instance owns its ACIA, configuration,
-/// line state, receive FIFO, and transport.
+/// Modem-side lines enter through <see cref="SetModemLines"/> or
+/// <see cref="ISerialTransportHost.PostLines"/>, pass through the cable and jumper, and
+/// then drive the 6551. Each instance owns its ACIA, configuration, line state, firmware,
+/// receive FIFO, and transport.
 /// </para>
 /// </remarks>
 [DeviceType("pocketserial")]
@@ -40,6 +42,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private readonly SlotIOHandlers handlers = new();
     private readonly PocketSerialConfig config;
     private readonly Acia6551 acia;
+    private readonly PocketSerialDip dip;
+    private readonly PocketSerialFirmware firmware;
     private readonly ILogger? logger;
     private readonly ISerialTransportFactory? injectedFactory;
     private readonly List<byte> transmittedBytes = [];
@@ -47,10 +51,14 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private readonly Queue<SerialReceivedByte> receiveFifo = new();
     private readonly Queue<SerialLineState> pendingLines = new();
     private readonly Queue<byte> pendingTransmit = new();
+    private readonly string jumper;
+    private readonly string cable;
     private ISerialTransportFactory transportFactory;
     private ISerialTransport transport;
     private IScheduler? scheduler;
     private IMachineDispatcher? dispatcher;
+    private PocketSerialModemLines modemLines = PocketSerialModemLines.Ready;
+    private PocketSerialCardLines cardLines;
     private int slotNumber;
     private bool ctsAsserted = true;
     private bool dsrAsserted = true;
@@ -110,12 +118,17 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         this.logger = logger?.ForContext<PocketSerialCard>();
         injectedFactory = factory;
         transportFactory = factory ?? SerialTransportFactory.BuiltIn;
+        dip = new PocketSerialDip(this.config);
+        firmware = new PocketSerialFirmware(this, this.config, dip, this.logger);
+        jumper = PocketSerialJumper.Resolve(this.config.Jumper);
+        cable = this.config.Cable;
         acia = new Acia6551(this.config.ExternalBaud);
         acia.IrqStateChanged += OnAciaIrqStateChanged;
         acia.ByteTransmitted += OnByteTransmitted;
         acia.OutputsChanged += OnAciaOutputsChanged;
-        ApplyLineInputs();
+        ApplyMappedLines();
         RegisterHandlers();
+        WarnIfUnknownWiring();
         transport = CreateTransport();
         StartTransport();
         inlineDrainEnabled = true;
@@ -140,17 +153,21 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public int SlotNumber
     {
         get => slotNumber;
-        set => slotNumber = value;
+        set
+        {
+            slotNumber = value;
+            firmware.SetSlot(value);
+        }
     }
 
     /// <inheritdoc />
     public SlotIOHandlers? IOHandlers => handlers;
 
     /// <inheritdoc />
-    public IBusTarget? ROMRegion => null;
+    public IBusTarget? ROMRegion => firmware.RomRegion;
 
     /// <inheritdoc />
-    public IBusTarget? ExpansionROMRegion => null;
+    public IBusTarget? ExpansionROMRegion => firmware.ExpansionRomRegion;
 
     /// <summary>
     /// Gets the parsed card configuration.
@@ -185,6 +202,41 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public bool IrqPending => irqPending;
 
     /// <summary>
+    /// Gets a value indicating whether SW2-6 connects ACIA IRQ to the bus.
+    /// </summary>
+    public bool InterruptsEnabled => dip.InterruptsEnabled;
+
+    /// <summary>
+    /// Gets a value indicating whether SW1-7 / SW2-7 feed secondary CTS onto 6551 <c>/DCD</c>.
+    /// </summary>
+    public bool UsesSecondaryCtsForDcd => dip.UsesSecondaryCtsForDcd;
+
+    /// <summary>
+    /// Gets the resolved firmware mode.
+    /// </summary>
+    public string FirmwareMode => firmware.Mode;
+
+    /// <summary>
+    /// Gets the resolved cable wiring.
+    /// </summary>
+    public string Cable => cable;
+
+    /// <summary>
+    /// Gets the resolved jumper position.
+    /// </summary>
+    public string Jumper => jumper;
+
+    /// <summary>
+    /// Gets the card DB-25 pin that currently carries 6551 transmit data.
+    /// </summary>
+    public int TransmitPin => PocketSerialJumper.TransmitPin(jumper);
+
+    /// <summary>
+    /// Gets the card DB-25 pin that currently feeds 6551 receive data.
+    /// </summary>
+    public int ReceivePin => PocketSerialJumper.ReceivePin(jumper);
+
+    /// <summary>
     /// Gets a value indicating whether guest DTR is asserted.
     /// </summary>
     public bool DtrAsserted => acia.DtrAsserted;
@@ -200,17 +252,17 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public bool BreakAsserted => acia.BreakAsserted;
 
     /// <summary>
-    /// Gets a value indicating whether card-side CTS is asserted.
+    /// Gets a value indicating whether 6551 CTS is asserted after the jumper mapping.
     /// </summary>
     public bool CtsAsserted => ctsAsserted;
 
     /// <summary>
-    /// Gets a value indicating whether card-side DSR is asserted.
+    /// Gets a value indicating whether 6551 DSR is asserted after the jumper mapping.
     /// </summary>
     public bool DsrAsserted => dsrAsserted;
 
     /// <summary>
-    /// Gets a value indicating whether card-side <c>/DCD</c> is asserted.
+    /// Gets a value indicating whether 6551 <c>/DCD</c> is asserted after the jumper mapping.
     /// </summary>
     public bool DcdAsserted => dcdAsserted;
 
@@ -232,6 +284,36 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             }
         }
     }
+
+    /// <summary>
+    /// Gets a value indicating whether card DB-25 CTS is asserted after cable wiring.
+    /// </summary>
+    public bool CardCtsAsserted => cardLines.Cts;
+
+    /// <summary>
+    /// Gets a value indicating whether card DB-25 DSR is asserted after cable wiring.
+    /// </summary>
+    public bool CardDsrAsserted => cardLines.Dsr;
+
+    /// <summary>
+    /// Gets a value indicating whether card DB-25 DCD is asserted after cable wiring.
+    /// </summary>
+    public bool CardDcdAsserted => cardLines.Dcd;
+
+    /// <summary>
+    /// Gets a value indicating whether modem-side DSR is asserted.
+    /// </summary>
+    public bool ModemDsrAsserted => modemLines.Dsr;
+
+    /// <summary>
+    /// Gets a value indicating whether modem-side DCD is asserted.
+    /// </summary>
+    public bool ModemDcdAsserted => modemLines.Dcd;
+
+    /// <summary>
+    /// Gets a value indicating whether modem-side CTS is asserted.
+    /// </summary>
+    public bool ModemCtsAsserted => modemLines.Cts;
 
     /// <summary>
     /// Gets or sets a value indicating whether the disconnected path retains transmitted bytes.
@@ -285,10 +367,14 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             return new(new PocketSerialConfig(), logger, factory);
         }
 
+        PocketSerialConfig parsed;
         try
         {
-            PocketSerialConfig parsed = element.Deserialize<PocketSerialConfig>() ?? new();
-            return new(parsed, logger, factory);
+            parsed = element.Deserialize<PocketSerialConfig>() ?? new();
+            if (!element.TryGetProperty("cable", out _))
+            {
+                parsed.Cable = string.Empty;
+            }
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
         {
@@ -297,10 +383,43 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
                 "PocketSerial card config could not be read. Using the default serial settings.");
             return new(new PocketSerialConfig(), logger, factory);
         }
+
+        return new(parsed, logger, factory);
     }
 
     /// <summary>
-    /// Sets the card-side 6551 CTS, DSR, and <c>/DCD</c> inputs.
+    /// Sets modem-side DSR, DCD, CTS, and RI. The cable and jumper map those lines onto the 6551.
+    /// </summary>
+    /// <param name="dsr">Whether modem-side DSR is asserted.</param>
+    /// <param name="dcd">Whether modem-side DCD is asserted.</param>
+    /// <param name="cts">Whether modem-side CTS is asserted.</param>
+    /// <param name="ri">Whether modem-side RI is asserted.</param>
+    /// <param name="scts">Whether secondary CTS is asserted. Null keeps the previous value.</param>
+    /// <param name="farEndDtr">Far-end DTR stand-in for <c>null-modem</c> and TERMINAL. Null keeps the previous value.</param>
+    /// <param name="farEndRts">Far-end RTS stand-in for <c>null-modem</c> and TERMINAL. Null keeps the previous value.</param>
+    public void SetModemLines(
+        bool dsr,
+        bool dcd,
+        bool cts,
+        bool ri = false,
+        bool? scts = null,
+        bool? farEndDtr = null,
+        bool? farEndRts = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        modemLines = new PocketSerialModemLines(
+            Dsr: dsr,
+            Dcd: dcd,
+            Cts: cts,
+            Ri: ri,
+            Scts: scts ?? modemLines.Scts,
+            FarEndDtr: farEndDtr ?? modemLines.FarEndDtr,
+            FarEndRts: farEndRts ?? modemLines.FarEndRts);
+        ApplyMappedLines();
+    }
+
+    /// <summary>
+    /// Sets the 6551 CTS, DSR, and <c>/DCD</c> inputs directly, bypassing cable and jumper mapping.
     /// </summary>
     /// <param name="cts">Whether CTS is asserted.</param>
     /// <param name="dsr">Whether DSR is asserted.</param>
@@ -311,7 +430,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         ctsAsserted = cts;
         dsrAsserted = dsr;
         dcdAsserted = dcd;
-        ApplyLineInputs();
+        acia.SetLineInputs(ctsAsserted, dsrAsserted, dcdAsserted);
         TryClockReceive();
     }
 
@@ -343,7 +462,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     }
 
     /// <summary>
-    /// Injects one received byte through the debug receive seam.
+    /// Injects one received byte through the debug receive seam at the 6551.
     /// </summary>
     /// <param name="value">The received data byte.</param>
     /// <param name="parityError">Whether to report a parity error on this byte.</param>
@@ -359,6 +478,42 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     }
 
     /// <summary>
+    /// Injects one modem-side received byte through the cable and jumper data path.
+    /// </summary>
+    /// <param name="value">The received data byte.</param>
+    /// <returns>
+    /// <see langword="true"/> when the byte reached the 6551 and the receiver accepted it;
+    /// <see langword="false"/> when the jumper does not listen on card RXD, DTR is low, or <c>/DCD</c> is not asserted.
+    /// </returns>
+    public bool InjectModemByte(byte value)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        return PocketSerialCable.InboundDataOnCardRxd(cable)
+            && PocketSerialJumper.ReceivesFromCardRxd(jumper)
+            && acia.ReceiveByte(value);
+    }
+
+    /// <summary>
+    /// Loads a user-supplied 256-byte slot ROM. MachineBuilder calls this for <c>config.rom</c>.
+    /// </summary>
+    /// <param name="bootRomBytes">The 256-byte slot ROM image.</param>
+    public void LoadBootRom(byte[] bootRomBytes)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        firmware.LoadBootRom(bootRomBytes);
+    }
+
+    /// <summary>
+    /// Loads a user-supplied 2048-byte expansion ROM. MachineBuilder calls this for <c>config.expansionRom</c>.
+    /// </summary>
+    /// <param name="expansionRomBytes">The 2048-byte expansion ROM image.</param>
+    public void LoadExpansionRom(byte[] expansionRomBytes)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        firmware.LoadExpansionRom(expansionRomBytes);
+    }
+
+    /// <summary>
     /// Clears the disconnected-path transmit capture list.
     /// </summary>
     public void ClearTransmittedBytes() => transmittedBytes.Clear();
@@ -367,6 +522,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public void Initialize(IEventContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        firmware.Attach(context);
         scheduler = context.Scheduler;
         dispatcher = context as IMachineDispatcher;
         inlineDrainEnabled = false;
@@ -431,6 +587,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         }
 
         disposed = true;
+        firmware.Detach();
         acia.IrqStateChanged -= OnAciaIrqStateChanged;
         acia.ByteTransmitted -= OnByteTransmitted;
         acia.OutputsChanged -= OnAciaOutputsChanged;
@@ -471,10 +628,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             source.Jumper = "modem";
         }
 
-        if (string.IsNullOrWhiteSpace(source.Cable))
-        {
-            source.Cable = "straight-modem";
-        }
+        source.Cable = PocketSerialCable.Resolve(source);
 
         if (string.IsNullOrWhiteSpace(source.LinePolicy))
         {
@@ -510,11 +664,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         handlers.Set(0x0B, ReadControl, WriteControl);
     }
 
-    private byte ReadDipSw1(byte offset, in BusAccess context) => EncodeSw1();
+    private byte ReadDipSw1(byte offset, in BusAccess context) => dip.EncodeSw1();
 
     private byte ReadDipSw2(byte offset, in BusAccess context)
     {
-        byte value = EncodeSw2();
+        byte value = dip.EncodeSw2();
         return ctsAsserted ? (byte)(value & 0xFE) : (byte)(value | 0x01);
     }
 
@@ -553,12 +707,25 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     {
         acia.HardwareReset();
         transmittedBytes.Clear();
-        ApplyLineInputs();
+        ApplyMappedLines();
         transport.ApplyIdleLines();
         TryClockReceive();
     }
 
-    private void ApplyLineInputs() => acia.SetLineInputs(ctsAsserted, dsrAsserted, dcdAsserted);
+    private void ApplyMappedLines()
+    {
+        cardLines = PocketSerialCable.MapToCard(cable, in modemLines);
+        PocketSerialAciaLines aciaLines = PocketSerialJumper.MapToAcia(
+            jumper,
+            in cardLines,
+            dip.UsesSecondaryCtsForDcd);
+        ctsAsserted = aciaLines.Cts;
+        dsrAsserted = aciaLines.Dsr;
+        dcdAsserted = aciaLines.Dcd;
+        riAsserted = modemLines.Ri;
+        acia.SetLineInputs(ctsAsserted, dsrAsserted, dcdAsserted);
+        TryClockReceive();
+    }
 
     private void OnAciaIrqStateChanged(bool pending)
     {
@@ -822,13 +989,15 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void ApplyModemSideLines(SerialLineState lines)
     {
-        // Cable and jumper mapping land in the DIP story. Until then, modem-side lines
-        // drive the card pins 1:1, matching the default straight-modem cable.
-        riAsserted = lines.Ri;
-        ctsAsserted = lines.Cts;
-        dsrAsserted = lines.Dsr;
-        dcdAsserted = lines.Dcd;
-        ApplyLineInputs();
+        modemLines = new PocketSerialModemLines(
+            Dsr: lines.Dsr,
+            Dcd: lines.Dcd,
+            Cts: lines.Cts,
+            Ri: lines.Ri,
+            Scts: modemLines.Scts,
+            FarEndDtr: lines.FarEndDtr,
+            FarEndRts: lines.FarEndRts);
+        ApplyMappedLines();
     }
 
     private void TryClockReceive()
@@ -887,80 +1056,14 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         }
     }
 
-    /// <summary>
-    /// Encodes the default SW1 read until the DIP story fills the switches in.
-    /// Closed (ON) reads as 0. Default is 9600 baud and Communications mode.
-    /// </summary>
-    private byte EncodeSw1()
+    private void WarnIfUnknownWiring()
     {
-        int baud = config.Dip.Sw1.Baud;
-        byte baudBits = baud switch
+        if (!string.Equals(config.Jumper, PocketSerialJumper.Modem, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(config.Jumper, PocketSerialJumper.Terminal, StringComparison.OrdinalIgnoreCase))
         {
-            50 => 0b0001,
-            75 => 0b0010,
-            110 or 109 => 0b0011,
-            135 or 134 => 0b0100,
-            150 => 0b0101,
-            300 => 0b0110,
-            600 => 0b0111,
-            1200 => 0b1000,
-            1800 => 0b1001,
-            2400 => 0b1010,
-            3600 => 0b1011,
-            4800 => 0b1100,
-            7200 => 0b1101,
-            9600 => 0b1110,
-            19200 => 0b1111,
-            _ => 0b1110,
-        };
-
-        // SSC SW1-1..SW1-4: ON reads 0. The table above uses OFF=1 for 9600 (1110).
-        byte sw1 = (byte)(baudBits << 4);
-        string mode = config.Dip.Sw1.Mode;
-        if (string.Equals(mode, "printer", StringComparison.OrdinalIgnoreCase))
-        {
-            sw1 |= 0x02;
+            logger?.Warning(
+                "PocketSerial jumper {Jumper} is unknown. Using the modem jumper.",
+                config.Jumper);
         }
-        else if (string.Equals(mode, "sic-p8", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(mode, "p8", StringComparison.OrdinalIgnoreCase))
-        {
-            sw1 |= 0x01;
-        }
-        else if (string.Equals(mode, "sic-p8a", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(mode, "p8a", StringComparison.OrdinalIgnoreCase))
-        {
-            sw1 |= 0x03;
-        }
-
-        return sw1;
-    }
-
-    private byte EncodeSw2()
-    {
-        byte value = 0;
-        if (config.Dip.Sw2.StopBits != 1)
-        {
-            value |= 0x80;
-        }
-
-        if (!config.Dip.Sw2.DelayAfterCr)
-        {
-            value |= 0x20;
-        }
-
-        value |= config.Dip.Sw2.LineWidth switch
-        {
-            40 => 0x00,
-            72 => 0x04,
-            132 => 0x0C,
-            _ => 0x08,
-        };
-
-        if (!config.Dip.Sw2.LfAfterCr)
-        {
-            value |= 0x02;
-        }
-
-        return value;
     }
 }

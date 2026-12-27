@@ -106,6 +106,12 @@ public sealed class LoopbackSerialTransport : ISerialTransport
 
     private SerialLineState CurrentLines()
         => crossLines
-            ? new SerialLineState(Dsr: dtrAsserted, Dcd: dtrAsserted, Cts: rtsAsserted, Ri: false)
+            ? new SerialLineState(
+                Dsr: dtrAsserted,
+                Dcd: dtrAsserted,
+                Cts: rtsAsserted,
+                Ri: false,
+                FarEndDtr: dtrAsserted,
+                FarEndRts: rtsAsserted)
             : SerialLineState.HoldCarrier;
 }
