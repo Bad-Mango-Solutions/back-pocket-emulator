@@ -20,10 +20,24 @@ using Interfaces;
 /// <para>
 /// <see cref="KeyDown"/>, <see cref="KeyUp"/>, <see cref="TypeText"/> and <see cref="CancelTyping"/>
 /// append to a lock-protected FIFO and <see cref="IMachineDispatcher.Post"/> one drain. The drain
-/// schedules a single <see cref="ScheduledEventKind.DeferredWork"/> event, and that event applies
-/// the batch. Input is never applied directly from the calling thread. When
-/// the dispatcher is <see langword="null"/>, the drain runs inline and still applies
-/// the batch through <see cref="ScheduledEventKind.DeferredWork"/>.
+/// schedules <see cref="ScheduledEventKind.DeferredWork"/> that applies live events one at a time
+/// in FIFO order. A live key-down waits while <see cref="IHostKeyboardSink.IsReadyForTypedKey"/>
+/// is false, polling on later deferred-work turns, so an unread latch is not overwritten.
+/// Key-up, typing, and cancel items at the head of the queue apply without that wait.
+/// Input is never applied directly from the calling thread. When the dispatcher is
+/// <see langword="null"/>, the drain runs inline and still applies through
+/// <see cref="ScheduledEventKind.DeferredWork"/>.
+/// </para>
+/// <para>
+/// If the guest never clears the strobe, a live key-down is applied after
+/// <see cref="LiveStrobeWaitMaxMs"/> so the queue cannot wedge. The pending FIFO is capped at
+/// <see cref="MaxPendingEvents"/>; extra key-downs are dropped, and key-ups still enqueue.
+/// </para>
+/// <para>
+/// A <see cref="KeyDown"/> for a key already in the live held set is treated as host auto-repeat
+/// and ignored, unless the host clock shows the previous down is older than
+/// <see cref="MissedKeyUpRecoveryMs"/> with no intervening repeat. That recovers a missed key-up
+/// without accepting genuine OS repeats, which refresh the held-key timestamp.
 /// </para>
 /// <para>
 /// <see cref="TypeText"/> steps (key down, hold, key up, gap, and strobe-wait re-check) are
@@ -35,11 +49,33 @@ using Interfaces;
 /// <see cref="CancelTyping"/> and RESET bump a generation counter, drop queued text, and release
 /// the typed key. Device-timer callbacks from an older generation are no-ops. RESET itself flushes
 /// device timers; this object implements <see cref="IResetReceiver"/> so the release still happens.
-/// Live host keys are not released.
+/// Live host keys are not released. Live pacing uses deferred work so a RESET flush does not
+/// drop the poll that resumes the live queue.
 /// </para>
 /// </remarks>
 public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnReset
 {
+    /// <summary>
+    /// Poll interval, in milliseconds of emulated time, while a live key-down waits for the strobe.
+    /// </summary>
+    internal const int LiveStrobeWaitPollMs = 1;
+
+    /// <summary>
+    /// Maximum emulated wait, in milliseconds, before a live key-down overwrites an unread strobe.
+    /// </summary>
+    internal const int LiveStrobeWaitMaxMs = 100;
+
+    /// <summary>
+    /// Maximum number of queued host work items. Extra key-downs are dropped; key-ups still enqueue.
+    /// </summary>
+    internal const int MaxPendingEvents = 64;
+
+    /// <summary>
+    /// Host-clock gap, in milliseconds, after which a key-down for a still-held key is treated as
+    /// a new press following a missed key-up rather than as auto-repeat.
+    /// </summary>
+    internal const int MissedKeyUpRecoveryMs = 2000;
+
     private const string InputDrainTag = "keyboard-input";
     private const string TypingTag = "keyboard-type";
 
@@ -48,14 +84,18 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
     private readonly Queue<TypedKey> typingQueue = new();
     private readonly List<JournalEntry> entries = [];
     private readonly HashSet<KeyboardKey> liveHeldKeys = [];
+    private readonly Dictionary<KeyboardKey, long> liveHeldHostMs = [];
     private readonly IHostKeyboardSink sink;
     private readonly IScheduler scheduler;
     private readonly IMachineDispatcher? dispatcher;
     private readonly double cpuClockHz;
+    private readonly Func<long> hostClockMs;
     private KeyboardModifiers liveModifiers = KeyboardModifiers.None;
     private KeyboardKey? heldTypedKey;
     private bool drainPosted;
     private bool chainRunning;
+    private bool liveWaitActive;
+    private ulong liveWaitStartedCycle;
     private int typingGeneration;
     private int unappliedTyping;
 
@@ -69,6 +109,24 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
     /// <exception cref="ArgumentNullException"><paramref name="sink"/> or <paramref name="scheduler"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="cpuClockHz"/> is not a positive finite number.</exception>
     public KeyboardInput(IHostKeyboardSink sink, IScheduler scheduler, IMachineDispatcher? dispatcher, double cpuClockHz)
+        : this(sink, scheduler, dispatcher, cpuClockHz, hostClockMs: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="KeyboardInput"/> class with a host clock.
+    /// </summary>
+    /// <param name="sink">The keyboard that receives applied host and typed keys. Called only on the machine thread.</param>
+    /// <param name="scheduler">The machine scheduler. Events are scheduled only on the machine thread.</param>
+    /// <param name="dispatcher">Marshals the drain onto the machine thread. <see langword="null"/> runs the drain inline.</param>
+    /// <param name="cpuClockHz">The profile CPU clock in hertz, used to convert typing delays into cycles.</param>
+    /// <param name="hostClockMs">
+    /// Host monotonic clock in milliseconds, used to tell auto-repeat from a later press after a
+    /// missed key-up. <see langword="null"/> uses <see cref="Environment.TickCount64"/>.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="sink"/> or <paramref name="scheduler"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="cpuClockHz"/> is not a positive finite number.</exception>
+    internal KeyboardInput(IHostKeyboardSink sink, IScheduler scheduler, IMachineDispatcher? dispatcher, double cpuClockHz, Func<long>? hostClockMs)
     {
         ArgumentNullException.ThrowIfNull(sink);
         ArgumentNullException.ThrowIfNull(scheduler);
@@ -81,6 +139,7 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
         this.scheduler = scheduler;
         this.dispatcher = dispatcher;
         this.cpuClockHz = cpuClockHz;
+        this.hostClockMs = hostClockMs ?? (static () => Environment.TickCount64);
     }
 
     private enum WorkKind
@@ -170,6 +229,25 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
         // thread, so it is up before the reset handler returns. Live keys stay down.
         // A reset that interrupts nothing does not record CancelTyping.
         ReleaseCancelledTyping(wasTyping);
+
+        // The keyboard clears the strobe on RESET, so a waiting live key-down can proceed.
+        // Deferred-work polls survive the flush; schedule another pump in case none is pending.
+        bool resumeLive;
+        lock (gate)
+        {
+            resumeLive = pending.Count > 0 && !drainPosted;
+            if (resumeLive)
+            {
+                drainPosted = true;
+            }
+
+            liveWaitActive = false;
+        }
+
+        if (resumeLive)
+        {
+            Drain();
+        }
     }
 
     /// <inheritdoc />
@@ -183,7 +261,12 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
             unappliedTyping = 0;
             heldTypedKey = null;
             liveHeldKeys.Clear();
+            liveHeldHostMs.Clear();
             liveModifiers = KeyboardModifiers.None;
+            pending.Clear();
+            drainPosted = false;
+            liveWaitActive = false;
+            liveWaitStartedCycle = 0;
         }
     }
 
@@ -201,6 +284,16 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
             {
                 item = item.WithGeneration(typingGeneration);
                 unappliedTyping++;
+            }
+
+            item = item.WithHostMs(hostClockMs());
+
+            // Bound the FIFO so a guest that is not reading cannot grow it without limit.
+            // Key-ups, typing, and cancel still enqueue so a dropped key-down cannot stick AKD
+            // and so CancelTyping / TypeText receipts stay consistent with the work that ran.
+            if (item.Kind == WorkKind.KeyDown && pending.Count >= MaxPendingEvents)
+            {
+                return;
             }
 
             pending.Enqueue(item);
@@ -227,54 +320,132 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
 
     private void Drain()
     {
-        WorkItem[] batch;
-        lock (gate)
-        {
-            batch = pending.ToArray();
-            pending.Clear();
-            drainPosted = false;
-        }
-
-        scheduler.ScheduleAfter(0, ScheduledEventKind.DeferredWork, 0, _ => ApplyBatch(batch), InputDrainTag);
+        scheduler.ScheduleAfter(0, ScheduledEventKind.DeferredWork, 0, _ => PumpLive(), InputDrainTag);
     }
 
-    private void ApplyBatch(WorkItem[] batch)
+    private void PumpLive()
     {
-        foreach (WorkItem item in batch)
+        while (true)
         {
-            switch (item.Kind)
+            WorkItem item;
+            lock (gate)
             {
-                case WorkKind.KeyDown:
-                    ApplyKeyDown(item.Key, item.Modifiers);
+                if (pending.Count == 0)
+                {
+                    drainPosted = false;
+                    liveWaitActive = false;
                     break;
-                case WorkKind.KeyUp:
-                    ApplyKeyUp(item.Key, item.Modifiers);
-                    break;
-                case WorkKind.Cancel:
-                    ReleaseCancelledTyping(journalCancel: true);
-                    break;
-                case WorkKind.Type:
-                    ApplyType(item);
-                    break;
-                default:
-                    break;
+                }
+
+                item = pending.Peek();
             }
+
+            if (item.Kind == WorkKind.KeyDown && !sink.IsReadyForTypedKey && !IsIgnorableLiveRepeat(item))
+            {
+                if (!liveWaitActive)
+                {
+                    liveWaitActive = true;
+                    liveWaitStartedCycle = scheduler.Now.Value;
+                }
+
+                ulong elapsed = scheduler.Now.Value - liveWaitStartedCycle;
+                ulong maxWaitCycles = MillisecondsToCycles(LiveStrobeWaitMaxMs);
+                if (elapsed < maxWaitCycles)
+                {
+                    ulong remaining = maxWaitCycles - elapsed;
+                    ulong pollCycles = MillisecondsToCycles(LiveStrobeWaitPollMs);
+                    ulong delay = remaining < pollCycles ? remaining : pollCycles;
+                    scheduler.ScheduleAfter(delay, ScheduledEventKind.DeferredWork, 0, _ => PumpLive(), InputDrainTag);
+                    ArmTypingChain();
+                    return;
+                }
+            }
+
+            lock (gate)
+            {
+                if (pending.Count == 0)
+                {
+                    drainPosted = false;
+                    liveWaitActive = false;
+                    break;
+                }
+
+                item = pending.Dequeue();
+            }
+
+            liveWaitActive = false;
+            ApplyWorkItem(item);
         }
 
         ArmTypingChain();
     }
 
-    private void ApplyKeyDown(KeyboardKey key, KeyboardModifiers modifiers)
+    private bool IsIgnorableLiveRepeat(WorkItem item)
     {
         lock (gate)
         {
-            if (!liveHeldKeys.Add(key))
+            if (!liveHeldKeys.Contains(item.Key))
             {
-                // Host auto-repeat. The machine keyboard generates its own repeat.
-                return;
+                return false;
+            }
+
+            long previousMs = liveHeldHostMs.GetValueOrDefault(item.Key);
+            return item.HostMs - previousMs < MissedKeyUpRecoveryMs;
+        }
+    }
+
+    private void ApplyWorkItem(WorkItem item)
+    {
+        switch (item.Kind)
+        {
+            case WorkKind.KeyDown:
+                ApplyKeyDown(item.Key, item.Modifiers, item.HostMs);
+                break;
+            case WorkKind.KeyUp:
+                ApplyKeyUp(item.Key, item.Modifiers);
+                break;
+            case WorkKind.Cancel:
+                ReleaseCancelledTyping(journalCancel: true);
+                break;
+            case WorkKind.Type:
+                ApplyType(item);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void ApplyKeyDown(KeyboardKey key, KeyboardModifiers modifiers, long hostMs)
+    {
+        bool recoverMissedKeyUp = false;
+        lock (gate)
+        {
+            if (liveHeldKeys.Contains(key))
+            {
+                long previousMs = liveHeldHostMs.GetValueOrDefault(key);
+                long gapMs = hostMs - previousMs;
+                liveHeldHostMs[key] = hostMs;
+                if (gapMs < MissedKeyUpRecoveryMs)
+                {
+                    // Host auto-repeat. The machine keyboard generates its own repeat.
+                    return;
+                }
+
+                recoverMissedKeyUp = true;
+            }
+            else
+            {
+                liveHeldKeys.Add(key);
+                liveHeldHostMs[key] = hostMs;
             }
 
             liveModifiers = modifiers;
+        }
+
+        if (recoverMissedKeyUp)
+        {
+            sink.OnHostKeyUp(key, modifiers);
+            AppendJournal(InputEvent.KeyUpEvent(key, modifiers));
         }
 
         sink.OnHostKeyDown(key, modifiers);
@@ -286,6 +457,7 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
         lock (gate)
         {
             liveHeldKeys.Remove(key);
+            liveHeldHostMs.Remove(key);
             liveModifiers = modifiers;
         }
 
@@ -619,21 +791,24 @@ public sealed class KeyboardInput : IKeyboardInput, IResetReceiver, IPowerOnRese
         KeyboardKey Key,
         KeyboardModifiers Modifiers,
         int Generation,
-        TypedKey[]? Keys)
+        TypedKey[]? Keys,
+        long HostMs)
     {
         public static WorkItem KeyDown(KeyboardKey key, KeyboardModifiers modifiers) =>
-            new(WorkKind.KeyDown, key, modifiers, 0, null);
+            new(WorkKind.KeyDown, key, modifiers, 0, null, 0);
 
         public static WorkItem KeyUp(KeyboardKey key, KeyboardModifiers modifiers) =>
-            new(WorkKind.KeyUp, key, modifiers, 0, null);
+            new(WorkKind.KeyUp, key, modifiers, 0, null, 0);
 
         public static WorkItem Cancel() =>
-            new(WorkKind.Cancel, KeyboardKey.None, KeyboardModifiers.None, 0, null);
+            new(WorkKind.Cancel, KeyboardKey.None, KeyboardModifiers.None, 0, null, 0);
 
         public static WorkItem Type(TypedKey[] keys) =>
-            new(WorkKind.Type, KeyboardKey.None, KeyboardModifiers.None, 0, keys);
+            new(WorkKind.Type, KeyboardKey.None, KeyboardModifiers.None, 0, keys, 0);
 
         public WorkItem WithGeneration(int generation) => this with { Generation = generation };
+
+        public WorkItem WithHostMs(long hostMs) => this with { HostMs = hostMs };
     }
 
     private readonly record struct TypedKey(
