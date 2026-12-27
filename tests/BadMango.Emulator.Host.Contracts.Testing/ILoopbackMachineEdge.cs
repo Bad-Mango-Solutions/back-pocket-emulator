@@ -66,6 +66,15 @@ public interface ILoopbackMachineEdge
     void SetScreenText(MachineId machineId, HostScreenText screen);
 
     /// <summary>
+    /// Replaces the live output list. The first entry is the default output.
+    /// </summary>
+    /// <param name="machineId">The machine.</param>
+    /// <param name="outputs">The live outputs. Names must be unique.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="outputs"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when the list is empty or a name is repeated.</exception>
+    void SetOutputs(MachineId machineId, IReadOnlyList<HostVideoOutputInfo> outputs);
+
+    /// <summary>
     /// Replaces the soft-switch snapshot. <see cref="HostVideoState.Output"/> must match the machine.
     /// </summary>
     /// <param name="machineId">The machine.</param>

@@ -14,6 +14,7 @@ internal sealed class LoopbackSubscription : IPresentationSubscription
     private readonly LoopbackHostSession session;
     private readonly Queue<HostAudioBlock> audio = new();
     private HostMonitorChoice monitorChoice;
+    private HostProviderOptions providerOptions;
     private bool disposed;
 
     /// <summary>
@@ -22,13 +23,24 @@ internal sealed class LoopbackSubscription : IPresentationSubscription
     /// <param name="session">The owning session.</param>
     /// <param name="machine">The machine.</param>
     /// <param name="windowId">The window id.</param>
+    /// <param name="output">The bound output.</param>
     /// <param name="monitor">The initial monitor choice.</param>
-    internal LoopbackSubscription(LoopbackHostSession session, LoopbackMachine machine, string windowId, HostMonitorChoice monitor)
+    /// <param name="options">The initial provider options.</param>
+    internal LoopbackSubscription(
+        LoopbackHostSession session,
+        LoopbackMachine machine,
+        string windowId,
+        HostVideoOutputInfo output,
+        HostMonitorChoice monitor,
+        HostProviderOptions options)
     {
         this.session = session;
         Machine = machine;
         WindowId = windowId;
+        OutputName = output.Name;
+        OutputKind = output.Kind;
         monitorChoice = monitor;
+        providerOptions = options;
     }
 
     /// <inheritdoc />
@@ -38,7 +50,16 @@ internal sealed class LoopbackSubscription : IPresentationSubscription
     public string WindowId { get; }
 
     /// <inheritdoc />
+    public string OutputName { get; }
+
+    /// <inheritdoc />
+    public HostVideoKind OutputKind { get; }
+
+    /// <inheritdoc />
     public HostMonitorChoice Monitor => monitorChoice;
+
+    /// <inheritdoc />
+    public HostProviderOptions ProviderOptions => providerOptions;
 
     /// <inheritdoc />
     public HostAudioFormat AudioFormat => session.ReadAudioFormat(this);
@@ -59,7 +80,13 @@ internal sealed class LoopbackSubscription : IPresentationSubscription
     /// <inheritdoc />
     public void SetMonitor(HostMonitorChoice monitor)
     {
-        session.ChangeMonitor(this, monitor);
+        session.ChangeMonitor(this, monitor, options: null);
+    }
+
+    /// <inheritdoc />
+    public void SetMonitor(HostMonitorChoice monitor, HostProviderOptions options)
+    {
+        session.ChangeMonitor(this, monitor, options);
     }
 
     /// <inheritdoc />
@@ -127,11 +154,13 @@ internal sealed class LoopbackSubscription : IPresentationSubscription
     }
 
     /// <summary>
-    /// Stores the monitor choice. The caller holds the machine gate.
+    /// Stores the monitor choice and options. The caller holds the machine gate.
     /// </summary>
     /// <param name="choice">The choice.</param>
-    internal void ApplyMonitor(HostMonitorChoice choice)
+    /// <param name="options">The options.</param>
+    internal void ApplyMonitor(HostMonitorChoice choice, HostProviderOptions options)
     {
         monitorChoice = choice;
+        providerOptions = options;
     }
 }

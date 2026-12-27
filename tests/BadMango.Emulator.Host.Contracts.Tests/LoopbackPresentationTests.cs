@@ -24,7 +24,9 @@ public class LoopbackPresentationTests
 
         byte[] pixels = [0x00, 0x00, 0x00, 0xFF, 0x10, 0x20, 0x30, 0xFF, 0x40, 0x50, 0x60, 0xFF, 0x70, 0x80, 0x90, 0xFF];
         HostBgraFrame frame = new(1, 17_030, 2, 2, 8, pixels);
-        HostCompositeSignal signal = new(1, 17_030, 2, 1, new byte[] { 0xA5 }, new byte[] { 0x01 });
+        byte[] dots = new byte[72];
+        dots[0] = 0xA5;
+        HostCompositeSignal signal = new(1, 17_030, 2, 1, dots, new byte[] { 0x01 });
         HostPresentationSample sample = new(HostVideoKind.Composite, 1, 17_030, frame, signal);
         edge.PublishFrame(id, sample);
 
@@ -66,7 +68,7 @@ public class LoopbackPresentationTests
         Assert.That(window.TryReadLatest(out HostPresentationSample? read), Is.True);
         Assert.That(read!.Frame!.Bgra.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3, 4 }));
 
-        HostCompositeSignal signal = new(4, 100, 1, 1, new byte[] { 1 }, new byte[] { 0 });
+        HostCompositeSignal signal = new(4, 100, 1, 1, new byte[72], new byte[] { 0 });
         Assert.Throws<InvalidOperationException>(() => ((ILoopbackMachineEdge)session).PublishFrame(id, new HostPresentationSample(HostVideoKind.Rgb, 5, 100, sample.Frame, signal)));
     }
 

@@ -49,6 +49,29 @@ public sealed class VideoSignalFileTests
         });
     }
 
+    /// <summary>
+    /// <c>BPEVSIG1</c> stays version 1 with a 48-byte header. Missing border and PAR use the documented defaults.
+    /// </summary>
+    [Test]
+    public void Encode_StaysVersion1WithA48ByteHeader()
+    {
+        uint[] pixels = [0xFF112233, 0xFF445566];
+        var signal = new StubRgbSignal(width: 2, height: 1, stride: 2, pixels, sequence: 1, cycle: 2);
+        byte[] file = VideoSignalFile.Encode(signal);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(VideoSignalFile.HeaderBytes, Is.EqualTo(48));
+            Assert.That(VideoSignalFile.FormatVersion, Is.EqualTo(1));
+            Assert.That(file.AsSpan(0, 8).SequenceEqual("BPEVSIG1"u8), Is.True);
+            Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(file.AsSpan(8, 2)), Is.EqualTo(1));
+            Assert.That(BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan(12, 4)), Is.EqualTo(48u));
+            Assert.That(signal.BorderColor, Is.EqualTo(0xFF000000u));
+            Assert.That(signal.PixelAspectX, Is.EqualTo(1));
+            Assert.That(signal.PixelAspectY, Is.EqualTo(2));
+        });
+    }
+
     private sealed class StubRgbSignal : IRgbSignal
     {
         private readonly uint[] pixels;

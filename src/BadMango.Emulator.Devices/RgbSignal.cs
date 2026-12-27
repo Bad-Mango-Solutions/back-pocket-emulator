@@ -38,6 +38,9 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     private readonly bool[] textFetches = new bool[ScannerAddress.DisplayLines * ScannerAddress.FetchesPerLine];
     private ulong sequenceValue;
     private ulong cycleValue;
+    private uint borderColor = 0xFF000000;
+    private int pixelAspectX = 1;
+    private int pixelAspectY = 2;
 
     /// <summary>
     /// Gets the frame width in pixels.
@@ -79,7 +82,7 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     /// Gets the opaque border color for the area outside the active picture.
     /// </summary>
     /// <value>Opaque black <c>0xFF000000</c>. Pocket2e has no border.</value>
-    public uint BorderColor => 0xFF000000;
+    public uint BorderColor => borderColor;
 
     /// <summary>
     /// Gets the horizontal term of the source pixel aspect ratio (PAR) hint for one RGB pixel.
@@ -88,7 +91,7 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     /// <c>1</c>: Pocket2e RGB pixels are 1:2. This is the shape of a single pixel,
     /// not the whole visible display aspect ratio.
     /// </value>
-    public int PixelAspectX => 1;
+    public int PixelAspectX => pixelAspectX;
 
     /// <summary>
     /// Gets the vertical term of the source pixel aspect ratio (PAR) hint for one RGB pixel.
@@ -97,7 +100,7 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
     /// <c>2</c>: Pocket2e RGB pixels are 1:2, twice as tall as they are wide.
     /// This is the shape of a single pixel, not the whole visible display aspect ratio.
     /// </value>
-    public int PixelAspectY => 2;
+    public int PixelAspectY => pixelAspectY;
 
     /// <summary>
     /// Gets the writable pixel buffer. Generation overwrites every pixel.
@@ -169,5 +172,18 @@ public sealed class RgbSignal : IRgbSignal, ISignalPublication, IDebugPoisonable
         Array.Clear(hiResPalette);
         Array.Clear(sixColorFetches);
         Array.Clear(textFetches);
+    }
+
+    /// <summary>
+    /// Records streamed border and pixel-aspect metadata on a reconstructed signal.
+    /// </summary>
+    /// <param name="border">Opaque BGRA8888 border color.</param>
+    /// <param name="aspectX">Horizontal PAR term.</param>
+    /// <param name="aspectY">Vertical PAR term.</param>
+    internal void SetDisplayMetadata(uint border, int aspectX, int aspectY)
+    {
+        borderColor = border;
+        pixelAspectX = aspectX;
+        pixelAspectY = aspectY;
     }
 }

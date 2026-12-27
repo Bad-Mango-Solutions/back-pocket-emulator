@@ -570,6 +570,21 @@ public sealed partial class InProcessHostSession
             throw new NotSupportedException($"Presentation is not implemented in host slice {slice}.");
         }
 
+        IPresentationSubscription IHostPresentation.Subscribe(
+            MachineId machineId,
+            string windowId,
+            string outputName,
+            HostMonitorChoice? monitor,
+            HostProviderOptions? options)
+        {
+            throw new NotSupportedException($"Presentation is not implemented in host slice {slice}.");
+        }
+
+        IReadOnlyList<HostVideoOutputInfo> IHostPresentation.ListOutputs(MachineId machineId)
+        {
+            throw new NotSupportedException($"Presentation is not implemented in host slice {slice}.");
+        }
+
         HostScreenText IHostPresentation.GetScreenText(MachineId machineId)
         {
             throw new NotSupportedException($"Presentation is not implemented in host slice {slice}.");

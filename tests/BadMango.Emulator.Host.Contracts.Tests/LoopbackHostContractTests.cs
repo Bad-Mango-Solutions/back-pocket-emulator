@@ -25,7 +25,7 @@ public class LoopbackHostContractTests
         session.Input.KeyDown(second, HostKey.Escape, HostKeyModifiers.None);
 
         HostBgraFrame frame = new(3, 10, 1, 1, 4, new byte[] { 9, 8, 7, 6 });
-        ((ILoopbackMachineEdge)session).PublishFrame(first, new HostPresentationSample(HostVideoKind.Composite, 3, 10, frame, new HostCompositeSignal(3, 10, 1, 1, new byte[] { 1 }, new byte[] { 0 })));
+        ((ILoopbackMachineEdge)session).PublishFrame(first, new HostPresentationSample(HostVideoKind.Composite, 3, 10, frame, new HostCompositeSignal(3, 10, 1, 1, new byte[72], new byte[] { 0 })));
         using IPresentationSubscription other = session.Presentation.Subscribe(second, "window");
 
         HostDrive secondDrive = (await session.Control.ListDisksAsync(second))[0].Drives[0];
