@@ -86,6 +86,26 @@ public static class DeviceFactoryExtensions
         }
 
         /// <summary>
+        /// Registers the PocketSerial slot card factory for profile-based loading.
+        /// </summary>
+        /// <returns>This builder instance for method chaining.</returns>
+        /// <remarks>
+        /// This method registers the "pocketserial" slot card factory. When a profile
+        /// includes a PocketSerial card in its <c>devices.slots.cards</c> section, this factory
+        /// creates a <see cref="PocketSerialCard"/> from that card's <c>config</c> object.
+        /// A null, missing, or unreadable config keeps the card defaults. A read failure is logged
+        /// when <see cref="DeviceFactoryRegistry.LoggerFactory"/> is configured.
+        /// </remarks>
+        public MachineBuilder RegisterPocketSerialCardFactory()
+        {
+            return builder.RegisterSlotCardFactory(
+                "pocketserial",
+                (_, cardConfig) => PocketSerialCard.FromProfileConfig(
+                    cardConfig,
+                    DeviceFactoryRegistry.ResolveLogger(typeof(PocketSerialCard))));
+        }
+
+        /// <summary>
         /// Registers all standard device factories for profile-based loading using auto-discovery.
         /// </summary>
         /// <returns>This builder instance for method chaining.</returns>

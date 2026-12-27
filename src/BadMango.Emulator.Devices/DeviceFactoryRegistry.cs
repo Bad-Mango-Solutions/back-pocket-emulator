@@ -65,8 +65,9 @@ using Serilog;
 /// in <see cref="SkippedDeviceTypes"/>.
 /// </para>
 /// <para>
-/// The discovered <c>pocketwatch</c> factory passes the profile card <c>config</c> object to
-/// <see cref="PocketWatchCard.FromProfileConfig"/>. A null, non-object, or unreadable config
+/// The discovered <c>pocketwatch</c> and <c>pocketserial</c> factories pass the profile card
+/// <c>config</c> object to <see cref="PocketWatchCard.FromProfileConfig"/> and
+/// <see cref="PocketSerialCard.FromProfileConfig"/>. A null, non-object, or unreadable config
 /// keeps the card defaults. Other discovered slot cards still ignore the config element.
 /// </para>
 /// </remarks>
@@ -125,9 +126,9 @@ public static class DeviceFactoryRegistry
     /// A dictionary mapping type IDs to slot card factory delegates of shape
     /// <c>Func&lt;MachineBuilder, JsonElement?, ISlotCard&gt;</c>. The second argument is the
     /// optional per-card <see cref="JsonElement"/> taken from
-    /// <see cref="Core.Configuration.SlotCardProfile.Config"/>. The pocketwatch factory
-    /// deserializes that object and keeps the defaults when the object cannot be read.
-    /// Other auto-discovered factories ignore it.
+    /// <see cref="Core.Configuration.SlotCardProfile.Config"/>. The pocketwatch and
+    /// pocketserial factories deserialize that object and keep the defaults when the
+    /// object cannot be read. Other auto-discovered factories ignore it.
     /// </value>
     public static IReadOnlyDictionary<string, Func<MachineBuilder, JsonElement?, ISlotCard>> SlotCardFactories
         => slotCardFactories;
@@ -289,6 +290,14 @@ public static class DeviceFactoryRegistry
             slotCardFactories[typeId] = (_, cardConfig) => PocketWatchCard.FromProfileConfig(
                 cardConfig,
                 ResolveLogger(typeof(PocketWatchCard)));
+            return;
+        }
+
+        if (deviceType == typeof(PocketSerialCard))
+        {
+            slotCardFactories[typeId] = (_, cardConfig) => PocketSerialCard.FromProfileConfig(
+                cardConfig,
+                ResolveLogger(typeof(PocketSerialCard)));
             return;
         }
 

@@ -67,6 +67,8 @@ public class DeviceFactoryRegistryTests
         DeviceFactoryRegistry.EnsureInitialized();
 
         Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("pocketwatch"));
+        Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("pocketserial"));
+        Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.Not.ContainKey("superserial"));
     }
 
     /// <summary>
@@ -130,6 +132,22 @@ public class DeviceFactoryRegistryTests
         Assert.That(card, Is.Not.Null);
         Assert.That(card, Is.InstanceOf<ISlotCard>());
         Assert.That(card.Name, Is.EqualTo("PocketWatch"));
+    }
+
+    /// <summary>
+    /// Verifies that the pocketserial factory creates a valid PocketSerialCard.
+    /// </summary>
+    [Test]
+    public void PocketSerialFactory_CreatesPocketSerialCard()
+    {
+        DeviceFactoryRegistry.EnsureInitialized();
+
+        var factory = DeviceFactoryRegistry.SlotCardFactories["pocketserial"];
+        var card = factory(null!, null);
+
+        Assert.That(card, Is.Not.Null);
+        Assert.That(card, Is.InstanceOf<PocketSerialCard>());
+        Assert.That(card.Name, Is.EqualTo("PocketSerial"));
     }
 
     /// <summary>

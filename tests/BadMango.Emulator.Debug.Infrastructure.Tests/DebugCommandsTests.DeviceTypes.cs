@@ -59,6 +59,7 @@ public partial class DebugCommandsTests
             // Serilog.ILogger injection through DeviceFactoryRegistry.LoggerFactory).
             Assert.That(output, Does.Contain("disk-ii-compatible"));
             Assert.That(output, Does.Contain("pocketwatch"));
+            Assert.That(output, Does.Contain("pocketserial"));
 
             // Motherboard device that recently gained [DeviceType] must appear.
             Assert.That(output, Does.Contain("gameio"));
