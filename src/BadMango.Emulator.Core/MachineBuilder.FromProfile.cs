@@ -715,17 +715,26 @@ public sealed partial class MachineBuilder
             !config.TryGetProperty("rom", out var romProp) ||
             romProp.ValueKind != System.Text.Json.JsonValueKind.String)
         {
+            LoadSlotCardExpansionRom(card, cardEntry, romImages);
             return;
         }
 
         string? romName = romProp.GetString();
         if (string.IsNullOrEmpty(romName))
         {
+            LoadSlotCardExpansionRom(card, cardEntry, romImages);
             return;
         }
 
         if (!romImages.TryGetValue(romName, out var romInfo))
         {
+            if (TryLoadHostRomFile(romName, out byte[] hostRom))
+            {
+                InvokeSlotCardRomLoader(card, cardEntry, "LoadBootRom", hostRom, romName);
+                LoadSlotCardExpansionRom(card, cardEntry, romImages);
+                return;
+            }
+
             throw new InvalidOperationException(
                 $"Slot {cardEntry.Slot} card '{cardEntry.Type}' references ROM image '{romName}', " +
                 $"but no entry with that name was declared in 'memory.rom-images'.");
@@ -764,6 +773,87 @@ public sealed partial class MachineBuilder
         }
 
         loadMethod.Invoke(card, [romData]);
+        LoadSlotCardExpansionRom(card, cardEntry, romImages);
+    }
+
+    /// <summary>
+    /// Loads an optional slot-card expansion ROM named by <c>config.expansionRom</c>.
+    /// </summary>
+    /// <param name="card">The freshly constructed slot card.</param>
+    /// <param name="cardEntry">The profile entry describing the slot card.</param>
+    /// <param name="romImages">The ROM image lookup table built from <c>memory.rom-images</c>.</param>
+    private static void LoadSlotCardExpansionRom(
+        ISlotCard card,
+        SlotCardProfile cardEntry,
+        Dictionary<string, RomImageInfo> romImages)
+    {
+        if (cardEntry.Config is not { } config ||
+            !config.TryGetProperty("expansionRom", out var romProp) ||
+            romProp.ValueKind != System.Text.Json.JsonValueKind.String)
+        {
+            return;
+        }
+
+        string? romName = romProp.GetString();
+        if (string.IsNullOrEmpty(romName))
+        {
+            return;
+        }
+
+        byte[] romData;
+        if (romImages.TryGetValue(romName, out var romInfo))
+        {
+            romData = LoadRomData(romInfo);
+            if (romData.Length != romInfo.Size)
+            {
+                throw new InvalidOperationException(
+                    $"Slot card expansion ROM '{romInfo.Source}' is {romData.Length} bytes. " +
+                    $"Expected exactly {romInfo.Size} bytes for ROM image '{romName}'.");
+            }
+        }
+        else if (!TryLoadHostRomFile(romName, out romData))
+        {
+            throw new InvalidOperationException(
+                $"Slot {cardEntry.Slot} card '{cardEntry.Type}' references expansion ROM '{romName}', " +
+                $"but no entry with that name was declared in 'memory.rom-images' and the host path was not found.");
+        }
+
+        InvokeSlotCardRomLoader(card, cardEntry, "LoadExpansionRom", romData, romName);
+    }
+
+    private static void InvokeSlotCardRomLoader(
+        ISlotCard card,
+        SlotCardProfile cardEntry,
+        string methodName,
+        byte[] romData,
+        string romName)
+    {
+        MethodInfo? loadMethod = card.GetType().GetMethod(
+            methodName,
+            BindingFlags.Public | BindingFlags.Instance,
+            [typeof(byte[])]);
+
+        if (loadMethod is null)
+        {
+            throw new InvalidOperationException(
+                $"Slot {cardEntry.Slot} card '{cardEntry.Type}' (type '{card.GetType().FullName}') " +
+                $"does not implement the required '{methodName}(byte[])' method, but ROM " +
+                $"'{romName}' was configured.");
+        }
+
+        loadMethod.Invoke(card, [romData]);
+    }
+
+    private static bool TryLoadHostRomFile(string path, out byte[] romData)
+    {
+        romData = [];
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        romData = File.ReadAllBytes(path);
+        return true;
     }
 
     private void AddBootScanOptions(MachineProfile profile, IReadOnlyList<SlotCardProfile> cards)
