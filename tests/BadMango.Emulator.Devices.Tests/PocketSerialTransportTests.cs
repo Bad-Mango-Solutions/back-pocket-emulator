@@ -344,6 +344,125 @@ public sealed class PocketSerialTransportTests
     }
 
     /// <summary>
+    /// Verifies echo plus loopback does not recurse the inline drain.
+    /// </summary>
+    [Test]
+    public void Loopback_EchoMode_DoesNotRecurseInlineDrain()
+    {
+        using var card = new PocketSerialCard(Config("loopback", crossLines: false));
+        card.Acia.WriteCommand(0x11, sideEffectFree: false);
+        card.PostReceive(0x41);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(Acia6551.StatusRdrf));
+            Assert.That(card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x41));
+        });
+    }
+
+    /// <summary>
+    /// Verifies successive modem-side line posts keep intermediate transitions.
+    /// </summary>
+    [Test]
+    public void PostLines_PreservesIntermediateDsrTransition()
+    {
+        var harness = TransportHarness.Create(Config("local-ready"));
+        using PocketSerialCard card = harness.Card;
+        card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        var irq = new List<bool>();
+        card.IrqStateChanged += irq.Add;
+
+        card.PostLines(new SerialLineState(Dsr: false, Dcd: true, Cts: true, Ri: false));
+        card.PostLines(SerialLineState.HoldCarrier);
+        harness.Pump();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.DsrAsserted, Is.True);
+            Assert.That(irq, Does.Contain(true));
+        });
+    }
+
+    /// <summary>
+    /// Verifies a transport that rejects once keeps the byte and delivers it on retry.
+    /// </summary>
+    [Test]
+    public void Transmit_RejectedOnce_RetriesAndDelivers()
+    {
+        var factory = new RejectOnceFactory();
+        var harness = TransportHarness.Create(Config("loopback", crossLines: false), factory);
+        using PocketSerialCard card = harness.Card;
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        card.Acia.WriteData(0x5C, sideEffectFree: false);
+        Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+
+        harness.Pump();
+        harness.Pump();
+
+        Assert.That(card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x5C));
+    }
+
+    /// <summary>
+    /// Verifies a machine-registered factory still accepts host posts after build-time flush.
+    /// </summary>
+    [Test]
+    public void MachineFactory_AfterBuildFlush_StillDrainsHostPosts()
+    {
+        var cpu = new Mock<ICpu>();
+        cpu.Setup(core => core.Halted).Returns(false);
+        cpu.Setup(core => core.IsStopRequested).Returns(false);
+        cpu.Setup(core => core.Step()).Returns(new CpuStepResult(CpuRunState.Running, 1));
+
+        var dispatcher = new IOPageDispatcher();
+        var slotManager = new SlotManager(dispatcher);
+        using IMachine machine = new MachineBuilder()
+            .WithCpuFactory(_ => cpu.Object)
+            .AddComponent(slotManager)
+            .AddComponent(new SerialTransportFactory())
+            .RegisterStandardDeviceFactories()
+            .FromProfile(Profile("local-ready"))
+            .Build();
+
+        machine.PowerOnAsync().GetAwaiter().GetResult();
+        var card = (PocketSerialCard)slotManager.Slots[2]!;
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        card.PostReceive(0x66);
+        machine.Scheduler.DispatchDue();
+        machine.Scheduler.JumpToNextEventAndDispatch();
+
+        Assert.That(card.Acia.ReadData(sideEffectFree: true), Is.EqualTo(0x66));
+    }
+
+    /// <summary>
+    /// Verifies machine power-off flushes posted host bytes.
+    /// </summary>
+    [Test]
+    public void MachinePowerOff_FlushesPostedHostBytes()
+    {
+        var cpu = new Mock<ICpu>();
+        cpu.Setup(core => core.Halted).Returns(false);
+        cpu.Setup(core => core.IsStopRequested).Returns(false);
+        cpu.Setup(core => core.Step()).Returns(new CpuStepResult(CpuRunState.Running, 1));
+
+        var dispatcher = new IOPageDispatcher();
+        var slotManager = new SlotManager(dispatcher);
+        using IMachine machine = new MachineBuilder()
+            .WithCpuFactory(_ => cpu.Object)
+            .AddComponent(slotManager)
+            .RegisterStandardDeviceFactories()
+            .FromProfile(Profile("local-ready"))
+            .Build();
+
+        machine.PowerOnAsync().GetAwaiter().GetResult();
+        var card = (PocketSerialCard)slotManager.Slots[2]!;
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        card.PostReceive(0x77);
+        machine.PowerOffAsync().GetAwaiter().GetResult();
+
+        Assert.That(card.ReceiveFifoCount, Is.EqualTo(0));
+    }
+
+    /// <summary>
     /// Verifies two cards in different slots each own a separate transport.
     /// </summary>
     [Test]
@@ -377,6 +496,76 @@ public sealed class PocketSerialTransportTests
             Transport = new PocketSerialConfig.PocketSerialTransportConfig { Kind = kind },
             Loopback = new PocketSerialConfig.PocketSerialLoopbackConfig { CrossLines = crossLines },
         };
+
+    private static MachineProfile Profile(string kind)
+        => new MachineProfileSerializer().Deserialize(
+            $$"""
+            {
+              "name": "pocketserial-{{kind}}",
+              "displayName": "PocketSerial {{kind}}",
+              "addressSpace": 16,
+              "cpu": { "type": "65C02", "clockSpeed": 1000000 },
+              "memory": {
+                "regions": [
+                  {
+                    "name": "main-ram",
+                    "type": "composite",
+                    "start": "0x0000",
+                    "size": "0x10000",
+                    "permissions": "rwx"
+                  }
+                ]
+              },
+              "devices": {
+                "slots": {
+                  "enabled": true,
+                  "cards": [
+                    { "slot": 2, "type": "pocketserial", "config": { "transport": { "kind": "{{kind}}" } } }
+                  ]
+                }
+              }
+            }
+            """);
+
+    private sealed class RejectOnceFactory : ISerialTransportFactory
+    {
+        public bool CanCreate(string kind) => SerialTransportFactory.BuiltIn.CanCreate(kind);
+
+        public ISerialTransport Create(PocketSerialConfig config)
+            => new RejectOnceTransport(SerialTransportFactory.BuiltIn.Create(config));
+    }
+
+    private sealed class RejectOnceTransport(ISerialTransport inner) : ISerialTransport
+    {
+        private bool rejected;
+
+        public string Kind => inner.Kind;
+
+        public void Start(ISerialTransportHost host) => inner.Start(host);
+
+        public void Stop() => inner.Stop();
+
+        public void ApplyIdleLines() => inner.ApplyIdleLines();
+
+        public bool TryEnqueueTransmit(byte value)
+        {
+            if (!rejected)
+            {
+                rejected = true;
+                return false;
+            }
+
+            return inner.TryEnqueueTransmit(value);
+        }
+
+        public void SetDtr(bool asserted) => inner.SetDtr(asserted);
+
+        public void SetRts(bool asserted) => inner.SetRts(asserted);
+
+        public void SetBreak(bool asserted) => inner.SetBreak(asserted);
+
+        public void Dispose() => inner.Dispose();
+    }
 
     private sealed class RecordingFactory : ISerialTransportFactory
     {
@@ -446,13 +635,13 @@ public sealed class PocketSerialTransportTests
 
         public List<int> ApplyThreadIds { get; }
 
-        public static TransportHarness Create(PocketSerialConfig config)
+        public static TransportHarness Create(PocketSerialConfig config, ISerialTransportFactory? factory = null)
         {
             var applyThreadIds = new List<int>();
             var scheduler = new ManualScheduler(applyThreadIds);
             var dispatcher = new QueueDispatcher();
             var context = new FakeEventContext(scheduler);
-            var card = new PocketSerialCard(config);
+            var card = new PocketSerialCard(config, logger: null, factory);
             card.Initialize(new DispatchingContext(context, dispatcher));
             return new TransportHarness(card, scheduler, dispatcher, applyThreadIds);
         }
