@@ -283,7 +283,7 @@ public class ProDosClockTrapTests
         Assert.Multiple(() =>
         {
             Assert.That(cpu.GetPC(), Is.EqualTo(0x0303u), "The card driver returns to the caller.");
-            Assert.That(ReadAscii(cpu, 0x0200, 14), Is.EqualTo("06,00,15,10,30"));
+            Assert.That(ReadAscii(cpu, 0x0200, 17), Is.EqualTo("06,00,15,10,30,00"));
             Assert.That(cpu.Read8(DateLo), Is.EqualTo(0x11), "The slotless clock does not write DATE.");
             Assert.That(names, Does.Contain("PW_READ"));
             Assert.That(names, Does.Not.Contain("ProDOS DATETIME"));

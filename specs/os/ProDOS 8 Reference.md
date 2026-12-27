@@ -719,7 +719,7 @@ The Apple IIc has no built-in clock. The [Technical Reference Manual preface](ht
 
 For IIe, a clock card (like the ThunderClock) must be installed. ProDOS searches for clock drivers at boot.
 
-The PocketWatch card answers those entries with `JSR $Cn0B` (latch) and `JSR $Cn08` (read). The read writes `mo,da,dt,hr,mn` at `$0200` in high-bit ASCII: digits `$B0`-`$B9` and commas `$AC`. ProDOS 8's built-in Thunderclock driver, `MLI.SRC/TCLOCK.S` (the same routine in 1.x, 2.0.3, and 2.4.3), converts each field with `LDA $0200,Y` / `AND #$07` / times ten / `ADC` the next byte / `SBC #"0"` (`#"0"` is `$B0`). Plain digits decode as garbage. See [TCLOCK.S](https://github.com/markpmlim/ProDOS8/blob/master/MLI.SRC/TCLOCK.S).
+The PocketWatch card answers those entries with `JSR $Cn0B` (latch) and `JSR $Cn08` (read). The read writes `mo,wd,dd,hh,mn,ss` at `$0200`–`$0210` in high-bit ASCII: digits `$B0`-`$B9` and commas `$AC`. That 17-byte string matches ProDOS Technical Note #1 (`07,04,14,22,46,57`). ProDOS 8's built-in Thunderclock driver, `MLI.SRC/TCLOCK.S` (the same routine in 1.x, 2.0.3, and 2.4.3), converts the first five fields with `LDA $0200,Y` / `AND #$07` / times ten / `ADC` the next byte / `SBC #"0"` (`#"0"` is `$B0`) and stores DATE/TIME at `$BF90`–`$BF93`. Seconds stay in the GETLN buffer for guest software. Plain digits decode as garbage. See [TCLOCK.S](https://github.com/markpmlim/ProDOS8/blob/master/MLI.SRC/TCLOCK.S).
 
 ### RAM Disk (/RAM)
 
