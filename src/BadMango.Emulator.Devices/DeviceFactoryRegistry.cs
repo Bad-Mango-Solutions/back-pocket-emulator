@@ -67,7 +67,7 @@ using Serilog;
 /// <para>
 /// The discovered <c>pocketwatch</c> and <c>pocketserial</c> factories pass the profile card
 /// <c>config</c> object to <see cref="PocketWatchCard.FromProfileConfig"/> and
-/// <see cref="PocketSerialCard.FromProfileConfig"/>. A null, non-object, or unreadable config
+/// <see cref="PocketSerialCard.FromProfileConfig(JsonElement?, ILogger?)"/>. A null, non-object, or unreadable config
 /// keeps the card defaults. Other discovered slot cards still ignore the config element.
 /// </para>
 /// </remarks>

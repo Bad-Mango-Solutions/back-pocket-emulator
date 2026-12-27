@@ -10,6 +10,7 @@ using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Devices.Interfaces;
 
 using Serilog;
 
@@ -20,48 +21,50 @@ using Serilog;
 /// <para>
 /// The card occupies slots 1–7 and drives every offset <c>$C0n0</c>–<c>$C0nF</c> so a
 /// present card never returns a floating-bus byte. DIP and cable mapping, baud pacing,
-/// concrete transports, and <c>SignalLine.IRQ</c> delivery are later stories; this card
-/// exposes the register model, line hooks, IRQ-state notification, and a disconnected
-/// byte seam those stories bind to.
+/// and <c>SignalLine.IRQ</c> delivery are later stories. This card binds
+/// <see cref="ISerialTransport"/> for the built-in <c>null</c>, <c>local-ready</c>, and
+/// <c>loopback</c> kinds.
 /// </para>
 /// <para>
-/// Card-side CTS, DSR, and <c>/DCD</c> default to asserted until the DIP and cable story
-/// maps modem-side lines. Each instance owns its ACIA, configuration, line state, and
-/// byte seam.
+/// Posted modem-side lines currently map 1:1 onto card CTS, DSR, and <c>/DCD</c> until the
+/// DIP and cable story inserts that mapping. Each instance owns its ACIA, configuration,
+/// line state, receive FIFO, and transport.
 /// </para>
 /// </remarks>
 [DeviceType("pocketserial")]
-public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
+public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetReceiver, IPowerOnReset, IDisposable
 {
-    private static readonly HashSet<string> KnownTransportKinds = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "null",
-        "local-ready",
-        "loopback",
-        "tcp-listener",
-        "tcp-client",
-        "hayes",
-        "host-serial",
-        "printer-sink",
-    };
+    private const string DeferredWorkTag = "pocketserial-transport";
 
+    private readonly Lock gate = new();
     private readonly SlotIOHandlers handlers = new();
     private readonly PocketSerialConfig config;
     private readonly Acia6551 acia;
     private readonly ILogger? logger;
+    private readonly ISerialTransportFactory? injectedFactory;
     private readonly List<byte> transmittedBytes = [];
+    private readonly Queue<SerialReceivedByte> pendingReceives = new();
+    private readonly Queue<SerialReceivedByte> receiveFifo = new();
+    private ISerialTransportFactory transportFactory;
+    private ISerialTransport transport;
+    private IScheduler? scheduler;
+    private IMachineDispatcher? dispatcher;
+    private SerialLineState? pendingLines;
     private int slotNumber;
     private bool ctsAsserted = true;
     private bool dsrAsserted = true;
     private bool dcdAsserted = true;
+    private bool riAsserted;
     private bool irqPending;
+    private bool drainPosted;
+    private bool transportStarted;
     private bool disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PocketSerialCard"/> class with default configuration.
     /// </summary>
     public PocketSerialCard()
-        : this(new PocketSerialConfig(), null)
+        : this(new PocketSerialConfig(), null, null)
     {
     }
 
@@ -70,7 +73,7 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
     /// </summary>
     /// <param name="config">The PocketSerial configuration.</param>
     public PocketSerialCard(PocketSerialConfig config)
-        : this(config, null)
+        : this(config, null, null)
     {
     }
 
@@ -80,16 +83,35 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
     /// <param name="config">The PocketSerial configuration.</param>
     /// <param name="logger">Optional logger for configuration diagnostics.</param>
     public PocketSerialCard(PocketSerialConfig config, ILogger? logger)
+        : this(config, logger, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="PocketSerialCard"/> class.
+    /// </summary>
+    /// <param name="config">The PocketSerial configuration.</param>
+    /// <param name="logger">Optional logger for configuration diagnostics.</param>
+    /// <param name="factory">
+    /// Optional transport factory. <see langword="null"/> uses
+    /// <see cref="SerialTransportFactory.BuiltIn"/> until <see cref="Initialize"/> finds a
+    /// factory on the machine.
+    /// </param>
+    public PocketSerialCard(PocketSerialConfig config, ILogger? logger, ISerialTransportFactory? factory)
     {
         ArgumentNullException.ThrowIfNull(config);
         this.config = Normalize(config.Clone());
         this.logger = logger?.ForContext<PocketSerialCard>();
+        injectedFactory = factory;
+        transportFactory = factory ?? SerialTransportFactory.BuiltIn;
         acia = new Acia6551(this.config.ExternalBaud);
         acia.IrqStateChanged += OnAciaIrqStateChanged;
         acia.ByteTransmitted += OnByteTransmitted;
+        acia.OutputsChanged += OnAciaOutputsChanged;
         ApplyLineInputs();
         RegisterHandlers();
-        WarnIfUnknownTransport();
+        transport = CreateTransport();
+        StartTransport();
     }
 
     /// <summary>
@@ -133,14 +155,21 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
     public Acia6551 Acia => acia;
 
     /// <summary>
-    /// Gets a value indicating whether the card is using the built-in disconnected byte path.
+    /// Gets the transport owned by this card.
+    /// </summary>
+    public ISerialTransport Transport => transport;
+
+    /// <summary>
+    /// Gets a value indicating whether the card has no live peer.
     /// </summary>
     /// <remarks>
-    /// Until the transport host-service story binds <c>ISerialTransport</c>, every card uses
-    /// this path: transmitted bytes are retained for tests and discarded from a guest peer,
-    /// and received bytes arrive only by <see cref="InjectReceivedByte"/>.
+    /// <c>null</c> and <c>local-ready</c> discard transmitted bytes toward a peer. Received
+    /// bytes on those kinds arrive through <see cref="InjectReceivedByte"/> or
+    /// <see cref="ISerialTransportHost.PostReceive(byte)"/>.
     /// </remarks>
-    public bool UsesDisconnectedPath { get; private init; } = true;
+    public bool UsesDisconnectedPath
+        => string.Equals(transport.Kind, "null", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(transport.Kind, "local-ready", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Gets a value indicating whether the ACIA IRQ flag is set.
@@ -178,6 +207,25 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
     public bool DcdAsserted => dcdAsserted;
 
     /// <summary>
+    /// Gets a value indicating whether modem-side RI is asserted.
+    /// </summary>
+    public bool RiAsserted => riAsserted;
+
+    /// <summary>
+    /// Gets the number of received bytes waiting in the card FIFO.
+    /// </summary>
+    public int ReceiveFifoCount
+    {
+        get
+        {
+            lock (gate)
+            {
+                return receiveFifo.Count + pendingReceives.Count;
+            }
+        }
+    }
+
+    /// <summary>
     /// Gets or sets a value indicating whether the disconnected path retains transmitted bytes.
     /// </summary>
     /// <remarks>
@@ -204,23 +252,42 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
     /// A card configured from <paramref name="cardConfig"/>. A null, non-object, or unreadable value keeps the defaults.
     /// </returns>
     public static PocketSerialCard FromProfileConfig(JsonElement? cardConfig, ILogger? logger = null)
+        => FromProfileConfig(cardConfig, logger, factory: null);
+
+    /// <summary>
+    /// Creates a PocketSerial card from a profile card <c>config</c> object.
+    /// </summary>
+    /// <param name="cardConfig">
+    /// The <c>devices.slots.cards[].config</c> object, or <see langword="null"/> when the profile omits it.
+    /// </param>
+    /// <param name="logger">
+    /// Optional logger for a config object that cannot be read. Null and non-object values are not logged.
+    /// </param>
+    /// <param name="factory">Optional transport factory. Tests inject a factory here.</param>
+    /// <returns>
+    /// A card configured from <paramref name="cardConfig"/>. A null, non-object, or unreadable value keeps the defaults.
+    /// </returns>
+    public static PocketSerialCard FromProfileConfig(
+        JsonElement? cardConfig,
+        ILogger? logger,
+        ISerialTransportFactory? factory)
     {
         if (cardConfig is not { ValueKind: JsonValueKind.Object } element)
         {
-            return new(new PocketSerialConfig(), logger);
+            return new(new PocketSerialConfig(), logger, factory);
         }
 
         try
         {
             PocketSerialConfig parsed = element.Deserialize<PocketSerialConfig>() ?? new();
-            return new(parsed, logger);
+            return new(parsed, logger, factory);
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
         {
             logger?.Warning(
                 ex,
                 "PocketSerial card config could not be read. Using the default serial settings.");
-            return new(new PocketSerialConfig(), logger);
+            return new(new PocketSerialConfig(), logger, factory);
         }
     }
 
@@ -237,10 +304,38 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
         dsrAsserted = dsr;
         dcdAsserted = dcd;
         ApplyLineInputs();
+        TryClockReceive();
+    }
+
+    /// <inheritdoc />
+    public void PostReceive(byte value) => PostReceive(value, parityError: false, framingError: false);
+
+    /// <inheritdoc />
+    public void PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        lock (gate)
+        {
+            pendingReceives.Enqueue(new SerialReceivedByte(value, parityError, framingError, breakCondition));
+        }
+
+        RequestDrain();
+    }
+
+    /// <inheritdoc />
+    public void PostLines(SerialLineState lines)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        lock (gate)
+        {
+            pendingLines = lines;
+        }
+
+        RequestDrain();
     }
 
     /// <summary>
-    /// Injects one received byte through the disconnected receive seam.
+    /// Injects one received byte through the debug receive seam.
     /// </summary>
     /// <param name="value">The received data byte.</param>
     /// <param name="parityError">Whether to report a parity error on this byte.</param>
@@ -264,6 +359,12 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
     public void Initialize(IEventContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        scheduler = context.Scheduler;
+        dispatcher = context as IMachineDispatcher;
+        if (injectedFactory is null && context.GetComponent<ISerialTransportFactory>() is { } machineFactory)
+        {
+            RebindTransport(machineFactory);
+        }
     }
 
     /// <inheritdoc />
@@ -271,6 +372,18 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
 
     /// <inheritdoc />
     public void OnResetAsserted(Cycle cycle) => HardwareReset();
+
+    /// <inheritdoc />
+    public void PowerOnReset()
+    {
+        lock (gate)
+        {
+            pendingReceives.Clear();
+            receiveFifo.Clear();
+            pendingLines = null;
+            drainPosted = false;
+        }
+    }
 
     /// <inheritdoc />
     public void OnResetReleased(Cycle cycle)
@@ -298,7 +411,11 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
         disposed = true;
         acia.IrqStateChanged -= OnAciaIrqStateChanged;
         acia.ByteTransmitted -= OnByteTransmitted;
+        acia.OutputsChanged -= OnAciaOutputsChanged;
+        StopTransport();
+        transport.Dispose();
         transmittedBytes.Clear();
+        PowerOnReset();
         irqPending = false;
     }
 
@@ -380,7 +497,16 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
     }
 
     private byte ReadData(byte offset, in BusAccess context)
-        => acia.ReadData(IsSideEffectFree(in context));
+    {
+        bool sideEffectFree = IsSideEffectFree(in context);
+        byte value = acia.ReadData(sideEffectFree);
+        if (!sideEffectFree)
+        {
+            TryClockReceive();
+        }
+
+        return value;
+    }
 
     private void WriteData(byte offset, byte value, in BusAccess context)
         => acia.WriteData(value, IsSideEffectFree(in context));
@@ -406,6 +532,8 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
         acia.HardwareReset();
         transmittedBytes.Clear();
         ApplyLineInputs();
+        transport.ApplyIdleLines();
+        TryClockReceive();
     }
 
     private void ApplyLineInputs() => acia.SetLineInputs(ctsAsserted, dsrAsserted, dcdAsserted);
@@ -422,18 +550,192 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
         {
             transmittedBytes.Add(value);
         }
+
+        transport.TryEnqueueTransmit(value);
     }
 
-    private void WarnIfUnknownTransport()
+    private void OnAciaOutputsChanged()
     {
-        if (KnownTransportKinds.Contains(config.Transport.Kind))
+        if (!transportStarted)
         {
             return;
         }
 
+        transport.SetDtr(acia.DtrAsserted);
+        transport.SetRts(acia.RtsAsserted);
+        transport.SetBreak(acia.BreakAsserted);
+        TryClockReceive();
+    }
+
+    private ISerialTransport CreateTransport()
+    {
+        if (transportFactory.CanCreate(config.Transport.Kind))
+        {
+            return transportFactory.Create(config);
+        }
+
         logger?.Warning(
-            "PocketSerial transport kind {Kind} is unknown. Using the disconnected byte path.",
+            "PocketSerial transport kind {Kind} is unknown. Using the local-ready transport.",
             config.Transport.Kind);
+        PocketSerialConfig fallback = config.Clone();
+        fallback.Transport.Kind = "local-ready";
+        return transportFactory.CanCreate("local-ready")
+            ? transportFactory.Create(fallback)
+            : SerialTransportFactory.BuiltIn.Create(fallback);
+    }
+
+    private void StartTransport()
+    {
+        transport.Start(this);
+        transportStarted = true;
+        OnAciaOutputsChanged();
+    }
+
+    private void StopTransport()
+    {
+        if (!transportStarted)
+        {
+            return;
+        }
+
+        transportStarted = false;
+        transport.Stop();
+    }
+
+    private void RebindTransport(ISerialTransportFactory factory)
+    {
+        if (ReferenceEquals(transportFactory, factory))
+        {
+            return;
+        }
+
+        StopTransport();
+        transport.Dispose();
+        transportFactory = factory;
+        transport = CreateTransport();
+        StartTransport();
+    }
+
+    private void RequestDrain()
+    {
+        if (scheduler is null)
+        {
+            ApplyPostedWork();
+            return;
+        }
+
+        lock (gate)
+        {
+            if (drainPosted)
+            {
+                return;
+            }
+
+            drainPosted = true;
+        }
+
+        if (dispatcher is null)
+        {
+            Drain();
+            return;
+        }
+
+        dispatcher.Post(Drain);
+    }
+
+    private void Drain()
+    {
+        if (scheduler is null)
+        {
+            ApplyPostedWork();
+            return;
+        }
+
+        scheduler.ScheduleAfter(0, ScheduledEventKind.DeferredWork, 0, _ => ApplyPostedWork(), DeferredWorkTag);
+    }
+
+    private void ApplyPostedWork()
+    {
+        SerialLineState? lines;
+        List<SerialReceivedByte> received;
+        lock (gate)
+        {
+            drainPosted = false;
+            lines = pendingLines;
+            pendingLines = null;
+            received = [.. pendingReceives];
+            pendingReceives.Clear();
+            foreach (SerialReceivedByte item in received)
+            {
+                receiveFifo.Enqueue(item);
+            }
+        }
+
+        if (lines is { } posted)
+        {
+            ApplyModemSideLines(posted);
+        }
+
+        TryClockReceive();
+
+        bool more;
+        lock (gate)
+        {
+            more = pendingReceives.Count > 0 || pendingLines is not null;
+        }
+
+        if (more)
+        {
+            RequestDrain();
+        }
+    }
+
+    private void ApplyModemSideLines(SerialLineState lines)
+    {
+        // Cable and jumper mapping land in the DIP story. Until then, modem-side lines
+        // drive the card pins 1:1, matching the default straight-modem cable.
+        riAsserted = lines.Ri;
+        ctsAsserted = lines.Cts;
+        dsrAsserted = lines.Dsr;
+        dcdAsserted = lines.Dcd;
+        ApplyLineInputs();
+    }
+
+    private void TryClockReceive()
+    {
+        if ((acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
+        {
+            return;
+        }
+
+        SerialReceivedByte next;
+        lock (gate)
+        {
+            if (receiveFifo.Count == 0)
+            {
+                return;
+            }
+
+            next = receiveFifo.Peek();
+        }
+
+        if (next.Break)
+        {
+            acia.ReportIncomingBreak();
+        }
+
+        if (!acia.ReceiveByte(next.Value, next.ParityError, next.FramingError))
+        {
+            return;
+        }
+
+        lock (gate)
+        {
+            if (receiveFifo.Count > 0)
+            {
+                receiveFifo.Dequeue();
+            }
+        }
     }
 
     /// <summary>

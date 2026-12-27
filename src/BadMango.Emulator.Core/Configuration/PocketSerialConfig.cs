@@ -11,9 +11,9 @@ using System.Text.Json.Serialization;
 /// </summary>
 /// <remarks>
 /// Keys and defaults follow the PocketSerial serial-port specification §11.
-/// Later stories read DIP, jumper, cable, firmware, pacing, and transport
-/// settings from this object. Unknown transport kinds are recorded here and
-/// resolved by the card onto the disconnected byte path.
+/// Later stories read DIP, jumper, cable, firmware, and pacing settings from
+/// this object. The card factory resolves <c>transport.kind</c> onto
+/// <c>ISerialTransport</c>. Unknown kinds fall back to <c>local-ready</c>.
 /// </remarks>
 public sealed class PocketSerialConfig
 {

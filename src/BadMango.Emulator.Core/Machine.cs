@@ -673,6 +673,8 @@ public sealed class Machine : IMachine
                     ex.GetType().Name);
             }
         }
+
+        DisposeInstalledSlotCards();
     }
 
     /// <inheritdoc />
@@ -1676,6 +1678,41 @@ public sealed class Machine : IMachine
                 card.DeviceType,
                 card.SlotNumber);
             throw;
+        }
+    }
+
+    private void DisposeInstalledSlotCards()
+    {
+        if (GetComponent<ISlotManager>() is not ISlotManager slotManager)
+        {
+            return;
+        }
+
+        HashSet<object> disposedComponents = new(components, ReferenceEqualityComparer.Instance);
+        foreach (ISlotCard card in slotManager.Slots.Values.ToArray())
+        {
+            if (disposedComponents.Contains(card) || card is not IDisposable disposable)
+            {
+                continue;
+            }
+
+            try
+            {
+                disposable.Dispose();
+            }
+            catch (Exception ex) when (ex is not (
+                OutOfMemoryException
+                or AccessViolationException
+                or InvalidProgramException
+                or BadImageFormatException))
+            {
+                logger.Warning(
+                    ex,
+                    "Disposable slot card {DeviceType} in slot {SlotNumber} threw {ExceptionType} during machine disposal.",
+                    card.DeviceType,
+                    card.SlotNumber,
+                    ex.GetType().Name);
+            }
         }
     }
 
