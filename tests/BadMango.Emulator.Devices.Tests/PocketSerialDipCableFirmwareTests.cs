@@ -245,6 +245,11 @@ public sealed class PocketSerialDipCableFirmwareTests
 
         card.SetModemLines(dsr: true, dcd: true, cts: true, scts: false);
         Assert.That(card.InjectReceivedByte(0x48), Is.False);
+
+        card.SetModemLines(dsr: true, dcd: true, cts: true, scts: true);
+        card.SetModemLines(dsr: true, dcd: true, cts: false);
+        Assert.That(card.DcdAsserted, Is.True);
+        Assert.That(card.InjectReceivedByte(0x49), Is.True);
     }
 
     /// <summary>
@@ -261,6 +266,8 @@ public sealed class PocketSerialDipCableFirmwareTests
         Assert.Multiple(() =>
         {
             Assert.That(card.FirmwareMode, Is.EqualTo("stub"));
+            Assert.That(rom.Read8(0x00, in access), Is.EqualTo(0x80));
+            Assert.That(rom.Read8(0x01, in access), Is.EqualTo(0x10));
             Assert.That(rom.Read8(0x05, in access), Is.EqualTo(0x38));
             Assert.That(rom.Read8(0x07, in access), Is.EqualTo(0x18));
             Assert.That(rom.Read8(0x0B, in access), Is.EqualTo(0x01));
@@ -402,6 +409,16 @@ public sealed class PocketSerialDipCableFirmwareTests
             Assert.That(cpu.Registers.A.GetByte(), Is.EqualTo(0x33));
             Assert.That(cpu.Registers.X.GetByte(), Is.EqualTo(0));
         });
+
+        TrapResult emptyRead = registry.TryExecute(0xC282, cpu, machine.Bus, machine);
+        Assert.That(emptyRead.ReturnAddress, Is.EqualTo(0xC282u));
+
+        card.SetModemLines(dsr: true, dcd: true, cts: false);
+        cpu.Registers.A.SetByte(0x11);
+        registry.TryExecute(0xC284, cpu, machine.Bus, machine);
+        cpu.Registers.A.SetByte(0x22);
+        TrapResult blockedWrite = registry.TryExecute(0xC284, cpu, machine.Bus, machine);
+        Assert.That(blockedWrite.ReturnAddress, Is.EqualTo(0xC284u));
     }
 
     /// <summary>

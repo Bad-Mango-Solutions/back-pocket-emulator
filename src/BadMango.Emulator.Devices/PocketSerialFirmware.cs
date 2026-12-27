@@ -295,6 +295,11 @@ internal sealed class PocketSerialFirmware
         ArgumentNullException.ThrowIfNull(cpu);
         ArgumentNullException.ThrowIfNull(bus);
         ArgumentNullException.ThrowIfNull(context);
+        if ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) == 0)
+        {
+            return Retry(PocketSerialRom.ReadEntryOffset);
+        }
+
         cpu.Registers.A.SetByte(card.Acia.ReadData(sideEffectFree: false));
         cpu.Registers.X.SetByte(0);
         return TrapResult.Success(new Cycle(TrapCycles));
@@ -305,10 +310,20 @@ internal sealed class PocketSerialFirmware
         ArgumentNullException.ThrowIfNull(cpu);
         ArgumentNullException.ThrowIfNull(bus);
         ArgumentNullException.ThrowIfNull(context);
+        if ((card.Acia.PeekStatus() & Acia6551.StatusTdre) == 0)
+        {
+            return Retry(PocketSerialRom.WriteEntryOffset);
+        }
+
         card.Acia.WriteData(cpu.Registers.A.GetByte(), sideEffectFree: false);
         cpu.Registers.X.SetByte(0);
         return TrapResult.Success(new Cycle(TrapCycles));
     }
+
+    private TrapResult Retry(byte entryOffset)
+        => TrapResult.SuccessWithRedirect(
+            new Cycle(TrapCycles),
+            0xC000u + ((uint)slotNumber << 8) + entryOffset);
 
     private TrapResult HandleStatus(ICpu cpu, IMemoryBus bus, IEventContext context)
     {

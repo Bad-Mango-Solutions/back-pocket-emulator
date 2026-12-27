@@ -335,7 +335,7 @@ public sealed class PocketSerialCard : ISlotCard, IResetReceiver, IDisposable
             Dcd: dcd,
             Cts: cts,
             Ri: ri,
-            Scts: scts ?? cts,
+            Scts: scts ?? modemLines.Scts,
             FarEndDtr: farEndDtr ?? modemLines.FarEndDtr,
             FarEndRts: farEndRts ?? modemLines.FarEndRts);
         ApplyMappedLines();

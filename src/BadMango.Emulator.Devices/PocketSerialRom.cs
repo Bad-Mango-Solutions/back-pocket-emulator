@@ -44,6 +44,7 @@ public sealed class PocketSerialRom : IBusTarget
 
     private const byte NopInstruction = 0xEA;
     private const byte RtsInstruction = 0x60;
+    private const byte BraInstruction = 0x80;
     private readonly byte[] romData;
 
     /// <summary>
@@ -80,6 +81,10 @@ public sealed class PocketSerialRom : IBusTarget
     {
         byte[] rom = new byte[RomSize];
         Array.Fill(rom, NopInstruction);
+
+        // BRA past the Pascal identification table so $Cn00 entry reaches the NOP slide.
+        rom[0x00] = BraInstruction;
+        rom[0x01] = 0x10;
         rom[0x05] = 0x38;
         rom[0x07] = 0x18;
         rom[0x0B] = 0x01;
