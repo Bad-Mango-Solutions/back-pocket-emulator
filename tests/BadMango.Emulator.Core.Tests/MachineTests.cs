@@ -1127,10 +1127,10 @@ public class MachineTests
     /// Verifies that throttling slows execution when clock speed is set.
     /// </summary>
     /// <remarks>
-    /// This test configures a very low clock speed so that 10,000 cycles
-    /// (the yield interval) should take significant wall-clock time. It then
-    /// verifies that execution completes in a time range consistent with
-    /// throttling rather than running flat-out.
+    /// This test configures a very low clock speed so that each paced slice
+    /// takes significant wall-clock time. It then verifies that execution
+    /// completes in a time range consistent with throttling rather than
+    /// running flat-out.
     /// </remarks>
     /// <returns>A task that represents the asynchronous operation of the test.</returns>
     [Test]
@@ -1205,6 +1205,66 @@ public class MachineTests
 
         // Without throttling, we should execute a very large number of steps
         Assert.That(stepCount, Is.GreaterThan(1000), "Without throttling, step count should be high");
+    }
+
+    /// <summary>
+    /// RunAsync yields back to the caller while the machine is still running, matching resume.
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation of the test.</returns>
+    [Test]
+    [CancelAfter(5000)]
+    public async Task RunAsync_Throttled_ReturnsToCallerWhileRunning()
+    {
+        var mockCpu = CreateMockCpu();
+        mockCpu.Setup(c => c.Step()).Returns(new CpuStepResult(CpuRunState.Running, 100));
+        var machine = CreateTestMachine(mockCpu);
+        machine.ClockSpeedHz = 1_020_484;
+
+        Task runTask = machine.RunAsync();
+        Assert.That(runTask.IsCompleted, Is.False, "RunAsync must hand off instead of spinning on the caller.");
+        Assert.That(machine.State, Is.EqualTo(MachineState.Running));
+
+        machine.Pause();
+        await runTask;
+        Assert.That(machine.State, Is.EqualTo(MachineState.Paused));
+    }
+
+    /// <summary>
+    /// Switching to unthrottled execution aborts an in-progress pacing wait.
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation of the test.</returns>
+    [Test]
+    [CancelAfter(5000)]
+    public async Task RunAsync_ClockSpeedChangeToUnthrottled_DoesNotHoldStaleDeadline()
+    {
+        var mockCpu = CreateMockCpu();
+        int stepCount = 0;
+        mockCpu.Setup(c => c.Step()).Returns(() =>
+        {
+            stepCount++;
+            return new CpuStepResult(CpuRunState.Running, 2);
+        });
+
+        var machine = CreateTestMachine(mockCpu);
+        machine.ClockSpeedHz = 1;
+
+        Task runTask = machine.RunAsync();
+        await Task.Delay(30);
+        int stepsWhileSlow = stepCount;
+        machine.ClockSpeedHz = 0;
+        await Task.Delay(40);
+        int stepsAfterUnthrottled = stepCount;
+        machine.Pause();
+        await runTask;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stepsWhileSlow, Is.LessThan(50), "1 Hz pacing should keep the step count low.");
+            Assert.That(
+                stepsAfterUnthrottled,
+                Is.GreaterThan(stepsWhileSlow + 100),
+                "Clearing ClockSpeedHz should abort the old deadline and run unthrottled.");
+        });
     }
 
     private static Machine CreateTestMachine(Mock<ICpu>? mockCpu = null, ILogger? logger = null)

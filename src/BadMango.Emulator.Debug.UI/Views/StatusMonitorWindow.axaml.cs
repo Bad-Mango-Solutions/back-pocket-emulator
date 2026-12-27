@@ -253,7 +253,9 @@ public partial class StatusMonitorWindow : Window
         CyclesText.Text = FormatNumber(statsProvider.TotalCycles);
         ActualMHzText.Text = $"{statsProvider.ActualMHz:F3}";
         IpsText.Text = FormatNumber((ulong)statsProvider.InstructionsPerSecond);
-        TargetMHzText.Text = $"{statsProvider.TargetMHz:F3}";
+        TargetMHzText.Text = statsProvider.TargetMHz > 0
+            ? $"{statsProvider.TargetMHz:F3}"
+            : "Max";
         CpiText.Text = $"{statsProvider.AverageCyclesPerInstruction:F1}";
         CpuLoadText.Text = $"{statsProvider.CpuUtilization:F0}%";
 

@@ -48,9 +48,9 @@ using Serilog;
 public sealed class Machine : IMachine
 {
     /// <summary>
-    /// Interval in cycles between yield points for async execution.
+    /// Interval in cycles between yield points for unthrottled async execution.
     /// </summary>
-    private const int YieldIntervalCycles = 10000;
+    private const int YieldIntervalCycles = CyclePacer.UnthrottledSliceCycles;
 
     /// <summary>
     /// The signal-bus source id the machine uses for its own RESET source (<see cref="Reset"/>).
@@ -156,6 +156,12 @@ public sealed class Machine : IMachine
     private Action? pendingResetReleaseAction;
 
     private int disposeState;
+
+    /// <summary>
+    /// Clock rate captured for the in-progress pacer wait. A mismatch aborts the wait so a
+    /// runtime <see cref="ClockSpeedHz"/> change can rebase without sitting on a stale deadline.
+    /// </summary>
+    private long paceWaitClockHz;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="Machine"/> class.
@@ -349,7 +355,7 @@ public sealed class Machine : IMachine
         {
             try
             {
-                while (RunSlice(out _) != SliceOutcome.Exit)
+                while (RunSlice(YieldIntervalCycles, out _) != SliceOutcome.Exit)
                 {
                     // Run() is synchronous: no yielding or throttling between slices.
                 }
@@ -1125,14 +1131,16 @@ public sealed class Machine : IMachine
     /// <para>
     /// When <see cref="ClockSpeedHz"/> is set to a positive value, the loop paces
     /// CPU execution so that emulated cycles match wall-clock time at the configured
-    /// clock rate. For example, at 1,020,484 Hz (Apple IIe speed), the loop ensures
+    /// clock rate. For example, at 1,020,484 Hz (stock Pocket2e speed), the loop ensures
     /// that 1,020,484 emulated cycles elapse per second of real time.
     /// </para>
     /// <para>
-    /// Throttling uses a <see cref="Stopwatch"/> to measure elapsed wall-clock time
-    /// and inserts delays when the CPU runs ahead of real time. The delay is applied
-    /// at each yield point (every <see cref="YieldIntervalCycles"/> cycles), providing
-    /// smooth pacing without excessive timer overhead.
+    /// Throttling uses <see cref="CyclePacer"/>: about 1 ms guest-time slices, a pacing
+    /// window that rebases when <see cref="ClockSpeedHz"/> changes, and a hybrid waiter
+    /// that coarse-sleeps only when the remainder exceeds OS timer granularity and then
+    /// finishes with a high-resolution yield/spin tail. Unthrottled execution
+    /// (<see cref="ClockSpeedHz"/> of 0) skips waiting and yields every
+    /// <see cref="YieldIntervalCycles"/> cycles.
     /// </para>
     /// <para>
     /// Instructions run in synchronous slices (<see cref="RunSlice"/>) that mark the thread as
@@ -1144,12 +1152,14 @@ public sealed class Machine : IMachine
     {
         try
         {
-            var throttleStopwatch = Stopwatch.StartNew();
-            long throttleCycleBase = 0;
+            var pacer = new CyclePacer();
+            Func<bool> shouldContinue = ContinuePaceWait;
 
             while (!cancellationToken.IsCancellationRequested)
             {
-                var outcome = RunSlice(out long sliceCycles);
+                long clockSpeed = ClockSpeedHz;
+                int sliceBudget = CyclePacer.ComputeSliceCycleBudget(clockSpeed);
+                var outcome = RunSlice(sliceBudget, out long sliceCycles);
                 if (outcome == SliceOutcome.Exit)
                 {
                     break;
@@ -1162,33 +1172,13 @@ public sealed class Machine : IMachine
                     continue;
                 }
 
-                // Yield periodically to keep the caller responsive
-                throttleCycleBase += sliceCycles;
+                clockSpeed = ClockSpeedHz;
+                paceWaitClockHz = clockSpeed;
+                await pacer.PaceAsync(sliceCycles, clockSpeed, shouldContinue, cancellationToken)
+                    .ConfigureAwait(false);
 
-                // Apply throttling if a clock speed is configured
-                long clockSpeed = ClockSpeedHz;
-                if (clockSpeed > 0)
-                {
-                    // Calculate how many milliseconds should have elapsed for the
-                    // cycles we've executed since the throttle window started
-                    double expectedMs = throttleCycleBase * 1000.0 / clockSpeed;
-                    double actualMs = throttleStopwatch.Elapsed.TotalMilliseconds;
-                    double aheadMs = expectedMs - actualMs;
-
-                    if (aheadMs >= 1.0)
-                    {
-                        // CPU is ahead of real time — delay to catch up
-                        await Task.Delay((int)aheadMs, cancellationToken).ConfigureAwait(false);
-                    }
-                    else if (aheadMs < -100.0)
-                    {
-                        // CPU fell significantly behind (e.g., debugger pause, GC stall).
-                        // Reset the throttle window to avoid a burst of catch-up cycles.
-                        throttleStopwatch.Restart();
-                        throttleCycleBase = 0;
-                    }
-                }
-
+                // Always hand off asynchronously so ResumeAsync/RunAsync return to the caller
+                // even when the pacer wait itself completed by spinning on this thread.
                 await Task.Yield();
             }
 
@@ -1217,12 +1207,27 @@ public sealed class Machine : IMachine
     }
 
     /// <summary>
+    /// Returns <see langword="true"/> while the run loop should keep waiting in the pacer.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when the machine is still running, the CPU has not been asked to stop,
+    /// and <see cref="ClockSpeedHz"/> still matches the rate this wait was started with.
+    /// </returns>
+    private bool ContinuePaceWait()
+    {
+        return state == MachineState.Running
+            && !Cpu.IsStopRequested
+            && ClockSpeedHz == paceWaitClockHz;
+    }
+
+    /// <summary>
     /// Runs instructions on the calling thread until the slice budget is used, the CPU idles in
     /// WAI with nothing scheduled, or the loop must exit.
     /// </summary>
+    /// <param name="cycleBudget">The maximum instruction cycles to consume in this slice.</param>
     /// <param name="cycles">The cycles consumed by instructions in this slice.</param>
     /// <returns>Why the slice ended.</returns>
-    private SliceOutcome RunSlice(out long cycles)
+    private SliceOutcome RunSlice(int cycleBudget, out long cycles)
     {
         cycles = 0;
         var previous = executingMachine;
@@ -1267,7 +1272,7 @@ public sealed class Machine : IMachine
                 }
 
                 cycles += (long)result.CyclesConsumed.Value;
-                if (cycles >= YieldIntervalCycles)
+                if (cycles >= cycleBudget)
                 {
                     return SliceOutcome.Yield;
                 }
