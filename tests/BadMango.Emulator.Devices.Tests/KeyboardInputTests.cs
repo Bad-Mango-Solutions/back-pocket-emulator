@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 
@@ -396,6 +397,247 @@ public sealed class KeyboardInputTests
     }
 
     /// <summary>
+    /// Verifies that a rapid live burst is delivered in order when the guest polls
+    /// <c>$C000</c> and clears the strobe through <c>$C010</c>.
+    /// </summary>
+    [Test]
+    public void LiveKeys_RapidBurst_GuestPollingDeliversEveryKeyInOrder()
+    {
+        var harness = CreateKeyboard();
+        KeyboardKey[] keys = [KeyboardKey.A, KeyboardKey.B, KeyboardKey.C, KeyboardKey.D];
+
+        foreach (KeyboardKey key in keys)
+        {
+            harness.Input.KeyDown(key, KeyboardModifiers.None);
+            harness.Input.KeyUp(key, KeyboardModifiers.None);
+        }
+
+        harness.Scheduler.DispatchDue();
+
+        var received = new List<byte>();
+        for (int i = 0; i < keys.Length; i++)
+        {
+            Assert.That(harness.Keyboard.KeyData & 0x80, Is.Not.Zero, $"Key {keys[i]} must latch before the guest reads it");
+            received.Add((byte)(ReadC000(harness) & 0x7F));
+            _ = ReadC010(harness);
+            harness.Scheduler.Advance(PollCycles);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(received, Is.EqualTo(new byte[] { (byte)'a', (byte)'b', (byte)'c', (byte)'d' }));
+            Assert.That(harness.Input.Journal.Count(entry => entry.Event.Kind == InputEventKind.KeyDown), Is.EqualTo(keys.Length));
+            Assert.That(harness.Keyboard.HasKeyDown, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Verifies that a later live key-down does not overwrite an unread <c>$C000</c> strobe.
+    /// </summary>
+    [Test]
+    public void LiveKeys_UnreadStrobe_DoesNotOverwriteLatchedKey()
+    {
+        var harness = CreateKeyboard();
+        harness.Input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+        harness.Input.KeyDown(KeyboardKey.B, KeyboardModifiers.None);
+        harness.Scheduler.DispatchDue();
+
+        byte first = ReadC000(harness);
+        harness.Scheduler.Advance(PollCycles);
+        byte stillFirst = ReadC000(harness);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.EqualTo((byte)('a' | 0x80)));
+            Assert.That(stillFirst, Is.EqualTo((byte)('a' | 0x80)), "B must wait while A's strobe is unread");
+            Assert.That(harness.Input.Journal.Count(entry => entry.Event.Kind == InputEventKind.KeyDown), Is.EqualTo(1));
+        });
+
+        _ = ReadC010(harness);
+        harness.Scheduler.Advance(PollCycles);
+
+        Assert.That(ReadC000(harness), Is.EqualTo((byte)('b' | 0x80)));
+    }
+
+    /// <summary>
+    /// Verifies that modifier and Reset key-downs apply immediately while a character strobe
+    /// is unread, because they do not overwrite the <c>$C000</c> latch.
+    /// </summary>
+    [Test]
+    public void LiveKeys_UnreadStrobe_ModifierAndResetApplyImmediately()
+    {
+        var harness = CreateKeyboard();
+        harness.Input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+        harness.Scheduler.DispatchDue();
+        Assume.That(ReadC000(harness), Is.EqualTo((byte)('a' | 0x80)));
+
+        harness.Input.KeyDown(KeyboardKey.LeftShift, KeyboardModifiers.Shift);
+        harness.Input.KeyDown(KeyboardKey.Reset, KeyboardModifiers.Control);
+        harness.Scheduler.DispatchDue();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ReadC000(harness), Is.EqualTo((byte)('a' | 0x80)), "The unread A latch stays in place");
+            Assert.That(harness.Keyboard.Modifiers, Is.EqualTo(KeyboardModifiers.Control));
+            Assert.That(harness.Input.Journal.Any(entry => entry.Event.Kind == InputEventKind.KeyDown && entry.Event.Key == KeyboardKey.LeftShift), Is.True);
+            Assert.That(harness.Input.Journal.Any(entry => entry.Event.Kind == InputEventKind.KeyDown && entry.Event.Key == KeyboardKey.Reset), Is.True);
+        });
+    }
+
+    /// <summary>
+    /// Verifies that a guest that never reads <c>$C000</c>/<c>$C010</c> does not wedge the
+    /// live queue: after the bounded wait the next key is applied, and extra key-downs
+    /// past the FIFO cap are dropped.
+    /// </summary>
+    [Test]
+    public void LiveKeys_GuestNotPolling_BoundedWaitAndQueueCap()
+    {
+        var harness = CreateKeyboard();
+        harness.Input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+        harness.Input.KeyDown(KeyboardKey.B, KeyboardModifiers.None);
+        harness.Scheduler.DispatchDue();
+
+        Assert.That(ReadC000(harness), Is.EqualTo((byte)('a' | 0x80)));
+
+        ulong maxWaitCycles = MillisecondsToCycles(KeyboardInput.LiveStrobeWaitMaxMs);
+        harness.Scheduler.Advance(maxWaitCycles - 1);
+        Assert.That(ReadC000(harness) & 0x7F, Is.EqualTo((byte)'a'), "B must still wait before the max-wait bound");
+
+        harness.Scheduler.Advance(1);
+        Assert.That(ReadC000(harness), Is.EqualTo((byte)('b' | 0x80)), "After the bound, B overwrites the unread latch");
+
+        var capped = CreateKeyboard();
+        for (int i = 0; i < KeyboardInput.MaxPendingEvents; i++)
+        {
+            capped.Input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+        }
+
+        for (int i = 0; i < 8; i++)
+        {
+            capped.Input.KeyDown(KeyboardKey.B, KeyboardModifiers.None);
+        }
+
+        capped.Input.KeyUp(KeyboardKey.A, KeyboardModifiers.None);
+        capped.Scheduler.DispatchDue();
+        capped.Scheduler.Advance(MillisecondsToCycles(KeyboardInput.LiveStrobeWaitMaxMs) * (ulong)(KeyboardInput.MaxPendingEvents + 2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(capped.Input.Journal.Count(entry => entry.Event.Kind == InputEventKind.KeyDown && entry.Event.Key == KeyboardKey.A), Is.EqualTo(1));
+            Assert.That(capped.Input.Journal.Any(entry => entry.Event.Kind == InputEventKind.KeyDown && entry.Event.Key == KeyboardKey.B), Is.False, "Key-downs past the FIFO cap are dropped");
+            Assert.That(capped.Input.Journal.Count(entry => entry.Event.Kind == InputEventKind.KeyUp && entry.Event.Key == KeyboardKey.A), Is.EqualTo(1), "A key-up still enqueues when the FIFO is at its cap");
+        });
+    }
+
+    /// <summary>
+    /// Verifies that alternating live down/up pairs cannot grow the pending FIFO without bound
+    /// while the machine has not yet applied the queue.
+    /// </summary>
+    [Test]
+    public void LiveKeys_AlternatingDownUp_DoesNotGrowQueueWithoutBound()
+    {
+        var harness = CreateKeyboard();
+        for (int i = 0; i < 200; i++)
+        {
+            harness.Input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+            harness.Input.KeyUp(KeyboardKey.A, KeyboardModifiers.None);
+            Assert.That(harness.Input.PendingCount, Is.LessThanOrEqualTo(KeyboardInput.MaxPendingEventsHard));
+        }
+
+        Assert.That(harness.Input.PendingCount, Is.LessThanOrEqualTo(KeyboardInput.MaxPendingEventsHard));
+
+        harness.Scheduler.DispatchDue();
+        harness.Scheduler.Advance(MillisecondsToCycles(KeyboardInput.LiveStrobeWaitMaxMs) * 4);
+
+        Assert.That(harness.Keyboard.HasKeyDown, Is.False, "The final release must still reach the keyboard");
+    }
+
+    /// <summary>
+    /// Verifies live key-down, key-up, and <c>$C010</c> AKD ordering, including a second key
+    /// pressed while the first is still held.
+    /// </summary>
+    [Test]
+    public void LiveKeys_DownUpAndAkd_FollowHeldKeyOrder()
+    {
+        var harness = CreateKeyboard();
+        harness.Input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+        harness.Scheduler.DispatchDue();
+
+        byte heldA = ReadC010(harness);
+        Assert.That(heldA, Is.EqualTo((byte)('a' | 0x80)), "AKD and ASCII while A is down");
+
+        harness.Input.KeyDown(KeyboardKey.LeftShift, KeyboardModifiers.Shift);
+        harness.Input.KeyDown(KeyboardKey.B, KeyboardModifiers.Shift);
+        harness.Scheduler.DispatchDue();
+        harness.Scheduler.Advance(PollCycles);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ReadC000(harness), Is.EqualTo((byte)('B' | 0x80)));
+            Assert.That(harness.Keyboard.HasKeyDown, Is.True);
+            Assert.That(harness.Keyboard.Modifiers, Is.EqualTo(KeyboardModifiers.Shift));
+        });
+
+        harness.Input.KeyUp(KeyboardKey.A, KeyboardModifiers.Shift);
+        harness.Scheduler.DispatchDue();
+        Assert.That(harness.Keyboard.HasKeyDown, Is.True, "B is still held");
+
+        harness.Input.KeyUp(KeyboardKey.B, KeyboardModifiers.Shift);
+        harness.Input.KeyUp(KeyboardKey.LeftShift, KeyboardModifiers.None);
+        harness.Scheduler.DispatchDue();
+
+        byte released = ReadC010(harness);
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Keyboard.HasKeyDown, Is.False);
+            Assert.That(released & 0x80, Is.Zero, "AKD drops after the last matrix key is released");
+            Assert.That(harness.Keyboard.Modifiers, Is.EqualTo(KeyboardModifiers.None));
+        });
+    }
+
+    /// <summary>
+    /// Verifies that host auto-repeat is ignored, and that a later press after a missed
+    /// key-up is delivered once the host-clock recovery gap has elapsed.
+    /// </summary>
+    [Test]
+    public void LiveKeys_MissedKeyUp_RecoversAfterHostClockGap()
+    {
+        long hostMs = 0;
+        var keyboard = new AppleIIeKeyboard();
+        var io = new IOPageDispatcher();
+        keyboard.RegisterHandlers(io);
+        var scheduler = new ManualScheduler();
+        var input = new KeyboardInput(keyboard, scheduler, new InlineDispatcher(), CpuClockHz, () => hostMs);
+
+        input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+        scheduler.DispatchDue();
+        Assume.That(keyboard.KeyData, Is.EqualTo((byte)('a' | 0x80)));
+
+        hostMs = 40;
+        input.KeyDown(KeyboardKey.A, KeyboardModifiers.Shift);
+        scheduler.DispatchDue();
+        Assert.That(input.Journal.Count(entry => entry.Event.Kind == InputEventKind.KeyDown), Is.EqualTo(1), "A short-gap repeat is ignored");
+
+        _ = io.Read(0x10, CreateBusAccess());
+        hostMs = 40 + KeyboardInput.MissedKeyUpRecoveryMs;
+        input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+        scheduler.DispatchDue();
+        scheduler.Advance(PollCycles);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(input.Journal.Count(entry => entry.Event.Kind == InputEventKind.KeyDown), Is.EqualTo(2));
+            Assert.That(input.Journal.Count(entry => entry.Event.Kind == InputEventKind.KeyUp), Is.EqualTo(1), "Recovery synthesizes the missed key-up");
+            Assert.That(keyboard.KeyData, Is.EqualTo((byte)('a' | 0x80)));
+            Assert.That(keyboard.HasKeyDown, Is.True);
+        });
+
+        input.KeyUp(KeyboardKey.A, KeyboardModifiers.None);
+        scheduler.DispatchDue();
+        Assert.That(keyboard.HasKeyDown, Is.False);
+    }
+
+    /// <summary>
     /// Verifies that a null dispatcher still applies the batch through deferred work.
     /// </summary>
     [Test]
@@ -432,6 +674,40 @@ public sealed class KeyboardInputTests
         return (input, sink, scheduler);
     }
 
+    private static (KeyboardInput Input, AppleIIeKeyboard Keyboard, IOPageDispatcher Io, ManualScheduler Scheduler) CreateKeyboard()
+    {
+        var keyboard = new AppleIIeKeyboard { AutoRepeat = false };
+        var io = new IOPageDispatcher();
+        keyboard.RegisterHandlers(io);
+        var scheduler = new ManualScheduler();
+        var input = new KeyboardInput(keyboard, scheduler, new InlineDispatcher(), CpuClockHz);
+        return (input, keyboard, io, scheduler);
+    }
+
+    private static byte ReadC000((KeyboardInput Input, AppleIIeKeyboard Keyboard, IOPageDispatcher Io, ManualScheduler Scheduler) harness) =>
+        harness.Io.Read(0x00, CreateBusAccess());
+
+    private static byte ReadC010((KeyboardInput Input, AppleIIeKeyboard Keyboard, IOPageDispatcher Io, ManualScheduler Scheduler) harness) =>
+        harness.Io.Read(0x10, CreateBusAccess());
+
+    private static BusAccess CreateBusAccess() =>
+        new(
+            Address: 0xC000,
+            Value: 0,
+            WidthBits: 8,
+            Mode: BusAccessMode.Decomposed,
+            EmulationFlag: true,
+            Intent: AccessIntent.DataRead,
+            SourceId: 0,
+            Cycle: 0,
+            Flags: AccessFlags.None);
+
+    private static ulong MillisecondsToCycles(int milliseconds)
+    {
+        long cycles = (long)(milliseconds * CpuClockHz / 1000.0);
+        return cycles < 1 ? 1UL : (ulong)cycles;
+    }
+
     private sealed class FakeSink : IHostKeyboardSink
     {
         public List<Call> Calls { get; } = [];
@@ -443,6 +719,8 @@ public sealed class KeyboardInputTests
         public bool Ready { get; set; } = true;
 
         public bool IsReadyForTypedKey => Ready;
+
+        public bool LatchesHostKeyDown(KeyboardKey key, KeyboardModifiers keyModifiers) => CountsAsHeld(key);
 
         public void OnHostKeyDown(KeyboardKey key, KeyboardModifiers modifiers)
         {

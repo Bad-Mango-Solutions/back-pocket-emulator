@@ -228,6 +228,34 @@ public sealed class KeyboardMachineTests
     }
 
     /// <summary>
+    /// Verifies that a rapid live burst queued before the guest runs is delivered in order
+    /// once the polling loop reads <c>$C000</c> and clears the strobe through <c>$C010</c>.
+    /// </summary>
+    [Test]
+    public void KeyboardKeys_RapidLiveBurst_PollingLoopReceivesEveryKeyInOrder()
+    {
+        (IMachine machine, _) = CreateAutoRepeatMachine(autoRepeat: false);
+        InstallPollingLoop(machine);
+        IKeyboardInput input = RequireInput(machine);
+
+        input.KeyDown(KeyboardKey.A, KeyboardModifiers.None);
+        input.KeyUp(KeyboardKey.A, KeyboardModifiers.None);
+        input.KeyDown(KeyboardKey.B, KeyboardModifiers.None);
+        input.KeyUp(KeyboardKey.B, KeyboardModifiers.None);
+        input.KeyDown(KeyboardKey.C, KeyboardModifiers.None);
+        input.KeyUp(KeyboardKey.C, KeyboardModifiers.None);
+        machine.Scheduler.DispatchDue();
+
+        bool received = StepUntil(machine, () => BufferCount(machine) == 3, maxCycles: 200_000);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(received, Is.True, "The polling loop must observe every live key in the burst");
+            Assert.That(ReadBuffer(machine), Is.EqualTo("abc"));
+        });
+    }
+
+    /// <summary>
     /// Verifies Caps Lock through the host-key path: letters are uppercase, Shift with Caps Lock
     /// gives lowercase (current PC-style rule), and digits ignore Caps Lock.
     /// </summary>

@@ -15,6 +15,17 @@ public interface IHostKeyboardSink
     bool IsReadyForTypedKey { get; }
 
     /// <summary>
+    /// Returns whether a host key-down writes the character latch.
+    /// </summary>
+    /// <param name="key">The shared keyboard key.</param>
+    /// <param name="keyModifiers">The full modifier snapshot.</param>
+    /// <returns>
+    /// <see langword="true"/> when the key-down latches a code and sets the strobe;
+    /// <see langword="false"/> for modifiers, Reset, Power, and other keys that do not overwrite <c>$C000</c>.
+    /// </returns>
+    bool LatchesHostKeyDown(KeyboardKey key, KeyboardModifiers keyModifiers);
+
+    /// <summary>
     /// Applies a host key down event to the device.
     /// </summary>
     /// <param name="key">The shared keyboard key.</param>
