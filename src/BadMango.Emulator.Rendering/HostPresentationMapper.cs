@@ -26,8 +26,6 @@ public sealed class HostPresentationMapper
     private UnmanagedByteMemory.ArrayViewManager<uint>? framePixels;
     private ICompositeSignal? compositeSource;
     private HostCompositeSignal? compositeHost;
-    private IRgbSignal? rgbSource;
-    private HostMappedSample? rgbMapped;
 
     /// <summary>
     /// Wraps a leased composite signal. Repeated wraps of the same publication reuse the cached record.
@@ -70,14 +68,6 @@ public sealed class HostPresentationMapper
     public HostMappedSample WrapRgb(IRgbSignal signal)
     {
         ArgumentNullException.ThrowIfNull(signal);
-        if (ReferenceEquals(rgbSource, signal)
-            && rgbMapped is not null
-            && rgbMapped.Sample.Sequence == signal.Sequence
-            && rgbMapped.Sample.Cycle == signal.Cycle)
-        {
-            return rgbMapped;
-        }
-
         ReadOnlyMemory<byte> bgra = UnmanagedByteMemory.AsBytes(signal.Pixels, ref rgbPixels);
         HostRgbSignal host;
         PackedBufferLease? owned = null;
@@ -126,11 +116,9 @@ public sealed class HostPresentationMapper
                 signal.PixelAspectY);
         }
 
-        rgbSource = signal;
-        rgbMapped = new HostMappedSample(
+        return new HostMappedSample(
             new HostPresentationSample(HostVideoKind.Rgb, signal.Sequence, signal.Cycle, null, null, HostPresentationDefaults.RgbOutputName, host),
             owned);
-        return rgbMapped;
     }
 
     /// <summary>

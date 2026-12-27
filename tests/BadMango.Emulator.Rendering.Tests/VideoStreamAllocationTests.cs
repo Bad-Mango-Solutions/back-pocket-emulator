@@ -142,6 +142,23 @@ public sealed class VideoStreamAllocationTests
         Assert.That(mappedSecond.Sample.RgbSignal!.HiResPalette.Span[0], Is.EqualTo(0));
     }
 
+    /// <summary>
+    /// Re-wrapping the same RGB signal after disposing the prior sample returns a fresh, valid sample.
+    /// </summary>
+    [Test]
+    public void WrapRgb_AfterDispose_RewrappingSameSignalReturnsFreshSample()
+    {
+        RgbSignal signal = BuildRgb(textOn: true, palette: 1);
+        var mapper = new HostPresentationMapper();
+        HostMappedSample first = mapper.WrapRgb(signal);
+        first.Dispose();
+
+        using HostMappedSample second = mapper.WrapRgb(signal);
+        Assert.That(second, Is.Not.SameAs(first));
+        Assert.That(second.Sample.RgbSignal!.HiResPalette.Span[0], Is.EqualTo(1));
+        Assert.That(second.Sample.RgbSignal.TextFetches.Span[0], Is.EqualTo(0xFF));
+    }
+
     private static RgbSignal BuildRgb(bool textOn, byte palette)
     {
         var signal = new RgbSignal();
