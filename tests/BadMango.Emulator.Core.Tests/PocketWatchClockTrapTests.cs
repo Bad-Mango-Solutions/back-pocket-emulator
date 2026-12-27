@@ -24,9 +24,11 @@ public class PocketWatchClockTrapTests
 {
     private const ushort ProgramAddress = 0x0300;
     private const ushort TimeBuffer = 0x0200;
-    private const int TimeLength = 14;
+    private const int TimeLength = 17;
     private const string FrozenInstant = "1986-06-15T10:30:00";
-    private const string ExpectedTime = "06,00,15,10,30";
+    private const string ExpectedTime = "06,00,15,10,30,00";
+    private const ushort DateLo = 0xBF90;
+    private const ushort TimeLo = 0xBF92;
     private const byte ReadEntry = 0x08;
     private const byte WriteEntry = 0x0B;
 
@@ -89,7 +91,8 @@ public class PocketWatchClockTrapTests
         {
             Assert.That(cpu.GetPC(), Is.EqualTo(0x0306u), "READ trap should return like RTS.");
             Assert.That(ReadAscii(cpu, TimeBuffer, TimeLength), Is.EqualTo(ExpectedTime));
-            Assert.That(cpu.Read8(TimeBuffer + TimeLength), Is.EqualTo(0x11), "The trap should write only the 14-byte string.");
+            AssertHighBitTimeString(cpu);
+            Assert.That(cpu.Read8(TimeBuffer + TimeLength), Is.EqualTo(0x11), "The trap should write only the 17-byte string.");
         });
     }
 
@@ -106,7 +109,7 @@ public class PocketWatchClockTrapTests
         TimeZoneInfo zone = FixedTimeProvider.CreatePacificLikeZone();
         var utc = new DateTimeOffset(2026, 7, 16, 6, 30, 0, TimeSpan.Zero);
         DateTime local = TimeZoneInfo.ConvertTime(utc, zone).DateTime;
-        const string ExpectedLocalTime = "07,03,15,23,30";
+        const string ExpectedLocalTime = "07,03,15,23,30,00";
         var card = new PocketWatchCard(new PocketWatchConfig(), new FixedTimeProvider(utc, zone));
 
         using var machine = CreateOffMachine();
@@ -133,6 +136,8 @@ public class PocketWatchClockTrapTests
             Assert.That(ProDosField(cpu, 6), Is.EqualTo(local.Day));
             Assert.That(ProDosField(cpu, 9), Is.EqualTo(local.Hour));
             Assert.That(ProDosField(cpu, 12), Is.EqualTo(local.Minute));
+            Assert.That(ProDosField(cpu, 15), Is.EqualTo(local.Second));
+            AssertHighBitTimeString(cpu);
             Assert.That(cpu.Read8(TimeBuffer + TimeLength), Is.EqualTo(0x11));
         });
     }
@@ -163,6 +168,99 @@ public class PocketWatchClockTrapTests
             Assert.That(ProDosField(cpu, 6), Is.EqualTo(15), "Date.");
             Assert.That(ProDosField(cpu, 9), Is.EqualTo(10), "Hour.");
             Assert.That(ProDosField(cpu, 12), Is.EqualTo(30), "Minute.");
+            Assert.That(ProDosField(cpu, 15), Is.EqualTo(0), "Second.");
+        });
+    }
+
+    /// <summary>
+    /// Verifies that offsets 14–16 hold high-bit <c>,ss</c> and that seconds advance across reads.
+    /// </summary>
+    [Test]
+    public void ClockEntries_Seconds_AdvanceAcrossReads()
+    {
+        using var machine = CreateOffMachine();
+        var card = CreateFrozenCard();
+        machine.InsertSlotCard(4, card);
+        Power(machine);
+
+        var cpu = machine.Cpu;
+        Fill(cpu, TimeBuffer, TimeLength + 1, 0x11);
+        WriteProgram(cpu, 0x20, 0x0B, 0xC4, 0x20, 0x08, 0xC4, 0xDB);
+        cpu.SetPC(ProgramAddress);
+        machine.Step();
+        machine.Step();
+        machine.Step();
+        machine.Step();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ReadAscii(cpu, TimeBuffer, TimeLength), Is.EqualTo(ExpectedTime));
+            Assert.That(cpu.Read8(TimeBuffer + 14), Is.EqualTo(0xAC), "Comma before seconds.");
+            Assert.That(cpu.Read8(TimeBuffer + 15), Is.EqualTo(0xB0), "Seconds tens digit.");
+            Assert.That(cpu.Read8(TimeBuffer + 16), Is.EqualTo(0xB0), "Seconds units digit.");
+            Assert.That(cpu.Read8(TimeBuffer + TimeLength), Is.EqualTo(0x11));
+        });
+
+        card.SetFixedTime(new(1986, 6, 15, 10, 30, 7));
+        cpu.SetPC(ProgramAddress);
+        machine.Step();
+        machine.Step();
+        machine.Step();
+        machine.Step();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ReadAscii(cpu, TimeBuffer, TimeLength), Is.EqualTo("06,00,15,10,30,07"));
+            Assert.That(cpu.Read8(TimeBuffer + 14), Is.EqualTo(0xAC));
+            Assert.That(cpu.Read8(TimeBuffer + 15), Is.EqualTo(0xB0));
+            Assert.That(cpu.Read8(TimeBuffer + 16), Is.EqualTo(0xB7));
+            Assert.That(ProDosField(cpu, 15), Is.EqualTo(7));
+            AssertHighBitTimeString(cpu);
+        });
+    }
+
+    /// <summary>
+    /// Verifies that the 17-byte clock string still packs ProDOS <c>DATE</c>/<c>TIME</c> at <c>$BF90</c>–<c>$BF93</c>.
+    /// </summary>
+    [Test]
+    public void ClockEntries_ProDosGlobals_MatchPackedDateTime()
+    {
+        using var configDocument = JsonDocument.Parse(FrozenConfigJson());
+        using var machine = MachineFactory.CreateMachine(
+            CreateProfile(configDocument.RootElement, includeExtended80: false));
+        machine.PowerOnAsync().GetAwaiter().GetResult();
+
+        var cpu = machine.Cpu;
+        WriteProgram(cpu, 0x20, 0x0B, 0xC4, 0x20, 0x08, 0xC4, 0xDB);
+        cpu.SetPC(ProgramAddress);
+        machine.Step();
+        machine.Step();
+        machine.Step();
+        machine.Step();
+
+        var frozen = new DateTime(1986, 6, 15, 10, 30, 0);
+        ProDosDateTime packed = ProDosDateTime.Pack(frozen);
+        int month = ProDosField(cpu, 0);
+        int day = ProDosField(cpu, 6);
+        int hour = ProDosField(cpu, 9);
+        int minute = ProDosField(cpu, 12);
+        ProDosDateTime fromBuffer = ProDosDateTime.Pack(new DateTime(frozen.Year, month, day, hour, minute, ProDosField(cpu, 15)));
+        cpu.Write8(DateLo, fromBuffer.DateLo);
+        cpu.Write8(DateLo + 1, fromBuffer.DateHi);
+        cpu.Write8(TimeLo, fromBuffer.Minute);
+        cpu.Write8(TimeLo + 1, fromBuffer.Hour);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ReadAscii(cpu, TimeBuffer, TimeLength), Is.EqualTo(ExpectedTime));
+            Assert.That(month, Is.EqualTo(frozen.Month));
+            Assert.That(day, Is.EqualTo(frozen.Day));
+            Assert.That(hour, Is.EqualTo(frozen.Hour));
+            Assert.That(minute, Is.EqualTo(frozen.Minute));
+            Assert.That(cpu.Read8(DateLo), Is.EqualTo(packed.DateLo));
+            Assert.That(cpu.Read8(DateLo + 1), Is.EqualTo(packed.DateHi));
+            Assert.That(cpu.Read8(TimeLo), Is.EqualTo(packed.Minute));
+            Assert.That(cpu.Read8(TimeLo + 1), Is.EqualTo(packed.Hour));
         });
     }
 
@@ -288,7 +386,7 @@ public class PocketWatchClockTrapTests
         => $$"""{"timeSource":"frozen","frozenTime":"{{FrozenInstant}}"}""";
 
     private static string FormatProDos(DateTime time)
-        => $"{time.Month:00},{(int)time.DayOfWeek:00},{time.Day:00},{time.Hour:00},{time.Minute:00}";
+        => $"{time.Month:00},{(int)time.DayOfWeek:00},{time.Day:00},{time.Hour:00},{time.Minute:00},{time.Second:00}";
 
     private static void AssertFrozenInstant(PocketWatchCard card)
     {
@@ -433,13 +531,22 @@ public class PocketWatchClockTrapTests
     /// Applies the ProDOS 8 <c>TCLOCK.S</c> two-digit conversion at one field in <c>$0200</c>.
     /// </summary>
     /// <param name="cpu">The CPU whose memory holds the clock string.</param>
-    /// <param name="fieldOffset">Offset of the tens digit within the 14-byte string.</param>
+    /// <param name="fieldOffset">Offset of the tens digit within the 17-byte string.</param>
     /// <returns>The binary field value, <c>(tens AND 7) * 10 + units - $B0</c>.</returns>
     private static int ProDosField(ICpu cpu, int fieldOffset)
     {
         int tens = cpu.Read8((Addr)(TimeBuffer + fieldOffset)) & 0x07;
         int units = cpu.Read8((Addr)(TimeBuffer + fieldOffset + 1));
         return (tens * 10) + units - 0xB0;
+    }
+
+    private static void AssertHighBitTimeString(ICpu cpu)
+    {
+        for (var index = 0; index < TimeLength; index++)
+        {
+            byte value = cpu.Read8((Addr)(TimeBuffer + index));
+            Assert.That(value & 0x80, Is.EqualTo(0x80), $"$0200+{index} should keep bit 7 set.");
+        }
     }
 
     private static IMachine CreateOffMachine()
@@ -472,6 +579,7 @@ public class PocketWatchClockTrapTests
         {
             Assert.That(cpu.GetPC(), Is.EqualTo(0x0306u));
             Assert.That(ReadAscii(cpu, TimeBuffer, TimeLength), Is.EqualTo(ExpectedTime));
+            AssertHighBitTimeString(cpu);
             Assert.That(cpu.Read8(TimeBuffer + TimeLength), Is.EqualTo(0x11));
         });
     }

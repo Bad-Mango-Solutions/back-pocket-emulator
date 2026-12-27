@@ -35,12 +35,14 @@ using Serilog;
 /// </para>
 /// <para>
 /// ProDOS calls <c>JSR $Cn0B</c> (WRITE) to latch the time and <c>JSR $Cn08</c> (READ)
-/// to deposit <c>mo,da,dt,hr,mn</c> at <c>$0200</c>: month, weekday (Sunday is 00),
-/// day, hour, and minute. Digits are high-bit ASCII <c>$B0</c>-<c>$B9</c> and commas
-/// are <c>$AC</c>, the form ProDOS 8 <c>TCLOCK.S</c> decodes (<c>AND #$07</c>, then
-/// <c>SBC #$B0</c>). Those entries are slot-dependent call traps, so the trap registry
-/// suppresses them while INTCXROM maps internal ROM over the slot. The slot image stays
-/// the generated stub.
+/// to deposit <c>mo,wd,dd,hh,mn,ss</c> at <c>$0200</c>–<c>$0210</c>: month, weekday
+/// (Sunday is 00), day, hour, minute, and second. Digits are high-bit ASCII
+/// <c>$B0</c>-<c>$B9</c> and commas are <c>$AC</c>, the form ProDOS 8 <c>TCLOCK.S</c>
+/// decodes (<c>AND #$07</c>, then <c>SBC #$B0</c>). ProDOS Technical Note #1 specifies
+/// those 17 bytes; the driver itself converts only the first five fields into
+/// <c>$BF90</c>–<c>$BF93</c>. Those entries are slot-dependent call traps, so the trap
+/// registry suppresses them while INTCXROM maps internal ROM over the slot. The slot
+/// image stays the generated stub.
 /// </para>
 /// </remarks>
 [DeviceType("pocketwatch")]
@@ -344,7 +346,7 @@ public sealed class PocketWatchCard : IClockDevice, IDisposable
             "PW_READ",
             TrapCategory.SlotFirmware,
             HandleReadEntry,
-            "PocketWatch READ entry: write high-bit mo,da,dt,hr,mn at $0200 and return.");
+            "PocketWatch READ entry: write high-bit mo,wd,dd,hh,mn,ss at $0200 and return.");
         clockTrapsRegistered = true;
     }
 
@@ -382,5 +384,7 @@ public sealed class PocketWatchCard : IClockDevice, IDisposable
         WriteTwoDigits(cpu, ProDosTimeBuffer + 9, timeData[3]);
         cpu.Write8(ProDosTimeBuffer + 11, ToHighAscii((byte)','));
         WriteTwoDigits(cpu, ProDosTimeBuffer + 12, timeData[4]);
+        cpu.Write8(ProDosTimeBuffer + 14, ToHighAscii((byte)','));
+        WriteTwoDigits(cpu, ProDosTimeBuffer + 15, timeData[5]);
     }
 }
