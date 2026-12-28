@@ -41,6 +41,9 @@ public sealed class TcpClientSerialTransport : ISerialTransport
     private readonly ManualResetEventSlim resumeEvent = new(false);
     private string? dialHost;
     private int dialPort;
+    private int connectGeneration;
+    private CancellationTokenSource? connectCancellation;
+    private TcpClient? pendingConnectClient;
     private ISerialTransportHost? host;
     private ClientSession? session;
     private Thread? connectThread;
@@ -165,6 +168,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport
 
             started = false;
             connectRequested = false;
+            connectGeneration++;
             currentHost = host;
             handler = backpressureHandler;
             backpressureHandler = null;
@@ -178,6 +182,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport
         }
 
         lifetime?.Cancel();
+        CancelConnectAttempt();
         if (currentSession is not null)
         {
             CloseSession(currentSession, notifyDisconnect: false, reason: "stop");
@@ -200,6 +205,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport
             connectRequested = false;
         }
 
+        CancelConnectAttempt();
         if (current is not null)
         {
             CloseSession(current, notifyDisconnect: notifySession, reason: "idle");
@@ -332,6 +338,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport
             connectRequested = false;
         }
 
+        CancelConnectAttempt();
         if (current is not null)
         {
             CloseSession(current, notifyDisconnect: notifySession, reason: reason);
@@ -409,7 +416,20 @@ public sealed class TcpClientSerialTransport : ISerialTransport
             connectRequested = true;
         }
 
-        connectThread = new Thread(ConnectLoop)
+        int generation;
+        CancellationTokenSource attempt;
+        lock (gate)
+        {
+            connectGeneration++;
+            generation = connectGeneration;
+            connectCancellation?.Dispose();
+            connectCancellation = lifetime is null
+                ? new CancellationTokenSource()
+                : CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            attempt = connectCancellation;
+        }
+
+        connectThread = new Thread(() => ConnectLoop(generation, attempt.Token))
         {
             IsBackground = true,
             Name = "pocketserial-tcp-connect",
@@ -417,9 +437,8 @@ public sealed class TcpClientSerialTransport : ISerialTransport
         connectThread.Start();
     }
 
-    private void ConnectLoop()
+    private void ConnectLoop(int generation, CancellationToken token)
     {
-        CancellationToken token = lifetime?.Token ?? CancellationToken.None;
         string hostName;
         int port;
         lock (gate)
@@ -431,60 +450,115 @@ public sealed class TcpClientSerialTransport : ISerialTransport
         if (port is < 1 or > 65535)
         {
             logger.Warning("PocketSerial TCP client port {Port} is invalid.", port);
-            lock (gate)
-            {
-                connectRequested = false;
-            }
-
-            NotifyConnectFailed();
+            CompleteConnectAttempt(generation, failed: true);
             return;
         }
 
         var client = new TcpClient { NoDelay = true };
+        lock (gate)
+        {
+            pendingConnectClient = client;
+        }
+
         try
         {
-            client.Connect(hostName, port);
+            client.ConnectAsync(hostName, port, token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            CloseSocket(client);
+            CompleteConnectAttempt(generation, failed: false);
+            return;
         }
         catch (SocketException ex)
         {
             CloseSocket(client);
             LogConnectFailed(ex, hostName, port, token);
-            lock (gate)
-            {
-                connectRequested = false;
-            }
-
-            NotifyConnectFailed();
+            CompleteConnectAttempt(generation, failed: true);
             return;
         }
         catch (ObjectDisposedException ex)
         {
             CloseSocket(client);
             LogConnectFailed(ex, hostName, port, token);
-            lock (gate)
-            {
-                connectRequested = false;
-            }
-
+            CompleteConnectAttempt(generation, failed: false);
             return;
         }
 
-        if (token.IsCancellationRequested)
+        lock (gate)
+        {
+            if (pendingConnectClient == client)
+            {
+                pendingConnectClient = null;
+            }
+        }
+
+        if (token.IsCancellationRequested || !IsCurrentConnectAttempt(generation))
         {
             CloseSocket(client);
-            lock (gate)
-            {
-                connectRequested = false;
-            }
-
+            CompleteConnectAttempt(generation, failed: false);
             return;
         }
 
         BeginSession(client);
     }
 
+    private void CompleteConnectAttempt(int generation, bool failed)
+    {
+        bool current;
+        lock (gate)
+        {
+            current = generation == connectGeneration;
+            if (current)
+            {
+                connectRequested = false;
+                pendingConnectClient = null;
+            }
+        }
+
+        if (current && failed)
+        {
+            NotifyConnectFailed();
+        }
+    }
+
+    private bool IsCurrentConnectAttempt(int generation)
+    {
+        lock (gate)
+        {
+            return generation == connectGeneration && started;
+        }
+    }
+
+    private void CancelConnectAttempt()
+    {
+        TcpClient? pending;
+        CancellationTokenSource? cancellation;
+        lock (gate)
+        {
+            connectGeneration++;
+            connectRequested = false;
+            pending = pendingConnectClient;
+            pendingConnectClient = null;
+            cancellation = connectCancellation;
+        }
+
+        try
+        {
+            cancellation?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Hangup raced with attempt disposal.
+        }
+
+        CloseSocket(pending);
+    }
+
     private void BeginSession(TcpClient accepted)
     {
+        RetireSessionWorkers();
+
         ClientSession created;
         lock (gate)
         {
@@ -727,6 +801,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport
 
     private void EnqueueReplies(ClientSession current, List<byte> replies)
     {
+        bool overflow = false;
         lock (gate)
         {
             if (!ReferenceEquals(session, current))
@@ -734,10 +809,23 @@ public sealed class TcpClientSerialTransport : ISerialTransport
                 return;
             }
 
-            foreach (byte value in replies)
+            if (current.TransmitQueue.Count + replies.Count > TransmitQueueLimit)
             {
-                current.TransmitQueue.Enqueue(value);
+                overflow = true;
             }
+            else
+            {
+                foreach (byte value in replies)
+                {
+                    current.TransmitQueue.Enqueue(value);
+                }
+            }
+        }
+
+        if (overflow)
+        {
+            CloseSession(current, notifyDisconnect: notifySession, reason: "reply-queue-full");
+            return;
         }
 
         SignalResume();

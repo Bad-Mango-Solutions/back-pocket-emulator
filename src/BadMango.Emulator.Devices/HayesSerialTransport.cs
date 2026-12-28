@@ -41,7 +41,9 @@ public sealed class HayesSerialTransport : ISerialTransport
     private readonly TcpClientSerialTransport pipe;
     private readonly PipeHost pipeHost;
     private readonly StringBuilder command = new();
+    private readonly Queue<byte> pendingGuestBytes = new();
     private ISerialTransportHost? host;
+    private Action<bool>? backpressureHandler;
     private TcpListener? listener;
     private Thread? acceptThread;
     private CancellationTokenSource? lifetime;
@@ -130,6 +132,8 @@ public sealed class HayesSerialTransport : ISerialTransport
         }
 
         lifetime = new CancellationTokenSource();
+        backpressureHandler = OnReceiveBackpressureChanged;
+        host.ReceiveBackpressureChanged += backpressureHandler;
         pipe.Start(pipeHost);
         try
         {
@@ -169,10 +173,21 @@ public sealed class HayesSerialTransport : ISerialTransport
     /// <inheritdoc />
     public void Stop()
     {
+        ISerialTransportHost? currentHost;
+        Action<bool>? handler;
         lock (gate)
         {
             started = false;
+            currentHost = host;
+            handler = backpressureHandler;
+            backpressureHandler = null;
             host = null;
+            pendingGuestBytes.Clear();
+        }
+
+        if (currentHost is not null && handler is not null)
+        {
+            currentHost.ReceiveBackpressureChanged -= handler;
         }
 
         lifetime?.Cancel();
@@ -259,6 +274,23 @@ public sealed class HayesSerialTransport : ISerialTransport
         pipe.ConnectFailed -= OnPipeConnectFailed;
         Stop();
         pipe.Dispose();
+    }
+
+    private static bool PeerClosed(TcpClient client)
+    {
+        try
+        {
+            Socket socket = client.Client;
+            return socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0;
+        }
+        catch (SocketException)
+        {
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
     }
 
     private static void CloseSocket(TcpClient? tcpClient)
@@ -378,10 +410,16 @@ public sealed class HayesSerialTransport : ISerialTransport
 
         ISerialTransportHost? currentHost = host;
         currentHost?.ScheduleEmulatedDelay(RingCadenceMs, () => OnRingCadence(generation));
+        currentHost?.ScheduleEmulatedDelay(50, () => OnRingWatch(generation));
     }
 
     private void OnRingCadence(int generation)
     {
+        if (RetireRingingCallerIfClosed())
+        {
+            return;
+        }
+
         lock (gate)
         {
             if (!ringing || generation != ringGeneration)
@@ -391,6 +429,49 @@ public sealed class HayesSerialTransport : ISerialTransport
         }
 
         EmitRing();
+    }
+
+    private void OnRingWatch(int generation)
+    {
+        if (RetireRingingCallerIfClosed())
+        {
+            return;
+        }
+
+        lock (gate)
+        {
+            if (!ringing || generation != ringGeneration)
+            {
+                return;
+            }
+        }
+
+        host?.ScheduleEmulatedDelay(50, () => OnRingWatch(generation));
+    }
+
+    private bool RetireRingingCallerIfClosed()
+    {
+        TcpClient? current;
+        lock (gate)
+        {
+            current = ringingClient;
+        }
+
+        if (current is null || !PeerClosed(current))
+        {
+            return false;
+        }
+
+        lock (gate)
+        {
+            ringGeneration++;
+            ringing = false;
+        }
+
+        CloseRingingClient();
+        ApplyCommandModeLines();
+        NotifyHostDisconnect();
+        return true;
     }
 
     private void AcceptCommandByte(byte value)
@@ -466,6 +547,7 @@ public sealed class HayesSerialTransport : ISerialTransport
         }
 
         int index = 0;
+        bool emitOk = true;
         while (index < body.Length)
         {
             if (body[index] == ' ')
@@ -474,15 +556,20 @@ public sealed class HayesSerialTransport : ISerialTransport
                 continue;
             }
 
-            if (!TryExecuteOne(body, ref index))
+            if (!TryExecuteOne(body, ref index, ref emitOk))
             {
                 EmitResult("ERROR", 4);
                 return;
             }
         }
+
+        if (emitOk)
+        {
+            EmitResult("OK", 0);
+        }
     }
 
-    private bool TryExecuteOne(string body, ref int index)
+    private bool TryExecuteOne(string body, ref int index, ref bool emitOk)
     {
         char op = body[index];
         switch (op)
@@ -501,13 +588,14 @@ public sealed class HayesSerialTransport : ISerialTransport
                 }
 
                 Hangup(emitNoCarrier: false, reason: "ath");
-                EmitResult("OK", 0);
                 return true;
             case 'A':
                 index++;
+                emitOk = false;
                 Answer();
                 return true;
             case 'D':
+                emitOk = false;
                 return TryDial(body, ref index);
             case 'S':
                 return TrySetS0(body, ref index);
@@ -515,7 +603,7 @@ public sealed class HayesSerialTransport : ISerialTransport
                 index++;
                 ResetModemState(hangup: true);
                 ApplyCommandModeLines();
-                EmitResult("OK", 0);
+                NotifyHostDisconnect();
                 return true;
             default:
                 return false;
@@ -532,7 +620,6 @@ public sealed class HayesSerialTransport : ISerialTransport
 
         assign(body[index] == '1');
         index++;
-        EmitResult("OK", 0);
         return true;
     }
 
@@ -584,7 +671,6 @@ public sealed class HayesSerialTransport : ISerialTransport
         }
 
         s0 = value;
-        EmitResult("OK", 0);
         return true;
     }
 
@@ -649,6 +735,7 @@ public sealed class HayesSerialTransport : ISerialTransport
         CloseRingingClient();
         pipe.Hangup(reason);
         ApplyCommandModeLines();
+        NotifyHostDisconnect();
         SetProtection(true);
         if (emitNoCarrier && (wasOnline || wasRinging))
         {
@@ -669,6 +756,7 @@ public sealed class HayesSerialTransport : ISerialTransport
 
             CloseRingingClient();
             PostLines(dsr: true, dcd: true, ri: false);
+            NotifyHostSessionUp();
             SetProtection(false);
             EmitResult("CONNECT", 1);
             return;
@@ -687,6 +775,7 @@ public sealed class HayesSerialTransport : ISerialTransport
         }
 
         ApplyCommandModeLines();
+        NotifyHostDisconnect();
         SetProtection(true);
         EmitResult("NO CARRIER", 3);
     }
@@ -694,6 +783,7 @@ public sealed class HayesSerialTransport : ISerialTransport
     private void OnPipeConnectFailed()
     {
         ApplyCommandModeLines();
+        NotifyHostDisconnect();
         EmitResult("NO CARRIER", 3);
     }
 
@@ -754,13 +844,75 @@ public sealed class HayesSerialTransport : ISerialTransport
 
     private void PostGuest(byte value)
     {
+        lock (gate)
+        {
+            pendingGuestBytes.Enqueue(value);
+        }
+
+        FlushGuestBytes();
+    }
+
+    private void FlushGuestBytes()
+    {
+        ISerialTransportHost? currentHost = host;
+        if (currentHost is null)
+        {
+            return;
+        }
+
+        while (true)
+        {
+            byte value;
+            lock (gate)
+            {
+                if (pendingGuestBytes.Count == 0 || !currentHost.ReceiveCanAccept)
+                {
+                    return;
+                }
+
+                value = pendingGuestBytes.Dequeue();
+            }
+
+            try
+            {
+                currentHost.PostReceive(value);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+        }
+    }
+
+    private void OnReceiveBackpressureChanged(bool canAccept)
+    {
+        if (canAccept)
+        {
+            FlushGuestBytes();
+        }
+    }
+
+    private void NotifyHostSessionUp()
+    {
         try
         {
-            host?.PostReceive(value);
+            host?.NotifySessionUp();
         }
         catch (ObjectDisposedException)
         {
-            // Teardown raced with a result code.
+            // Teardown raced with session-up.
+        }
+    }
+
+    private void NotifyHostDisconnect()
+    {
+        try
+        {
+            host?.NotifyRemoteDisconnect();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Teardown raced with disconnect.
         }
     }
 
@@ -826,6 +978,7 @@ public sealed class HayesSerialTransport : ISerialTransport
     private sealed class PipeHost : ISerialTransportHost
     {
         private readonly HayesSerialTransport owner;
+        private ISerialTransportHost? subscribedHost;
 
         public PipeHost(HayesSerialTransport owner)
         {
@@ -836,18 +989,14 @@ public sealed class HayesSerialTransport : ISerialTransport
         {
             add
             {
-                if (owner.host is { } current)
-                {
-                    current.ReceiveBackpressureChanged += value;
-                }
+                subscribedHost = owner.host;
+                subscribedHost?.ReceiveBackpressureChanged += value;
             }
 
             remove
             {
-                if (owner.host is { } current)
-                {
-                    current.ReceiveBackpressureChanged -= value;
-                }
+                subscribedHost?.ReceiveBackpressureChanged -= value;
+                subscribedHost = null;
             }
         }
 

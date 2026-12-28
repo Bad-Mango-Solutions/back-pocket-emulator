@@ -4,11 +4,17 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 
+using BadMango.Emulator.Bus;
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Interfaces.Signaling;
+using BadMango.Emulator.Core.Signaling;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
@@ -242,6 +248,56 @@ public sealed class PocketSerialHayesTests
     }
 
     /// <summary>
+    /// Verifies concatenated AT flags emit a single OK for the command line.
+    /// </summary>
+    [Test]
+    public void Ate0V1_EmitsOneOkForTheCommandLine()
+    {
+        using PocketSerialCard card = StartCard(HayesConfig());
+        SendAt(card, "ATE0V1");
+        string text = ReadGuestText(card, "OK");
+        Assert.That(text.Split("OK", StringSplitOptions.None), Has.Length.EqualTo(2));
+        Thread.Sleep(50);
+        Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+    }
+
+    /// <summary>
+    /// Verifies ATH during a pending dial does not later emit CONNECT.
+    /// </summary>
+    [Test]
+    public void DialThenAth_DoesNotConnectAfterHangup()
+    {
+        using PocketSerialCard card = StartCard(HayesConfig(mode: "raw"));
+        DisableEcho(card);
+        SendAt(card, "ATDT192.0.2.1:6502");
+        SendAt(card, "ATH");
+        Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
+        Thread.Sleep(200);
+        Assert.That(((HayesSerialTransport)card.Transport).IsOnline, Is.False);
+    }
+
+    /// <summary>
+    /// Verifies a ringing caller that hangs up before ATA frees the modem for the next caller.
+    /// </summary>
+    [Test]
+    public void RingingCallerHangup_AcceptsNextCaller()
+    {
+        using PocketSerialCard card = StartCard(HayesConfig(mode: "raw"));
+        DisableEcho(card);
+        using (var first = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 })
+        {
+            first.Connect("127.0.0.1", BoundPort(card));
+            Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
+            first.Close();
+        }
+
+        WaitUntil(() => !card.RiAsserted);
+        using var second = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
+        second.Connect("127.0.0.1", BoundPort(card));
+        Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
+    }
+
+    /// <summary>
     /// Verifies guest DTR drop hangs up when <c>dtrHangup</c> is true.
     /// </summary>
     [Test]
@@ -299,6 +355,31 @@ public sealed class PocketSerialHayesTests
         Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
         AssertPeerClosed(caller);
         Assert.That(card.RiAsserted, Is.False);
+    }
+
+    /// <summary>
+    /// Verifies emulated delay scheduling waits for the cycle boundary.
+    /// </summary>
+    [Test]
+    public void ScheduleEmulatedDelay_FiresAtTwoSecondBoundary()
+    {
+        var scheduler = new ManualScheduler();
+        var dispatcher = new QueueDispatcher();
+        using var card = new PocketSerialCard(HayesConfig());
+        card.Initialize(new DispatchingContext(new FakeEventContext(scheduler), dispatcher));
+        bool fired = false;
+        card.ScheduleEmulatedDelay(HayesSerialTransport.RingCadenceMs, () => fired = true);
+        dispatcher.Run();
+        scheduler.DispatchDue();
+        Assert.That(fired, Is.False);
+
+        ulong cycles = (ulong)Math.Max(
+            1,
+            Math.Round(CpuClockHz * HayesSerialTransport.RingCadenceMs / 1000.0, MidpointRounding.AwayFromZero));
+        scheduler.Advance(cycles - 1);
+        Assert.That(fired, Is.False);
+        scheduler.Advance(1);
+        Assert.That(fired, Is.True);
     }
 
     private static TcpListener StartServer(out int port)
@@ -445,7 +526,13 @@ public sealed class PocketSerialHayesTests
             int read = client.GetStream().ReadByte();
             Assert.That(read, Is.EqualTo(-1), "A closed peer returns EOF.");
         }
-        catch (IOException ex) when (ex.InnerException is SocketException)
+        catch (IOException ex) when (ex.InnerException is SocketException socket
+            && socket.SocketErrorCode is SocketError.ConnectionReset
+                or SocketError.ConnectionAborted
+                or SocketError.Shutdown
+                or SocketError.Disconnecting
+                or SocketError.OperationAborted
+                or SocketError.NetworkReset)
         {
             Assert.That(ex.InnerException, Is.InstanceOf<SocketException>());
         }
@@ -483,4 +570,221 @@ public sealed class PocketSerialHayesTests
                 DtrHangup = dtrHangup,
             },
         };
+
+    private sealed class QueueDispatcher : IMachineDispatcher
+    {
+        private readonly ConcurrentQueue<Action> actions = new();
+
+        public bool IsOnMachineThread => false;
+
+        public void Post(Action action) => actions.Enqueue(action);
+
+        public void Run()
+        {
+            while (actions.TryDequeue(out Action? action))
+            {
+                action();
+            }
+        }
+    }
+
+    private sealed class DispatchingContext(FakeEventContext inner, IMachineDispatcher dispatcher) : IEventContext, IMachineDispatcher
+    {
+        public Cycle Now => inner.Now;
+
+        public IScheduler Scheduler => inner.Scheduler;
+
+        public ISignalBus Signals => inner.Signals;
+
+        public IMemoryBus Bus => throw new NotSupportedException();
+
+        public bool IsOnMachineThread => dispatcher.IsOnMachineThread;
+
+        public T? GetComponent<T>()
+            where T : class
+            => inner.GetComponent<T>();
+
+        public IEnumerable<T> GetComponents<T>()
+            where T : class
+            => inner.GetComponents<T>();
+
+        public bool HasComponent<T>()
+            where T : class
+            => inner.HasComponent<T>();
+
+        public void AddComponent<T>(T component)
+            where T : class
+            => inner.AddComponent(component);
+
+        public void Post(Action action) => dispatcher.Post(action);
+    }
+
+    private sealed class FakeEventContext : IEventContext
+    {
+        public FakeEventContext(IScheduler scheduler)
+        {
+            Scheduler = scheduler;
+        }
+
+        public Cycle Now => Scheduler.Now;
+
+        public IScheduler Scheduler { get; }
+
+        public ISignalBus Signals { get; } = new SignalBus();
+
+        public IMemoryBus Bus => throw new NotSupportedException();
+
+        public T? GetComponent<T>()
+            where T : class
+            => null;
+
+        public IEnumerable<T> GetComponents<T>()
+            where T : class
+            => [];
+
+        public bool HasComponent<T>()
+            where T : class
+            => false;
+
+        public void AddComponent<T>(T component)
+            where T : class
+        {
+        }
+    }
+
+    private sealed class ManualScheduler : IScheduler
+    {
+        private readonly List<Scheduled> events = [];
+        private ulong now;
+        private ulong nextId = 1;
+
+        public Cycle Now => now;
+
+        public int PendingEventCount => events.Count(evt => !evt.Consumed);
+
+        public EventHandle ScheduleAt(Cycle due, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            var handle = new EventHandle(nextId++);
+            events.Add(new Scheduled(handle, due, kind, priority, callback));
+            return handle;
+        }
+
+        public EventHandle ScheduleAfter(Cycle delta, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
+            => ScheduleAt(now + delta, kind, priority, callback, tag);
+
+        public bool Cancel(EventHandle handle)
+        {
+            Scheduled? match = events.FirstOrDefault(evt => evt.Handle == handle && !evt.Consumed);
+            if (match is null)
+            {
+                return false;
+            }
+
+            match.Consumed = true;
+            return true;
+        }
+
+        public void Advance(Cycle delta)
+        {
+            if (delta == 0)
+            {
+                return;
+            }
+
+            ulong target = now + delta;
+            DispatchUntil(target);
+            now = target;
+        }
+
+        public void DispatchDue() => DispatchUntil(now);
+
+        public Cycle? PeekNextDue()
+        {
+            Scheduled? next = FindNext(ulong.MaxValue);
+            return next is null ? null : next.Due;
+        }
+
+        public bool JumpToNextEventAndDispatch()
+        {
+            Scheduled? next = FindNext(ulong.MaxValue);
+            if (next is null)
+            {
+                return false;
+            }
+
+            if (next.Due > now)
+            {
+                now = next.Due;
+            }
+
+            DispatchUntil(now);
+            return true;
+        }
+
+        public void FlushPending(bool keepDeferredWork = true)
+        {
+            foreach (Scheduled evt in events.Where(evt => !evt.Consumed && (!keepDeferredWork || evt.Kind != ScheduledEventKind.DeferredWork)))
+            {
+                evt.Consumed = true;
+            }
+        }
+
+        public void Reset()
+        {
+            events.Clear();
+            now = 0;
+        }
+
+        private void DispatchUntil(ulong target)
+        {
+            while (FindNext(target) is Scheduled next)
+            {
+                next.Consumed = true;
+                if (next.Due > now)
+                {
+                    now = next.Due;
+                }
+
+                next.Callback(null!);
+            }
+        }
+
+        private Scheduled? FindNext(ulong target)
+        {
+            Scheduled? next = null;
+            foreach (Scheduled evt in events)
+            {
+                if (evt.Consumed || evt.Due > target)
+                {
+                    continue;
+                }
+
+                if (next is null
+                    || evt.Due < next.Due
+                    || (evt.Due == next.Due && evt.Priority < next.Priority)
+                    || (evt.Due == next.Due && evt.Priority == next.Priority && evt.Handle.Id < next.Handle.Id))
+                {
+                    next = evt;
+                }
+            }
+
+            return next;
+        }
+
+        private sealed class Scheduled(EventHandle handle, ulong due, ScheduledEventKind kind, int priority, Action<IEventContext> callback)
+        {
+            public EventHandle Handle { get; } = handle;
+
+            public ulong Due { get; } = due;
+
+            public ScheduledEventKind Kind { get; } = kind;
+
+            public int Priority { get; } = priority;
+
+            public Action<IEventContext> Callback { get; } = callback;
+
+            public bool Consumed { get; set; }
+        }
+    }
 }
