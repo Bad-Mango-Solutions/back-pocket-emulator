@@ -4,8 +4,8 @@
 
 | Field | Value |
 | --- | --- |
-| Version | 1.1 |
-| Date | 2026-12-27 |
+| Version | 1.2 |
+| Date | 2026-12-28 |
 | Status | Normative design for epic [#449](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/449) |
 | Design issue | [#450](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/450) |
 | Applies to | Pocket2e slot serial. Pocket2c and PocketGS serial ports are out of scope except §16 |
@@ -680,7 +680,7 @@ Deterministic. Each transmitted byte is queued for receive after the transmit fr
 
 #### TCP listener (`tcp-listener`)
 
-Inbound connections. Default bind `127.0.0.1`. Default port 6502, overridable. One client at a time by default (`config.transport.maxClients` = 1); a further connection is closed. Modes: `raw` and `telnet` (`config.transport.mode`). Default line policy `pulse-carrier`. Default cable `proline-ssc`.
+Inbound connections. Default bind `127.0.0.1`. Default port 6502, overridable. One client at a time by default (`config.transport.maxClients` = 1); a further connection is closed. Modes: `raw` and `telnet` (`config.transport.mode`). An omitted `transport.mode` defaults to `telnet`. Default line policy `pulse-carrier`. Default cable `proline-ssc`.
 
 Connect starts the arrival sequence in §9.3. Disconnect drops modem DCD. Guest DTR drop closes the client (`config.transport.dtrHangup`, default true). RTS drop pauses socket reads and pauses new receive frames from the FIFO when `config.transport.honorRts` is true (default true). The listener does not deassert modem CTS for that pause.
 
@@ -738,13 +738,18 @@ Serial printer path for epic #449. Bytes the guest transmits are appended to `IP
 
 ## 10. Telnet and CR filtering
 
-Telnet applies only when `config.transport.mode` is `telnet`.
+Telnet applies only when `config.transport.mode` is `telnet`. An omitted `transport.mode` defaults to `telnet`.
 
 ### 10.1 Input
 
 - IAC IAC (`$FF $FF`) becomes one `$FF` for the guest.
 - IAC WILL, WONT, DO, DONT, and subnegotiation (IAC SB … IAC SE) are removed from the guest stream.
-- Negotiation replies, sent to the client and never to the guest:
+- `TRANSMIT-BINARY` (RFC 856, option 0) is negotiated separately for each direction with RFC 1143 Q-method state, per connection:
+  - When a telnet data session starts, the transport offers `IAC WILL 0` and `IAC DO 0` once. `tcp-listener` and `tcp-client` offer when the TCP connection is established. `hayes` offers only when entering online data mode after `CONNECT` / `ATA`, never during `RING` or command mode, and resets negotiation state on hangup or disconnect.
+  - A peer `DO BINARY` is answered with `WILL BINARY` and enables outbound binary. A peer `DONT BINARY` disables outbound binary and replies `WONT BINARY` only when that direction was enabled.
+  - A peer `WILL BINARY` is answered with `DO BINARY` and enables inbound binary. A peer `WONT BINARY` disables inbound binary and replies `DONT BINARY` only when that direction was enabled.
+  - Repeated offers, acknowledgements, and refusals produce no extra replies, so negotiation cannot loop. A peer that refuses stays in NVT mode.
+- Negotiation replies for every other option, sent to the client and never to the guest:
 
 | Client | Reply |
 | --- | --- |
@@ -756,7 +761,7 @@ Telnet applies only when `config.transport.mode` is `telnet`.
 | IAC IP, AO, AYT, EC, EL, GA, NOP | ignored |
 | IAC BRK | treated as break if the card is configured to observe incoming break; otherwise ignored |
 
-The listener does not offer BINARY, ECHO, or SGA. Clients fall back to a plain stream.
+ECHO (option 1) and SUPPRESS-GO-AHEAD (option 3) stay refused. In binary mode the only byte with special meaning is IAC, so IAC IAC still means one `$FF` in both directions.
 
 ### 10.2 Output
 
@@ -764,11 +769,13 @@ A guest transmit byte `$FF` is sent to the client as IAC IAC.
 
 ### 10.3 Null or LF after CR
 
-`config.transport.stripNullAfterCr` (default true for `tcp-listener`) drops a `$00` immediately after `$0D`.
+`config.transport.stripNullAfterCr` (default true for `tcp-listener`, `tcp-client`, and `hayes` unless `mode` is `raw`) drops a `$00` immediately after `$0D`.
 
 `config.transport.stripLfAfterCr` (default false) drops a `$0A` immediately after `$0D`.
 
 Both filters keep one pending CR flag across reads, so `$0D` at the end of one socket read and `$00` or `$0A` at the start of the next still strip. Other nulls and line feeds pass through. Raw mode leaves both filters off unless the profile turns them on.
+
+While inbound `TRANSMIT-BINARY` is active on a connection, both CR filters are bypassed, so `$0D $00` and `$0D $0A` reach the guest unchanged, including when the pair is split across reads. Enabling inbound binary clears any pending NVT `$0D` so a following `$00` or `$0A` is not swallowed. Negotiating inbound binary off restores the configured filters. Every new connection starts in NVT mode.
 
 ## 11. Machine profile configuration
 
@@ -841,7 +848,7 @@ Hayes example for slot 2:
 }
 ```
 
-No ProLine-specific profile is required. Checked-in Pocket2e profiles are not changed by this design. Slot 2 is empty on current Pocket2e profiles so a serial card can be added later.
+No ProLine-specific profile is required. Checked-in Pocket2e profiles are not changed by this design. Slot 2 is empty on current Pocket2e profiles so a serial card can be added later. For `tcp-listener`, `tcp-client`, and `hayes`, an omitted `transport.mode` defaults to `telnet`.
 
 Schema work, owned by an implementation story:
 
@@ -973,7 +980,7 @@ New stories under #449:
 | Printer sink and renderer | `printer-sink`, `IPrinterSink`, then a follow-on design for ImageWriter / ESC/P to PDF, PNG, and text |
 | Parallel printer card | Separate slot device sharing `IPrinterSink` |
 
-Suggested order: revised #969 with interrupt delivery, DIP/firmware, and pacing; transport seam and line policy; revised #970; revised #971; debug commands and schema; revised #972; Hayes and optional host serial; printer sink and parallel card.
+Suggested order: revised #969 with interrupt delivery, DIP/firmware, and pacing; transport seam and line policy; revised #970; TCP client and Hayes (#1090); revised #971; debug commands and schema; revised #972; optional host serial; printer sink and parallel card.
 
 ## Document history
 
@@ -981,3 +988,4 @@ Suggested order: revised #969 with interrupt delivery, DIP/firmware, and pacing;
 | --- | --- | --- |
 | 1.0 | 2026-12-27 | Normative PocketSerial design for #450 / #449 |
 | 1.1 | 2026-12-27 | Cable wiring layer, ProLine 3.0 cable, SY6551 parity and independent RX clock, SW2-6 IRQ output gate, receive-shifter overrun, RTS FIFO pause, Hayes command-mode receive on `proline-ssc` |
+| 1.2 | 2026-12-28 | Telnet `TRANSMIT-BINARY` offer and accept with RFC 1143 Q-method, CR-filter bypass while inbound binary is active, omitted `transport.mode` defaults to `telnet`, `stripNullAfterCr` default applies to `tcp-client` and `hayes` as well as `tcp-listener` |

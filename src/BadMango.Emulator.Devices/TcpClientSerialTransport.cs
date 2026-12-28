@@ -583,6 +583,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport
 
         NotifyHostSessionUp();
         logger.Information("PocketSerial TCP client connected.");
+        OfferTelnetBinary(created);
 
         created.ReadThread = new Thread(() => ReadLoop(created))
         {
@@ -716,13 +717,20 @@ public sealed class TcpClientSerialTransport : ISerialTransport
         bool incomingBreak = false;
         foreach (byte value in buffer)
         {
+            guest.Clear();
             if (telnetMode)
             {
                 current.Telnet.Decode(value, guest, replies, ref incomingBreak);
+                current.CrFilter.SetInboundBinary(current.Telnet.InboundBinaryActive);
             }
             else
             {
                 guest.Add(value);
+            }
+
+            foreach (byte guestByte in guest)
+            {
+                FilterAndQueue(current, guestByte);
             }
         }
 
@@ -734,11 +742,6 @@ public sealed class TcpClientSerialTransport : ISerialTransport
         if (incomingBreak)
         {
             PostBreakToHost();
-        }
-
-        foreach (byte value in guest)
-        {
-            FilterAndQueue(current, value);
         }
 
         FlushPendingGuestBytes(current);
@@ -797,6 +800,18 @@ public sealed class TcpClientSerialTransport : ISerialTransport
                 return;
             }
         }
+    }
+
+    private void OfferTelnetBinary(ClientSession current)
+    {
+        if (!telnetMode)
+        {
+            return;
+        }
+
+        List<byte> offer = [];
+        current.Telnet.OfferBinary(offer);
+        EnqueueReplies(current, offer);
     }
 
     private void EnqueueReplies(ClientSession current, List<byte> replies)

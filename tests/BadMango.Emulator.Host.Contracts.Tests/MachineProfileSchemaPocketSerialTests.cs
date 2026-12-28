@@ -44,6 +44,10 @@ public class MachineProfileSchemaPocketSerialTests
     [TestCase("""{ "transport": { "kind": "printer-sink" } }""")]
     [TestCase("""{ "firmware": "user-rom", "rom": "user-slot", "expansionRom": "user-exp" }""")]
     [TestCase("""{ "firmware": "traps", "jumper": "terminal", "cable": "null-modem", "linePolicy": "hold-carrier", "ringPulseMs": 250 }""")]
+    [TestCase("""{ "dip": { "sw1": { "baud": 109 } } }""")]
+    [TestCase("""{ "dip": { "sw1": { "baud": 134 } } }""")]
+    [TestCase("""{ "dip": { "sw1": { "baud": 110 } } }""")]
+    [TestCase("""{ "dip": { "sw1": { "baud": 135 } } }""")]
     public void DocumentedConfigs_AreValid(string config)
     {
         Assert.That(

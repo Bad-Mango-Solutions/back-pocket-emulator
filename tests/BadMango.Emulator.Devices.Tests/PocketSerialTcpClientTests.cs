@@ -17,8 +17,14 @@ using BadMango.Emulator.Devices.Interfaces;
 public sealed class PocketSerialTcpClientTests
 {
     private const byte TelnetIac = 255;
+    private const byte TelnetWill = 251;
     private const byte TelnetDo = 253;
     private const byte TelnetWont = 252;
+    private static readonly byte[] BinaryOffer =
+    [
+        TelnetIac, TelnetWill, 0x00,
+        TelnetIac, TelnetDo, 0x00,
+    ];
 
     /// <summary>
     /// Verifies the built-in factory creates a <c>tcp-client</c> transport.
@@ -101,6 +107,7 @@ public sealed class PocketSerialTcpClientTests
         using TcpClient peer = Accept(server);
         NetworkStream stream = peer.GetStream();
 
+        Assert.That(ReadPeerBytes(stream, 6), Is.EqualTo(BinaryOffer));
         WriteAll(stream, [TelnetIac, TelnetDo, 0x01, 0x48, TelnetIac, TelnetIac, 0x49]);
         Assert.That(ReadPeerBytes(stream, 3), Is.EqualTo(new byte[] { TelnetIac, TelnetWont, 0x01 }));
         Assert.That(ReadGuestBytes(card, 3), Is.EqualTo(new byte[] { 0x48, 0xFF, 0x49 }));

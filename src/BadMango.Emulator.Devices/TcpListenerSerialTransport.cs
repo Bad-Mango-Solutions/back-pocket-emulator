@@ -425,6 +425,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
 
         NotifyHostArrival();
         logger.Information("PocketSerial TCP client connected.");
+        OfferTelnetBinary(created);
 
         created.ReadThread = new Thread(() => ReadLoop(created))
         {
@@ -558,13 +559,20 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         bool incomingBreak = false;
         foreach (byte value in buffer)
         {
+            guest.Clear();
             if (telnetMode)
             {
                 current.Telnet.Decode(value, guest, replies, ref incomingBreak);
+                current.CrFilter.SetInboundBinary(current.Telnet.InboundBinaryActive);
             }
             else
             {
                 guest.Add(value);
+            }
+
+            foreach (byte guestByte in guest)
+            {
+                FilterAndQueue(current, guestByte);
             }
         }
 
@@ -576,11 +584,6 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         if (incomingBreak)
         {
             PostBreakToHost();
-        }
-
-        foreach (byte value in guest)
-        {
-            FilterAndQueue(current, value);
         }
 
         FlushPendingGuestBytes(current);
@@ -641,8 +644,21 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         }
     }
 
+    private void OfferTelnetBinary(ClientSession current)
+    {
+        if (!telnetMode)
+        {
+            return;
+        }
+
+        List<byte> offer = [];
+        current.Telnet.OfferBinary(offer);
+        EnqueueReplies(current, offer);
+    }
+
     private void EnqueueReplies(ClientSession current, List<byte> replies)
     {
+        bool overflow = false;
         lock (gate)
         {
             if (!ReferenceEquals(session, current))
@@ -650,10 +666,23 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
                 return;
             }
 
-            foreach (byte value in replies)
+            if (current.TransmitQueue.Count + replies.Count > TransmitQueueLimit)
             {
-                current.TransmitQueue.Enqueue(value);
+                overflow = true;
             }
+            else
+            {
+                foreach (byte value in replies)
+                {
+                    current.TransmitQueue.Enqueue(value);
+                }
+            }
+        }
+
+        if (overflow)
+        {
+            CloseSession(current, notifyDisconnect: true, reason: "reply-queue-full");
+            return;
         }
 
         SignalResume();

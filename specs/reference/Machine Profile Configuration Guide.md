@@ -609,7 +609,7 @@ Omitted keys use those defaults: communications mode, interrupts on, RS-232C DCD
 | `receiveBufferBytes` | 2048 | Card receive FIFO size |
 | `linePolicy` | `transport-default` | `transport-default`, `hold-carrier`, `follow-session`, or `pulse-carrier` |
 | `ringPulseMs` | 250 | Inbound ring pulse in milliseconds of emulated time |
-| `dip.sw1.baud` | 9600 | Firmware default baud selected by SW1-1 through SW1-4 |
+| `dip.sw1.baud` | 9600 | Firmware default baud selected by SW1-1 through SW1-4. Accepted values are 50, 75, 109, 110, 134, 135, 150, 300, 600, 1200, 1800, 2400, 3600, 4800, 7200, 9600, and 19200 |
 | `dip.sw1.mode` | `communications` | `communications`, `printer`, `sic-p8`, or `sic-p8a` |
 | `dip.sw1.dcdSource` | `dcd` | `dcd` or `scts` |
 | `dip.sw2.stopBits` | 1 | Firmware default stop-bit count, 1 or 2 |
@@ -623,8 +623,8 @@ Omitted keys use those defaults: communications mode, interrupts on, RS-232C DCD
 | `transport.bind` | `127.0.0.1` | TCP listener bind address |
 | `transport.port` | 6502 | TCP listener or client port. Required for `tcp-listener` and `tcp-client` |
 | `transport.host` | omitted | TCP client dial host. Required for `tcp-client` |
-| `transport.mode` | omitted | `raw` or `telnet` |
-| `transport.stripNullAfterCr` | true for `tcp-listener` unless `mode` is `raw` | Drop `$00` immediately after `$0D`, including across reads. Raw mode leaves the filter off unless the profile turns it on |
+| `transport.mode` | `telnet` | `raw` or `telnet`. An omitted `transport.mode` defaults to `telnet` |
+| `transport.stripNullAfterCr` | true for `tcp-listener`, `tcp-client`, and `hayes` unless `mode` is `raw` | Drop `$00` immediately after `$0D`, including across reads. Raw mode leaves the filter off unless the profile turns it on. Inbound `TRANSMIT-BINARY` bypasses the filter for that connection |
 | `transport.stripLfAfterCr` | false | Drop `$0A` immediately after `$0D`, including across reads |
 | `transport.maxClients` | 1 | TCP listener client cap |
 | `transport.dtrHangup` | true | Guest DTR drop hangs up a session |
