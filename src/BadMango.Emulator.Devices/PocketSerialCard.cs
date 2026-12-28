@@ -167,8 +167,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         double cpuClockHz)
     {
         ArgumentNullException.ThrowIfNull(config);
-        this.config = Normalize(config.Clone());
         this.logger = logger?.ForContext<PocketSerialCard>();
+        this.config = Normalize(config.Clone(), this.logger);
         injectedFactory = factory;
         transportFactory = factory ?? (logger is null
             ? SerialTransportFactory.BuiltIn
@@ -193,7 +193,6 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             ApplyPolicyLines);
         ApplyMappedLines();
         RegisterHandlers();
-        WarnIfUnknownWiring();
         transport = CreateTransport();
         StartTransport();
         inlineDrainEnabled = true;
@@ -485,6 +484,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// </param>
     /// <returns>
     /// A card configured from <paramref name="cardConfig"/>. A null, non-object, or unreadable value keeps the defaults.
+    /// Schema-valid §11 keys are applied. Invalid values log a warning and fall back to the §11 defaults.
     /// </returns>
     public static PocketSerialCard FromProfileConfig(JsonElement? cardConfig, ILogger? logger = null)
         => FromProfileConfig(cardConfig, logger, factory: null);
@@ -894,7 +894,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private static bool IsSideEffectFree(in BusAccess context)
         => context.IsSideEffectFree || context.IsDebugAccess;
 
-    private static PocketSerialConfig Normalize(PocketSerialConfig source)
+    private static PocketSerialConfig Normalize(PocketSerialConfig source, ILogger? logger)
     {
         source.Dip ??= new PocketSerialConfig.PocketSerialDipConfig();
         source.Dip.Sw1 ??= new PocketSerialConfig.PocketSerialDipSw1Config();
@@ -903,34 +903,91 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         source.Loopback ??= new PocketSerialConfig.PocketSerialLoopbackConfig();
         if (source.ExternalBaud < 1)
         {
+            WarnFallback(logger, "externalBaud", source.ExternalBaud, PocketSerialConfig.DefaultExternalBaud);
             source.ExternalBaud = PocketSerialConfig.DefaultExternalBaud;
         }
 
         if (source.ReceiveBufferBytes < 1)
         {
+            WarnFallback(logger, "receiveBufferBytes", source.ReceiveBufferBytes, PocketSerialConfig.DefaultReceiveBufferBytes);
             source.ReceiveBufferBytes = PocketSerialConfig.DefaultReceiveBufferBytes;
         }
 
         if (source.RingPulseMs < 1)
         {
+            WarnFallback(logger, "ringPulseMs", source.RingPulseMs, PocketSerialConfig.DefaultRingPulseMs);
             source.RingPulseMs = PocketSerialConfig.DefaultRingPulseMs;
         }
 
-        if (string.IsNullOrWhiteSpace(source.Firmware))
+        source.Firmware = NormalizeChoice(
+            logger,
+            "firmware",
+            source.Firmware,
+            "stub",
+            "stub",
+            "user-rom",
+            "traps");
+        if (string.Equals(source.Firmware, "user-rom", StringComparison.OrdinalIgnoreCase)
+            && string.IsNullOrWhiteSpace(source.Rom))
         {
+            logger?.Warning(
+                "PocketSerial firmware user-rom requires rom. Using the generated stub.");
             source.Firmware = "stub";
         }
 
-        if (string.IsNullOrWhiteSpace(source.Jumper))
+        source.Jumper = NormalizeChoice(logger, "jumper", source.Jumper, "modem", "modem", "terminal");
+        if (!string.IsNullOrWhiteSpace(source.Cable) && !PocketSerialCable.IsKnown(source.Cable))
         {
-            source.Jumper = "modem";
+            logger?.Warning(
+                "PocketSerial cable {Cable} is unknown. Using the transport default cable.",
+                source.Cable);
+            source.Cable = string.Empty;
         }
 
         source.Cable = PocketSerialCable.Resolve(source);
-
-        if (string.IsNullOrWhiteSpace(source.LinePolicy))
+        source.LinePolicy = NormalizeChoice(
+            logger,
+            "linePolicy",
+            source.LinePolicy,
+            "transport-default",
+            "transport-default",
+            "hold-carrier",
+            "follow-session",
+            "pulse-carrier");
+        source.Dip.Sw1.Mode = NormalizeChoice(
+            logger,
+            "dip.sw1.mode",
+            source.Dip.Sw1.Mode,
+            "communications",
+            "communications",
+            "printer",
+            "sic-p8",
+            "sic-p8a",
+            "p8",
+            "p8a");
+        source.Dip.Sw1.DcdSource = NormalizeChoice(
+            logger,
+            "dip.sw1.dcdSource",
+            source.Dip.Sw1.DcdSource,
+            "dcd",
+            "dcd",
+            "scts");
+        if (!IsSupportedDipBaud(source.Dip.Sw1.Baud))
         {
-            source.LinePolicy = "transport-default";
+            WarnFallback(logger, "dip.sw1.baud", source.Dip.Sw1.Baud, PocketSerialConfig.DefaultExternalBaud);
+            source.Dip.Sw1.Baud = PocketSerialConfig.DefaultExternalBaud;
+        }
+
+        if (source.Dip.Sw2.StopBits is not 1 and not 2)
+        {
+            WarnFallback(logger, "dip.sw2.stopBits", source.Dip.Sw2.StopBits, 1);
+            source.Dip.Sw2.StopBits = 1;
+        }
+
+        if (source.Dip.Sw2.LineWidth is not 40 and not 72 and not 80 and not 132)
+        {
+            WarnFallback(logger, "dip.sw2.lineWidth", source.Dip.Sw2.LineWidth, 80);
+            source.Dip.Sw2.LineWidth = 80;
         }
 
         if (string.IsNullOrWhiteSpace(source.Transport.Kind))
@@ -938,8 +995,122 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             source.Transport.Kind = "local-ready";
         }
 
+        ApplyTransportDefaults(source.Transport, logger);
         return source;
     }
+
+    private static void ApplyTransportDefaults(
+        PocketSerialConfig.PocketSerialTransportConfig transport,
+        ILogger? logger)
+    {
+        if (!string.IsNullOrWhiteSpace(transport.Mode)
+            && !IsChoice(transport.Mode, "raw", "telnet"))
+        {
+            logger?.Warning(
+                "PocketSerial transport mode {Mode} is unknown. Using the transport default.",
+                transport.Mode);
+            transport.Mode = null;
+        }
+
+        if (transport.Port is int port && (port < 1 || port > 65535))
+        {
+            WarnFallback(logger, "transport.port", port, PocketSerialConfig.DefaultTcpPort);
+            transport.Port = PocketSerialConfig.DefaultTcpPort;
+        }
+
+        if (transport.ListenPort is int listenPort && (listenPort < 1 || listenPort > 65535))
+        {
+            WarnFallback(logger, "transport.listenPort", listenPort, PocketSerialConfig.DefaultTcpPort);
+            transport.ListenPort = PocketSerialConfig.DefaultTcpPort;
+        }
+
+        if (transport.MaxClients is int maxClients && maxClients < 1)
+        {
+            WarnFallback(logger, "transport.maxClients", maxClients, PocketSerialConfig.DefaultMaxClients);
+            transport.MaxClients = PocketSerialConfig.DefaultMaxClients;
+        }
+
+        bool listener = string.Equals(transport.Kind, "tcp-listener", StringComparison.OrdinalIgnoreCase);
+        bool client = string.Equals(transport.Kind, "tcp-client", StringComparison.OrdinalIgnoreCase);
+        bool hayes = string.Equals(transport.Kind, "hayes", StringComparison.OrdinalIgnoreCase);
+        if (listener && string.IsNullOrWhiteSpace(transport.Bind))
+        {
+            transport.Bind = PocketSerialConfig.DefaultBind;
+        }
+
+        if ((listener || client) && transport.Port is null)
+        {
+            transport.Port = PocketSerialConfig.DefaultTcpPort;
+        }
+
+        if (listener)
+        {
+            bool rawMode = string.Equals(transport.Mode, "raw", StringComparison.OrdinalIgnoreCase);
+            transport.StripNullAfterCr ??= !rawMode;
+            transport.StripLfAfterCr ??= false;
+            transport.MaxClients ??= PocketSerialConfig.DefaultMaxClients;
+        }
+
+        if (listener || client || hayes)
+        {
+            transport.DtrHangup ??= true;
+            transport.HonorRts ??= true;
+        }
+
+        if (hayes && transport.ListenPort is null)
+        {
+            transport.ListenPort = PocketSerialConfig.DefaultTcpPort;
+        }
+    }
+
+    private static string NormalizeChoice(
+        ILogger? logger,
+        string key,
+        string? value,
+        string fallback,
+        params string[] allowed)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return fallback;
+        }
+
+        if (IsChoice(value, allowed))
+        {
+            return value;
+        }
+
+        logger?.Warning(
+            "PocketSerial {Key} {Value} is unknown. Using {Fallback}.",
+            key,
+            value,
+            fallback);
+        return fallback;
+    }
+
+    private static bool IsChoice(string value, params string[] allowed)
+    {
+        foreach (string choice in allowed)
+        {
+            if (string.Equals(value, choice, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSupportedDipBaud(int baud)
+        => baud is 50 or 75 or 109 or 110 or 134 or 135 or 150 or 300 or 600
+            or 1200 or 1800 or 2400 or 3600 or 4800 or 7200 or 9600 or 19200;
+
+    private static void WarnFallback(ILogger? logger, string key, object value, object fallback)
+        => logger?.Warning(
+            "PocketSerial {Key} {Value} is invalid. Using {Fallback}.",
+            key,
+            value,
+            fallback);
 
     private static byte ReadUnused(byte offset, in BusAccess context) => 0x00;
 
@@ -1748,16 +1919,5 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
         receiveBackpressure = full;
         ReceiveBackpressureChanged?.Invoke(canAccept);
-    }
-
-    private void WarnIfUnknownWiring()
-    {
-        if (!string.Equals(config.Jumper, PocketSerialJumper.Modem, StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(config.Jumper, PocketSerialJumper.Terminal, StringComparison.OrdinalIgnoreCase))
-        {
-            logger?.Warning(
-                "PocketSerial jumper {Jumper} is unknown. Using the modem jumper.",
-                config.Jumper);
-        }
     }
 }

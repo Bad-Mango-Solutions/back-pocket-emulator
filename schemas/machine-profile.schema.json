@@ -587,6 +587,314 @@
                                 }
                             }
                         }
+                    },
+                    "else": {
+                        "if": {
+                            "required": ["type"],
+                            "properties": {
+                                "type": {
+                                    "enum": ["pocketserial"]
+                                }
+                            }
+                        },
+                        "then": {
+                            "properties": {
+                                "config": {
+                                    "$ref": "#/$defs/pocketSerialConfig"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "pocketSerialConfig": {
+            "type": "object",
+            "description": "Closed PocketSerial card configuration. Omitted keys use the serial-port specification §11 defaults.",
+            "additionalProperties": false,
+            "properties": {
+                "firmware": {
+                    "type": "string",
+                    "enum": ["stub", "user-rom", "traps"],
+                    "description": "Firmware mode. stub is the default.",
+                    "default": "stub"
+                },
+                "rom": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "User-supplied 256-byte slot ROM name or path. Required when firmware is user-rom."
+                },
+                "expansionRom": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Optional user-supplied 2048-byte expansion ROM name or path."
+                },
+                "jumper": {
+                    "type": "string",
+                    "enum": ["modem", "terminal"],
+                    "description": "Jumper block position. modem is the default.",
+                    "default": "modem"
+                },
+                "cable": {
+                    "type": "string",
+                    "enum": ["straight-modem", "proline-ssc", "null-modem"],
+                    "description": "Cable wiring. Omitted selects the §6.5.5 default for the transport."
+                },
+                "externalBaud": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Guest-visible baud when the 6551 selects the 16× external clock. Default 9600.",
+                    "default": 9600
+                },
+                "receiveBufferBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Receive FIFO capacity in bytes. Default 2048.",
+                    "default": 2048
+                },
+                "linePolicy": {
+                    "type": "string",
+                    "enum": ["transport-default", "hold-carrier", "follow-session", "pulse-carrier"],
+                    "description": "Modem-side line policy. transport-default is the default.",
+                    "default": "transport-default"
+                },
+                "ringPulseMs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Inbound ring pulse in milliseconds of emulated time. Default 250.",
+                    "default": 250
+                },
+                "dip": {
+                    "$ref": "#/$defs/pocketSerialDip"
+                },
+                "loopback": {
+                    "type": "object",
+                    "description": "Loopback transport options.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "crossLines": {
+                            "type": "boolean",
+                            "description": "When true, loopback crosses control lines as a null-modem. Default true.",
+                            "default": true
+                        }
+                    }
+                },
+                "transport": {
+                    "$ref": "#/$defs/pocketSerialTransport"
+                }
+            },
+            "if": {
+                "required": ["firmware"],
+                "properties": {
+                    "firmware": {
+                        "enum": ["user-rom"]
+                    }
+                }
+            },
+            "then": {
+                "required": ["rom"]
+            }
+        },
+        "pocketSerialDip": {
+            "type": "object",
+            "description": "PocketSerial DIP-switch defaults.",
+            "additionalProperties": false,
+            "properties": {
+                "sw1": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "baud": {
+                            "type": "integer",
+                            "enum": [50, 75, 110, 135, 150, 300, 600, 1200, 1800, 2400, 3600, 4800, 7200, 9600, 19200],
+                            "description": "Firmware default baud selected by SW1-1 through SW1-4. Default 9600.",
+                            "default": 9600
+                        },
+                        "mode": {
+                            "type": "string",
+                            "enum": ["communications", "printer", "sic-p8", "sic-p8a"],
+                            "description": "Firmware mode selected by SW1-5 and SW1-6. communications is the default.",
+                            "default": "communications"
+                        },
+                        "dcdSource": {
+                            "type": "string",
+                            "enum": ["dcd", "scts"],
+                            "description": "6551 /DCD source selected with SW1-7. dcd is the default.",
+                            "default": "dcd"
+                        }
+                    }
+                },
+                "sw2": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "stopBits": {
+                            "type": "integer",
+                            "enum": [1, 2],
+                            "description": "Firmware default stop-bit count. Default 1.",
+                            "default": 1
+                        },
+                        "delayAfterCr": {
+                            "type": "boolean",
+                            "description": "Firmware delays after CR. Default false.",
+                            "default": false
+                        },
+                        "lineWidth": {
+                            "type": "integer",
+                            "enum": [40, 72, 80, 132],
+                            "description": "Firmware line width in columns. Default 80.",
+                            "default": 80
+                        },
+                        "lfAfterCr": {
+                            "type": "boolean",
+                            "description": "Firmware emits LF after CR. Default false.",
+                            "default": false
+                        },
+                        "interrupts": {
+                            "type": "boolean",
+                            "description": "SW2-6 connects ACIA IRQ to the bus. Default true.",
+                            "default": true
+                        },
+                        "sctsForDcd": {
+                            "type": "boolean",
+                            "description": "SW2-7 selects secondary CTS for /DCD. Default false.",
+                            "default": false
+                        }
+                    }
+                }
+            }
+        },
+        "pocketSerialTransport": {
+            "type": "object",
+            "description": "PocketSerial transport configuration.",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["null", "local-ready", "loopback", "tcp-listener", "tcp-client", "hayes", "host-serial", "printer-sink"],
+                    "description": "Transport kind. local-ready is the default when transport is omitted.",
+                    "default": "local-ready"
+                },
+                "bind": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "TCP listener bind address. Default 127.0.0.1.",
+                    "default": "127.0.0.1"
+                },
+                "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "TCP listener or client port. Default 6502.",
+                    "default": 6502
+                },
+                "host": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Remote host for tcp-client."
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["raw", "telnet"],
+                    "description": "Stream mode for TCP and Hayes transports."
+                },
+                "stripNullAfterCr": {
+                    "type": "boolean",
+                    "description": "Drop a NUL immediately after CR. Default true for tcp-listener unless mode is raw."
+                },
+                "stripLfAfterCr": {
+                    "type": "boolean",
+                    "description": "Drop an LF immediately after CR. Default false.",
+                    "default": false
+                },
+                "maxClients": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Maximum simultaneous TCP listener clients. Default 1.",
+                    "default": 1
+                },
+                "dtrHangup": {
+                    "type": "boolean",
+                    "description": "Guest DTR drop hangs up a session. Default true.",
+                    "default": true
+                },
+                "honorRts": {
+                    "type": "boolean",
+                    "description": "Guest RTS drop pauses inbound data. Default true.",
+                    "default": true
+                },
+                "listenPort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "Hayes inbound listen port."
+                },
+                "dialTargets": {
+                    "type": "object",
+                    "description": "Named Hayes dial targets. Each value is a host:port string.",
+                    "additionalProperties": {
+                        "type": "string",
+                        "minLength": 1
+                    }
+                },
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Host serial device or PTY path."
+                }
+            },
+            "if": {
+                "required": ["kind"],
+                "properties": {
+                    "kind": {
+                        "enum": ["tcp-listener"]
+                    }
+                }
+            },
+            "then": {
+                "required": ["port"]
+            },
+            "else": {
+                "if": {
+                    "required": ["kind"],
+                    "properties": {
+                        "kind": {
+                            "enum": ["tcp-client"]
+                        }
+                    }
+                },
+                "then": {
+                    "required": ["host", "port"]
+                },
+                "else": {
+                    "if": {
+                        "required": ["kind"],
+                        "properties": {
+                            "kind": {
+                                "enum": ["hayes"]
+                            }
+                        }
+                    },
+                    "then": {
+                        "required": ["listenPort"]
+                    },
+                    "else": {
+                        "if": {
+                            "required": ["kind"],
+                            "properties": {
+                                "kind": {
+                                    "enum": ["host-serial"]
+                                }
+                            }
+                        },
+                        "then": {
+                            "required": ["path"]
+                        }
                     }
                 }
             }
@@ -1074,7 +1382,7 @@
                 },
                 "type": {
                     "type": "string",
-                    "description": "Card type identifier (e.g., 'pocketwatch', 'disk-ii-compatible', 'smartport', 'scsi', 'driveport'). driveport is its own card and does not replace the others."
+                    "description": "Card type identifier (e.g., 'pocketwatch', 'pocketserial', 'disk-ii-compatible', 'smartport', 'scsi', 'driveport'). driveport is its own card and does not replace the others."
                 },
                 "id": {
                     "type": "string",

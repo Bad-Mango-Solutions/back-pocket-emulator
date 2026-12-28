@@ -33,6 +33,21 @@ public sealed class PocketSerialConfig
     public const int DefaultRingPulseMs = 250;
 
     /// <summary>
+    /// Default TCP bind address for listener transports.
+    /// </summary>
+    public const string DefaultBind = "127.0.0.1";
+
+    /// <summary>
+    /// Default TCP port for listener, client, and Hayes transports.
+    /// </summary>
+    public const int DefaultTcpPort = 6502;
+
+    /// <summary>
+    /// Default TCP listener client cap.
+    /// </summary>
+    public const int DefaultMaxClients = 1;
+
+    /// <summary>
     /// Gets or sets the firmware mode: <c>stub</c>, <c>user-rom</c>, or <c>traps</c>.
     /// </summary>
     [JsonPropertyName("firmware")]
@@ -160,6 +175,9 @@ public sealed class PocketSerialConfig
                 DtrHangup = transport.DtrHangup,
                 HonorRts = transport.HonorRts,
                 ListenPort = transport.ListenPort,
+                DialTargets = transport.DialTargets is null
+                    ? null
+                    : new Dictionary<string, string>(transport.DialTargets, StringComparer.Ordinal),
                 Path = transport.Path,
             },
             Loopback = new PocketSerialLoopbackConfig
@@ -327,6 +345,12 @@ public sealed class PocketSerialConfig
         /// </summary>
         [JsonPropertyName("listenPort")]
         public int? ListenPort { get; set; }
+
+        /// <summary>
+        /// Gets or sets named Hayes dial targets. Each value is a <c>host:port</c> string.
+        /// </summary>
+        [JsonPropertyName("dialTargets")]
+        public Dictionary<string, string>? DialTargets { get; set; }
 
         /// <summary>
         /// Gets or sets the host serial device or PTY path.
