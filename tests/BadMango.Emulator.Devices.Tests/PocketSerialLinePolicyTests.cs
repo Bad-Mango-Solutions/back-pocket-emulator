@@ -469,7 +469,11 @@ public sealed class PocketSerialLinePolicyTests
     private static PocketSerialConfig Config(string kind)
         => new()
         {
-            Transport = new PocketSerialConfig.PocketSerialTransportConfig { Kind = kind },
+            Transport = new PocketSerialConfig.PocketSerialTransportConfig
+            {
+                Kind = kind,
+                Port = string.Equals(kind, "tcp-listener", StringComparison.OrdinalIgnoreCase) ? 0 : null,
+            },
         };
 
     private sealed class PolicyHarness : IDisposable

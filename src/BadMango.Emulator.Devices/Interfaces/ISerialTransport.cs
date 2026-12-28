@@ -22,7 +22,7 @@ namespace BadMango.Emulator.Devices.Interfaces;
 public interface ISerialTransport : IDisposable
 {
     /// <summary>
-    /// Gets the transport kind, such as <c>null</c>, <c>local-ready</c>, or <c>loopback</c>.
+    /// Gets the transport kind, such as <c>null</c>, <c>local-ready</c>, <c>loopback</c>, or <c>tcp-listener</c>.
     /// </summary>
     string Kind { get; }
 

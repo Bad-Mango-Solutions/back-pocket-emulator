@@ -32,6 +32,9 @@ public sealed class PocketSerialTransportTests
         using ISerialTransport nullTransport = factory.Create(Config("null"));
         using ISerialTransport localReady = factory.Create(Config("local-ready"));
         using ISerialTransport loopback = factory.Create(Config("loopback"));
+        PocketSerialConfig listenerConfig = Config("tcp-listener");
+        listenerConfig.Transport.Port = 0;
+        using ISerialTransport listener = factory.Create(listenerConfig);
 
         Assert.Multiple(() =>
         {
@@ -41,11 +44,13 @@ public sealed class PocketSerialTransportTests
             Assert.That(factory.CanCreate("null"), Is.True);
             Assert.That(factory.CanCreate("local-ready"), Is.True);
             Assert.That(factory.CanCreate("loopback"), Is.True);
-            Assert.That(factory.CanCreate("tcp-listener"), Is.False);
+            Assert.That(factory.CanCreate("tcp-listener"), Is.True);
             Assert.That(nullTransport.Kind, Is.EqualTo("null"));
             Assert.That(localReady.Kind, Is.EqualTo("local-ready"));
             Assert.That(loopback.Kind, Is.EqualTo("loopback"));
+            Assert.That(listener.Kind, Is.EqualTo("tcp-listener"));
             Assert.That(loopback, Is.InstanceOf<LoopbackSerialTransport>());
+            Assert.That(listener, Is.InstanceOf<TcpListenerSerialTransport>());
             Assert.That(((LoopbackSerialTransport)loopback).CrossLines, Is.True);
         });
     }
