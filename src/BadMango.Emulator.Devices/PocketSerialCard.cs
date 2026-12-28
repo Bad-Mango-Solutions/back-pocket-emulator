@@ -28,7 +28,7 @@ using Serilog;
 /// When SW2-6 is ON and status bit 7 is set, the card asserts <see cref="SignalLine.IRQ"/>
 /// with its machine device-registry id (§6.2, §7.1). This card binds
 /// <see cref="ISerialTransport"/> for the built-in <c>null</c>, <c>local-ready</c>,
-/// <c>loopback</c>, and <c>tcp-listener</c> kinds.
+/// <c>loopback</c>, <c>tcp-listener</c>, <c>tcp-client</c>, and <c>hayes</c> kinds.
 /// </para>
 /// <para>
 /// Modem-side lines enter through the line-state policy, <see cref="SetModemLines"/>, or
@@ -697,6 +697,54 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         RequestDrain();
     }
 
+    /// <inheritdoc />
+    public void ScheduleEmulatedDelay(int milliseconds, Action callback)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentNullException.ThrowIfNull(callback);
+        int delay = milliseconds < 1 ? 1 : milliseconds;
+        if (scheduler is null)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(
+                _ =>
+                {
+                    Thread.Sleep(delay);
+                    if (!disposed)
+                    {
+                        callback();
+                    }
+                },
+                null);
+            return;
+        }
+
+        ulong cycles = (ulong)Math.Max(
+            1,
+            Math.Round(cpuClockHz * delay / 1000.0, MidpointRounding.AwayFromZero));
+        void Arm()
+        {
+            if (disposed || scheduler is null)
+            {
+                return;
+            }
+
+            scheduler.ScheduleAfter(
+                cycles,
+                ScheduledEventKind.DeviceTimer,
+                0,
+                _ => callback(),
+                "pocketserial-transport-delay");
+        }
+
+        if (dispatcher is null || dispatcher.IsOnMachineThread)
+        {
+            Arm();
+            return;
+        }
+
+        dispatcher.Post(Arm);
+    }
+
     /// <summary>
     /// Forces a modem-side line until <see cref="ReleaseLineOverrides"/>.
     /// </summary>
@@ -1012,13 +1060,13 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             transport.Mode = null;
         }
 
-        if (transport.Port is int port && (port < 1 || port > 65535))
+        if (transport.Port is int port && (port < 0 || port > 65535))
         {
             WarnFallback(logger, "transport.port", port, PocketSerialConfig.DefaultTcpPort);
             transport.Port = PocketSerialConfig.DefaultTcpPort;
         }
 
-        if (transport.ListenPort is int listenPort && (listenPort < 1 || listenPort > 65535))
+        if (transport.ListenPort is int listenPort && (listenPort < 0 || listenPort > 65535))
         {
             WarnFallback(logger, "transport.listenPort", listenPort, PocketSerialConfig.DefaultTcpPort);
             transport.ListenPort = PocketSerialConfig.DefaultTcpPort;
@@ -1043,11 +1091,15 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             transport.Port = PocketSerialConfig.DefaultTcpPort;
         }
 
-        if (listener)
+        if (listener || client || hayes)
         {
             bool rawMode = string.Equals(transport.Mode, "raw", StringComparison.OrdinalIgnoreCase);
             transport.StripNullAfterCr ??= !rawMode;
             transport.StripLfAfterCr ??= false;
+        }
+
+        if (listener)
+        {
             transport.MaxClients ??= PocketSerialConfig.DefaultMaxClients;
         }
 

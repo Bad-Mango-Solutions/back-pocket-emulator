@@ -93,4 +93,16 @@ public interface ISerialTransportHost
     /// </param>
     /// <remarks>This method is thread-safe and applies on the machine thread.</remarks>
     void SetCommandModeProtection(bool enabled);
+
+    /// <summary>
+    /// Schedules <paramref name="callback"/> after <paramref name="milliseconds"/> of emulated time.
+    /// </summary>
+    /// <param name="milliseconds">Delay in milliseconds of emulated time.</param>
+    /// <param name="callback">The callback to run when the delay elapses.</param>
+    /// <remarks>
+    /// This method is thread-safe. Hayes RING cadence uses emulated time so unthrottled runs
+    /// keep the 2-second interval. When no scheduler is attached, the card falls back to a
+    /// wall-clock delay.
+    /// </remarks>
+    void ScheduleEmulatedDelay(int milliseconds, Action callback);
 }

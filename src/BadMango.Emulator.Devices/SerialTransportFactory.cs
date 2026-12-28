@@ -12,7 +12,7 @@ using Serilog.Core;
 
 /// <summary>
 /// Built-in PocketSerial transport factory for <c>null</c>, <c>local-ready</c>, <c>loopback</c>,
-/// and <c>tcp-listener</c>.
+/// <c>tcp-listener</c>, <c>tcp-client</c>, and <c>hayes</c>.
 /// </summary>
 /// <remarks>
 /// Immutable after construction. Production hosts pass additional kind creators for remaining
@@ -69,6 +69,8 @@ public sealed class SerialTransportFactory : ISerialTransportFactory
             ["local-ready"] = static _ => new LocalReadySerialTransport(),
             ["loopback"] = static config => new LoopbackSerialTransport(config.Loopback?.CrossLines ?? true),
             ["tcp-listener"] = config => new TcpListenerSerialTransport(config, transportLogger),
+            ["tcp-client"] = config => new TcpClientSerialTransport(config, transportLogger),
+            ["hayes"] = config => new HayesSerialTransport(config, transportLogger),
         };
 
         if (additionalCreators is null)
