@@ -26,31 +26,16 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
     /// <summary>
     /// Default bind address when the profile omits <c>transport.bind</c>.
     /// </summary>
-    public const string DefaultBind = "127.0.0.1";
+    public const string DefaultBind = PocketSerialTcpSettings.DefaultBind;
 
     /// <summary>
     /// Default listen port when the profile omits <c>transport.port</c>.
     /// </summary>
-    public const int DefaultPort = 6502;
+    public const int DefaultPort = PocketSerialTcpSettings.DefaultPort;
 
     private const int DefaultMaxClients = 1;
     private const int TransmitQueueLimit = 4096;
     private const int ReadBufferBytes = 512;
-    private const byte TelnetSe = 240;
-    private const byte TelnetNop = 241;
-    private const byte TelnetBreak = 243;
-    private const byte TelnetIp = 244;
-    private const byte TelnetAo = 245;
-    private const byte TelnetAyt = 246;
-    private const byte TelnetEc = 247;
-    private const byte TelnetEl = 248;
-    private const byte TelnetGa = 249;
-    private const byte TelnetSb = 250;
-    private const byte TelnetWill = 251;
-    private const byte TelnetWont = 252;
-    private const byte TelnetDo = 253;
-    private const byte TelnetDont = 254;
-    private const byte TelnetIac = 255;
 
     private readonly Lock gate = new();
     private readonly Lock writeGate = new();
@@ -98,24 +83,15 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         this.logger = (logger ?? Logger.None).ForContext<TcpListenerSerialTransport>();
         PocketSerialConfig.PocketSerialTransportConfig transport = config.Transport
             ?? new PocketSerialConfig.PocketSerialTransportConfig();
-        bindAddress = ParseBind(transport.Bind, this.logger);
-        requestedPort = ResolvePort(transport.Port, this.logger);
-        telnetMode = ResolveTelnetMode(transport.Mode, this.logger);
-        stripNullAfterCr = transport.StripNullAfterCr ?? telnetMode;
+        bindAddress = PocketSerialTcpSettings.ParseAddress(transport.Bind, this.logger);
+        requestedPort = PocketSerialTcpSettings.ResolvePort(transport.Port, this.logger);
+        telnetMode = PocketSerialTcpSettings.ResolveTelnetMode(transport.Mode, this.logger);
+        stripNullAfterCr = PocketSerialTcpSettings.ResolveStripNullAfterCr(transport, telnetMode);
         stripLfAfterCr = transport.StripLfAfterCr ?? false;
         maxClients = transport.MaxClients is > 0 ? transport.MaxClients.Value : DefaultMaxClients;
         dtrHangup = transport.DtrHangup ?? true;
         honorRts = transport.HonorRts ?? true;
         this.observeIncomingBreak = observeIncomingBreak;
-    }
-
-    private enum TelnetParseState
-    {
-        Data,
-        Iac,
-        Negotiate,
-        Subnegotiation,
-        SubnegotiationIac,
     }
 
     /// <inheritdoc />
@@ -255,21 +231,13 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
                 return true;
             }
 
-            int needed = telnetMode && value == TelnetIac ? 2 : 1;
+            int needed = PocketSerialTelnetCodec.EncodedTransmitLength(value, telnetMode);
             if (current.TransmitQueue.Count + needed > TransmitQueueLimit)
             {
                 return false;
             }
 
-            if (telnetMode && value == TelnetIac)
-            {
-                current.TransmitQueue.Enqueue(TelnetIac);
-                current.TransmitQueue.Enqueue(TelnetIac);
-            }
-            else
-            {
-                current.TransmitQueue.Enqueue(value);
-            }
+            PocketSerialTelnetCodec.EnqueueTransmit(current.TransmitQueue, value, telnetMode);
         }
 
         SignalResume();
@@ -320,56 +288,6 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         disposed = true;
         Stop();
         resumeEvent.Dispose();
-    }
-
-    private static IPAddress ParseBind(string? bind, ILogger logger)
-    {
-        string value = string.IsNullOrWhiteSpace(bind) ? DefaultBind : bind.Trim();
-        if (IPAddress.TryParse(value, out IPAddress? address))
-        {
-            return address;
-        }
-
-        logger.Warning(
-            "PocketSerial TCP bind address {Bind} is invalid. Using {DefaultBind}.",
-            value,
-            DefaultBind);
-        return IPAddress.Parse(DefaultBind);
-    }
-
-    private static int ResolvePort(int? port, ILogger logger)
-    {
-        if (port is null)
-        {
-            return DefaultPort;
-        }
-
-        if (port is >= 0 and <= 65535)
-        {
-            return port.Value;
-        }
-
-        logger.Warning(
-            "PocketSerial TCP port {Port} is out of range. Using {DefaultPort}.",
-            port,
-            DefaultPort);
-        return DefaultPort;
-    }
-
-    private static bool ResolveTelnetMode(string? mode, ILogger logger)
-    {
-        if (string.IsNullOrWhiteSpace(mode) || string.Equals(mode, "telnet", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (string.Equals(mode, "raw", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        logger.Warning("PocketSerial TCP mode {Mode} is unknown. Using telnet.", mode);
-        return true;
     }
 
     private static void CloseSocket(TcpClient? tcpClient)
@@ -500,7 +418,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
             CancellationTokenSource cancellation = lifetime is null
                 ? new CancellationTokenSource()
                 : CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            created = new ClientSession(accepted, cancellation);
+            created = new ClientSession(accepted, cancellation, observeIncomingBreak, stripNullAfterCr, stripLfAfterCr);
             session = created;
             connectedClients++;
         }
@@ -588,7 +506,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
                 {
                     if (telnetMode
                         && count == chunk.Length - 1
-                        && current.TransmitQueue.Peek() == TelnetIac)
+                        && current.TransmitQueue.Peek() == PocketSerialTelnetCodec.Iac)
                     {
                         break;
                     }
@@ -642,7 +560,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         {
             if (telnetMode)
             {
-                DecodeTelnet(current, value, guest, replies, ref incomingBreak);
+                current.Telnet.Decode(value, guest, replies, ref incomingBreak);
             }
             else
             {
@@ -668,121 +586,16 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         FlushPendingGuestBytes(current);
     }
 
-    private void DecodeTelnet(
-        ClientSession current,
-        byte value,
-        List<byte> guest,
-        List<byte> replies,
-        ref bool incomingBreak)
-    {
-        switch (current.TelnetState)
-        {
-            case TelnetParseState.Data:
-                if (value == TelnetIac)
-                {
-                    current.TelnetState = TelnetParseState.Iac;
-                    return;
-                }
-
-                guest.Add(value);
-                return;
-            case TelnetParseState.Iac:
-                DecodeTelnetCommand(current, value, guest, replies, ref incomingBreak);
-                return;
-            case TelnetParseState.Negotiate:
-                if (current.TelnetCommand == TelnetDo)
-                {
-                    replies.Add(TelnetIac);
-                    replies.Add(TelnetWont);
-                    replies.Add(value);
-                }
-                else if (current.TelnetCommand == TelnetWill)
-                {
-                    replies.Add(TelnetIac);
-                    replies.Add(TelnetDont);
-                    replies.Add(value);
-                }
-
-                current.TelnetState = TelnetParseState.Data;
-                return;
-            case TelnetParseState.Subnegotiation:
-                if (value == TelnetIac)
-                {
-                    current.TelnetState = TelnetParseState.SubnegotiationIac;
-                }
-
-                return;
-            default:
-                current.TelnetState = value == TelnetSe
-                    ? TelnetParseState.Data
-                    : TelnetParseState.Subnegotiation;
-                return;
-        }
-    }
-
-    private void DecodeTelnetCommand(
-        ClientSession current,
-        byte value,
-        List<byte> guest,
-        List<byte> replies,
-        ref bool incomingBreak)
-    {
-        switch (value)
-        {
-            case TelnetIac:
-                guest.Add(TelnetIac);
-                current.TelnetState = TelnetParseState.Data;
-                return;
-            case TelnetWill:
-            case TelnetWont:
-            case TelnetDo:
-            case TelnetDont:
-                current.TelnetCommand = value;
-                current.TelnetState = TelnetParseState.Negotiate;
-                return;
-            case TelnetSb:
-                current.TelnetState = TelnetParseState.Subnegotiation;
-                return;
-            case TelnetBreak:
-                incomingBreak = observeIncomingBreak;
-                current.TelnetState = TelnetParseState.Data;
-                return;
-            case TelnetSe:
-            case TelnetNop:
-            case TelnetIp:
-            case TelnetAo:
-            case TelnetAyt:
-            case TelnetEc:
-            case TelnetEl:
-            case TelnetGa:
-                current.TelnetState = TelnetParseState.Data;
-                return;
-            default:
-                current.TelnetState = TelnetParseState.Data;
-                return;
-        }
-    }
-
     private void FilterAndQueue(ClientSession current, byte value)
     {
         lock (gate)
         {
-            if (!ReferenceEquals(session, current))
+            if (!ReferenceEquals(session, current) || !current.CrFilter.Accept(value))
             {
                 return;
             }
 
-            if (current.PendingCr)
-            {
-                current.PendingCr = false;
-                if ((stripNullAfterCr && value == 0x00) || (stripLfAfterCr && value == 0x0A))
-                {
-                    return;
-                }
-            }
-
             current.PendingGuestBytes.Enqueue(value);
-            current.PendingCr = value == 0x0D;
         }
     }
 
@@ -1110,12 +923,19 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
 
     private sealed class ClientSession
     {
-        public ClientSession(TcpClient client, CancellationTokenSource cancellation)
+        public ClientSession(
+            TcpClient client,
+            CancellationTokenSource cancellation,
+            bool observeIncomingBreak,
+            bool stripNullAfterCr,
+            bool stripLfAfterCr)
         {
             Client = client;
             Stream = client.GetStream();
             Cancellation = cancellation;
             Token = cancellation.Token;
+            Telnet = new PocketSerialTelnetCodec(observeIncomingBreak);
+            CrFilter = new PocketSerialCrFilter(stripNullAfterCr, stripLfAfterCr);
         }
 
         public TcpClient Client { get; }
@@ -1134,10 +954,8 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
 
         public Thread? WriteThread { get; set; }
 
-        public TelnetParseState TelnetState { get; set; }
+        public PocketSerialTelnetCodec Telnet { get; }
 
-        public byte TelnetCommand { get; set; }
-
-        public bool PendingCr { get; set; }
+        public PocketSerialCrFilter CrFilter { get; }
     }
 }

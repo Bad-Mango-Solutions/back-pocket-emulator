@@ -189,7 +189,7 @@ public sealed class PocketSerialProfileConfigTests
               "linePolicy": "always-on",
               "ringPulseMs": 0,
               "dip": { "sw1": { "baud": 115200, "mode": "terminal", "dcdSource": "ri" }, "sw2": { "stopBits": 3, "lineWidth": 64 } },
-              "transport": { "kind": "tcp-listener", "mode": "binary", "port": 0, "maxClients": 0 }
+              "transport": { "kind": "tcp-listener", "mode": "binary", "port": 70000, "maxClients": 0 }
             }
             """);
         var events = new List<LogEvent>();
@@ -214,8 +214,8 @@ public sealed class PocketSerialProfileConfigTests
             Assert.That(card.Config.Transport.Port, Is.EqualTo(PocketSerialConfig.DefaultTcpPort));
             Assert.That(card.Config.Transport.MaxClients, Is.EqualTo(PocketSerialConfig.DefaultMaxClients));
             Assert.That(card.Config.Transport.Bind, Is.EqualTo(PocketSerialConfig.DefaultBind));
-            Assert.That(events, Has.Count.GreaterThanOrEqualTo(10));
-            Assert.That(events.TrueForAll(entry => entry.Level == LogEventLevel.Warning), Is.True);
+            Assert.That(events.Count(entry => entry.Level == LogEventLevel.Warning), Is.GreaterThanOrEqualTo(10));
+            Assert.That(events.TrueForAll(entry => entry.Level is LogEventLevel.Warning or LogEventLevel.Information), Is.True);
         });
     }
 
