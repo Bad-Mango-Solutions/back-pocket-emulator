@@ -4,10 +4,10 @@
 
 | Field        | Value                                              |
 |--------------|----------------------------------------------------|
-| Version      | 1.3                                                |
-| Date         | 2026-12-27                                         |
+| Version      | 1.4                                                |
+| Date         | 2026-12-28                                         |
 | Status       | Initial Draft                                      |
-| Applies To   | Pocket2e (Apple IIe), including DrivePort and the PocketSerial design keys |
+| Applies To   | Pocket2e (Apple IIe), including DrivePort and PocketSerial |
 
 ---
 
@@ -472,7 +472,7 @@ When using named sets, set an entry's `type` to `null` to clear that slot in tha
 
 #### Storage Cards
 
-Storage-card profiles use `config.drives[]` as the only drive list. The retired `drive1` and `drive2` keys are rejected. Card-level `config` is closed for the card types in this table; unrelated card types remain open.
+Storage-card profiles use `config.drives[]` as the only drive list. The retired `drive1` and `drive2` keys are rejected. Card-level `config` is closed for the card types in this table and for `pocketserial`; unrelated card types remain open.
 
 | Card type | Allowed `config` keys |
 |-----------|-----------------------|
@@ -569,7 +569,9 @@ For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePo
 
 #### PocketSerial
 
-`pocketserial` is the project-native serial slot card. The normative contract is [`PocketSerial Serial Port Specification.md`](PocketSerial%20Serial%20Port%20Specification.md). The card is not implemented yet. This section records the profile keys that implementation stories will add to the schema. Current checked-in profiles leave slot 2 empty; they are not changed by the design.
+`pocketserial` is the project-native serial slot card implemented by `PocketSerialCard`. The normative contract is [`PocketSerial Serial Port Specification.md`](PocketSerial%20Serial%20Port%20Specification.md). Card-level `config` is closed: unknown keys are rejected. Omitted `config` uses the defaults below. Current checked-in Pocket2e profiles leave slot 2 empty so a serial card can be added later; those profiles are not changed here.
+
+Default card in slot 2:
 
 ```json
 {
@@ -579,7 +581,14 @@ For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePo
         "firmware": "stub",
         "jumper": "modem",
         "cable": "straight-modem",
+        "externalBaud": 9600,
+        "receiveBufferBytes": 2048,
         "linePolicy": "transport-default",
+        "ringPulseMs": 250,
+        "dip": {
+            "sw1": { "baud": 9600, "mode": "communications", "dcdSource": "dcd" },
+            "sw2": { "stopBits": 1, "delayAfterCr": false, "lineWidth": 80, "lfAfterCr": false, "interrupts": true, "sctsForDcd": false }
+        },
         "transport": {
             "kind": "local-ready"
         }
@@ -587,30 +596,46 @@ For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePo
 }
 ```
 
-| Key | Meaning |
-|-----|---------|
-| `firmware` | `stub` (default), `user-rom`, or `traps` |
-| `rom` | User-supplied 256-byte slot ROM name or path. Required when `firmware` is `user-rom`. Apple and third-party ROM bytes are never committed |
-| `expansionRom` | Optional user-supplied 2048-byte expansion ROM |
-| `jumper` | `modem` (default) or `terminal`. `terminal` swaps TXD/RXD and the DTE/DCE control lines |
-| `cable` | `straight-modem` (default for a generic card), `proline-ssc`, or `null-modem`. ProLine and Hayes configurations use `proline-ssc` |
-| `externalBaud` | Receive rate when RCS selects the external clock, and transmit rate when SBR is `0000`. Default 9600 |
-| `receiveBufferBytes` | Card receive FIFO size. Default 2048 |
-| `linePolicy` | `transport-default` (default), `hold-carrier`, `follow-session`, or `pulse-carrier` |
-| `ringPulseMs` | Inbound ring pulse in milliseconds of emulated time. Default 250 |
-| `dip.sw1` / `dip.sw2` | DIP defaults. Communications mode, interrupts on, and RS-232C DCD are the defaults |
-| `transport.kind` | `null`, `local-ready` (default), `loopback`, `tcp-listener`, `tcp-client`, `hayes`, `host-serial`, or `printer-sink` |
-| `transport.bind` / `transport.port` | TCP listener bind address and port. Default `127.0.0.1` and 6502 |
-| `transport.mode` | `raw` or `telnet` |
-| `transport.stripNullAfterCr` / `transport.stripLfAfterCr` | Drop `$00` or `$0A` immediately after `$0D`, including across reads |
-| `transport.host` | TCP client or Hayes dial host |
-| `transport.dialTargets` | Named Hayes dial targets |
-| `transport.listenPort` | Hayes inbound listen port |
-| `transport.path` | Host serial device or PTY path |
-| `transport.dtrHangup` / `transport.honorRts` | Default true |
-| `transport.maxClients` | TCP listener client cap. Default 1 |
+Omitted keys use those defaults: communications mode, interrupts on, RS-232C DCD, modem jumper, `straight-modem` cable, stub firmware, `local-ready`. That default is enough for a present card with stable carrier. Remote callers need an explicit transport. Compatibility prose may mention the Super Serial Card; profile `type` values and config keys stay `pocketserial`.
 
-TCP listener in slot 2, with the ProLine cable:
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `firmware` | `stub` | `stub`, `user-rom`, or `traps` |
+| `rom` | omitted | User-supplied 256-byte slot ROM name or path. Required when `firmware` is `user-rom`. Third-party ROM bytes are never committed |
+| `expansionRom` | omitted | Optional user-supplied 2048-byte expansion ROM name or path |
+| `jumper` | `modem` | `modem` or `terminal`. `terminal` swaps TXD/RXD and the DTE/DCE control lines |
+| `cable` | transport default | `straight-modem`, `proline-ssc`, or `null-modem`. Omitted selects the serial-port specification §6.5.5 default for the transport. Compatibility configurations that follow the ProLine Super Serial Card cable use `proline-ssc` |
+| `externalBaud` | 9600 | Receive rate when RCS selects the external clock, and transmit rate when SBR is `0000` |
+| `receiveBufferBytes` | 2048 | Card receive FIFO size |
+| `linePolicy` | `transport-default` | `transport-default`, `hold-carrier`, `follow-session`, or `pulse-carrier` |
+| `ringPulseMs` | 250 | Inbound ring pulse in milliseconds of emulated time |
+| `dip.sw1.baud` | 9600 | Firmware default baud selected by SW1-1 through SW1-4 |
+| `dip.sw1.mode` | `communications` | `communications`, `printer`, `sic-p8`, or `sic-p8a` |
+| `dip.sw1.dcdSource` | `dcd` | `dcd` or `scts` |
+| `dip.sw2.stopBits` | 1 | Firmware default stop-bit count, 1 or 2 |
+| `dip.sw2.delayAfterCr` | false | Firmware delays after CR |
+| `dip.sw2.lineWidth` | 80 | Firmware line width: 40, 72, 80, or 132 |
+| `dip.sw2.lfAfterCr` | false | Firmware emits LF after CR |
+| `dip.sw2.interrupts` | true | SW2-6 connects ACIA IRQ to the bus |
+| `dip.sw2.sctsForDcd` | false | SW2-7 selects secondary CTS for `/DCD` |
+| `loopback.crossLines` | true | Loopback crosses control lines as a null-modem |
+| `transport.kind` | `local-ready` | `null`, `local-ready`, `loopback`, `tcp-listener`, `tcp-client`, `hayes`, `host-serial`, or `printer-sink` |
+| `transport.bind` | `127.0.0.1` | TCP listener bind address |
+| `transport.port` | 6502 | TCP listener or client port. Required for `tcp-listener` and `tcp-client` |
+| `transport.host` | omitted | TCP client dial host. Required for `tcp-client` |
+| `transport.mode` | omitted | `raw` or `telnet` |
+| `transport.stripNullAfterCr` | true for `tcp-listener` | Drop `$00` immediately after `$0D`, including across reads |
+| `transport.stripLfAfterCr` | false | Drop `$0A` immediately after `$0D`, including across reads |
+| `transport.maxClients` | 1 | TCP listener client cap |
+| `transport.dtrHangup` | true | Guest DTR drop hangs up a session |
+| `transport.honorRts` | true | Guest RTS drop pauses inbound data |
+| `transport.listenPort` | 6502 | Hayes inbound listen port. Required for `hayes` |
+| `transport.dialTargets` | omitted | Named Hayes dial targets. Each value is a `host:port` string |
+| `transport.path` | omitted | Host serial device or PTY path. Required for `host-serial` |
+
+`PocketSerialCard.FromProfileConfig` accepts every schema-valid config. A null, non-object, or unreadable config keeps the defaults. An invalid value logs a warning and falls back to the matching default.
+
+TCP listener in slot 2, with the cable used by ProLine / NoModem:
 
 ```json
 {
@@ -624,7 +649,11 @@ TCP listener in slot 2, with the ProLine cable:
             "bind": "127.0.0.1",
             "port": 6502,
             "mode": "telnet",
-            "stripNullAfterCr": true
+            "stripNullAfterCr": true,
+            "stripLfAfterCr": false,
+            "maxClients": 1,
+            "dtrHangup": true,
+            "honorRts": true
         }
     }
 }
