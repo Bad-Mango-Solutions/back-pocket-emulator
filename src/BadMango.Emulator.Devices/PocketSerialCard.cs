@@ -1600,18 +1600,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         => receiveFifo.Count + PendingReceiveCount();
 
     private int PendingReceiveCount()
-    {
-        int count = 0;
-        foreach (PocketSerialHostWork work in pendingHostWork)
-        {
-            if (work.Kind == PocketSerialHostWorkKind.Receive)
-            {
-                count++;
-            }
-        }
-
-        return count;
-    }
+        => pendingHostWork.Count(work => work.Kind == PocketSerialHostWorkKind.Receive);
 
     private void UpdateReceiveBackpressure()
     {
