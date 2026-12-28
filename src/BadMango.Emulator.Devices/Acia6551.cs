@@ -9,7 +9,9 @@ namespace BadMango.Emulator.Devices;
 /// </summary>
 /// <remarks>
 /// Guest-visible bits follow the PocketSerial serial-port specification §5 and §7.
-/// Transfers may complete without baud delay until the pacing story schedules frame clocks.
+/// The transmit holding register moves into the shifter when the shifter is idle, CTS is
+/// asserted, and transmitter control enables the transmitter. Frame completion is clocked
+/// by <see cref="PocketSerialCard"/> using the §8.1 cycle counts.
 /// Status bits 6 (DSR) and 5 (DCD) are active low: 0 means the pin is asserted.
 /// </remarks>
 public sealed class Acia6551
@@ -80,9 +82,11 @@ public sealed class Acia6551
     private byte receiveHolding;
     private byte lastReceived;
     private byte transmitHolding;
+    private byte transmitShifter;
     private bool hasReceived;
     private bool receiveFull;
     private bool transmitHoldingFull;
+    private bool transmitShifterFull;
     private bool irq;
     private bool overrun;
     private bool framingError;
@@ -112,9 +116,24 @@ public sealed class Acia6551
     public event Action<bool>? IrqStateChanged;
 
     /// <summary>
+    /// Raised when the transmit shifter accepts a holding-register or echo byte.
+    /// </summary>
+    public event Action? TransmitShifterStarted;
+
+    /// <summary>
     /// Raised when a completed transmit or echo delivers a byte toward the transport seam.
     /// </summary>
     public event Action<byte>? ByteTransmitted;
+
+    /// <summary>
+    /// Raised when echo mode asks the card to retransmit a received byte.
+    /// </summary>
+    public event Action<byte>? EchoRequested;
+
+    /// <summary>
+    /// Raised when a control or command write changes baud or frame size.
+    /// </summary>
+    public event Action? TimingChanged;
 
     /// <summary>
     /// Raised when guest DTR, RTS, or break outputs change.
@@ -221,6 +240,26 @@ public sealed class Acia6551
     public double FrameBits => 1 + DataBits + (ParityEnabled ? 1 : 0) + StopBits;
 
     /// <summary>
+    /// Gets a value indicating whether the transmit shifter currently holds a byte.
+    /// </summary>
+    public bool TransmitShifterBusy => transmitShifterFull;
+
+    /// <summary>
+    /// Gets the byte currently in the transmit shifter.
+    /// </summary>
+    public byte TransmitShifterByte => transmitShifter;
+
+    /// <summary>
+    /// Gets a value indicating whether the transmit holding register is occupied.
+    /// </summary>
+    public bool TransmitHoldingFull => transmitHoldingFull;
+
+    /// <summary>
+    /// Gets a value indicating whether the receive holding register is occupied.
+    /// </summary>
+    public bool ReceiveHoldingFull => receiveFull;
+
+    /// <summary>
     /// Gets the parity mode selected by command bits 5–7.
     /// </summary>
     public AciaParityMode ParityMode
@@ -256,6 +295,40 @@ public sealed class Acia6551
     private bool ReceiverEnabled => DtrAsserted && dcdAsserted;
 
     /// <summary>
+    /// Computes a frame time in CPU cycles from the §8.1 formula.
+    /// </summary>
+    /// <param name="cpuClockHz">The machine CPU clock in hertz.</param>
+    /// <param name="frameBits">Start, data, parity, and stop bits in the frame.</param>
+    /// <param name="baud">The independent transmit or receive baud rate.</param>
+    /// <returns><c>max(1, round(cpuClockHz * frameBits / baud))</c>.</returns>
+    public static int CyclesPerFrame(double cpuClockHz, double frameBits, double baud)
+    {
+        if (cpuClockHz <= 0 || frameBits <= 0 || baud <= 0)
+        {
+            return 1;
+        }
+
+        double cycles = Math.Round(cpuClockHz * frameBits / baud, MidpointRounding.AwayFromZero);
+        return (int)Math.Max(1, cycles);
+    }
+
+    /// <summary>
+    /// Computes the transmit frame time in CPU cycles.
+    /// </summary>
+    /// <param name="cpuClockHz">The machine CPU clock in hertz.</param>
+    /// <returns>The §8.1 transmit cycle count.</returns>
+    public int TransmitCyclesPerFrame(double cpuClockHz)
+        => CyclesPerFrame(cpuClockHz, FrameBits, TransmitBaud);
+
+    /// <summary>
+    /// Computes the receive frame time in CPU cycles.
+    /// </summary>
+    /// <param name="cpuClockHz">The machine CPU clock in hertz.</param>
+    /// <returns>The §8.1 receive cycle count.</returns>
+    public int ReceiveCyclesPerFrame(double cpuClockHz)
+        => CyclesPerFrame(cpuClockHz, FrameBits, ReceiveBaud);
+
+    /// <summary>
     /// Applies a hardware reset (power-on or <c>RES</c>).
     /// </summary>
     public void HardwareReset()
@@ -265,9 +338,11 @@ public sealed class Acia6551
         receiveHolding = 0;
         lastReceived = 0;
         transmitHolding = 0;
+        transmitShifter = 0;
         hasReceived = false;
         receiveFull = false;
         transmitHoldingFull = false;
+        transmitShifterFull = false;
         overrun = false;
         framingError = false;
         parityError = false;
@@ -297,7 +372,7 @@ public sealed class Acia6551
             EvaluateIrq(raiseIfCondition: true);
         }
 
-        TryAdvanceTransmitter();
+        TryStartTransmit();
     }
 
     /// <summary>
@@ -338,7 +413,7 @@ public sealed class Acia6551
 
         transmitHolding = value;
         transmitHoldingFull = true;
-        TryAdvanceTransmitter();
+        TryStartTransmit();
     }
 
     /// <summary>
@@ -394,10 +469,15 @@ public sealed class Acia6551
             return;
         }
 
+        double previousFrameBits = FrameBits;
         command = value;
         OutputsChanged?.Invoke();
-        TryAdvanceTransmitter();
+        TryStartTransmit();
         EvaluateIrq(raiseIfCondition: true);
+        if (FrameBits != previousFrameBits)
+        {
+            TimingChanged?.Invoke();
+        }
     }
 
     /// <summary>
@@ -414,7 +494,19 @@ public sealed class Acia6551
             return;
         }
 
+        byte previous = control;
+        double previousFrameBits = FrameBits;
+        double previousTxBaud = TransmitBaud;
+        double previousRxBaud = ReceiveBaud;
         control = value;
+        if (control != previous
+            && (FrameBits != previousFrameBits
+                || TransmitBaud != previousTxBaud
+                || ReceiveBaud != previousRxBaud
+                || ((previous ^ control) & 0x1F) != 0))
+        {
+            TimingChanged?.Invoke();
+        }
     }
 
     /// <summary>
@@ -445,7 +537,7 @@ public sealed class Acia6551
 
         if (EchoEnabled && ctsAsserted)
         {
-            ByteTransmitted?.Invoke(value);
+            EchoRequested?.Invoke(value);
         }
 
         if (receiveFull)
@@ -488,6 +580,70 @@ public sealed class Acia6551
     public void ReportIncomingBreak()
     {
         pendingIncomingBreak = true;
+    }
+
+    /// <summary>
+    /// Moves the holding register into the transmit shifter when the §8.2 start conditions hold.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when the shifter accepted a byte and TDRE is set;
+    /// otherwise, <see langword="false"/>.
+    /// </returns>
+    public bool TryStartTransmit()
+    {
+        if (transmitShifterFull || !transmitHoldingFull || !TransmitterEnabled || !ctsAsserted)
+        {
+            return false;
+        }
+
+        transmitShifter = transmitHolding;
+        transmitShifterFull = true;
+        transmitHoldingFull = false;
+        TransmitShifterStarted?.Invoke();
+        EvaluateIrq(raiseIfCondition: true);
+        return true;
+    }
+
+    /// <summary>
+    /// Loads an echo byte into the transmit shifter when the shifter is idle and CTS is asserted.
+    /// </summary>
+    /// <param name="value">The echoed data byte.</param>
+    /// <returns>
+    /// <see langword="true"/> when the shifter accepted the echo byte;
+    /// otherwise, <see langword="false"/>.
+    /// </returns>
+    public bool TryStartEchoTransmit(byte value)
+    {
+        if (transmitShifterFull || !EchoEnabled || !ctsAsserted)
+        {
+            return false;
+        }
+
+        transmitShifter = value;
+        transmitShifterFull = true;
+        TransmitShifterStarted?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// Completes the current transmit frame and delivers the shifter byte.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when a shifter byte was delivered;
+    /// otherwise, <see langword="false"/>.
+    /// </returns>
+    public bool CompleteTransmit()
+    {
+        if (!transmitShifterFull)
+        {
+            return false;
+        }
+
+        byte value = transmitShifter;
+        transmitShifterFull = false;
+        ByteTransmitted?.Invoke(value);
+        TryStartTransmit();
+        return true;
     }
 
     /// <summary>
@@ -540,19 +696,6 @@ public sealed class Acia6551
         }
 
         return status;
-    }
-
-    private void TryAdvanceTransmitter()
-    {
-        if (!transmitHoldingFull || !TransmitterEnabled || !ctsAsserted)
-        {
-            return;
-        }
-
-        byte value = transmitHolding;
-        transmitHoldingFull = false;
-        ByteTransmitted?.Invoke(value);
-        EvaluateIrq(raiseIfCondition: true);
     }
 
     private void EvaluateIrq(bool raiseIfCondition)

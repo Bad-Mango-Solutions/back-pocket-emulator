@@ -68,6 +68,9 @@ public sealed class Acia6551Tests
         Assert.That(transmitted, Is.Empty);
 
         acia.SetLineInputs(cts: true, dsr: true, dcd: true);
+        Assert.That(acia.PeekStatus() & Acia6551.StatusTdre, Is.EqualTo(Acia6551.StatusTdre));
+        Assert.That(transmitted, Is.Empty);
+        acia.CompleteTransmit();
 
         Assert.Multiple(() =>
         {
@@ -294,6 +297,8 @@ public sealed class Acia6551Tests
         acia.SetLineInputs(cts: true, dsr: true, dcd: false);
         Assert.That(acia.ReceiveByte(0x88), Is.False);
         Assert.That(acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+        Assert.That(acia.TransmitShifterBusy, Is.True);
+        acia.CompleteTransmit();
         Assert.That(transmitted, Is.EqualTo(new byte[] { 0x77 }));
     }
 
@@ -324,6 +329,8 @@ public sealed class Acia6551Tests
         acia.WriteCommand(0x11, sideEffectFree: false);
 
         Assert.That(acia.ReceiveByte(0x5A), Is.True);
+        Assert.That(acia.TryStartEchoTransmit(0x5A), Is.True);
+        acia.CompleteTransmit();
         Assert.That(transmitted, Is.EqualTo(new byte[] { 0x5A }));
         Assert.That(acia.PeekStatus() & Acia6551.StatusTdre, Is.EqualTo(Acia6551.StatusTdre));
     }

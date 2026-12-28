@@ -295,9 +295,11 @@ public static class DeviceFactoryRegistry
 
         if (deviceType == typeof(PocketSerialCard))
         {
-            slotCardFactories[typeId] = (_, cardConfig) => PocketSerialCard.FromProfileConfig(
+            slotCardFactories[typeId] = (builder, cardConfig) => PocketSerialCard.FromProfileConfig(
                 cardConfig,
-                ResolveLogger(typeof(PocketSerialCard)));
+                ResolveLogger(typeof(PocketSerialCard)),
+                factory: null,
+                builder?.ProfileCpuClockHz ?? PocketSerialCard.DefaultCpuClockHz);
             return;
         }
 

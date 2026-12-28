@@ -1,0 +1,887 @@
+// <copyright file="PocketSerialPacingTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Devices.Tests;
+
+using BadMango.Emulator.Bus;
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core;
+using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Interfaces.Signaling;
+using BadMango.Emulator.Devices.Interfaces;
+
+/// <summary>
+/// Synthetic tests for PocketSerial baud pacing, receive buffering, and flow control.
+/// </summary>
+[TestFixture]
+public sealed class PocketSerialPacingTests
+{
+    private const double CpuClockHz = 1_020_484;
+
+    /// <summary>
+    /// Verifies §8.1 frame times for representative baud rates, word lengths, parity, and stop bits.
+    /// </summary>
+    /// <param name="control">The control register value.</param>
+    /// <param name="command">The command register value.</param>
+    /// <param name="externalBaud">The external baud used when SBR or RCS selects it.</param>
+    [TestCase(0x1E, 0x0B, 9600)]
+    [TestCase(0x16, 0x0B, 9600)]
+    [TestCase(0x00, 0x0B, 9600)]
+    [TestCase(0x3E, 0x2B, 9600)]
+    [TestCase(0xBE, 0x0B, 9600)]
+    [TestCase(0xE0, 0x0B, 9600)]
+    [TestCase(0x8E, 0x2B, 9600)]
+    public void FrameTimes_RepresentativeFormats_MatchSection81(byte control, byte command, int externalBaud)
+    {
+        var acia = new Acia6551(externalBaud);
+        acia.WriteControl(control, sideEffectFree: false);
+        acia.WriteCommand(command, sideEffectFree: false);
+
+        int expectedTx = Acia6551.CyclesPerFrame(CpuClockHz, acia.FrameBits, acia.TransmitBaud);
+        int expectedRx = Acia6551.CyclesPerFrame(CpuClockHz, acia.FrameBits, acia.ReceiveBaud);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(acia.TransmitCyclesPerFrame(CpuClockHz), Is.EqualTo(expectedTx));
+            Assert.That(acia.ReceiveCyclesPerFrame(CpuClockHz), Is.EqualTo(expectedRx));
+            Assert.That(expectedTx, Is.GreaterThanOrEqualTo(1));
+            Assert.That(expectedRx, Is.GreaterThanOrEqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// Verifies 8N1 at 9600 baud uses the Pocket2e cycle count from §8.1.
+    /// </summary>
+    [Test]
+    public void FrameTimes_EightN1At9600_MatchesRoundedCycleCount()
+    {
+        var acia = new Acia6551();
+        acia.WriteControl(0x1E, sideEffectFree: false);
+        acia.WriteCommand(0x0B, sideEffectFree: false);
+
+        int expected = (int)Math.Round(CpuClockHz * 10 / 9600, MidpointRounding.AwayFromZero);
+        Assert.Multiple(() =>
+        {
+            Assert.That(acia.FrameBits, Is.EqualTo(10));
+            Assert.That(acia.TransmitCyclesPerFrame(CpuClockHz), Is.EqualTo(expected));
+            Assert.That(acia.ReceiveCyclesPerFrame(CpuClockHz), Is.EqualTo(expected));
+        });
+    }
+
+    /// <summary>
+    /// Verifies five data bits without parity and SBN set use 1.5 stop bits.
+    /// </summary>
+    [Test]
+    public void FrameTimes_FiveDataBitsWithoutParity_UseOneAndAHalfStopBits()
+    {
+        var acia = new Acia6551();
+        acia.WriteControl(0xFE, sideEffectFree: false);
+        acia.WriteCommand(0x0B, sideEffectFree: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(acia.StopBits, Is.EqualTo(1.5));
+            Assert.That(acia.FrameBits, Is.EqualTo(7.5));
+            Assert.That(
+                acia.TransmitCyclesPerFrame(CpuClockHz),
+                Is.EqualTo(Acia6551.CyclesPerFrame(CpuClockHz, 7.5, acia.TransmitBaud)));
+        });
+    }
+
+    /// <summary>
+    /// Verifies RCS clear keeps independent transmit and receive frame clocks.
+    /// </summary>
+    [Test]
+    public void FrameTimes_RcsClear_UsesIndependentTransmitAndReceiveRates()
+    {
+        using var harness = PacingHarness.Create(externalBaud: 9600);
+        harness.Card.Acia.WriteControl(0x0F, sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.TransmitBaud, Is.EqualTo(19200));
+            Assert.That(harness.Card.ReceiveBaud, Is.EqualTo(9600));
+            Assert.That(harness.Card.TransmitCyclesPerFrame, Is.Not.EqualTo(harness.Card.ReceiveCyclesPerFrame));
+            Assert.That(
+                harness.Card.TransmitCyclesPerFrame,
+                Is.EqualTo(Acia6551.CyclesPerFrame(CpuClockHz, 10, 19200)));
+            Assert.That(
+                harness.Card.ReceiveCyclesPerFrame,
+                Is.EqualTo(Acia6551.CyclesPerFrame(CpuClockHz, 10, 9600)));
+        });
+    }
+
+    /// <summary>
+    /// Verifies TDRE sets when the shifter loads and the transport sees the byte after the TX frame.
+    /// </summary>
+    [Test]
+    public void Transmit_TdreSetsOnShifterLoad_ByteDeliveredAfterFrame()
+    {
+        using var harness = PacingHarness.Create();
+        harness.EnablePort();
+        harness.Card.CaptureTransmittedBytes = true;
+        harness.Card.Acia.WriteData(0x41, sideEffectFree: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusTdre, Is.EqualTo(Acia6551.StatusTdre));
+            Assert.That(harness.Card.TransmitShifterBusy, Is.True);
+            Assert.That(harness.Card.TransmittedBytes, Is.Empty);
+        });
+
+        harness.Scheduler.Advance((ulong)(harness.Card.TransmitCyclesPerFrame - 1));
+        Assert.That(harness.Card.TransmittedBytes, Is.Empty);
+
+        harness.Scheduler.Advance(1);
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.TransmittedBytes, Is.EqualTo(new byte[] { 0x41 }));
+            Assert.That(harness.Card.TransmitShifterBusy, Is.False);
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusTdre, Is.EqualTo(Acia6551.StatusTdre));
+        });
+    }
+
+    /// <summary>
+    /// Verifies RDRF sets only after the receive frame clock completes.
+    /// </summary>
+    [Test]
+    public void Receive_RdrfSetsAfterFrameClock()
+    {
+        using var harness = PacingHarness.Create();
+        harness.EnablePort();
+        harness.Card.PostReceive(0x5A);
+        harness.Pump();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveShifterBusy, Is.True);
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+        });
+
+        harness.Scheduler.Advance((ulong)(harness.Card.ReceiveCyclesPerFrame - 1));
+        Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+
+        harness.Scheduler.Advance(1);
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(Acia6551.StatusRdrf));
+            Assert.That(harness.Card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x5A));
+        });
+    }
+
+    /// <summary>
+    /// Verifies overrun is reachable when two queued bytes complete and the guest does not read.
+    /// </summary>
+    [Test]
+    public void Receive_TwoQueuedBytesWithoutRead_SetsOverrun()
+    {
+        using var harness = PacingHarness.Create();
+        harness.EnablePort();
+        harness.Card.PostReceive(0x11);
+        harness.Card.PostReceive(0x22);
+        harness.Pump();
+        harness.AdvanceReceive();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.Acia.ReadData(sideEffectFree: true), Is.EqualTo(0x11));
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(Acia6551.StatusRdrf));
+            Assert.That(harness.Card.ReceiveShifterBusy, Is.True);
+        });
+
+        harness.AdvanceReceive();
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusOvrn, Is.EqualTo(Acia6551.StatusOvrn));
+            Assert.That(harness.Card.Acia.ReadData(sideEffectFree: true), Is.EqualTo(0x11));
+            Assert.That(harness.Card.OverrunCount, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// Verifies RTS deassert pauses a new receive frame, lets an in-flight frame finish, and resumes on reassert.
+    /// </summary>
+    [Test]
+    public void HonorRts_DeassertPausesNewFrames_InFlightFinishes_ReassertResumes()
+    {
+        using var harness = PacingHarness.Create();
+        harness.EnablePort();
+        harness.Card.PostReceive(0x31);
+        harness.Card.PostReceive(0x32);
+        harness.Pump();
+        Assert.That(harness.Card.ReceiveShifterBusy, Is.True);
+
+        harness.Card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        Assert.That(harness.Card.RtsAsserted, Is.False);
+
+        harness.AdvanceReceive();
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x31));
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(1));
+            Assert.That(harness.Card.ReceiveShifterBusy, Is.False);
+        });
+
+        harness.AdvanceReceive();
+        Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+
+        harness.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        Assert.That(harness.Card.ReceiveShifterBusy, Is.True);
+        harness.AdvanceReceive();
+        Assert.That(harness.Card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x32));
+    }
+
+    /// <summary>
+    /// Verifies stepping cycle-by-cycle and jumping to the next event observe RDRF at the same cycle.
+    /// </summary>
+    [Test]
+    public void Pacing_SteppedAndJumpedRuns_ShareGuestVisibleCycleCounts()
+    {
+        ulong stepped = ObserveReceiveCycle(jump: false);
+        ulong jumped = ObserveReceiveCycle(jump: true);
+        Assert.That(stepped, Is.EqualTo(jumped));
+        Assert.That(stepped, Is.GreaterThan(0UL));
+    }
+
+    /// <summary>
+    /// Verifies a full receive FIFO refuses further posts and signals backpressure.
+    /// </summary>
+    [Test]
+    public void ReceiveFifo_WhenFull_SignalsBackpressureAndRejectsPosts()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 2;
+        using var harness = PacingHarness.Create(config);
+        var changes = new List<bool>();
+        harness.Card.ReceiveBackpressureChanged += changes.Add;
+
+        harness.Card.PostReceive(0x01);
+        harness.Card.PostReceive(0x02);
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveFifoFull, Is.True);
+            Assert.That(harness.Card.ReceiveCanAccept, Is.False);
+            Assert.That(changes, Does.Contain(false));
+        });
+
+        harness.Card.PostReceive(0x03);
+        Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(2));
+
+        harness.EnablePort();
+        harness.Pump();
+        harness.AdvanceReceive();
+        harness.Card.Acia.ReadData(sideEffectFree: false);
+        Assert.That(harness.Card.ReceiveCanAccept, Is.True);
+    }
+
+    /// <summary>
+    /// Verifies host posts can fill the FIFO while the scheduler is idle and do not set RDRF.
+    /// </summary>
+    [Test]
+    public void PausedMachine_HostPostsFillFifo_WithoutClockingAcia()
+    {
+        using var harness = PacingHarness.Create();
+        harness.EnablePort();
+        harness.Card.PostReceive(0x41);
+        harness.Card.PostReceive(0x42);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(2));
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+            Assert.That(harness.Card.ReceiveShifterBusy, Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Verifies a control write reschedules an unfinished transfer from the current cycle.
+    /// </summary>
+    [Test]
+    public void ControlWrite_ReschedulesUnfinishedTransmitFromCurrentCycle()
+    {
+        using var harness = PacingHarness.Create();
+        harness.EnablePort();
+        harness.Card.CaptureTransmittedBytes = true;
+        harness.Card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        harness.Card.Acia.WriteData(0x55, sideEffectFree: false);
+        harness.Scheduler.Advance(10);
+
+        harness.Card.Acia.WriteControl(0x1F, sideEffectFree: false);
+        int faster = harness.Card.TransmitCyclesPerFrame;
+        harness.Scheduler.Advance((ulong)(faster - 1));
+        Assert.That(harness.Card.TransmittedBytes, Is.Empty);
+
+        harness.Scheduler.Advance(1);
+        Assert.That(harness.Card.TransmittedBytes, Is.EqualTo(new byte[] { 0x55 }));
+    }
+
+    /// <summary>
+    /// Verifies a transport reject keeps the shifter byte and leaves TDRE set.
+    /// </summary>
+    [Test]
+    public void Transmit_TransportReject_KeepsByteAndLeavesTdreSet()
+    {
+        var factory = new RejectOnceFactory();
+        using var harness = PacingHarness.Create(LocalReadyConfig(), factory);
+        harness.EnablePort();
+        harness.Card.Acia.WriteData(0x77, sideEffectFree: false);
+        harness.AdvanceTransmit();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.TransmitShifterBusy, Is.True);
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusTdre, Is.EqualTo(Acia6551.StatusTdre));
+        });
+
+        harness.AdvanceTransmit();
+        Assert.That(harness.Card.TransmitShifterBusy, Is.False);
+        Assert.That(factory.Accepted, Is.EqualTo(new byte[] { 0x77 }));
+    }
+
+    /// <summary>
+    /// Verifies carrier loss prevents a new receive frame from starting.
+    /// </summary>
+    [Test]
+    public void CarrierLoss_DoesNotStartNewReceiveFrame()
+    {
+        using var harness = PacingHarness.Create();
+        harness.EnablePort();
+        harness.Card.SetLineInputs(cts: true, dsr: true, dcd: false);
+        harness.Card.PostReceive(0x61);
+        harness.Pump();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveShifterBusy, Is.False);
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(1));
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+        });
+    }
+
+    /// <summary>
+    /// Verifies XON and XOFF are delivered as ordinary transmit bytes.
+    /// </summary>
+    [Test]
+    public void Transmit_XonAndXoff_AreOrdinaryDataBytes()
+    {
+        using var harness = PacingHarness.Create();
+        harness.EnablePort();
+        harness.Card.CaptureTransmittedBytes = true;
+        harness.Card.Acia.WriteData(0x11, sideEffectFree: false);
+        harness.AdvanceTransmit();
+        harness.Card.Acia.WriteData(0x13, sideEffectFree: false);
+        harness.AdvanceTransmit();
+
+        Assert.That(harness.Card.TransmittedBytes, Is.EqualTo(new byte[] { 0x11, 0x13 }));
+    }
+
+    /// <summary>
+    /// Verifies two cards keep independent pacing, FIFO, and overrun state.
+    /// </summary>
+    [Test]
+    public void TwoCards_KeepIndependentPacingAndBuffers()
+    {
+        using var first = PacingHarness.Create(externalBaud: 9600);
+        using var second = PacingHarness.Create(externalBaud: 19200);
+        first.EnablePort();
+        second.EnablePort();
+        first.Card.Acia.WriteControl(0x0E, sideEffectFree: false);
+        second.Card.Acia.WriteControl(0x0E, sideEffectFree: false);
+
+        first.Card.PostReceive(0xA1);
+        first.Card.PostReceive(0xA2);
+        first.Pump();
+        first.AdvanceReceive();
+        first.AdvanceReceive();
+
+        second.Card.PostReceive(0xB1);
+        second.Pump();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.Card.ReceiveBaud, Is.EqualTo(9600));
+            Assert.That(second.Card.ReceiveBaud, Is.EqualTo(19200));
+            Assert.That(first.Card.OverrunCount, Is.EqualTo(1));
+            Assert.That(second.Card.OverrunCount, Is.EqualTo(0));
+            Assert.That(second.Card.ReceiveShifterBusy, Is.True);
+            Assert.That(second.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+            Assert.That(first.Card.Acia, Is.Not.SameAs(second.Card.Acia));
+        });
+    }
+
+    /// <summary>
+    /// Verifies every RTS change is reported to the transport.
+    /// </summary>
+    [Test]
+    public void RtsChanges_AreReportedToTransport()
+    {
+        var factory = new RecordingRtsFactory();
+        using var harness = PacingHarness.Create(LocalReadyConfig(), factory);
+        harness.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x01, sideEffectFree: false);
+
+        Assert.That(factory.Transport.RtsStates, Is.EqualTo(new[] { false, true, false }));
+    }
+
+    /// <summary>
+    /// Verifies loopback rejects a completed transmit while the receive FIFO is full.
+    /// </summary>
+    [Test]
+    public void Loopback_FullReceiveFifo_RejectsTransmitUntilSpaceFrees()
+    {
+        var config = new PocketSerialConfig
+        {
+            ReceiveBufferBytes = 1,
+            Transport = new PocketSerialConfig.PocketSerialTransportConfig { Kind = "loopback" },
+            Loopback = new PocketSerialConfig.PocketSerialLoopbackConfig { CrossLines = false },
+        };
+        using var harness = PacingHarness.Create(config);
+        harness.EnablePort();
+        harness.Card.SetLineInputs(cts: true, dsr: true, dcd: false);
+        harness.Card.PostReceive(0x01);
+        harness.Pump();
+        Assert.That(harness.Card.ReceiveFifoFull, Is.True);
+
+        harness.Card.Acia.WriteData(0x33, sideEffectFree: false);
+        harness.AdvanceTransmit();
+        Assert.That(harness.Card.TransmitShifterBusy, Is.True);
+
+        harness.Card.SetLineInputs(cts: true, dsr: true, dcd: true);
+        harness.AdvanceReceive();
+        harness.Card.Acia.ReadData(sideEffectFree: false);
+        harness.AdvanceTransmit();
+        Assert.That(harness.Card.TransmitShifterBusy, Is.False);
+    }
+
+    /// <summary>
+    /// Verifies pending echo bytes stay ordered when receive outruns transmit.
+    /// </summary>
+    [Test]
+    public void Echo_WhenReceiveOutrunsTransmit_PreservesByteOrder()
+    {
+        var config = LocalReadyConfig(externalBaud: 19200);
+        config.Transport.HonorRts = false;
+        using var harness = PacingHarness.Create(config);
+        harness.Card.CaptureTransmittedBytes = true;
+        harness.Card.Acia.WriteControl(0x0E, sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x11, sideEffectFree: false);
+
+        harness.Card.PostReceive(0xA1);
+        harness.Card.PostReceive(0xA2);
+        harness.Card.PostReceive(0xA3);
+        harness.Pump();
+        harness.AdvanceReceive();
+        harness.AdvanceReceive();
+        harness.AdvanceReceive();
+
+        for (int i = 0; i < 6; i++)
+        {
+            harness.AdvanceTransmit();
+        }
+
+        Assert.That(harness.Card.TransmittedBytes, Is.EqualTo(new byte[] { 0xA1, 0xA2, 0xA3 }));
+    }
+
+    /// <summary>
+    /// Verifies a queued echo starts once after a rejected transmit is accepted.
+    /// </summary>
+    [Test]
+    public void Echo_AfterRejectedTransmit_DoesNotRetransmitPendingByte()
+    {
+        var factory = new RejectOnceFactory();
+        var config = LocalReadyConfig();
+        config.Transport.HonorRts = false;
+        using var harness = PacingHarness.Create(config, factory);
+        harness.Card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x11, sideEffectFree: false);
+
+        harness.Card.PostReceive(0xB1);
+        harness.Pump();
+        harness.AdvanceReceive();
+        harness.AdvanceTransmit();
+        harness.Card.Acia.ReadData(sideEffectFree: false);
+
+        harness.Card.PostReceive(0xB2);
+        harness.Pump();
+        harness.AdvanceReceive();
+        harness.AdvanceTransmit();
+        harness.AdvanceTransmit();
+
+        Assert.That(factory.Accepted, Is.EqualTo(new byte[] { 0xB1, 0xB2 }));
+    }
+
+    /// <summary>
+    /// Verifies concurrent FIFO fill and drain leave backpressure matching the final occupancy.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_ConcurrentPostAndDrain_EndsConsistent()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 4;
+        using var harness = PacingHarness.Create(config);
+        harness.EnablePort();
+        bool? last = null;
+        harness.Card.ReceiveBackpressureChanged += canAccept => last = canAccept;
+
+        var worker = new Thread(() =>
+        {
+            for (int i = 0; i < 32; i++)
+            {
+                harness.Card.PostReceive((byte)i);
+            }
+        });
+        worker.Start();
+        for (int i = 0; i < 16; i++)
+        {
+            harness.Pump();
+            if ((harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
+            {
+                harness.Card.Acia.ReadData(sideEffectFree: false);
+            }
+
+            harness.AdvanceReceive();
+        }
+
+        Assert.That(worker.Join(TimeSpan.FromSeconds(5)), Is.True);
+        harness.Pump();
+        Assert.That(last ?? harness.Card.ReceiveCanAccept, Is.EqualTo(harness.Card.ReceiveCanAccept));
+        Assert.That(harness.Card.ReceiveCanAccept, Is.EqualTo(!harness.Card.ReceiveFifoFull));
+    }
+
+    private static ulong ObserveReceiveCycle(bool jump)
+    {
+        using var harness = PacingHarness.Create();
+        harness.EnablePort();
+        harness.Card.PostReceive(0x7E);
+        harness.Pump();
+        if (jump)
+        {
+            harness.Scheduler.JumpToNextEventAndDispatch();
+        }
+        else
+        {
+            while ((harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf) == 0)
+            {
+                harness.Scheduler.Advance(1);
+            }
+        }
+
+        return harness.Scheduler.Now.Value;
+    }
+
+    private static PocketSerialConfig LocalReadyConfig(int externalBaud = 9600)
+        => new()
+        {
+            ExternalBaud = externalBaud,
+            Transport = new PocketSerialConfig.PocketSerialTransportConfig { Kind = "local-ready" },
+        };
+
+    private sealed class PacingHarness : IDisposable
+    {
+        private PacingHarness(PocketSerialCard card, ManualScheduler scheduler)
+        {
+            Card = card;
+            Scheduler = scheduler;
+        }
+
+        public PocketSerialCard Card { get; }
+
+        public ManualScheduler Scheduler { get; }
+
+        public static PacingHarness Create(int externalBaud = 9600)
+            => Create(LocalReadyConfig(externalBaud));
+
+        public static PacingHarness Create(PocketSerialConfig config, ISerialTransportFactory? factory = null)
+        {
+            var scheduler = new ManualScheduler();
+            var card = new PocketSerialCard(config, logger: null, factory, CpuClockHz);
+            card.Initialize(new FakeEventContext(scheduler));
+            return new PacingHarness(card, scheduler);
+        }
+
+        public void EnablePort()
+        {
+            Card.Acia.WriteControl(0x1E, sideEffectFree: false);
+            Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        }
+
+        public void Pump() => Scheduler.DispatchDue();
+
+        public void AdvanceTransmit()
+            => Scheduler.Advance((ulong)Card.TransmitCyclesPerFrame);
+
+        public void AdvanceReceive()
+            => Scheduler.Advance((ulong)Card.ReceiveCyclesPerFrame);
+
+        public void Dispose() => Card.Dispose();
+    }
+
+    private sealed class RejectOnceFactory : ISerialTransportFactory
+    {
+        public List<byte> Accepted { get; } = [];
+
+        public bool CanCreate(string kind) => true;
+
+        public ISerialTransport Create(PocketSerialConfig config) => new RejectOnceTransport(Accepted);
+    }
+
+    private sealed class RejectOnceTransport(List<byte> accepted) : ISerialTransport
+    {
+        private bool rejected;
+        private bool disposed;
+
+        public string Kind => "local-ready";
+
+        public void Start(ISerialTransportHost host)
+        {
+        }
+
+        public void Stop()
+        {
+        }
+
+        public void ApplyIdleLines()
+        {
+        }
+
+        public bool TryEnqueueTransmit(byte value)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (!rejected)
+            {
+                rejected = true;
+                return false;
+            }
+
+            accepted.Add(value);
+            return true;
+        }
+
+        public void SetDtr(bool asserted)
+        {
+        }
+
+        public void SetRts(bool asserted)
+        {
+        }
+
+        public void SetBreak(bool asserted)
+        {
+        }
+
+        public void Dispose() => disposed = true;
+    }
+
+    private sealed class RecordingRtsFactory : ISerialTransportFactory
+    {
+        public RecordingRtsTransport Transport { get; } = new();
+
+        public bool CanCreate(string kind) => true;
+
+        public ISerialTransport Create(PocketSerialConfig config) => Transport;
+    }
+
+    private sealed class RecordingRtsTransport : ISerialTransport
+    {
+        public List<bool> RtsStates { get; } = [];
+
+        public string Kind => "local-ready";
+
+        public void Start(ISerialTransportHost host)
+        {
+        }
+
+        public void Stop()
+        {
+        }
+
+        public void ApplyIdleLines()
+        {
+        }
+
+        public bool TryEnqueueTransmit(byte value) => true;
+
+        public void SetDtr(bool asserted)
+        {
+        }
+
+        public void SetRts(bool asserted) => RtsStates.Add(asserted);
+
+        public void SetBreak(bool asserted)
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class FakeEventContext(IScheduler scheduler) : IEventContext
+    {
+        public Cycle Now => Scheduler.Now;
+
+        public IScheduler Scheduler { get; } = scheduler;
+
+        public ISignalBus Signals => throw new NotSupportedException();
+
+        public IMemoryBus Bus => throw new NotSupportedException();
+
+        public T? GetComponent<T>()
+            where T : class
+            => null;
+
+        public IEnumerable<T> GetComponents<T>()
+            where T : class
+            => [];
+
+        public bool HasComponent<T>()
+            where T : class
+            => false;
+
+        public void AddComponent<T>(T component)
+            where T : class
+        {
+        }
+    }
+
+    private sealed class ManualScheduler : IScheduler
+    {
+        private readonly List<Scheduled> events = [];
+        private ulong now;
+        private ulong nextId = 1;
+
+        public Cycle Now => now;
+
+        public int PendingEventCount => events.Count(evt => !evt.Consumed);
+
+        public EventHandle ScheduleAt(Cycle due, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            var handle = new EventHandle(nextId++);
+            events.Add(new Scheduled(handle, due, kind, priority, callback));
+            return handle;
+        }
+
+        public EventHandle ScheduleAfter(Cycle delta, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
+            => ScheduleAt(now + delta, kind, priority, callback, tag);
+
+        public bool Cancel(EventHandle handle)
+        {
+            Scheduled? match = events.FirstOrDefault(evt => evt.Handle == handle && !evt.Consumed);
+            if (match is null)
+            {
+                return false;
+            }
+
+            match.Consumed = true;
+            return true;
+        }
+
+        public void Advance(Cycle delta)
+        {
+            if (delta == 0)
+            {
+                return;
+            }
+
+            ulong target = now + delta;
+            DispatchUntil(target);
+            now = target;
+        }
+
+        public void DispatchDue() => DispatchUntil(now);
+
+        public Cycle? PeekNextDue()
+        {
+            Scheduled? next = FindNext(ulong.MaxValue);
+            return next is null ? null : next.Due;
+        }
+
+        public bool JumpToNextEventAndDispatch()
+        {
+            Scheduled? next = FindNext(ulong.MaxValue);
+            if (next is null)
+            {
+                return false;
+            }
+
+            if (next.Due > now)
+            {
+                now = next.Due;
+            }
+
+            DispatchUntil(now);
+            return true;
+        }
+
+        public void FlushPending(bool keepDeferredWork = true)
+        {
+            foreach (Scheduled evt in events)
+            {
+                if (!evt.Consumed && (!keepDeferredWork || evt.Kind != ScheduledEventKind.DeferredWork))
+                {
+                    evt.Consumed = true;
+                }
+            }
+        }
+
+        public void Reset()
+        {
+            events.Clear();
+            now = 0;
+        }
+
+        private void DispatchUntil(ulong target)
+        {
+            while (FindNext(target) is Scheduled next)
+            {
+                next.Consumed = true;
+                if (next.Due > now)
+                {
+                    now = next.Due;
+                }
+
+                next.Callback(null!);
+            }
+        }
+
+        private Scheduled? FindNext(ulong target)
+        {
+            Scheduled? next = null;
+            foreach (Scheduled evt in events)
+            {
+                if (evt.Consumed || evt.Due > target)
+                {
+                    continue;
+                }
+
+                if (next is null
+                    || evt.Due < next.Due
+                    || (evt.Due == next.Due && evt.Priority < next.Priority)
+                    || (evt.Due == next.Due && evt.Priority == next.Priority && evt.Handle.Id < next.Handle.Id))
+                {
+                    next = evt;
+                }
+            }
+
+            return next;
+        }
+
+        private sealed class Scheduled(EventHandle handle, ulong due, ScheduledEventKind kind, int priority, Action<IEventContext> callback)
+        {
+            public EventHandle Handle { get; } = handle;
+
+            public ulong Due { get; } = due;
+
+            public ScheduledEventKind Kind { get; } = kind;
+
+            public int Priority { get; } = priority;
+
+            public Action<IEventContext> Callback { get; } = callback;
+
+            public bool Consumed { get; set; }
+        }
+    }
+}

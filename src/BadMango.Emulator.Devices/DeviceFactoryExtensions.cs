@@ -100,9 +100,11 @@ public static class DeviceFactoryExtensions
         {
             return builder.RegisterSlotCardFactory(
                 "pocketserial",
-                (_, cardConfig) => PocketSerialCard.FromProfileConfig(
+                (machineBuilder, cardConfig) => PocketSerialCard.FromProfileConfig(
                     cardConfig,
-                    DeviceFactoryRegistry.ResolveLogger(typeof(PocketSerialCard))));
+                    DeviceFactoryRegistry.ResolveLogger(typeof(PocketSerialCard)),
+                    factory: null,
+                    machineBuilder?.ProfileCpuClockHz ?? PocketSerialCard.DefaultCpuClockHz));
         }
 
         /// <summary>
