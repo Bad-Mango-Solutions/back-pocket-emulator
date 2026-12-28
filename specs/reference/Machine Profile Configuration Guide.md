@@ -597,6 +597,7 @@ For floppy `blocks` values, use the existing `MediaFormats` table in the DrivePo
 | `externalBaud` | Receive rate when RCS selects the external clock, and transmit rate when SBR is `0000`. Default 9600 |
 | `receiveBufferBytes` | Card receive FIFO size. Default 2048 |
 | `linePolicy` | `transport-default` (default), `hold-carrier`, `follow-session`, or `pulse-carrier` |
+| `ringPulseMs` | Inbound ring pulse in milliseconds of emulated time. Default 250 |
 | `dip.sw1` / `dip.sw2` | DIP defaults. Communications mode, interrupts on, and RS-232C DCD are the defaults |
 | `transport.kind` | `null`, `local-ready` (default), `loopback`, `tcp-listener`, `tcp-client`, `hayes`, `host-serial`, or `printer-sink` |
 | `transport.bind` / `transport.port` | TCP listener bind address and port. Default `127.0.0.1` and 6502 |

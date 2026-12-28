@@ -10,8 +10,9 @@ using BadMango.Emulator.Devices.Interfaces;
 /// Deterministic PocketSerial transport that queues each transmitted byte back for receive.
 /// </summary>
 /// <remarks>
-/// No sockets. When <c>config.loopback.crossLines</c> is true (the default), RTS ties to CTS
-/// and DTR ties to DSR and DCD. When it is false, idle lines stay at hold-carrier.
+/// No sockets. When <c>config.loopback.crossLines</c> is true (the default), far-end RTS and
+/// DTR follow guest RTS and DTR so a <c>null-modem</c> cable can cross them. Modem-side
+/// DSR, DCD, CTS, and RI stay under the card line-state policy.
 /// </remarks>
 public sealed class LoopbackSerialTransport : ISerialTransport
 {
@@ -57,7 +58,12 @@ public sealed class LoopbackSerialTransport : ISerialTransport
 
     /// <inheritdoc />
     public void ApplyIdleLines()
-        => host?.PostLines(CurrentLines());
+    {
+        if (crossLines)
+        {
+            host?.PostFarEndLines(dtrAsserted, rtsAsserted);
+        }
+    }
 
     /// <inheritdoc />
     public bool TryEnqueueTransmit(byte value)
@@ -113,15 +119,4 @@ public sealed class LoopbackSerialTransport : ISerialTransport
         disposed = true;
         Stop();
     }
-
-    private SerialLineState CurrentLines()
-        => crossLines
-            ? new SerialLineState(
-                Dsr: dtrAsserted,
-                Dcd: dtrAsserted,
-                Cts: rtsAsserted,
-                Ri: false,
-                FarEndDtr: dtrAsserted,
-                FarEndRts: rtsAsserted)
-            : SerialLineState.HoldCarrier;
 }

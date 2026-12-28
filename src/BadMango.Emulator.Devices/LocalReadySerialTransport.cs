@@ -38,7 +38,9 @@ public sealed class LocalReadySerialTransport : ISerialTransport
 
     /// <inheritdoc />
     public void ApplyIdleLines()
-        => host?.PostLines(SerialLineState.HoldCarrier);
+    {
+        // The card line-state policy owns modem-side idle lines for this transport.
+    }
 
     /// <inheritdoc />
     public bool TryEnqueueTransmit(byte value) => true;

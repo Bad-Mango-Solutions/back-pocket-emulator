@@ -28,6 +28,11 @@ public sealed class PocketSerialConfig
     public const int DefaultReceiveBufferBytes = 2048;
 
     /// <summary>
+    /// Default inbound ring pulse in milliseconds of emulated time.
+    /// </summary>
+    public const int DefaultRingPulseMs = 250;
+
+    /// <summary>
     /// Gets or sets the firmware mode: <c>stub</c>, <c>user-rom</c>, or <c>traps</c>.
     /// </summary>
     [JsonPropertyName("firmware")]
@@ -79,6 +84,12 @@ public sealed class PocketSerialConfig
     public string LinePolicy { get; set; } = "transport-default";
 
     /// <summary>
+    /// Gets or sets the inbound ring pulse length in milliseconds of emulated time.
+    /// </summary>
+    [JsonPropertyName("ringPulseMs")]
+    public int RingPulseMs { get; set; } = DefaultRingPulseMs;
+
+    /// <summary>
     /// Gets or sets the DIP-switch configuration.
     /// </summary>
     [JsonPropertyName("dip")]
@@ -117,6 +128,7 @@ public sealed class PocketSerialConfig
             ExternalBaud = ExternalBaud,
             ReceiveBufferBytes = ReceiveBufferBytes,
             LinePolicy = LinePolicy,
+            RingPulseMs = RingPulseMs,
             Dip = new PocketSerialDipConfig
             {
                 Sw1 = new PocketSerialDipSw1Config
