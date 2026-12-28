@@ -9,10 +9,11 @@ namespace BadMango.Emulator.Devices.Interfaces;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <see cref="PostReceive(byte)"/> and <see cref="PostLines"/> are thread-safe. They enqueue
-/// and marshal a drain onto the machine thread. The drain schedules
-/// <c>ScheduledEventKind.DeferredWork</c> that applies the queue. Transport I/O never touches
-/// the scheduler, the signal bus, or ACIA registers from a host thread.
+/// <see cref="PostReceive(byte)"/>, <see cref="PostLines"/>, <see cref="PostFarEndLines"/>,
+/// session notifications, and <see cref="SetCommandModeProtection"/> are thread-safe. They
+/// enqueue and marshal a drain onto the machine thread. The drain schedules
+/// <c>ScheduledEventKind.DeferredWork</c> that applies the queue in posting order. Transport
+/// I/O never touches the scheduler, the signal bus, or ACIA registers from a host thread.
 /// </para>
 /// <para>
 /// Line booleans are logical asserted/not-asserted on the modem side.
@@ -65,6 +66,7 @@ public interface ISerialTransportHost
     /// </summary>
     /// <param name="farEndDtr">Whether far-end DTR is asserted.</param>
     /// <param name="farEndRts">Whether far-end RTS is asserted.</param>
+    /// <remarks>This method is thread-safe and applies on the machine thread.</remarks>
     void PostFarEndLines(bool farEndDtr, bool farEndRts);
 
     /// <summary>
@@ -89,5 +91,6 @@ public interface ISerialTransportHost
     /// <see langword="true"/> to keep FIFO bytes when modem-side DCD is down;
     /// <see langword="false"/> to restore the policy discard rule.
     /// </param>
+    /// <remarks>This method is thread-safe and applies on the machine thread.</remarks>
     void SetCommandModeProtection(bool enabled);
 }

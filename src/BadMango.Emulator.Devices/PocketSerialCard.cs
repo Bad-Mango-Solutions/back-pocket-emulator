@@ -57,10 +57,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private readonly ILogger? logger;
     private readonly ISerialTransportFactory? injectedFactory;
     private readonly List<byte> transmittedBytes = [];
-    private readonly Queue<SerialReceivedByte> pendingReceives = new();
+    private readonly Queue<PocketSerialHostWork> pendingHostWork = new();
     private readonly Queue<SerialReceivedByte> receiveFifo = new();
-    private readonly Queue<SerialLineState> pendingLines = new();
-    private readonly Queue<PocketSerialSessionEvent> pendingSessionEvents = new();
     private readonly Queue<byte> pendingTransmit = new();
     private readonly string jumper;
     private readonly string cable;
@@ -352,7 +350,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         {
             lock (gate)
             {
-                return receiveFifo.Count + pendingReceives.Count;
+                return receiveFifo.Count + PendingReceiveCount();
             }
         }
     }
@@ -581,8 +579,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             Scts: scts ?? modemLines.Scts,
             FarEndDtr: farEndDtr ?? modemLines.FarEndDtr,
             FarEndRts: farEndRts ?? modemLines.FarEndRts);
-        ApplyMappedLines();
         DiscardFifoOnCarrierLoss(previousDcd, modemLines.Dcd);
+        ApplyMappedLines();
     }
 
     /// <summary>
@@ -615,7 +613,9 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             accepted = OccupiedReceiveBytes() < config.ReceiveBufferBytes;
             if (accepted)
             {
-                pendingReceives.Enqueue(new SerialReceivedByte(value, parityError, framingError, breakCondition));
+                pendingHostWork.Enqueue(new PocketSerialHostWork(
+                    PocketSerialHostWorkKind.Receive,
+                    Received: new SerialReceivedByte(value, parityError, framingError, breakCondition)));
             }
         }
 
@@ -632,7 +632,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         ObjectDisposedException.ThrowIf(disposed, this);
         lock (gate)
         {
-            pendingLines.Enqueue(lines);
+            pendingHostWork.Enqueue(new PocketSerialHostWork(PocketSerialHostWorkKind.Lines, Lines: lines));
         }
 
         RequestDrain();
@@ -642,8 +642,15 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public void PostFarEndLines(bool farEndDtr, bool farEndRts)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        modemLines = modemLines with { FarEndDtr = farEndDtr, FarEndRts = farEndRts };
-        ApplyMappedLines();
+        lock (gate)
+        {
+            pendingHostWork.Enqueue(new PocketSerialHostWork(
+                PocketSerialHostWorkKind.FarEnd,
+                FarEndDtr: farEndDtr,
+                FarEndRts: farEndRts));
+        }
+
+        RequestDrain();
     }
 
     /// <inheritdoc />
@@ -662,7 +669,14 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public void SetCommandModeProtection(bool enabled)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        commandModeProtection = enabled;
+        lock (gate)
+        {
+            pendingHostWork.Enqueue(new PocketSerialHostWork(
+                PocketSerialHostWorkKind.CommandModeProtection,
+                ProtectionEnabled: enabled));
+        }
+
+        RequestDrain();
     }
 
     /// <summary>
@@ -794,10 +808,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     {
         lock (gate)
         {
-            pendingReceives.Clear();
+            pendingHostWork.Clear();
             receiveFifo.Clear();
-            pendingLines.Clear();
-            pendingSessionEvents.Clear();
             pendingTransmit.Clear();
             drainPosted = false;
             transmitRetryPosted = false;
@@ -1149,9 +1161,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         lock (gate)
         {
             drainPosted = false;
-            pending = pendingReceives.Count > 0
-                || pendingLines.Count > 0
-                || pendingSessionEvents.Count > 0;
+            pending = pendingHostWork.Count > 0;
         }
 
         if (pending)
@@ -1172,35 +1182,17 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         applyingPostedWork = true;
         try
         {
-            List<SerialLineState> lines;
-            List<PocketSerialSessionEvent> sessionEvents;
-            List<SerialReceivedByte> received;
+            List<PocketSerialHostWork> work;
             lock (gate)
             {
                 drainPosted = false;
-                lines = [.. pendingLines];
-                pendingLines.Clear();
-                sessionEvents = [.. pendingSessionEvents];
-                pendingSessionEvents.Clear();
-                received = [.. pendingReceives];
-                pendingReceives.Clear();
-                foreach (SerialReceivedByte item in received)
-                {
-                    if (receiveFifo.Count < config.ReceiveBufferBytes)
-                    {
-                        receiveFifo.Enqueue(item);
-                    }
-                }
+                work = [.. pendingHostWork];
+                pendingHostWork.Clear();
             }
 
-            foreach (SerialLineState posted in lines)
+            foreach (PocketSerialHostWork item in work)
             {
-                ApplyModemSideLines(posted);
-            }
-
-            foreach (PocketSerialSessionEvent sessionEvent in sessionEvents)
-            {
-                ApplySessionEvent(sessionEvent);
+                ApplyHostWork(item);
             }
 
             TryStartReceiveFrame();
@@ -1214,9 +1206,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         bool more;
         lock (gate)
         {
-            more = pendingReceives.Count > 0
-                || pendingLines.Count > 0
-                || pendingSessionEvents.Count > 0;
+            more = pendingHostWork.Count > 0;
         }
 
         if (more)
@@ -1334,21 +1324,23 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private void ApplyModemSideLines(SerialLineState lines)
     {
         bool previousDcd = modemLines.Dcd;
+        PocketSerialPolicyLines merged = linePolicy.MergeOverrides(
+            new PocketSerialPolicyLines(lines.Dsr, lines.Dcd, lines.Cts, lines.Ri));
         modemLines = new PocketSerialModemLines(
-            Dsr: lines.Dsr,
-            Dcd: lines.Dcd,
-            Cts: lines.Cts,
-            Ri: lines.Ri,
+            Dsr: merged.Dsr,
+            Dcd: merged.Dcd,
+            Cts: merged.Cts,
+            Ri: merged.Ri,
             Scts: modemLines.Scts,
             FarEndDtr: lines.FarEndDtr,
             FarEndRts: lines.FarEndRts);
-        ApplyMappedLines();
         DiscardFifoOnCarrierLoss(previousDcd, modemLines.Dcd);
+        ApplyMappedLines();
     }
 
     private void ApplyPolicyLines()
     {
-        if (applyingPolicyLines)
+        if (disposed || applyingPolicyLines)
         {
             return;
         }
@@ -1365,12 +1357,42 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
                 Cts = policyLines.Cts,
                 Ri = policyLines.Ri,
             };
-            ApplyMappedLines();
             DiscardFifoOnCarrierLoss(previousDcd, modemLines.Dcd);
+            ApplyMappedLines();
         }
         finally
         {
             applyingPolicyLines = false;
+        }
+    }
+
+    private void ApplyHostWork(PocketSerialHostWork work)
+    {
+        switch (work.Kind)
+        {
+            case PocketSerialHostWorkKind.Receive:
+                lock (gate)
+                {
+                    if (receiveFifo.Count < config.ReceiveBufferBytes)
+                    {
+                        receiveFifo.Enqueue(work.Received);
+                    }
+                }
+
+                break;
+            case PocketSerialHostWorkKind.Lines:
+                ApplyModemSideLines(work.Lines);
+                break;
+            case PocketSerialHostWorkKind.FarEnd:
+                modemLines = modemLines with { FarEndDtr = work.FarEndDtr, FarEndRts = work.FarEndRts };
+                ApplyMappedLines();
+                break;
+            case PocketSerialHostWorkKind.Session:
+                ApplySessionEvent(work.SessionEvent);
+                break;
+            default:
+                commandModeProtection = work.ProtectionEnabled;
+                break;
         }
     }
 
@@ -1386,7 +1408,6 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
         lock (gate)
         {
-            pendingReceives.Clear();
             receiveFifo.Clear();
         }
 
@@ -1398,7 +1419,9 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         ObjectDisposedException.ThrowIf(disposed, this);
         lock (gate)
         {
-            pendingSessionEvents.Enqueue(sessionEvent);
+            pendingHostWork.Enqueue(new PocketSerialHostWork(
+                PocketSerialHostWorkKind.Session,
+                SessionEvent: sessionEvent));
         }
 
         RequestDrain();
@@ -1574,7 +1597,21 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     }
 
     private int OccupiedReceiveBytes()
-        => receiveFifo.Count + pendingReceives.Count;
+        => receiveFifo.Count + PendingReceiveCount();
+
+    private int PendingReceiveCount()
+    {
+        int count = 0;
+        foreach (PocketSerialHostWork work in pendingHostWork)
+        {
+            if (work.Kind == PocketSerialHostWorkKind.Receive)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
 
     private void UpdateReceiveBackpressure()
     {

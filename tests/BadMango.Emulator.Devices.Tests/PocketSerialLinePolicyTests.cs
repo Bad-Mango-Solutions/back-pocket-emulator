@@ -360,6 +360,76 @@ public sealed class PocketSerialLinePolicyTests
     }
 
     /// <summary>
+    /// Verifies session-up during a pulse-carrier arrival keeps the carrier drop until the pulse expires.
+    /// </summary>
+    [Test]
+    public void PulseCarrier_SessionUpDuringArrival_KeepsPulseUntilTimer()
+    {
+        var config = Config("tcp-listener");
+        config.RingPulseMs = 10;
+        using var harness = PolicyHarness.Create(config);
+        harness.Card.NotifyInboundArrival();
+        harness.Card.NotifySessionUp();
+        harness.Pump();
+        Assert.That(harness.Card.ModemDcdAsserted, Is.False);
+
+        harness.AdvancePulse();
+        Assert.That(harness.Card.ModemDcdAsserted, Is.True);
+    }
+
+    /// <summary>
+    /// Verifies a caller byte posted after arrival in the same drain is kept.
+    /// </summary>
+    [Test]
+    public void PulseCarrier_ArrivalThenReceive_KeepsCallerByte()
+    {
+        using var harness = PolicyHarness.Create("pulse-carrier");
+        harness.Card.NotifyInboundArrival();
+        harness.Card.PostReceive(0x41);
+        harness.Pump();
+        Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// Verifies <c>proline-ssc</c> carrier loss discards FIFO bytes before the receive shifter can take them.
+    /// </summary>
+    [Test]
+    public void FollowSession_ProlineSsc_DcdLoss_DoesNotDeliverStaleFifoByte()
+    {
+        var config = Config("local-ready");
+        config.LinePolicy = "follow-session";
+        config.Cable = "proline-ssc";
+        using var harness = PolicyHarness.Create(config);
+        harness.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        harness.Card.NotifySessionUp();
+        harness.Pump();
+        harness.Card.PostReceive(0x55);
+        harness.Card.NotifyRemoteDisconnect();
+        harness.Pump();
+        harness.AdvanceReceive();
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(0));
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+        });
+    }
+
+    /// <summary>
+    /// Verifies a debug override survives a later transport line post until release.
+    /// </summary>
+    [Test]
+    public void OverrideModemLine_SurvivesPostLinesUntilRelease()
+    {
+        using var card = new PocketSerialCard(Config("local-ready"));
+        card.OverrideModemLine(PocketSerialModemLine.Cts, asserted: false);
+        card.PostLines(SerialLineState.HoldCarrier);
+        Assert.That(card.ModemCtsAsserted, Is.False);
+
+        card.ReleaseLineOverrides();
+        Assert.That(card.ModemCtsAsserted, Is.True);
+    }
+
+    /// <summary>
     /// Verifies a policy DSR transition raises the ACIA transition interrupt when DTR is on.
     /// </summary>
     [Test]
@@ -434,6 +504,9 @@ public sealed class PocketSerialLinePolicyTests
 
         public void AdvancePulse()
             => Scheduler.Advance(PulseCycles(Card.Config.RingPulseMs));
+
+        public void AdvanceReceive()
+            => Scheduler.Advance((ulong)Card.ReceiveCyclesPerFrame);
 
         public void Dispose() => Card.Dispose();
     }

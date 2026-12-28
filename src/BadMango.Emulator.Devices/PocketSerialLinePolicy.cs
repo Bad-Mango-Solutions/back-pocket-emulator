@@ -177,6 +177,14 @@ internal sealed class PocketSerialLinePolicy
     }
 
     /// <summary>
+    /// Overlays stored debug overrides onto posted modem-side lines.
+    /// </summary>
+    /// <param name="lines">The posted modem-side lines.</param>
+    /// <returns>The lines after debug overrides.</returns>
+    public PocketSerialPolicyLines MergeOverrides(PocketSerialPolicyLines lines)
+        => ApplyOverrides(lines);
+
+    /// <summary>
     /// Binds the policy to a machine scheduler.
     /// </summary>
     /// <param name="machineScheduler">The machine scheduler.</param>
@@ -221,6 +229,11 @@ internal sealed class PocketSerialLinePolicy
     public void ResetToIdle(bool clearOverrides)
     {
         CancelTimer(ref pulseTimer);
+        if (!clearOverrides && debugPulseLine is { } pulsed)
+        {
+            RestoreOverride(pulsed, debugPulsePreviousOverride);
+        }
+
         CancelTimer(ref debugPulseTimer);
         phase = PocketSerialLinePhase.Idle;
         arrivalPulseActive = false;
@@ -275,11 +288,16 @@ internal sealed class PocketSerialLinePolicy
             return;
         }
 
+        phase = PocketSerialLinePhase.Session;
+        if (arrivalPulseActive && string.Equals(ResolvedPolicy, PulseCarrier, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         CancelTimer(ref pulseTimer);
         arrivalPulseActive = false;
         disconnectPulseActive = false;
         riPulseActive = false;
-        phase = PocketSerialLinePhase.Session;
         linesChanged();
     }
 
@@ -315,6 +333,13 @@ internal sealed class PocketSerialLinePolicy
     /// <param name="asserted">Whether the line is asserted.</param>
     public void OverrideLine(PocketSerialModemLine line, bool asserted)
     {
+        if (debugPulseLine == line)
+        {
+            CancelTimer(ref debugPulseTimer);
+            debugPulseLine = null;
+            debugPulsePreviousOverride = null;
+        }
+
         SetOverride(line, asserted);
         linesChanged();
     }
@@ -327,6 +352,12 @@ internal sealed class PocketSerialLinePolicy
     public void PulseLine(PocketSerialModemLine line, int milliseconds)
     {
         int durationMs = milliseconds < 1 ? ringPulseMs : milliseconds;
+        if (debugPulseLine is { } previous)
+        {
+            CancelTimer(ref debugPulseTimer);
+            RestoreOverride(previous, debugPulsePreviousOverride);
+        }
+
         debugPulsePreviousOverride = GetOverride(line);
         debugPulseLine = line;
         SetOverride(line, !LineAsserted(EffectiveLines, line));
