@@ -868,7 +868,7 @@ Debug commands may inspect internals the guest path does not expose, as memory-b
 
 | Command | Result |
 | --- | --- |
-| `serial status [slot]` | Slot, ACIA data/status/command/control, programmed shadows, IRQ flag, IRQ source asserted or not, SW1/SW2, jumper, cable, firmware mode, transport kind, line policy, transmit rate, receive rate |
+| `serial status [slot]` | Slot, ACIA data/status/command/control registers, baud and framing (transmit and receive rates, data bits, parity, stop bits), IRQ flag, IRQ source asserted or not, SW1/SW2, jumper, cable, firmware mode, transport kind, line policy, transmit rate, receive rate |
 | `serial lines [slot]` | Modem-side DSR, DCD, CTS, RI; card DB-25 DSR, DCD, CTS; 6551 DSR, DCD, CTS; DTR, RTS, break; plus the active-low status bits the guest would read |
 | `serial buffers [slot]` | Receive FIFO count and a hex dump, transmit holding/shifter state, overrun count |
 | `serial inject [slot] <bytes>` | Push received bytes into the FIFO as the transport would |
@@ -878,6 +878,8 @@ Debug commands may inspect internals the guest path does not expose, as memory-b
 | `serial trace [slot] [on\|off\|show]` | Recent register accesses and line changes |
 
 The trace ring is per card, capped (default 256 entries), and holds cycle, address or line name, direction, and value. It is not static.
+
+`serial status` reports the ACIA register state concretely: the data, status, command, and control registers; baud and framing (transmit and receive rates, data bits, parity, and stop bits); and line state. Inspection uses side-effect-free reads.
 
 `--json` output uses the existing `emudbg/v1` envelope when the debug host is in JSON mode.
 
@@ -989,3 +991,4 @@ Suggested order: revised #969 with interrupt delivery, DIP/firmware, and pacing;
 | 1.0 | 2026-12-27 | Normative PocketSerial design for #450 / #449 |
 | 1.1 | 2026-12-27 | Cable wiring layer, ProLine 3.0 cable, SY6551 parity and independent RX clock, SW2-6 IRQ output gate, receive-shifter overrun, RTS FIFO pause, Hayes command-mode receive on `proline-ssc` |
 | 1.2 | 2026-12-28 | Telnet `TRANSMIT-BINARY` offer and accept with RFC 1143 Q-method, CR-filter bypass while inbound binary is active, omitted `transport.mode` defaults to `telnet`, `stripNullAfterCr` default applies to `tcp-client` and `hayes` as well as `tcp-listener` |
+| 1.3 | 2026-12-28 | §12 `serial status` names the concrete ACIA register state (control, command, status, baud/framing, line state) in place of the undefined “programmed shadows” phrase |
