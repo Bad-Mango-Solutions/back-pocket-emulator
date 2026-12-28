@@ -17,9 +17,28 @@ namespace BadMango.Emulator.Devices.Interfaces;
 /// <para>
 /// Line booleans are logical asserted/not-asserted on the modem side.
 /// </para>
+/// <para>
+/// When <see cref="ReceiveCanAccept"/> is <see langword="false"/>, the card receive FIFO is
+/// at its cap. Transports stop reading the peer until the card signals that space is free.
+/// </para>
 /// </remarks>
 public interface ISerialTransportHost
 {
+    /// <summary>
+    /// Raised when FIFO-full backpressure changes. The argument is the new
+    /// <see cref="ReceiveCanAccept"/> value.
+    /// </summary>
+    event Action<bool>? ReceiveBackpressureChanged;
+
+    /// <summary>
+    /// Gets a value indicating whether the card can accept another received byte.
+    /// </summary>
+    /// <remarks>
+    /// This is thread-safe. It is <see langword="false"/> when the receive FIFO and any
+    /// not-yet-drained host posts have reached <c>config.receiveBufferBytes</c>.
+    /// </remarks>
+    bool ReceiveCanAccept { get; }
+
     /// <summary>
     /// Queues one received byte for delivery on the machine thread.
     /// </summary>

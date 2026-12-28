@@ -217,6 +217,8 @@ public sealed class PocketSerialTransportTests
         Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0), "The drain only schedules DeferredWork");
 
         harness.Scheduler.DispatchDue();
+        Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0), "Receive pacing waits for the frame clock");
+        harness.AdvanceReceive();
 
         Assert.Multiple(() =>
         {
@@ -240,6 +242,7 @@ public sealed class PocketSerialTransportTests
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         card.PostReceive(0x71);
         harness.Pump();
+        harness.AdvanceReceive();
         Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(Acia6551.StatusRdrf));
 
         card.Acia.ReadData(sideEffectFree: false);
@@ -249,6 +252,7 @@ public sealed class PocketSerialTransportTests
         card.OnResetAsserted(new Cycle(0));
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         harness.Pump();
+        harness.AdvanceReceive();
 
         Assert.That(card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x72), "RESET keeps DeferredWork host bytes");
 
@@ -349,7 +353,9 @@ public sealed class PocketSerialTransportTests
     [Test]
     public void Loopback_EchoMode_DoesNotRecurseInlineDrain()
     {
-        using var card = new PocketSerialCard(Config("loopback", crossLines: false));
+        PocketSerialConfig config = Config("loopback", crossLines: false);
+        config.Transport.HonorRts = false;
+        using var card = new PocketSerialCard(config);
         card.Acia.WriteCommand(0x11, sideEffectFree: false);
         card.PostReceive(0x41);
 
@@ -396,8 +402,10 @@ public sealed class PocketSerialTransportTests
         card.Acia.WriteData(0x5C, sideEffectFree: false);
         Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
 
+        harness.AdvanceTransmit();
+        harness.AdvanceTransmit();
         harness.Pump();
-        harness.Pump();
+        harness.AdvanceReceive();
 
         Assert.That(card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x5C));
     }
@@ -428,6 +436,7 @@ public sealed class PocketSerialTransportTests
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         card.PostReceive(0x66);
         machine.Scheduler.DispatchDue();
+        machine.Scheduler.JumpToNextEventAndDispatch();
         machine.Scheduler.JumpToNextEventAndDispatch();
 
         Assert.That(card.Acia.ReadData(sideEffectFree: true), Is.EqualTo(0x66));
@@ -721,6 +730,12 @@ public sealed class PocketSerialTransportTests
             Dispatcher.Run();
             Scheduler.DispatchDue();
         }
+
+        public void AdvanceTransmit()
+            => Scheduler.Advance((ulong)Card.TransmitCyclesPerFrame);
+
+        public void AdvanceReceive()
+            => Scheduler.Advance((ulong)Card.ReceiveCyclesPerFrame);
     }
 
     private sealed class QueueDispatcher : IMachineDispatcher
