@@ -794,7 +794,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         dispatcher = context as IMachineDispatcher;
         eventContext = context;
         machine = context as IMachine;
-        signals = TryBindSignals(context);
+        signals = context.Signals;
         linePolicy.Attach(scheduler, cpuClockHz);
         inlineDrainEnabled = false;
         if (injectedFactory is null && context.GetComponent<ISerialTransportFactory>() is { } machineFactory)
@@ -891,18 +891,6 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private static bool IsSideEffectFree(in BusAccess context)
         => context.IsSideEffectFree || context.IsDebugAccess;
-
-    private static ISignalBus? TryBindSignals(IEventContext context)
-    {
-        try
-        {
-            return context.Signals;
-        }
-        catch (NotSupportedException)
-        {
-            return null;
-        }
-    }
 
     private static PocketSerialConfig Normalize(PocketSerialConfig source)
     {

@@ -9,6 +9,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Interfaces.Signaling;
+using BadMango.Emulator.Core.Signaling;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
@@ -724,7 +725,7 @@ public sealed class PocketSerialPacingTests
 
         public IScheduler Scheduler { get; } = scheduler;
 
-        public ISignalBus Signals => throw new NotSupportedException();
+        public ISignalBus Signals { get; } = new SignalBus();
 
         public IMemoryBus Bus => throw new NotSupportedException();
 
