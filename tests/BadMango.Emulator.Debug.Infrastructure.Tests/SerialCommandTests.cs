@@ -118,6 +118,7 @@ public sealed class SerialCommandTests
         harness.EnablePort(2);
         PocketSerialCard card = harness.Card(2);
 
+        Assert.That(harness.Execute(["inject", "2", "17"]).Success, Is.False);
         Assert.That(harness.Execute(["inject", "2", "$11", "$22"]).Success, Is.True);
         harness.Pump();
         Assert.Multiple(() =>
@@ -146,6 +147,10 @@ public sealed class SerialCommandTests
         using var harness = SerialHarness.Create(slots: [2], config);
         PocketSerialCard card = harness.Card(2);
 
+        Assert.That(harness.Execute(["set-line", "2", "cts", "off", "dcd", "off"]).Success, Is.False);
+        Assert.That(card.ModemCtsAsserted, Is.True);
+        Assert.That(harness.Execute(["pulse", "2", "ri", "5", "50"]).Success, Is.False);
+        Assert.That(card.RiAsserted, Is.False);
         Assert.That(harness.Execute(["set-line", "2", "dcd", "off"]).Success, Is.True);
         Assert.Multiple(() =>
         {

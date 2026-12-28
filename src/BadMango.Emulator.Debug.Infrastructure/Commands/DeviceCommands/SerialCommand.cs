@@ -55,7 +55,8 @@ public sealed class SerialCommand : CommandHandlerBase, ICommandHelp
         "Inspects and drives PocketSerial cards. With no slot, inspection lists every pocketserial " +
         "card; mutating subcommands target the only card, or require a slot when two cards are present. " +
         "status, lines, buffers, and trace show are side-effect-free. inject pushes bytes through the " +
-        "receive FIFO and baud pacing. set-line, pulse, and release-lines force modem-side lines through " +
+        "receive FIFO and baud pacing. inject bytes must use $ or 0x hex so a leading 1-7 is a slot. " +
+        "set-line, pulse, and release-lines force modem-side lines through " +
         "the cable mapping. JSON is an emudbg/v1 envelope.";
 
     /// <inheritdoc/>
@@ -128,6 +129,10 @@ public sealed class SerialCommand : CommandHandlerBase, ICommandHelp
         {
             return CommandResult.Error(ex.Message);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return CommandResult.Error(ex.Message);
+        }
     }
 
     private static bool TrySplitJson(string[] args, out string[] positional, out bool json, out string? error)
@@ -185,6 +190,10 @@ public sealed class SerialCommand : CommandHandlerBase, ICommandHelp
             {
                 failure = ExceptionDispatchInfo.Capture(ex);
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                failure = ExceptionDispatchInfo.Capture(ex);
+            }
             finally
             {
                 completed.Set();
@@ -193,13 +202,18 @@ public sealed class SerialCommand : CommandHandlerBase, ICommandHelp
 
         completed.Wait();
         failure?.Throw();
-        return result!;
+        if (result is null)
+        {
+            throw new InvalidOperationException("Serial command did not complete on the machine thread.");
+        }
+
+        return result;
     }
 
     private static bool TryParseSlot(string text, out int slot)
         => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out slot) && slot is >= 1 and <= 7;
 
-    private static bool TryParseByte(string text, out byte value)
+    private static bool TryParseHexByte(string text, out byte value)
     {
         value = 0;
         if (string.IsNullOrWhiteSpace(text))
@@ -217,7 +231,7 @@ public sealed class SerialCommand : CommandHandlerBase, ICommandHelp
             return byte.TryParse(text[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
         }
 
-        return byte.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        return false;
     }
 
     private static bool TryParseLine(string text, out PocketSerialModemLine line)
@@ -671,9 +685,9 @@ public sealed class SerialCommand : CommandHandlerBase, ICommandHelp
         var bytes = new List<byte>();
         for (int i = index; i < args.Length; i++)
         {
-            if (!TryParseByte(args[i], out byte value))
+            if (!TryParseHexByte(args[i], out byte value))
             {
-                return CommandResult.Error($"Invalid byte: '{args[i]}'.");
+                return CommandResult.Error($"Invalid byte: '{args[i]}'. Use $HH or 0xHH.");
             }
 
             bytes.Add(value);
@@ -712,7 +726,7 @@ public sealed class SerialCommand : CommandHandlerBase, ICommandHelp
     private CommandResult ExecuteSetLine(IDebugContext debugContext, ISlotManager slotManager, string[] args, bool json)
     {
         TryTakeOptionalSlot(args, 1, out int? slot, out int index);
-        if (index + 1 >= args.Length
+        if (index + 2 != args.Length
             || !TryParseLine(args[index], out PocketSerialModemLine line)
             || !TryParseOnOff(args[index + 1], out bool asserted))
         {
@@ -749,9 +763,10 @@ public sealed class SerialCommand : CommandHandlerBase, ICommandHelp
 
         int milliseconds = 0;
         if (index + 1 < args.Length
-            && !int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out milliseconds))
+            && (index + 2 != args.Length
+                || !int.TryParse(args[index + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out milliseconds)))
         {
-            return CommandResult.Error($"Invalid pulse length: '{args[index + 1]}'.");
+            return CommandResult.Error("Usage: serial pulse [slot] dsr|dcd|cts|ri [ms]");
         }
 
         if (!TryResolveTargets(slotManager, slot, requireSingleWhenUnspecified: true, out var targets, out string? error))

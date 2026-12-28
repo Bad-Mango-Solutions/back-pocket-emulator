@@ -833,7 +833,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <remarks>
     /// Unlike <see cref="InjectReceivedByte"/>, this path matches transport
     /// <see cref="ISerialTransportHost.PostReceive(byte)"/>: the byte waits in the FIFO and
-    /// reaches the 6551 only after the receive frame clock.
+    /// reaches the 6551 only after the receive frame clock. Debug bytes join the same
+    /// pending-work queue so they cannot overtake earlier transport posts.
     /// </remarks>
     public bool EnqueueReceivedByte(byte value, bool parityError = false, bool framingError = false)
     {
@@ -844,32 +845,52 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             accepted = OccupiedReceiveBytes() < config.ReceiveBufferBytes;
             if (accepted)
             {
-                receiveFifo.Enqueue(new SerialReceivedByte(value, parityError, framingError));
+                pendingHostWork.Enqueue(new PocketSerialHostWork(
+                    PocketSerialHostWorkKind.Receive,
+                    Received: new SerialReceivedByte(value, parityError, framingError)));
             }
         }
 
         UpdateReceiveBackpressure();
         if (accepted)
         {
-            TryStartReceiveFrame();
+            if (dispatcher is null || dispatcher.IsOnMachineThread)
+            {
+                ApplyPostedWork();
+            }
+            else
+            {
+                RequestDrain();
+            }
         }
 
         return accepted;
     }
 
     /// <summary>
-    /// Copies the receive FIFO bytes without dequeuing them or touching the 6551.
+    /// Copies waiting receive bytes without dequeuing them or touching the 6551.
     /// </summary>
-    /// <returns>The queued receive bytes in arrival order.</returns>
+    /// <returns>
+    /// FIFO bytes followed by receive posts still awaiting drain, in arrival order.
+    /// </returns>
     public byte[] SnapshotReceiveFifo()
     {
         lock (gate)
         {
-            byte[] snapshot = new byte[receiveFifo.Count];
+            int pending = PendingReceiveCount();
+            byte[] snapshot = new byte[receiveFifo.Count + pending];
             int index = 0;
             foreach (SerialReceivedByte item in receiveFifo)
             {
                 snapshot[index++] = item.Value;
+            }
+
+            foreach (PocketSerialHostWork work in pendingHostWork)
+            {
+                if (work.Kind == PocketSerialHostWorkKind.Receive)
+                {
+                    snapshot[index++] = work.Received.Value;
+                }
             }
 
             return snapshot;

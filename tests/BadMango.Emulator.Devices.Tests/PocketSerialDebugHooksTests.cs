@@ -89,6 +89,28 @@ public sealed class PocketSerialDebugHooksTests
     }
 
     /// <summary>
+    /// Verifies debug enqueue preserves earlier transport posts still awaiting drain.
+    /// </summary>
+    [Test]
+    public void EnqueueReceivedByte_PreservesPendingTransportOrder()
+    {
+        using var harness = DebugHarness.Create();
+        harness.EnablePort();
+        harness.Card.PostReceive(0x41);
+        Assert.That(harness.Card.SnapshotReceiveFifo(), Is.EqualTo(new byte[] { 0x41 }));
+
+        Assert.That(harness.Card.EnqueueReceivedByte(0x42), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveShifterBusy, Is.True);
+            Assert.That(harness.Card.SnapshotReceiveFifo(), Is.EqualTo(new byte[] { 0x42 }));
+        });
+
+        harness.AdvanceReceive();
+        Assert.That(harness.Card.PeekData(), Is.EqualTo(0x41));
+    }
+
+    /// <summary>
     /// Verifies the card-level data peek leaves RDRF and IRQ set.
     /// </summary>
     [Test]
