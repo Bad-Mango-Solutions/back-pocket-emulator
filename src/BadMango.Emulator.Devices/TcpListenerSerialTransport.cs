@@ -64,24 +64,18 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
     private readonly bool dtrHangup;
     private readonly bool honorRts;
     private readonly bool observeIncomingBreak;
-    private readonly Queue<byte> pendingGuestBytes = new();
-    private readonly Queue<byte> transmitQueue = new();
     private readonly ManualResetEventSlim resumeEvent = new(false);
     private ISerialTransportHost? host;
     private TcpListener? listener;
-    private TcpClient? client;
-    private NetworkStream? stream;
+    private ClientSession? session;
     private Thread? acceptThread;
-    private Thread? readThread;
-    private Thread? writeThread;
+    private Thread? retiredReadThread;
+    private Thread? retiredWriteThread;
+    private ClientSession? retiredSession;
     private CancellationTokenSource? lifetime;
     private Action<bool>? backpressureHandler;
-    private TelnetParseState telnetState;
-    private byte telnetCommand;
-    private bool pendingCr;
     private bool dtrAsserted;
     private bool rtsAsserted;
-    private bool sessionActive;
     private int connectedClients;
     private int boundPort;
     private bool started;
@@ -141,7 +135,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         {
             lock (gate)
             {
-                return sessionActive;
+                return session is not null;
             }
         }
     }
@@ -202,9 +196,10 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
     {
         ISerialTransportHost? currentHost;
         Action<bool>? handler;
+        ClientSession? currentSession;
         lock (gate)
         {
-            if (!started && listener is null && client is null)
+            if (!started && listener is null && session is null)
             {
                 host = null;
                 return;
@@ -215,6 +210,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
             handler = backpressureHandler;
             backpressureHandler = null;
             host = null;
+            currentSession = session;
         }
 
         if (currentHost is not null && handler is not null)
@@ -224,20 +220,18 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
 
         lifetime?.Cancel();
         CloseListener();
-        CloseClient(notifyDisconnect: false, reason: "stop");
+        if (currentSession is not null)
+        {
+            CloseSession(currentSession, notifyDisconnect: false, reason: "stop");
+        }
+
         JoinThread(ref acceptThread);
-        JoinThread(ref readThread);
-        JoinThread(ref writeThread);
+        RetireSessionWorkers();
         lifetime?.Dispose();
         lifetime = null;
         boundPort = 0;
         lock (gate)
         {
-            pendingGuestBytes.Clear();
-            transmitQueue.Clear();
-            pendingCr = false;
-            telnetState = TelnetParseState.Data;
-            sessionActive = false;
             connectedClients = 0;
         }
 
@@ -256,25 +250,25 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         ObjectDisposedException.ThrowIf(disposed, this);
         lock (gate)
         {
-            if (!sessionActive || stream is null)
+            if (session is not { } current)
             {
                 return true;
             }
 
             int needed = telnetMode && value == TelnetIac ? 2 : 1;
-            if (transmitQueue.Count + needed > TransmitQueueLimit)
+            if (current.TransmitQueue.Count + needed > TransmitQueueLimit)
             {
                 return false;
             }
 
             if (telnetMode && value == TelnetIac)
             {
-                transmitQueue.Enqueue(TelnetIac);
-                transmitQueue.Enqueue(TelnetIac);
+                current.TransmitQueue.Enqueue(TelnetIac);
+                current.TransmitQueue.Enqueue(TelnetIac);
             }
             else
             {
-                transmitQueue.Enqueue(value);
+                current.TransmitQueue.Enqueue(value);
             }
         }
 
@@ -285,14 +279,16 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
     /// <inheritdoc />
     public void SetDtr(bool asserted)
     {
+        ClientSession? current;
         lock (gate)
         {
             dtrAsserted = asserted;
+            current = session;
         }
 
-        if (!asserted && dtrHangup)
+        if (!asserted && dtrHangup && current is not null)
         {
-            CloseClient(notifyDisconnect: true, reason: "dtr-hangup");
+            CloseSession(current, notifyDisconnect: true, reason: "dtr-hangup");
         }
     }
 
@@ -401,6 +397,40 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         }
     }
 
+    private static bool PeerClosed(ClientSession current)
+    {
+        try
+        {
+            Socket socket = current.Client.Client;
+            return socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0;
+        }
+        catch (SocketException)
+        {
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
+    private static void DisposeSessionCancellation(ClientSession? current)
+    {
+        if (current is null)
+        {
+            return;
+        }
+
+        try
+        {
+            current.Cancellation.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Workers already observed cancellation.
+        }
+    }
+
     private void AcceptLoop()
     {
         CancellationToken token = lifetime?.Token ?? CancellationToken.None;
@@ -445,19 +475,8 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         {
             reject = !started
                 || connectedClients >= maxClients
-                || sessionActive
+                || session is not null
                 || (dtrHangup && !dtrAsserted);
-            if (!reject)
-            {
-                connectedClients++;
-                sessionActive = true;
-                client = accepted;
-                stream = accepted.GetStream();
-                pendingCr = false;
-                telnetState = TelnetParseState.Data;
-                pendingGuestBytes.Clear();
-                transmitQueue.Clear();
-            }
         }
 
         if (reject)
@@ -467,44 +486,55 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
             return;
         }
 
+        RetireSessionWorkers();
+
+        ClientSession created;
+        lock (gate)
+        {
+            if (!started || session is not null || connectedClients >= maxClients || (dtrHangup && !dtrAsserted))
+            {
+                CloseSocket(accepted);
+                return;
+            }
+
+            CancellationTokenSource cancellation = lifetime is null
+                ? new CancellationTokenSource()
+                : CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            created = new ClientSession(accepted, cancellation);
+            session = created;
+            connectedClients++;
+        }
+
         NotifyHostArrival();
         logger.Information("PocketSerial TCP client connected.");
 
-        JoinThread(ref readThread);
-        JoinThread(ref writeThread);
-        readThread = new Thread(ReadLoop)
+        created.ReadThread = new Thread(() => ReadLoop(created))
         {
             IsBackground = true,
             Name = "pocketserial-tcp-read",
         };
-        writeThread = new Thread(WriteLoop)
+        created.WriteThread = new Thread(() => WriteLoop(created))
         {
             IsBackground = true,
             Name = "pocketserial-tcp-write",
         };
-        readThread.Start();
-        writeThread.Start();
+        created.ReadThread.Start();
+        created.WriteThread.Start();
         SignalResume();
     }
 
-    private void ReadLoop()
+    private void ReadLoop(ClientSession current)
     {
         byte[] buffer = new byte[ReadBufferBytes];
-        CancellationToken token = lifetime?.Token ?? CancellationToken.None;
+        CancellationToken token = current.Token;
         while (!token.IsCancellationRequested)
         {
-            if (!WaitUntilReadable(token))
+            if (!WaitUntilReadable(current, token))
             {
                 return;
             }
 
-            NetworkStream? currentStream;
-            lock (gate)
-            {
-                currentStream = stream;
-            }
-
-            if (currentStream is null)
+            if (!IsCurrentSession(current))
             {
                 return;
             }
@@ -512,54 +542,59 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
             int read;
             try
             {
-                read = currentStream.Read(buffer, 0, buffer.Length);
+                read = current.Stream.Read(buffer, 0, buffer.Length);
             }
             catch (IOException)
             {
-                CloseClient(notifyDisconnect: true, reason: "read-failed");
+                CloseSession(current, notifyDisconnect: true, reason: "read-failed");
                 return;
             }
             catch (ObjectDisposedException)
             {
-                CloseClient(notifyDisconnect: true, reason: "read-failed");
+                CloseSession(current, notifyDisconnect: true, reason: "read-failed");
                 return;
             }
             catch (SocketException)
             {
-                CloseClient(notifyDisconnect: true, reason: "read-failed");
+                CloseSession(current, notifyDisconnect: true, reason: "read-failed");
                 return;
             }
 
             if (read <= 0)
             {
-                CloseClient(notifyDisconnect: true, reason: "peer-closed");
+                CloseSession(current, notifyDisconnect: true, reason: "peer-closed");
                 return;
             }
 
-            ProcessInbound(buffer.AsSpan(0, read));
+            ProcessInbound(current, buffer.AsSpan(0, read));
         }
     }
 
-    private void WriteLoop()
+    private void WriteLoop(ClientSession current)
     {
-        CancellationToken token = lifetime?.Token ?? CancellationToken.None;
+        CancellationToken token = current.Token;
         byte[] chunk = new byte[ReadBufferBytes];
         while (!token.IsCancellationRequested)
         {
             int count = 0;
-            NetworkStream? currentStream;
             lock (gate)
             {
-                currentStream = stream;
-                while (count < chunk.Length && transmitQueue.Count > 0)
+                if (!ReferenceEquals(session, current))
                 {
-                    chunk[count++] = transmitQueue.Dequeue();
+                    return;
                 }
-            }
 
-            if (currentStream is null)
-            {
-                return;
+                while (count < chunk.Length && current.TransmitQueue.Count > 0)
+                {
+                    if (telnetMode
+                        && count == chunk.Length - 1
+                        && current.TransmitQueue.Peek() == TelnetIac)
+                    {
+                        break;
+                    }
+
+                    chunk[count++] = current.TransmitQueue.Dequeue();
+                }
             }
 
             if (count == 0)
@@ -572,29 +607,34 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
             {
                 lock (writeGate)
                 {
-                    currentStream.Write(chunk, 0, count);
+                    current.Stream.Write(chunk, 0, count);
                 }
             }
             catch (IOException)
             {
-                CloseClient(notifyDisconnect: true, reason: "write-failed");
+                CloseSession(current, notifyDisconnect: true, reason: "write-failed");
                 return;
             }
             catch (ObjectDisposedException)
             {
-                CloseClient(notifyDisconnect: true, reason: "write-failed");
+                CloseSession(current, notifyDisconnect: true, reason: "write-failed");
                 return;
             }
             catch (SocketException)
             {
-                CloseClient(notifyDisconnect: true, reason: "write-failed");
+                CloseSession(current, notifyDisconnect: true, reason: "write-failed");
                 return;
             }
         }
     }
 
-    private void ProcessInbound(ReadOnlySpan<byte> buffer)
+    private void ProcessInbound(ClientSession current, ReadOnlySpan<byte> buffer)
     {
+        if (!IsCurrentSession(current))
+        {
+            return;
+        }
+
         List<byte> replies = [];
         List<byte> guest = [];
         bool incomingBreak = false;
@@ -602,7 +642,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         {
             if (telnetMode)
             {
-                DecodeTelnet(value, guest, replies, ref incomingBreak);
+                DecodeTelnet(current, value, guest, replies, ref incomingBreak);
             }
             else
             {
@@ -612,7 +652,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
 
         if (replies.Count > 0)
         {
-            WriteReplies(replies);
+            EnqueueReplies(current, replies);
         }
 
         if (incomingBreak)
@@ -622,82 +662,90 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
 
         foreach (byte value in guest)
         {
-            FilterAndQueue(value);
+            FilterAndQueue(current, value);
         }
 
-        FlushPendingGuestBytes();
+        FlushPendingGuestBytes(current);
     }
 
-    private void DecodeTelnet(byte value, List<byte> guest, List<byte> replies, ref bool incomingBreak)
+    private void DecodeTelnet(
+        ClientSession current,
+        byte value,
+        List<byte> guest,
+        List<byte> replies,
+        ref bool incomingBreak)
     {
-        switch (telnetState)
+        switch (current.TelnetState)
         {
             case TelnetParseState.Data:
                 if (value == TelnetIac)
                 {
-                    telnetState = TelnetParseState.Iac;
+                    current.TelnetState = TelnetParseState.Iac;
                     return;
                 }
 
                 guest.Add(value);
                 return;
             case TelnetParseState.Iac:
-                DecodeTelnetCommand(value, guest, replies, ref incomingBreak);
+                DecodeTelnetCommand(current, value, guest, replies, ref incomingBreak);
                 return;
             case TelnetParseState.Negotiate:
-                if (telnetCommand == TelnetDo)
+                if (current.TelnetCommand == TelnetDo)
                 {
                     replies.Add(TelnetIac);
                     replies.Add(TelnetWont);
                     replies.Add(value);
                 }
-                else if (telnetCommand == TelnetWill)
+                else if (current.TelnetCommand == TelnetWill)
                 {
                     replies.Add(TelnetIac);
                     replies.Add(TelnetDont);
                     replies.Add(value);
                 }
 
-                telnetState = TelnetParseState.Data;
+                current.TelnetState = TelnetParseState.Data;
                 return;
             case TelnetParseState.Subnegotiation:
                 if (value == TelnetIac)
                 {
-                    telnetState = TelnetParseState.SubnegotiationIac;
+                    current.TelnetState = TelnetParseState.SubnegotiationIac;
                 }
 
                 return;
             default:
-                telnetState = value == TelnetSe
+                current.TelnetState = value == TelnetSe
                     ? TelnetParseState.Data
-                    : value == TelnetIac
-                        ? TelnetParseState.Subnegotiation
-                        : TelnetParseState.Subnegotiation;
+                    : TelnetParseState.Subnegotiation;
                 return;
         }
     }
 
-    private void DecodeTelnetCommand(byte value, List<byte> guest, List<byte> replies, ref bool incomingBreak)
+    private void DecodeTelnetCommand(
+        ClientSession current,
+        byte value,
+        List<byte> guest,
+        List<byte> replies,
+        ref bool incomingBreak)
     {
         switch (value)
         {
             case TelnetIac:
                 guest.Add(TelnetIac);
-                telnetState = TelnetParseState.Data;
+                current.TelnetState = TelnetParseState.Data;
                 return;
             case TelnetWill:
             case TelnetWont:
             case TelnetDo:
             case TelnetDont:
-                telnetCommand = value;
-                telnetState = TelnetParseState.Negotiate;
+                current.TelnetCommand = value;
+                current.TelnetState = TelnetParseState.Negotiate;
                 return;
             case TelnetSb:
-                telnetState = TelnetParseState.Subnegotiation;
+                current.TelnetState = TelnetParseState.Subnegotiation;
                 return;
             case TelnetBreak:
                 incomingBreak = observeIncomingBreak;
-                telnetState = TelnetParseState.Data;
+                current.TelnetState = TelnetParseState.Data;
                 return;
             case TelnetSe:
             case TelnetNop:
@@ -707,33 +755,38 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
             case TelnetEc:
             case TelnetEl:
             case TelnetGa:
-                telnetState = TelnetParseState.Data;
+                current.TelnetState = TelnetParseState.Data;
                 return;
             default:
-                telnetState = TelnetParseState.Data;
+                current.TelnetState = TelnetParseState.Data;
                 return;
         }
     }
 
-    private void FilterAndQueue(byte value)
+    private void FilterAndQueue(ClientSession current, byte value)
     {
         lock (gate)
         {
-            if (pendingCr)
+            if (!ReferenceEquals(session, current))
             {
-                pendingCr = false;
+                return;
+            }
+
+            if (current.PendingCr)
+            {
+                current.PendingCr = false;
                 if ((stripNullAfterCr && value == 0x00) || (stripLfAfterCr && value == 0x0A))
                 {
                     return;
                 }
             }
 
-            pendingGuestBytes.Enqueue(value);
-            pendingCr = value == 0x0D;
+            current.PendingGuestBytes.Enqueue(value);
+            current.PendingCr = value == 0x0D;
         }
     }
 
-    private void FlushPendingGuestBytes()
+    private void FlushPendingGuestBytes(ClientSession current)
     {
         ISerialTransportHost? currentHost = host;
         if (currentHost is null)
@@ -751,7 +804,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
             byte value;
             lock (gate)
             {
-                if (pendingGuestBytes.Count == 0)
+                if (!ReferenceEquals(session, current) || current.PendingGuestBytes.Count == 0)
                 {
                     return;
                 }
@@ -761,7 +814,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
                     return;
                 }
 
-                value = pendingGuestBytes.Dequeue();
+                value = current.PendingGuestBytes.Dequeue();
             }
 
             try
@@ -775,49 +828,41 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         }
     }
 
-    private void WriteReplies(List<byte> replies)
+    private void EnqueueReplies(ClientSession current, List<byte> replies)
     {
-        NetworkStream? currentStream;
         lock (gate)
         {
-            currentStream = stream;
-        }
-
-        if (currentStream is null)
-        {
-            return;
-        }
-
-        try
-        {
-            lock (writeGate)
+            if (!ReferenceEquals(session, current))
             {
-                currentStream.Write(replies.ToArray(), 0, replies.Count);
+                return;
+            }
+
+            foreach (byte value in replies)
+            {
+                current.TransmitQueue.Enqueue(value);
             }
         }
-        catch (IOException ex)
-        {
-            logger.Debug(ex, "PocketSerial TCP telnet reply write failed.");
-            CloseClient(notifyDisconnect: true, reason: "reply-failed");
-        }
-        catch (ObjectDisposedException ex)
-        {
-            logger.Debug(ex, "PocketSerial TCP telnet reply write failed.");
-            CloseClient(notifyDisconnect: true, reason: "reply-failed");
-        }
-        catch (SocketException ex)
-        {
-            logger.Debug(ex, "PocketSerial TCP telnet reply write failed.");
-            CloseClient(notifyDisconnect: true, reason: "reply-failed");
-        }
+
+        SignalResume();
     }
 
-    private bool WaitUntilReadable(CancellationToken token)
+    private bool WaitUntilReadable(ClientSession current, CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {
-            FlushPendingGuestBytes();
-            if (CanReadSocket())
+            if (!IsCurrentSession(current))
+            {
+                return false;
+            }
+
+            if (PeerClosed(current))
+            {
+                CloseSession(current, notifyDisconnect: true, reason: "peer-closed");
+                return false;
+            }
+
+            FlushPendingGuestBytes(current);
+            if (CanReadSocket(current))
             {
                 return true;
             }
@@ -828,10 +873,10 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         return false;
     }
 
-    private bool CanReadSocket()
+    private bool CanReadSocket(ClientSession current)
     {
         ISerialTransportHost? currentHost = host;
-        if (currentHost is null || !sessionActive)
+        if (currentHost is null || !IsCurrentSession(current))
         {
             return false;
         }
@@ -843,7 +888,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
 
         lock (gate)
         {
-            if (pendingGuestBytes.Count > 0)
+            if (!ReferenceEquals(session, current) || current.PendingGuestBytes.Count > 0)
             {
                 return false;
             }
@@ -912,37 +957,80 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         }
     }
 
-    private void CloseClient(bool notifyDisconnect, string reason)
+    private void CloseSession(ClientSession current, bool notifyDisconnect, string reason)
     {
-        TcpClient? closing;
-        bool wasActive;
+        bool closed;
         lock (gate)
         {
-            wasActive = sessionActive;
-            sessionActive = false;
-            closing = client;
-            client = null;
-            stream = null;
-            if (wasActive && connectedClients > 0)
+            closed = ReferenceEquals(session, current);
+            if (closed)
             {
-                connectedClients--;
-            }
+                session = null;
+                if (connectedClients > 0)
+                {
+                    connectedClients--;
+                }
 
-            pendingGuestBytes.Clear();
-            transmitQueue.Clear();
-            pendingCr = false;
-            telnetState = TelnetParseState.Data;
+                retiredReadThread = current.ReadThread;
+                retiredWriteThread = current.WriteThread;
+                retiredSession = current;
+            }
         }
 
-        CloseSocket(closing);
-        SignalResume();
-        if (wasActive)
+        if (!closed)
         {
-            logger.Information("PocketSerial TCP client closed ({Reason}).", reason);
-            if (notifyDisconnect)
-            {
-                NotifyHostDisconnect();
-            }
+            return;
+        }
+
+        try
+        {
+            current.Cancellation.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Session cancellation raced with dispose.
+        }
+
+        CloseSocket(current.Client);
+        SignalResume();
+        logger.Information("PocketSerial TCP client closed ({Reason}).", reason);
+        if (notifyDisconnect)
+        {
+            NotifyHostDisconnect();
+        }
+    }
+
+    private void RetireSessionWorkers()
+    {
+        JoinThread(ref retiredReadThread);
+        JoinThread(ref retiredWriteThread);
+        ClientSession? retired;
+        ClientSession? current;
+        lock (gate)
+        {
+            retired = retiredSession;
+            retiredSession = null;
+            current = session;
+        }
+
+        DisposeSessionCancellation(retired);
+        if (current is null)
+        {
+            return;
+        }
+
+        Thread? read = current.ReadThread;
+        Thread? write = current.WriteThread;
+        JoinThread(ref read);
+        JoinThread(ref write);
+        DisposeSessionCancellation(current);
+    }
+
+    private bool IsCurrentSession(ClientSession current)
+    {
+        lock (gate)
+        {
+            return ReferenceEquals(session, current);
         }
     }
 
@@ -1018,5 +1106,38 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
         {
             logger.Warning("PocketSerial TCP thread {Name} did not exit promptly.", current.Name);
         }
+    }
+
+    private sealed class ClientSession
+    {
+        public ClientSession(TcpClient client, CancellationTokenSource cancellation)
+        {
+            Client = client;
+            Stream = client.GetStream();
+            Cancellation = cancellation;
+            Token = cancellation.Token;
+        }
+
+        public TcpClient Client { get; }
+
+        public NetworkStream Stream { get; }
+
+        public CancellationTokenSource Cancellation { get; }
+
+        public CancellationToken Token { get; }
+
+        public Queue<byte> PendingGuestBytes { get; } = new();
+
+        public Queue<byte> TransmitQueue { get; } = new();
+
+        public Thread? ReadThread { get; set; }
+
+        public Thread? WriteThread { get; set; }
+
+        public TelnetParseState TelnetState { get; set; }
+
+        public byte TelnetCommand { get; set; }
+
+        public bool PendingCr { get; set; }
     }
 }
