@@ -7,12 +7,16 @@ namespace BadMango.Emulator.Devices;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Devices.Interfaces;
 
+using Serilog;
+using Serilog.Core;
+
 /// <summary>
-/// Built-in PocketSerial transport factory for <c>null</c>, <c>local-ready</c>, and <c>loopback</c>.
+/// Built-in PocketSerial transport factory for <c>null</c>, <c>local-ready</c>, <c>loopback</c>,
+/// and <c>tcp-listener</c>.
 /// </summary>
 /// <remarks>
-/// Immutable after construction. Production hosts pass additional kind creators for socket,
-/// PTY, or file transports. Each <see cref="Create"/> call returns a new transport instance.
+/// Immutable after construction. Production hosts pass additional kind creators for remaining
+/// socket, PTY, or file transports. Each <see cref="Create"/> call returns a new transport instance.
 /// </remarks>
 public sealed class SerialTransportFactory : ISerialTransportFactory
 {
@@ -22,7 +26,16 @@ public sealed class SerialTransportFactory : ISerialTransportFactory
     /// Initializes a new instance of the <see cref="SerialTransportFactory"/> class with the built-in transports.
     /// </summary>
     public SerialTransportFactory()
-        : this(null)
+        : this(logger: null, additionalCreators: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="SerialTransportFactory"/> class.
+    /// </summary>
+    /// <param name="logger">Logger passed to transports that emit lifecycle diagnostics.</param>
+    public SerialTransportFactory(ILogger logger)
+        : this(logger, additionalCreators: null)
     {
     }
 
@@ -34,12 +47,28 @@ public sealed class SerialTransportFactory : ISerialTransportFactory
     /// </param>
     public SerialTransportFactory(
         IReadOnlyDictionary<string, Func<PocketSerialConfig, ISerialTransport>>? additionalCreators)
+        : this(logger: null, additionalCreators)
     {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="SerialTransportFactory"/> class.
+    /// </summary>
+    /// <param name="logger">Logger passed to transports that emit lifecycle diagnostics.</param>
+    /// <param name="additionalCreators">
+    /// Optional extra kind creators. Keys are transport kinds. The dictionary is copied.
+    /// </param>
+    public SerialTransportFactory(
+        ILogger? logger,
+        IReadOnlyDictionary<string, Func<PocketSerialConfig, ISerialTransport>>? additionalCreators)
+    {
+        ILogger transportLogger = logger ?? Logger.None;
         creators = new Dictionary<string, Func<PocketSerialConfig, ISerialTransport>>(StringComparer.OrdinalIgnoreCase)
         {
             ["null"] = static _ => new NullSerialTransport(),
             ["local-ready"] = static _ => new LocalReadySerialTransport(),
             ["loopback"] = static config => new LoopbackSerialTransport(config.Loopback?.CrossLines ?? true),
+            ["tcp-listener"] = config => new TcpListenerSerialTransport(config, transportLogger),
         };
 
         if (additionalCreators is null)

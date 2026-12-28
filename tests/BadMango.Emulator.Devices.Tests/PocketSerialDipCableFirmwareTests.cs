@@ -179,7 +179,7 @@ public sealed class PocketSerialDipCableFirmwareTests
     [Test]
     public void CableDefault_FollowsTransportUnlessProfileOverrides()
     {
-        using var listenerDoc = System.Text.Json.JsonDocument.Parse("""{"transport":{"kind":"tcp-listener"}}""");
+        using var listenerDoc = System.Text.Json.JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":0}}""");
         using var loopbackDoc = System.Text.Json.JsonDocument.Parse("""{"transport":{"kind":"loopback"}}""");
         using var overriddenDoc = System.Text.Json.JsonDocument.Parse(
             """{"cable":"straight-modem","transport":{"kind":"hayes"}}""");

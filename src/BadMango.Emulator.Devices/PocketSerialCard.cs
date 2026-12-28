@@ -27,8 +27,8 @@ using Serilog;
 /// shifters pace in emulated cycles per §8. Modem-side line-state policies follow §9.3.
 /// When SW2-6 is ON and status bit 7 is set, the card asserts <see cref="SignalLine.IRQ"/>
 /// with its machine device-registry id (§6.2, §7.1). This card binds
-/// <see cref="ISerialTransport"/> for the built-in <c>null</c>, <c>local-ready</c>, and
-/// <c>loopback</c> kinds.
+/// <see cref="ISerialTransport"/> for the built-in <c>null</c>, <c>local-ready</c>,
+/// <c>loopback</c>, and <c>tcp-listener</c> kinds.
 /// </para>
 /// <para>
 /// Modem-side lines enter through the line-state policy, <see cref="SetModemLines"/>, or
@@ -170,7 +170,9 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         this.config = Normalize(config.Clone());
         this.logger = logger?.ForContext<PocketSerialCard>();
         injectedFactory = factory;
-        transportFactory = factory ?? SerialTransportFactory.BuiltIn;
+        transportFactory = factory ?? (logger is null
+            ? SerialTransportFactory.BuiltIn
+            : new SerialTransportFactory(logger));
         this.cpuClockHz = cpuClockHz > 0 && double.IsFinite(cpuClockHz) ? cpuClockHz : DefaultCpuClockHz;
         dip = new PocketSerialDip(this.config);
         firmware = new PocketSerialFirmware(this, this.config, dip, this.logger);
