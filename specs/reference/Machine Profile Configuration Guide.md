@@ -624,7 +624,7 @@ Omitted keys use those defaults: communications mode, interrupts on, RS-232C DCD
 | `transport.port` | 6502 | TCP listener or client port. Required for `tcp-listener` and `tcp-client` |
 | `transport.host` | omitted | TCP client dial host. Required for `tcp-client` |
 | `transport.mode` | omitted | `raw` or `telnet` |
-| `transport.stripNullAfterCr` | true for `tcp-listener` | Drop `$00` immediately after `$0D`, including across reads |
+| `transport.stripNullAfterCr` | true for `tcp-listener` unless `mode` is `raw` | Drop `$00` immediately after `$0D`, including across reads. Raw mode leaves the filter off unless the profile turns it on |
 | `transport.stripLfAfterCr` | false | Drop `$0A` immediately after `$0D`, including across reads |
 | `transport.maxClients` | 1 | TCP listener client cap |
 | `transport.dtrHangup` | true | Guest DTR drop hangs up a session |

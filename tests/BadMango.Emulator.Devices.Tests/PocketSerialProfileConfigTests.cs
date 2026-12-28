@@ -188,7 +188,7 @@ public sealed class PocketSerialProfileConfigTests
               "receiveBufferBytes": -1,
               "linePolicy": "always-on",
               "ringPulseMs": 0,
-              "dip": { "sw1": { "mode": "terminal", "dcdSource": "ri" }, "sw2": { "stopBits": 3, "lineWidth": 64 } },
+              "dip": { "sw1": { "baud": 115200, "mode": "terminal", "dcdSource": "ri" }, "sw2": { "stopBits": 3, "lineWidth": 64 } },
               "transport": { "kind": "tcp-listener", "mode": "binary", "port": 0, "maxClients": 0 }
             }
             """);
@@ -205,6 +205,7 @@ public sealed class PocketSerialProfileConfigTests
             Assert.That(card.Config.ReceiveBufferBytes, Is.EqualTo(PocketSerialConfig.DefaultReceiveBufferBytes));
             Assert.That(card.Config.LinePolicy, Is.EqualTo("transport-default"));
             Assert.That(card.Config.RingPulseMs, Is.EqualTo(PocketSerialConfig.DefaultRingPulseMs));
+            Assert.That(card.Config.Dip.Sw1.Baud, Is.EqualTo(PocketSerialConfig.DefaultExternalBaud));
             Assert.That(card.Config.Dip.Sw1.Mode, Is.EqualTo("communications"));
             Assert.That(card.Config.Dip.Sw1.DcdSource, Is.EqualTo("dcd"));
             Assert.That(card.Config.Dip.Sw2.StopBits, Is.EqualTo(1));
@@ -215,6 +216,50 @@ public sealed class PocketSerialProfileConfigTests
             Assert.That(card.Config.Transport.Bind, Is.EqualTo(PocketSerialConfig.DefaultBind));
             Assert.That(events, Has.Count.GreaterThanOrEqualTo(10));
             Assert.That(events.TrueForAll(entry => entry.Level == LogEventLevel.Warning), Is.True);
+        });
+    }
+
+    /// <summary>
+    /// An unsupported DIP baud logs a warning and normalizes to 9600.
+    /// </summary>
+    [Test]
+    public void FromProfileConfig_UnsupportedDipBaud_WarnsAndFallsBack()
+    {
+        using var document = JsonDocument.Parse("""{"dip":{"sw1":{"baud":115200}}}""");
+        var events = new List<LogEvent>();
+        var logger = new LoggerConfiguration().WriteTo.Sink(new ListSink(events)).CreateLogger();
+        using var card = PocketSerialCard.FromProfileConfig(document.RootElement, logger);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(card.Config.Dip.Sw1.Baud, Is.EqualTo(PocketSerialConfig.DefaultExternalBaud));
+            Assert.That(events, Has.Count.EqualTo(1));
+            Assert.That(events[0].Level, Is.EqualTo(LogEventLevel.Warning));
+        });
+    }
+
+    /// <summary>
+    /// Raw tcp-listener mode leaves CR filters off unless the profile turns them on.
+    /// </summary>
+    [Test]
+    public void FromProfileConfig_TcpListenerRawMode_LeavesCrFiltersOff()
+    {
+        using var rawDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502,"mode":"raw"}}""");
+        using var telnetDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502,"mode":"telnet"}}""");
+        using var rawOverrideDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502,"mode":"raw","stripNullAfterCr":true}}""");
+        using var telnetOverrideDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502,"mode":"telnet","stripNullAfterCr":false}}""");
+        using var raw = PocketSerialCard.FromProfileConfig(rawDoc.RootElement);
+        using var telnet = PocketSerialCard.FromProfileConfig(telnetDoc.RootElement);
+        using var rawOverride = PocketSerialCard.FromProfileConfig(rawOverrideDoc.RootElement);
+        using var telnetOverride = PocketSerialCard.FromProfileConfig(telnetOverrideDoc.RootElement);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(raw.Config.Transport.StripNullAfterCr, Is.False);
+            Assert.That(raw.Config.Transport.StripLfAfterCr, Is.False);
+            Assert.That(telnet.Config.Transport.StripNullAfterCr, Is.True);
+            Assert.That(rawOverride.Config.Transport.StripNullAfterCr, Is.True);
+            Assert.That(telnetOverride.Config.Transport.StripNullAfterCr, Is.False);
         });
     }
 

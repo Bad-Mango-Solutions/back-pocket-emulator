@@ -64,6 +64,11 @@ public class MachineProfileSchemaPocketSerialTests
         AssertInvalid(Card("""{ "linePolicy": "always-on" }"""), "$.devices.slots.cards[0].config.linePolicy");
         AssertInvalid(Card("""{ "firmware": "user-rom" }"""), "$.devices.slots.cards[0].config.rom");
         AssertInvalid(Card("""{ "dip": { "sw1": { "mode": "terminal" } } }"""), "$.devices.slots.cards[0].config.dip.sw1.mode");
+        AssertInvalid(Card("""{ "dip": { "sw1": { "baud": 115200 } } }"""), "$.devices.slots.cards[0].config.dip.sw1.baud");
+        AssertInvalid(Card("""{ "externalBaud": 2147483648 }"""), "$.devices.slots.cards[0].config.externalBaud");
+        AssertInvalid(Card("""{ "receiveBufferBytes": 2147483648 }"""), "$.devices.slots.cards[0].config.receiveBufferBytes");
+        AssertInvalid(Card("""{ "ringPulseMs": 2147483648 }"""), "$.devices.slots.cards[0].config.ringPulseMs");
+        AssertInvalid(Card("""{ "transport": { "kind": "tcp-listener", "port": 6502, "maxClients": 2147483648 } }"""), "$.devices.slots.cards[0].config.transport.maxClients");
         AssertInvalid(Card("""{ "dip": { "sw2": { "stopBits": 3 } } }"""), "$.devices.slots.cards[0].config.dip.sw2.stopBits");
         AssertInvalid(Card("""{ "loopback": { "crossLines": true, "delay": 1 } }"""), "$.devices.slots.cards[0].config.loopback.delay");
         AssertInvalid(Card("""{ "transport": { "kind": "carrier-pigeon" } }"""), "$.devices.slots.cards[0].config.transport.kind");

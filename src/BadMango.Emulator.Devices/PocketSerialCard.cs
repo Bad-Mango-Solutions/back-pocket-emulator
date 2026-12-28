@@ -970,7 +970,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             "dcd",
             "dcd",
             "scts");
-        if (source.Dip.Sw1.Baud < 1)
+        if (!IsSupportedDipBaud(source.Dip.Sw1.Baud))
         {
             WarnFallback(logger, "dip.sw1.baud", source.Dip.Sw1.Baud, PocketSerialConfig.DefaultExternalBaud);
             source.Dip.Sw1.Baud = PocketSerialConfig.DefaultExternalBaud;
@@ -1043,7 +1043,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
         if (listener)
         {
-            transport.StripNullAfterCr ??= true;
+            bool rawMode = string.Equals(transport.Mode, "raw", StringComparison.OrdinalIgnoreCase);
+            transport.StripNullAfterCr ??= !rawMode;
             transport.StripLfAfterCr ??= false;
             transport.MaxClients ??= PocketSerialConfig.DefaultMaxClients;
         }
@@ -1097,6 +1098,10 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
         return false;
     }
+
+    private static bool IsSupportedDipBaud(int baud)
+        => baud is 50 or 75 or 109 or 110 or 134 or 135 or 150 or 300 or 600
+            or 1200 or 1800 or 2400 or 3600 or 4800 or 7200 or 9600 or 19200;
 
     private static void WarnFallback(ILogger? logger, string key, object value, object fallback)
         => logger?.Warning(

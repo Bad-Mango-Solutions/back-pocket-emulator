@@ -643,12 +643,14 @@
                 "externalBaud": {
                     "type": "integer",
                     "minimum": 1,
+                    "maximum": 2147483647,
                     "description": "Guest-visible baud when the 6551 selects the 16× external clock. Default 9600.",
                     "default": 9600
                 },
                 "receiveBufferBytes": {
                     "type": "integer",
                     "minimum": 1,
+                    "maximum": 2147483647,
                     "description": "Receive FIFO capacity in bytes. Default 2048.",
                     "default": 2048
                 },
@@ -661,6 +663,7 @@
                 "ringPulseMs": {
                     "type": "integer",
                     "minimum": 1,
+                    "maximum": 2147483647,
                     "description": "Inbound ring pulse in milliseconds of emulated time. Default 250.",
                     "default": 250
                 },
@@ -801,7 +804,7 @@
                 },
                 "stripNullAfterCr": {
                     "type": "boolean",
-                    "description": "Drop a NUL immediately after CR. Default true for tcp-listener."
+                    "description": "Drop a NUL immediately after CR. Default true for tcp-listener unless mode is raw."
                 },
                 "stripLfAfterCr": {
                     "type": "boolean",
@@ -811,6 +814,7 @@
                 "maxClients": {
                     "type": "integer",
                     "minimum": 1,
+                    "maximum": 2147483647,
                     "description": "Maximum simultaneous TCP listener clients. Default 1.",
                     "default": 1
                 },
