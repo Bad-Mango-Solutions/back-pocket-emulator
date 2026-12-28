@@ -10,6 +10,8 @@ using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Interfaces.Signaling;
+using BadMango.Emulator.Core.Signaling;
 using BadMango.Emulator.Devices.Interfaces;
 
 using Serilog;
@@ -23,9 +25,10 @@ using Serilog;
 /// present card never returns a floating-bus byte. DIP reads, jumper and cable mapping,
 /// and firmware modes follow the serial-port specification §6. Transmit and receive
 /// shifters pace in emulated cycles per §8. Modem-side line-state policies follow §9.3.
-/// <c>SignalLine.IRQ</c> delivery is a later story; this card exposes SW2-6 through
-/// <see cref="InterruptsEnabled"/> and binds <see cref="ISerialTransport"/> for the
-/// built-in <c>null</c>, <c>local-ready</c>, and <c>loopback</c> kinds.
+/// When SW2-6 is ON and status bit 7 is set, the card asserts <see cref="SignalLine.IRQ"/>
+/// with its machine device-registry id (§6.2, §7.1). This card binds
+/// <see cref="ISerialTransport"/> for the built-in <c>null</c>, <c>local-ready</c>, and
+/// <c>loopback</c> kinds.
 /// </para>
 /// <para>
 /// Modem-side lines enter through the line-state policy, <see cref="SetModemLines"/>, or
@@ -67,6 +70,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private ISerialTransport transport;
     private IScheduler? scheduler;
     private IMachineDispatcher? dispatcher;
+    private IEventContext? eventContext;
+    private ISignalBus? signals;
+    private IMachine? machine;
+    private int? irqDeviceId;
+    private bool irqSourceAsserted;
     private EventHandle? transmitTimer;
     private EventHandle? receiveTimer;
     private SerialReceivedByte receiveShifterByte;
@@ -192,7 +200,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     }
 
     /// <summary>
-    /// Raised when the ACIA IRQ flag changes. Interrupt delivery connects this to <c>SignalLine.IRQ</c>.
+    /// Raised when the ACIA IRQ flag changes. The card also drives <see cref="SignalLine.IRQ"/> from this state.
     /// </summary>
     public event Action<bool>? IrqStateChanged;
 
@@ -214,8 +222,16 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         get => slotNumber;
         set
         {
+            if (slotNumber == value)
+            {
+                return;
+            }
+
+            ReleaseBusIrqSource();
             slotNumber = value;
             firmware.SetSlot(value);
+            irqDeviceId = null;
+            SyncBusIrqOutput();
         }
     }
 
@@ -776,6 +792,9 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         firmware.Attach(context);
         scheduler = context.Scheduler;
         dispatcher = context as IMachineDispatcher;
+        eventContext = context;
+        machine = context as IMachine;
+        signals = context.Signals;
         linePolicy.Attach(scheduler, cpuClockHz);
         inlineDrainEnabled = false;
         if (injectedFactory is null && context.GetComponent<ISerialTransportFactory>() is { } machineFactory)
@@ -786,6 +805,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         RearmDrain();
         TryStartReceiveFrame();
         TryScheduleTransmit();
+        SyncBusIrqOutput();
     }
 
     /// <inheritdoc />
@@ -862,6 +882,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         transmittedBytes.Clear();
         PowerOnReset();
         irqPending = false;
+        ReleaseBusIrqSource();
+        signals = null;
+        machine = null;
+        eventContext = null;
+        irqDeviceId = null;
     }
 
     private static bool IsSideEffectFree(in BusAccess context)
@@ -1011,6 +1036,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     {
         acia.HardwareReset();
         transmittedBytes.Clear();
+        ReleaseBusIrqSource();
         CancelPacingTimers();
         receiveShifterBusy = false;
         pendingEchoes.Clear();
@@ -1039,8 +1065,83 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private void OnAciaIrqStateChanged(bool pending)
     {
         irqPending = pending;
+        SyncBusIrqOutput();
         IrqStateChanged?.Invoke(pending);
     }
+
+    private void SyncBusIrqOutput()
+    {
+        bool shouldAssert = !disposed && InterruptsEnabled && acia.IrqPending;
+        if (shouldAssert)
+        {
+            AssertBusIrqSource();
+            return;
+        }
+
+        ReleaseBusIrqSource();
+    }
+
+    private void AssertBusIrqSource()
+    {
+        if (irqSourceAsserted || !TryResolveIrqDeviceId(out int deviceId) || signals is null)
+        {
+            return;
+        }
+
+        // Bookkeeping is updated before Assert so a synchronous SignalChanged
+        // subscriber that clears status bit 7 can deassert this source.
+        irqSourceAsserted = true;
+        signals.Assert(SignalLine.IRQ, deviceId, CurrentCycle());
+        SyncBusIrqOutput();
+    }
+
+    private void ReleaseBusIrqSource()
+    {
+        if (!irqSourceAsserted || signals is null || irqDeviceId is not int deviceId)
+        {
+            irqSourceAsserted = false;
+            return;
+        }
+
+        // Bookkeeping is updated before Deassert so a nested interrupt raised
+        // during SignalChanged can assert this source again.
+        irqSourceAsserted = false;
+        signals.Deassert(SignalLine.IRQ, deviceId, CurrentCycle());
+        SyncBusIrqOutput();
+    }
+
+    private bool TryResolveIrqDeviceId(out int deviceId)
+    {
+        if (irqDeviceId is int cached)
+        {
+            deviceId = cached;
+            return true;
+        }
+
+        IDeviceRegistry? registry = machine?.Devices;
+        if (registry is null || SlotNumber is < 1 or > 7)
+        {
+            deviceId = 0;
+            return false;
+        }
+
+        string wiringPath = $"Slot/{SlotNumber}/{DeviceType}";
+        foreach (DeviceInfo info in registry.GetAll())
+        {
+            if (string.Equals(info.WiringPath, wiringPath, StringComparison.Ordinal))
+            {
+                irqDeviceId = info.Id;
+                deviceId = info.Id;
+                return true;
+            }
+        }
+
+        deviceId = 0;
+        return false;
+    }
+
+    private Cycle CurrentCycle()
+        => scheduler?.Now ?? eventContext?.Now ?? Cycle.Zero;
 
     private void OnByteTransmitted(byte value)
     {
