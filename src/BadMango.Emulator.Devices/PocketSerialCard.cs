@@ -47,6 +47,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private const string ReceiveTimerTag = "pocketserial-rx";
 
     private readonly Lock gate = new();
+    private readonly Lock backpressureGate = new();
+    private readonly Queue<byte> pendingEchoes = new();
     private readonly SlotIOHandlers handlers = new();
     private readonly PocketSerialConfig config;
     private readonly Acia6551 acia;
@@ -70,7 +72,6 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private SerialReceivedByte receiveShifterByte;
     private double cpuClockHz;
     private int overrunCount;
-    private byte? pendingEcho;
     private PocketSerialModemLines modemLines = PocketSerialModemLines.Ready;
     private PocketSerialCardLines cardLines;
     private int slotNumber;
@@ -87,6 +88,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private bool receiveShifterBusy;
     private bool deliveringTransmit;
     private bool receiveBackpressure;
+    private bool notifyingBackpressure;
+    private bool backpressureNotifyPending;
     private bool inlineDrainEnabled;
     private bool transportStarted;
     private bool disposed;
@@ -715,7 +718,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
         CancelPacingTimers();
         receiveShifterBusy = false;
-        pendingEcho = null;
+        pendingEchoes.Clear();
         overrunCount = 0;
         UpdateReceiveBackpressure();
     }
@@ -903,7 +906,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         transmittedBytes.Clear();
         CancelPacingTimers();
         receiveShifterBusy = false;
-        pendingEcho = null;
+        pendingEchoes.Clear();
         ApplyMappedLines();
         transport.ApplyIdleLines();
         TryStartReceiveFrame();
@@ -1125,16 +1128,20 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             return;
         }
 
-        pendingEcho = value;
+        pendingEchoes.Enqueue(value);
     }
 
     private void TryScheduleTransmit()
     {
         if (!acia.TransmitShifterBusy)
         {
-            if (pendingEcho is byte echo && acia.TryStartEchoTransmit(echo))
+            if (pendingEchoes.Count > 0)
             {
-                pendingEcho = null;
+                byte echo = pendingEchoes.Peek();
+                if (acia.TryStartEchoTransmit(echo))
+                {
+                    pendingEchoes.Dequeue();
+                }
             }
 
             if (!acia.TransmitShifterBusy)
@@ -1385,6 +1392,33 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         => receiveFifo.Count + pendingReceives.Count;
 
     private void UpdateReceiveBackpressure()
+    {
+        lock (backpressureGate)
+        {
+            if (notifyingBackpressure)
+            {
+                backpressureNotifyPending = true;
+                return;
+            }
+
+            notifyingBackpressure = true;
+            try
+            {
+                do
+                {
+                    backpressureNotifyPending = false;
+                    PublishBackpressureIfChanged();
+                }
+                while (backpressureNotifyPending);
+            }
+            finally
+            {
+                notifyingBackpressure = false;
+            }
+        }
+    }
+
+    private void PublishBackpressureIfChanged()
     {
         bool canAccept;
         lock (gate)

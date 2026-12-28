@@ -63,7 +63,17 @@ public sealed class LoopbackSerialTransport : ISerialTransport
     public bool TryEnqueueTransmit(byte value)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        host?.PostReceive(value);
+        if (host is null)
+        {
+            return true;
+        }
+
+        if (!host.ReceiveCanAccept)
+        {
+            return false;
+        }
+
+        host.PostReceive(value);
         return true;
     }
 

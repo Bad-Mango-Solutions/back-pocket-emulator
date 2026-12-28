@@ -425,6 +425,131 @@ public sealed class PocketSerialPacingTests
         Assert.That(factory.Transport.RtsStates, Is.EqualTo(new[] { false, true, false }));
     }
 
+    /// <summary>
+    /// Verifies loopback rejects a completed transmit while the receive FIFO is full.
+    /// </summary>
+    [Test]
+    public void Loopback_FullReceiveFifo_RejectsTransmitUntilSpaceFrees()
+    {
+        var config = new PocketSerialConfig
+        {
+            ReceiveBufferBytes = 1,
+            Transport = new PocketSerialConfig.PocketSerialTransportConfig { Kind = "loopback" },
+            Loopback = new PocketSerialConfig.PocketSerialLoopbackConfig { CrossLines = false },
+        };
+        using var harness = PacingHarness.Create(config);
+        harness.EnablePort();
+        harness.Card.SetLineInputs(cts: true, dsr: true, dcd: false);
+        harness.Card.PostReceive(0x01);
+        harness.Pump();
+        Assert.That(harness.Card.ReceiveFifoFull, Is.True);
+
+        harness.Card.Acia.WriteData(0x33, sideEffectFree: false);
+        harness.AdvanceTransmit();
+        Assert.That(harness.Card.TransmitShifterBusy, Is.True);
+
+        harness.Card.SetLineInputs(cts: true, dsr: true, dcd: true);
+        harness.AdvanceReceive();
+        harness.Card.Acia.ReadData(sideEffectFree: false);
+        harness.AdvanceTransmit();
+        Assert.That(harness.Card.TransmitShifterBusy, Is.False);
+    }
+
+    /// <summary>
+    /// Verifies pending echo bytes stay ordered when receive outruns transmit.
+    /// </summary>
+    [Test]
+    public void Echo_WhenReceiveOutrunsTransmit_PreservesByteOrder()
+    {
+        var config = LocalReadyConfig(externalBaud: 19200);
+        config.Transport.HonorRts = false;
+        using var harness = PacingHarness.Create(config);
+        harness.Card.CaptureTransmittedBytes = true;
+        harness.Card.Acia.WriteControl(0x0E, sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x11, sideEffectFree: false);
+
+        harness.Card.PostReceive(0xA1);
+        harness.Card.PostReceive(0xA2);
+        harness.Card.PostReceive(0xA3);
+        harness.Pump();
+        harness.AdvanceReceive();
+        harness.AdvanceReceive();
+        harness.AdvanceReceive();
+
+        for (int i = 0; i < 6; i++)
+        {
+            harness.AdvanceTransmit();
+        }
+
+        Assert.That(harness.Card.TransmittedBytes, Is.EqualTo(new byte[] { 0xA1, 0xA2, 0xA3 }));
+    }
+
+    /// <summary>
+    /// Verifies a queued echo starts once after a rejected transmit is accepted.
+    /// </summary>
+    [Test]
+    public void Echo_AfterRejectedTransmit_DoesNotRetransmitPendingByte()
+    {
+        var factory = new RejectOnceFactory();
+        var config = LocalReadyConfig();
+        config.Transport.HonorRts = false;
+        using var harness = PacingHarness.Create(config, factory);
+        harness.Card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x11, sideEffectFree: false);
+
+        harness.Card.PostReceive(0xB1);
+        harness.Pump();
+        harness.AdvanceReceive();
+        harness.AdvanceTransmit();
+        harness.Card.Acia.ReadData(sideEffectFree: false);
+
+        harness.Card.PostReceive(0xB2);
+        harness.Pump();
+        harness.AdvanceReceive();
+        harness.AdvanceTransmit();
+        harness.AdvanceTransmit();
+
+        Assert.That(factory.Accepted, Is.EqualTo(new byte[] { 0xB1, 0xB2 }));
+    }
+
+    /// <summary>
+    /// Verifies concurrent FIFO fill and drain leave backpressure matching the final occupancy.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_ConcurrentPostAndDrain_EndsConsistent()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 4;
+        using var harness = PacingHarness.Create(config);
+        harness.EnablePort();
+        bool? last = null;
+        harness.Card.ReceiveBackpressureChanged += canAccept => last = canAccept;
+
+        var worker = new Thread(() =>
+        {
+            for (int i = 0; i < 32; i++)
+            {
+                harness.Card.PostReceive((byte)i);
+            }
+        });
+        worker.Start();
+        for (int i = 0; i < 16; i++)
+        {
+            harness.Pump();
+            if ((harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
+            {
+                harness.Card.Acia.ReadData(sideEffectFree: false);
+            }
+
+            harness.AdvanceReceive();
+        }
+
+        Assert.That(worker.Join(TimeSpan.FromSeconds(5)), Is.True);
+        harness.Pump();
+        Assert.That(last ?? harness.Card.ReceiveCanAccept, Is.EqualTo(harness.Card.ReceiveCanAccept));
+        Assert.That(harness.Card.ReceiveCanAccept, Is.EqualTo(!harness.Card.ReceiveFifoFull));
+    }
+
     private static ulong ObserveReceiveCycle(bool jump)
     {
         using var harness = PacingHarness.Create();
