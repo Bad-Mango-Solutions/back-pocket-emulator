@@ -265,6 +265,26 @@ public sealed class Acia6551Tests
     }
 
     /// <summary>
+    /// Verifies parity, framing, and overrun do not raise IRQ when receive IRQ is disabled.
+    /// </summary>
+    [Test]
+    public void Irq_ParityFramingAndOverrun_DoNotRaiseWhenReceiveIrqDisabled()
+    {
+        var acia = new Acia6551();
+        acia.WriteCommand(0x0B, sideEffectFree: false);
+        Assert.That(acia.ReceiveByte(0x41, parityErrorOnByte: true, framingErrorOnByte: true), Is.True);
+        Assert.That(acia.IrqPending, Is.False);
+
+        Assert.That(acia.ReceiveByte(0x42), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(acia.IrqPending, Is.False);
+            Assert.That(acia.PeekStatus() & Acia6551.StatusOvrn, Is.EqualTo(Acia6551.StatusOvrn));
+            Assert.That(acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(Acia6551.StatusRdrf));
+        });
+    }
+
+    /// <summary>
     /// Verifies disabling the interrupt that caused IRQ clears status bit 7.
     /// </summary>
     [Test]
