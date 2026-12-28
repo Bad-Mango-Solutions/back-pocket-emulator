@@ -445,6 +445,7 @@ public sealed class PocketSerialTelnetBinaryTests
         {
             while (stream.Read(buffer, 0, buffer.Length) > 0)
             {
+                // Drain leftover negotiation replies until the closed peer returns EOF.
             }
         }
         catch (IOException ex) when (ex.InnerException is SocketException socket
