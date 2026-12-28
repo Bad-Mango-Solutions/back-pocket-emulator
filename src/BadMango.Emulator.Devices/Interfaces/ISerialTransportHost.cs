@@ -59,4 +59,35 @@ public interface ISerialTransportHost
     /// </summary>
     /// <param name="lines">The modem-side DSR, DCD, CTS, and RI state.</param>
     void PostLines(SerialLineState lines);
+
+    /// <summary>
+    /// Updates the far-end DTR and RTS stand-in used by <c>null-modem</c> without replacing policy lines.
+    /// </summary>
+    /// <param name="farEndDtr">Whether far-end DTR is asserted.</param>
+    /// <param name="farEndRts">Whether far-end RTS is asserted.</param>
+    void PostFarEndLines(bool farEndDtr, bool farEndRts);
+
+    /// <summary>
+    /// Reports that an inbound caller has arrived. Thread-safe; applied on the machine thread.
+    /// </summary>
+    void NotifyInboundArrival();
+
+    /// <summary>
+    /// Reports that a remote session is up. Thread-safe; applied on the machine thread.
+    /// </summary>
+    void NotifySessionUp();
+
+    /// <summary>
+    /// Reports that the remote peer has disconnected. Thread-safe; applied on the machine thread.
+    /// </summary>
+    void NotifyRemoteDisconnect();
+
+    /// <summary>
+    /// Protects unread receive FIFO bytes from discard while Hayes command-mode results are pending.
+    /// </summary>
+    /// <param name="enabled">
+    /// <see langword="true"/> to keep FIFO bytes when modem-side DCD is down;
+    /// <see langword="false"/> to restore the policy discard rule.
+    /// </param>
+    void SetCommandModeProtection(bool enabled);
 }
