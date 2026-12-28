@@ -29,6 +29,11 @@ public sealed class PocketSerialTcpListenerTests
     private const byte TelnetDont = 254;
     private const byte TelnetSb = 250;
     private const byte TelnetSe = 240;
+    private static readonly byte[] BinaryOffer =
+    [
+        TelnetIac, TelnetWill, 0x00,
+        TelnetIac, TelnetDo, 0x00,
+    ];
 
     /// <summary>
     /// Verifies the built-in factory creates a <c>tcp-listener</c> transport.
@@ -90,6 +95,7 @@ public sealed class PocketSerialTcpListenerTests
         using TcpClient client = Connect(card);
         NetworkStream stream = client.GetStream();
 
+        Assert.That(ReadClientBytes(stream, 6), Is.EqualTo(BinaryOffer));
         WriteAll(
             stream,
             [
@@ -122,6 +128,7 @@ public sealed class PocketSerialTcpListenerTests
         using PocketSerialCard card = StartCard(ListenerConfig(mode: "telnet", stripNullAfterCr: false));
         using TcpClient client = Connect(card);
         NetworkStream stream = client.GetStream();
+        Assert.That(ReadClientBytes(stream, 6), Is.EqualTo(BinaryOffer));
 
         for (int i = 0; i < 511; i++)
         {

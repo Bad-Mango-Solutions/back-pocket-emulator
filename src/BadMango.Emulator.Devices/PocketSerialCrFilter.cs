@@ -9,13 +9,15 @@ namespace BadMango.Emulator.Devices;
 /// </summary>
 /// <remarks>
 /// The pending-CR flag survives across socket reads so a CR at the end of one read and a
-/// NUL or LF at the start of the next still strip.
+/// NUL or LF at the start of the next still strip. Inbound <c>TRANSMIT-BINARY</c> bypasses
+/// both filters for the life of that negotiation.
 /// </remarks>
 internal sealed class PocketSerialCrFilter
 {
     private readonly bool stripNullAfterCr;
     private readonly bool stripLfAfterCr;
     private bool pendingCr;
+    private bool inboundBinary;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PocketSerialCrFilter"/> class.
@@ -29,9 +31,29 @@ internal sealed class PocketSerialCrFilter
     }
 
     /// <summary>
-    /// Clears the pending-CR flag for a new connection.
+    /// Clears the pending-CR flag and restores NVT filtering for a new connection.
     /// </summary>
-    public void Reset() => pendingCr = false;
+    public void Reset()
+    {
+        pendingCr = false;
+        inboundBinary = false;
+    }
+
+    /// <summary>
+    /// Enables or disables the runtime bypass used while inbound binary mode is active.
+    /// </summary>
+    /// <param name="active">
+    /// <see langword="true"/> when inbound <c>TRANSMIT-BINARY</c> is negotiated on.
+    /// </param>
+    public void SetInboundBinary(bool active)
+    {
+        if (active && !inboundBinary)
+        {
+            pendingCr = false;
+        }
+
+        inboundBinary = active;
+    }
 
     /// <summary>
     /// Accepts one guest-visible byte after CR filtering.
@@ -43,6 +65,11 @@ internal sealed class PocketSerialCrFilter
     /// </returns>
     public bool Accept(byte value)
     {
+        if (inboundBinary)
+        {
+            return true;
+        }
+
         if (pendingCr)
         {
             pendingCr = false;

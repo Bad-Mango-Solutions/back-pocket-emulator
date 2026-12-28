@@ -8,7 +8,8 @@ namespace BadMango.Emulator.Devices;
 /// Shared §10 telnet parser and escaper for PocketSerial TCP transports.
 /// </summary>
 /// <remarks>
-/// One codec instance owns the inbound parse state for a single data connection.
+/// One codec instance owns the inbound parse state and RFC 1143
+/// <c>TRANSMIT-BINARY</c> negotiation state for a single data connection.
 /// Negotiation replies are produced for the peer and never forwarded to the guest.
 /// </remarks>
 internal sealed class PocketSerialTelnetCodec
@@ -17,6 +18,11 @@ internal sealed class PocketSerialTelnetCodec
     /// Telnet Interpret As Command byte.
     /// </summary>
     public const byte Iac = 255;
+
+    /// <summary>
+    /// RFC 856 <c>TRANSMIT-BINARY</c> option code.
+    /// </summary>
+    public const byte TransmitBinary = 0;
 
     private const byte Se = 240;
     private const byte Nop = 241;
@@ -36,6 +42,10 @@ internal sealed class PocketSerialTelnetCodec
     private readonly bool observeIncomingBreak;
     private TelnetParseState state;
     private byte command;
+    private OptionState usBinary;
+    private OptionQueue usBinaryQueue;
+    private OptionState himBinary;
+    private OptionQueue himBinaryQueue;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PocketSerialTelnetCodec"/> class.
@@ -54,6 +64,30 @@ internal sealed class PocketSerialTelnetCodec
         Subnegotiation,
         SubnegotiationIac,
     }
+
+    private enum OptionState
+    {
+        No,
+        Yes,
+        WantNo,
+        WantYes,
+    }
+
+    private enum OptionQueue
+    {
+        Empty,
+        Opposite,
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether inbound <c>TRANSMIT-BINARY</c> is enabled.
+    /// </summary>
+    public bool InboundBinaryActive => himBinary == OptionState.Yes;
+
+    /// <summary>
+    /// Gets a value indicating whether outbound <c>TRANSMIT-BINARY</c> is enabled.
+    /// </summary>
+    public bool OutboundBinaryActive => usBinary == OptionState.Yes;
 
     /// <summary>
     /// Returns the number of peer bytes produced by encoding one guest transmit byte.
@@ -84,12 +118,27 @@ internal sealed class PocketSerialTelnetCodec
     }
 
     /// <summary>
-    /// Resets the inbound parse state for a new connection.
+    /// Resets the inbound parse state and BINARY negotiation state for a new connection.
     /// </summary>
     public void Reset()
     {
         state = TelnetParseState.Data;
         command = 0;
+        usBinary = OptionState.No;
+        usBinaryQueue = OptionQueue.Empty;
+        himBinary = OptionState.No;
+        himBinaryQueue = OptionQueue.Empty;
+    }
+
+    /// <summary>
+    /// Offers <c>WILL BINARY</c> and <c>DO BINARY</c> once for a new telnet data session.
+    /// </summary>
+    /// <param name="replies">Negotiation bytes to send to the peer.</param>
+    public void OfferBinary(ICollection<byte> replies)
+    {
+        ArgumentNullException.ThrowIfNull(replies);
+        AskUsEnable(replies);
+        AskHimEnable(replies);
     }
 
     /// <summary>
@@ -118,19 +167,7 @@ internal sealed class PocketSerialTelnetCodec
                 DecodeCommand(value, guest, replies, ref incomingBreak);
                 return;
             case TelnetParseState.Negotiate:
-                if (command == Do)
-                {
-                    replies.Add(Iac);
-                    replies.Add(Wont);
-                    replies.Add(value);
-                }
-                else if (command == Will)
-                {
-                    replies.Add(Iac);
-                    replies.Add(Dont);
-                    replies.Add(value);
-                }
-
+                Negotiate(value, replies);
                 state = TelnetParseState.Data;
                 return;
             case TelnetParseState.Subnegotiation:
@@ -146,6 +183,13 @@ internal sealed class PocketSerialTelnetCodec
                     : TelnetParseState.Subnegotiation;
                 return;
         }
+    }
+
+    private static void Reply(ICollection<byte> replies, byte verb, byte option)
+    {
+        replies.Add(Iac);
+        replies.Add(verb);
+        replies.Add(option);
     }
 
     private void DecodeCommand(
@@ -186,6 +230,213 @@ internal sealed class PocketSerialTelnetCodec
                 return;
             default:
                 state = TelnetParseState.Data;
+                return;
+        }
+    }
+
+    private void Negotiate(byte option, ICollection<byte> replies)
+    {
+        if (option == TransmitBinary)
+        {
+            NegotiateBinary(replies);
+            return;
+        }
+
+        if (command == Do)
+        {
+            Reply(replies, Wont, option);
+        }
+        else if (command == Will)
+        {
+            Reply(replies, Dont, option);
+        }
+    }
+
+    private void NegotiateBinary(ICollection<byte> replies)
+    {
+        switch (command)
+        {
+            case Do:
+                ReceiveUsDo(replies);
+                return;
+            case Dont:
+                ReceiveUsDont(replies);
+                return;
+            case Will:
+                ReceiveHimWill(replies);
+                return;
+            case Wont:
+                ReceiveHimWont(replies);
+                return;
+        }
+    }
+
+    private void ReceiveUsDo(ICollection<byte> replies)
+    {
+        switch (usBinary)
+        {
+            case OptionState.No:
+                usBinary = OptionState.Yes;
+                Reply(replies, Will, TransmitBinary);
+                return;
+            case OptionState.Yes:
+                return;
+            case OptionState.WantNo:
+                usBinary = usBinaryQueue == OptionQueue.Empty
+                    ? OptionState.No
+                    : OptionState.Yes;
+                usBinaryQueue = OptionQueue.Empty;
+                return;
+            case OptionState.WantYes:
+                if (usBinaryQueue == OptionQueue.Empty)
+                {
+                    usBinary = OptionState.Yes;
+                    return;
+                }
+
+                usBinary = OptionState.WantNo;
+                usBinaryQueue = OptionQueue.Empty;
+                Reply(replies, Wont, TransmitBinary);
+                return;
+        }
+    }
+
+    private void ReceiveUsDont(ICollection<byte> replies)
+    {
+        switch (usBinary)
+        {
+            case OptionState.No:
+                return;
+            case OptionState.Yes:
+                usBinary = OptionState.No;
+                Reply(replies, Wont, TransmitBinary);
+                return;
+            case OptionState.WantNo:
+                if (usBinaryQueue == OptionQueue.Empty)
+                {
+                    usBinary = OptionState.No;
+                    return;
+                }
+
+                usBinary = OptionState.WantYes;
+                usBinaryQueue = OptionQueue.Empty;
+                Reply(replies, Will, TransmitBinary);
+                return;
+            case OptionState.WantYes:
+                usBinary = OptionState.No;
+                usBinaryQueue = OptionQueue.Empty;
+                return;
+        }
+    }
+
+    private void ReceiveHimWill(ICollection<byte> replies)
+    {
+        switch (himBinary)
+        {
+            case OptionState.No:
+                himBinary = OptionState.Yes;
+                Reply(replies, Do, TransmitBinary);
+                return;
+            case OptionState.Yes:
+                return;
+            case OptionState.WantNo:
+                himBinary = himBinaryQueue == OptionQueue.Empty
+                    ? OptionState.No
+                    : OptionState.Yes;
+                himBinaryQueue = OptionQueue.Empty;
+                return;
+            case OptionState.WantYes:
+                if (himBinaryQueue == OptionQueue.Empty)
+                {
+                    himBinary = OptionState.Yes;
+                    return;
+                }
+
+                himBinary = OptionState.WantNo;
+                himBinaryQueue = OptionQueue.Empty;
+                Reply(replies, Dont, TransmitBinary);
+                return;
+        }
+    }
+
+    private void ReceiveHimWont(ICollection<byte> replies)
+    {
+        switch (himBinary)
+        {
+            case OptionState.No:
+                return;
+            case OptionState.Yes:
+                himBinary = OptionState.No;
+                Reply(replies, Dont, TransmitBinary);
+                return;
+            case OptionState.WantNo:
+                if (himBinaryQueue == OptionQueue.Empty)
+                {
+                    himBinary = OptionState.No;
+                    return;
+                }
+
+                himBinary = OptionState.WantYes;
+                himBinaryQueue = OptionQueue.Empty;
+                Reply(replies, Do, TransmitBinary);
+                return;
+            case OptionState.WantYes:
+                himBinary = OptionState.No;
+                himBinaryQueue = OptionQueue.Empty;
+                return;
+        }
+    }
+
+    private void AskUsEnable(ICollection<byte> replies)
+    {
+        switch (usBinary)
+        {
+            case OptionState.No:
+                usBinary = OptionState.WantYes;
+                Reply(replies, Will, TransmitBinary);
+                return;
+            case OptionState.Yes:
+                return;
+            case OptionState.WantNo:
+                if (usBinaryQueue == OptionQueue.Empty)
+                {
+                    usBinaryQueue = OptionQueue.Opposite;
+                }
+
+                return;
+            case OptionState.WantYes:
+                if (usBinaryQueue == OptionQueue.Opposite)
+                {
+                    usBinaryQueue = OptionQueue.Empty;
+                }
+
+                return;
+        }
+    }
+
+    private void AskHimEnable(ICollection<byte> replies)
+    {
+        switch (himBinary)
+        {
+            case OptionState.No:
+                himBinary = OptionState.WantYes;
+                Reply(replies, Do, TransmitBinary);
+                return;
+            case OptionState.Yes:
+                return;
+            case OptionState.WantNo:
+                if (himBinaryQueue == OptionQueue.Empty)
+                {
+                    himBinaryQueue = OptionQueue.Opposite;
+                }
+
+                return;
+            case OptionState.WantYes:
+                if (himBinaryQueue == OptionQueue.Opposite)
+                {
+                    himBinaryQueue = OptionQueue.Empty;
+                }
+
                 return;
         }
     }

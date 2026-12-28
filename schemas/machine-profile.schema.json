@@ -709,7 +709,7 @@
                     "properties": {
                         "baud": {
                             "type": "integer",
-                            "enum": [50, 75, 110, 135, 150, 300, 600, 1200, 1800, 2400, 3600, 4800, 7200, 9600, 19200],
+                            "enum": [50, 75, 109, 110, 134, 135, 150, 300, 600, 1200, 1800, 2400, 3600, 4800, 7200, 9600, 19200],
                             "description": "Firmware default baud selected by SW1-1 through SW1-4. Default 9600.",
                             "default": 9600
                         },
@@ -800,11 +800,11 @@
                 "mode": {
                     "type": "string",
                     "enum": ["raw", "telnet"],
-                    "description": "Stream mode for TCP and Hayes transports."
+                    "description": "Stream mode for TCP and Hayes transports. Default telnet when omitted."
                 },
                 "stripNullAfterCr": {
                     "type": "boolean",
-                    "description": "Drop a NUL immediately after CR. Default true for tcp-listener unless mode is raw."
+                    "description": "Drop a NUL immediately after CR. Default true for tcp-listener, tcp-client, and hayes unless mode is raw."
                 },
                 "stripLfAfterCr": {
                     "type": "boolean",
