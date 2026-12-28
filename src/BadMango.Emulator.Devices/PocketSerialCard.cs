@@ -991,8 +991,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             return;
         }
 
-        signals.Assert(SignalLine.IRQ, deviceId, CurrentCycle());
+        // Bookkeeping is updated before Assert so a synchronous SignalChanged
+        // subscriber that clears status bit 7 can deassert this source.
         irqSourceAsserted = true;
+        signals.Assert(SignalLine.IRQ, deviceId, CurrentCycle());
+        SyncBusIrqOutput();
     }
 
     private void ReleaseBusIrqSource()
@@ -1003,8 +1006,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             return;
         }
 
-        signals.Deassert(SignalLine.IRQ, deviceId, CurrentCycle());
+        // Bookkeeping is updated before Deassert so a nested interrupt raised
+        // during SignalChanged can assert this source again.
         irqSourceAsserted = false;
+        signals.Deassert(SignalLine.IRQ, deviceId, CurrentCycle());
+        SyncBusIrqOutput();
     }
 
     private bool TryResolveIrqDeviceId(out int deviceId)

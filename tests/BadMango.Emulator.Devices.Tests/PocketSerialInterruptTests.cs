@@ -336,6 +336,60 @@ public sealed class PocketSerialInterruptTests
         Assert.That(machine.Machine.Signals.IsAsserted(SignalLine.IRQ), Is.False);
     }
 
+    /// <summary>
+    /// Verifies a status read during the IRQ assertion callback releases the bus source.
+    /// </summary>
+    [Test]
+    public void SignalChanged_StatusReadOnAssert_ReleasesBusIrq()
+    {
+        using IrqMachine machine = IrqMachine.Create(slot: 2);
+        machine.Machine.Signals.SignalChanged += (line, asserted, _, _) =>
+        {
+            if (line == SignalLine.IRQ && asserted)
+            {
+                machine.Card(2).Acia.ReadStatus(sideEffectFree: false);
+            }
+        };
+
+        machine.EnableReceiveIrq(2);
+        Assert.That(machine.Card(2).InjectReceivedByte(0x5A), Is.True);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(machine.Card(2).Acia.IrqPending, Is.False);
+            Assert.That(machine.Machine.Signals.IsAsserted(SignalLine.IRQ), Is.False);
+        });
+    }
+
+    /// <summary>
+    /// Verifies a new receive during the IRQ release callback asserts the bus source again.
+    /// </summary>
+    [Test]
+    public void SignalChanged_ReceiveOnDeassert_ReassertsBusIrq()
+    {
+        using IrqMachine machine = IrqMachine.Create(slot: 2);
+        machine.EnableReceiveIrq(2);
+        Assert.That(machine.Card(2).InjectReceivedByte(0x11), Is.True);
+        machine.Card(2).Acia.ReadData(sideEffectFree: false);
+
+        machine.Machine.Signals.SignalChanged += (line, asserted, _, _) =>
+        {
+            if (line == SignalLine.IRQ && !asserted)
+            {
+                machine.Card(2).InjectReceivedByte(0x22);
+            }
+        };
+
+        machine.Card(2).Acia.ReadStatus(sideEffectFree: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(machine.Card(2).Acia.IrqPending, Is.True);
+            Assert.That(machine.Card(2).Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(Acia6551.StatusRdrf));
+            Assert.That(machine.Machine.Signals.IsAsserted(SignalLine.IRQ), Is.True);
+        });
+    }
+
     private static void AssertCardIrq(IrqMachine machine, int slot, bool pending)
     {
         Assert.Multiple(() =>
