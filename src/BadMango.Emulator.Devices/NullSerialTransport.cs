@@ -34,7 +34,9 @@ public sealed class NullSerialTransport : ISerialTransport
 
     /// <inheritdoc />
     public void ApplyIdleLines()
-        => host?.PostLines(SerialLineState.None);
+    {
+        // The card line-state policy owns modem-side idle lines for this transport.
+    }
 
     /// <inheritdoc />
     public bool TryEnqueueTransmit(byte value) => true;
