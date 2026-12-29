@@ -121,7 +121,7 @@ public sealed class PocketSerialHostSerialPtyTests
         AssumePtyAvailable();
         using var connection = new PtyHostSerialConnection();
         byte[] payload = new byte[64 * 1024];
-        var started = new ManualResetEventSlim(false);
+        using var started = new ManualResetEventSlim(false);
         Exception? writeError = null;
         var writer = new Thread(() =>
         {
