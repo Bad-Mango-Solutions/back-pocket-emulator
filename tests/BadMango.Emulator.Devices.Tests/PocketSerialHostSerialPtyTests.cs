@@ -83,40 +83,6 @@ public sealed class PocketSerialHostSerialPtyTests
     }
 
     /// <summary>
-    /// Verifies a symlinked existing path still resolves the descriptor SerialPort opened.
-    /// </summary>
-    [Test]
-    public void ExistingSymlinkPath_FindsOpenedDescriptor()
-    {
-        AssumePtyAvailable();
-        if (!TryCreatePair(out int master, out string slavePath))
-        {
-            Assert.Inconclusive("The host could not create a PTY pair.");
-        }
-
-        string link = Path.Combine(Path.GetTempPath(), "pocketserial-pty-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            File.CreateSymbolicLink(link, slavePath);
-            using var connection = new SerialPortHostSerialConnection(link);
-            Assert.That(UnixSerialNative.TryFindOpenDescriptor(link), Is.GreaterThanOrEqualTo(0));
-            if (connection.TryReadLines(out HostSerialModemLines lines) && !lines.RingAvailable)
-            {
-                Assert.That(lines.Ri, Is.False);
-            }
-        }
-        finally
-        {
-            if (File.Exists(link) || Directory.Exists(link))
-            {
-                File.Delete(link);
-            }
-
-            Close(master);
-        }
-    }
-
-    /// <summary>
     /// Verifies a blocked PTY write returns when shutdown is requested.
     /// </summary>
     [Test]

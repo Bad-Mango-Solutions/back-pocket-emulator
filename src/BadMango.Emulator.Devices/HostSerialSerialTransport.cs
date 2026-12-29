@@ -65,7 +65,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         ArgumentNullException.ThrowIfNull(config);
         this.logger = (logger ?? Logger.None).ForContext<HostSerialSerialTransport>();
         receiveBackpressure = new SerialReceiveBackpressure(gate);
-        this.backend = backend ?? SystemHostSerialBackend.Shared;
+        this.backend = backend ?? new SystemHostSerialBackend(this.logger);
         PocketSerialConfig.PocketSerialTransportConfig transport = config.Transport
             ?? new PocketSerialConfig.PocketSerialTransportConfig();
         configuredPath = string.IsNullOrWhiteSpace(transport.Path) ? string.Empty : transport.Path.Trim();

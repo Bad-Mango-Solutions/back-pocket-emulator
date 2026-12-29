@@ -108,55 +108,6 @@ internal static class UnixSerialNative
     }
 
     /// <summary>
-    /// Finds a descriptor this process already holds for <paramref name="path"/>.
-    /// </summary>
-    /// <param name="path">The device path, which may be a symlink.</param>
-    /// <returns>The descriptor, or <c>-1</c>.</returns>
-    /// <remarks>
-    /// <c>SerialPort</c> opens Unix devices exclusively, so a second open fails. Matching
-    /// uses the device and inode, so a symlink such as <c>/dev/serial/by-id/...</c> still
-    /// finds the descriptor. macOS <c>/dev/fd</c> entries are not path symlinks.
-    /// </remarks>
-    public static int TryFindOpenDescriptor(string path)
-    {
-        if (!TryGetIdentity(path, followSymlink: true, out ulong pathDev, out ulong pathIno))
-        {
-            return -1;
-        }
-
-        string directory = OperatingSystem.IsMacOS() ? "/dev/fd" : "/proc/self/fd";
-        if (!Directory.Exists(directory))
-        {
-            return -1;
-        }
-
-        int fallback = -1;
-        foreach (string entry in Directory.GetFiles(directory))
-        {
-            if (!int.TryParse(Path.GetFileName(entry), out int fd) || fd < 3)
-            {
-                continue;
-            }
-
-            if (!TryGetDescriptorIdentity(fd, out ulong fdDev, out ulong fdIno)
-                || fdDev != pathDev
-                || fdIno != pathIno)
-            {
-                continue;
-            }
-
-            if (TryReadModemBits(fd, out _))
-            {
-                return fd;
-            }
-
-            fallback = fd;
-        }
-
-        return fallback;
-    }
-
-    /// <summary>
     /// Reads modem bits from an open descriptor.
     /// </summary>
     /// <param name="fd">The descriptor.</param>
@@ -335,48 +286,6 @@ internal static class UnixSerialNative
         _ = Poll(ref pollFd, 1, timeoutMs);
     }
 
-    private static bool TryGetIdentity(string path, bool followSymlink, out ulong device, out ulong inode)
-    {
-        device = 0;
-        inode = 0;
-        byte[] buffer = new byte[256];
-        int result = followSymlink ? Stat(path, buffer) : LStat(path, buffer);
-        if (result != 0)
-        {
-            return false;
-        }
-
-        ReadIdentity(buffer, out device, out inode);
-        return true;
-    }
-
-    private static bool TryGetDescriptorIdentity(int fd, out ulong device, out ulong inode)
-    {
-        device = 0;
-        inode = 0;
-        byte[] buffer = new byte[256];
-        if (FStat(fd, buffer) != 0)
-        {
-            return false;
-        }
-
-        ReadIdentity(buffer, out device, out inode);
-        return true;
-    }
-
-    private static void ReadIdentity(byte[] buffer, out ulong device, out ulong inode)
-    {
-        if (OperatingSystem.IsMacOS())
-        {
-            device = BitConverter.ToUInt32(buffer, 0);
-            inode = BitConverter.ToUInt64(buffer, 8);
-            return;
-        }
-
-        device = BitConverter.ToUInt64(buffer, 0);
-        inode = BitConverter.ToUInt64(buffer, 8);
-    }
-
     [DllImport("libc", EntryPoint = "posix_openpt", SetLastError = true)]
     private static extern int PosixOpenpt(int flags);
 
@@ -436,15 +345,6 @@ internal static class UnixSerialNative
 
     [DllImport("libc", EntryPoint = "cfmakeraw", SetLastError = true)]
     private static extern void CfmakerawMac(ref MacTermios termios);
-
-    [DllImport("libc", EntryPoint = "stat", SetLastError = true)]
-    private static extern int Stat(string path, byte[] buffer);
-
-    [DllImport("libc", EntryPoint = "lstat", SetLastError = true)]
-    private static extern int LStat(string path, byte[] buffer);
-
-    [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
-    private static extern int FStat(int fd, byte[] buffer);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PollFd

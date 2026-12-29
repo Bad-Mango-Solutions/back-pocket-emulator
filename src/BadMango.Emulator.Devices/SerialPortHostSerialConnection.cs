@@ -8,6 +8,9 @@ using System.IO.Ports;
 
 using BadMango.Emulator.Devices.Interfaces;
 
+using Serilog;
+using Serilog.Core;
+
 /// <summary>
 /// Existing-path host serial connection backed by <see cref="SerialPort"/>.
 /// </summary>
@@ -25,10 +28,12 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
     /// Initializes a new instance of the <see cref="SerialPortHostSerialConnection"/> class.
     /// </summary>
     /// <param name="path">The device path to open.</param>
-    public SerialPortHostSerialConnection(string path)
+    /// <param name="logger">Optional logger for a native handle that cannot be borrowed.</param>
+    public SerialPortHostSerialConnection(string path, ILogger? logger = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         Path = path;
+        ILogger log = (logger ?? Logger.None).ForContext<SerialPortHostSerialConnection>();
         port = new SerialPort(path)
         {
             Handshake = Handshake.None,
@@ -55,10 +60,11 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
                 ioctlFd = (int)borrowed;
             }
         }
-
-        if (ioctlFd < 0 && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+        else
         {
-            ioctlFd = UnixSerialNative.TryFindOpenDescriptor(path);
+            log.Warning(
+                "PocketSerial host-serial could not borrow the native handle for {Path}. RI is reported deasserted.",
+                path);
         }
     }
 
