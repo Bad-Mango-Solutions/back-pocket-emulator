@@ -32,6 +32,11 @@ public interface IHostSerialConnection : IDisposable
     bool IsOpen { get; }
 
     /// <summary>
+    /// Asks blocked reads and writes to return without closing the native handle.
+    /// </summary>
+    void RequestStop();
+
+    /// <summary>
     /// Reads available bytes, waiting up to <paramref name="timeoutMs"/>.
     /// </summary>
     /// <param name="buffer">The destination buffer.</param>

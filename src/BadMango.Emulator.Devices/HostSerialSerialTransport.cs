@@ -803,6 +803,15 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
         try
         {
+            current?.RequestStop();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Stop raced with connection disposal.
+        }
+
+        try
+        {
             lifetime?.Cancel();
         }
         catch (ObjectDisposedException)

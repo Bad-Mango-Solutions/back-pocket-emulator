@@ -19,6 +19,7 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
     private readonly Lock errorGate = new();
     private HostSerialReceiveError pendingError;
     private bool disposed;
+    private bool stopping;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SerialPortHostSerialConnection"/> class.
@@ -41,12 +42,24 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
         port.PinChanged += OnPinChanged;
         port.Open();
         ReportsModemLines = ProbeModemLines();
-        ioctlFd = OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
-            ? UnixSerialNative.TryFindOpenDescriptor(path)
-            : -1;
-        windowsModemHandle = OperatingSystem.IsWindows()
-            ? WindowsSerialNative.TryOpen(path)
-            : -1;
+        ioctlFd = -1;
+        windowsModemHandle = -1;
+        if (SerialPortNativeHandle.TryBorrow(port, out nint borrowed))
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                windowsModemHandle = borrowed;
+            }
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            {
+                ioctlFd = (int)borrowed;
+            }
+        }
+
+        if (ioctlFd < 0 && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+        {
+            ioctlFd = UnixSerialNative.TryFindOpenDescriptor(path);
+        }
     }
 
     /// <inheritdoc />
@@ -62,10 +75,13 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
     public bool IsOpen => !disposed && port.IsOpen;
 
     /// <inheritdoc />
+    public void RequestStop() => stopping = true;
+
+    /// <inheritdoc />
     public int Read(byte[] buffer, int timeoutMs)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        if (!IsOpen)
+        if (!IsOpen || stopping)
         {
             return -1;
         }
@@ -106,7 +122,7 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
     /// <inheritdoc />
     public void Write(ReadOnlySpan<byte> buffer)
     {
-        if (!IsOpen || buffer.IsEmpty)
+        if (!IsOpen || stopping || buffer.IsEmpty)
         {
             return;
         }
@@ -258,7 +274,6 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
         }
 
         port.Dispose();
-        WindowsSerialNative.Close(windowsModemHandle);
     }
 
     private static Parity ToParity(AciaParityMode parity)

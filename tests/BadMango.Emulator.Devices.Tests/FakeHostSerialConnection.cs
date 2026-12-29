@@ -254,5 +254,10 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     }
 
     /// <inheritdoc />
+    public void RequestStop()
+    {
+    }
+
+    /// <inheritdoc />
     public void Dispose() => open = false;
 }

@@ -372,6 +372,25 @@ public sealed class PocketSerialHostSerialTests
     }
 
     /// <summary>
+    /// Verifies a hardware-line pulse inverts the effective state, including a set-line override.
+    /// </summary>
+    [Test]
+    public void HardwarePulse_InvertsOverrideState()
+    {
+        var backend = new FakeHostSerialBackend();
+        FakeHostSerialConnection port = backend.AddExisting("/dev/fake-pulse-override", reportsModemLines: true);
+        port.SetLines(dsr: true, dcd: true, cts: true);
+        using PocketSerialCard card = StartCard(HostConfig("/dev/fake-pulse-override"), backend);
+        WaitUntil(() => card.ModemDcdAsserted);
+        var scheduler = new PulseScheduler();
+        card.Initialize(new PulseContext(scheduler));
+        card.OverrideModemLine(PocketSerialModemLine.Dcd, asserted: false);
+        Assert.That(card.ModemDcdAsserted, Is.False);
+        card.PulseModemLine(PocketSerialModemLine.Dcd, 20);
+        Assert.That(card.ModemDcdAsserted, Is.True);
+    }
+
+    /// <summary>
     /// Verifies unchanged guest framing is not reapplied to the host port.
     /// </summary>
     [Test]

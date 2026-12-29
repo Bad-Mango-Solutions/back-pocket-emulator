@@ -43,6 +43,7 @@ internal static class UnixSerialNative
     private const int MacOCloexec = 0x1000000;
     private const int TcsaNow = 0;
     private const short PollIn = 0x0001;
+    private const short PollOut = 0x0004;
     private const short PollHup = 0x0010;
     private const int LinuxEagain = 11;
     private const int MacEagain = 35;
@@ -109,21 +110,27 @@ internal static class UnixSerialNative
     /// <summary>
     /// Finds a descriptor this process already holds for <paramref name="path"/>.
     /// </summary>
-    /// <param name="path">The device path.</param>
+    /// <param name="path">The device path, which may be a symlink.</param>
     /// <returns>The descriptor, or <c>-1</c>.</returns>
     /// <remarks>
-    /// <c>SerialPort</c> opens Unix devices exclusively, so a second open fails. The
-    /// already-open descriptor can still be used for <c>TIOCMGET</c>.
+    /// <c>SerialPort</c> opens Unix devices exclusively, so a second open fails. Matching
+    /// uses the device and inode, so a symlink such as <c>/dev/serial/by-id/...</c> still
+    /// finds the descriptor. macOS <c>/dev/fd</c> entries are not path symlinks.
     /// </remarks>
     public static int TryFindOpenDescriptor(string path)
     {
+        if (!TryGetIdentity(path, followSymlink: true, out ulong pathDev, out ulong pathIno))
+        {
+            return -1;
+        }
+
         string directory = OperatingSystem.IsMacOS() ? "/dev/fd" : "/proc/self/fd";
         if (!Directory.Exists(directory))
         {
             return -1;
         }
 
-        string fullPath = Path.GetFullPath(path);
+        int fallback = -1;
         foreach (string entry in Directory.GetFiles(directory))
         {
             if (!int.TryParse(Path.GetFileName(entry), out int fd) || fd < 3)
@@ -131,20 +138,22 @@ internal static class UnixSerialNative
                 continue;
             }
 
-            string? target = TryReadLink(entry);
-            if (target is null)
+            if (!TryGetDescriptorIdentity(fd, out ulong fdDev, out ulong fdIno)
+                || fdDev != pathDev
+                || fdIno != pathIno)
             {
                 continue;
             }
 
-            if (string.Equals(target, path, StringComparison.Ordinal)
-                || string.Equals(target, fullPath, StringComparison.Ordinal))
+            if (TryReadModemBits(fd, out _))
             {
                 return fd;
             }
+
+            fallback = fd;
         }
 
-        return -1;
+        return fallback;
     }
 
     /// <summary>
@@ -221,15 +230,15 @@ internal static class UnixSerialNative
     /// </summary>
     /// <param name="fd">The descriptor.</param>
     /// <param name="buffer">The source.</param>
-    /// <param name="isOpen">Returns whether the descriptor is still owned by an open connection.</param>
-    public static void WriteFd(int fd, ReadOnlySpan<byte> buffer, Func<bool> isOpen)
+    /// <param name="keepWriting">Returns whether the write should continue.</param>
+    public static void WriteFd(int fd, ReadOnlySpan<byte> buffer, Func<bool> keepWriting)
     {
         byte[] copy = buffer.ToArray();
         int offset = 0;
         int eagain = OperatingSystem.IsMacOS() ? MacEagain : LinuxEagain;
         while (offset < copy.Length)
         {
-            if (!isOpen())
+            if (!keepWriting())
             {
                 return;
             }
@@ -245,7 +254,7 @@ internal static class UnixSerialNative
             int error = LastError();
             if (error is Eintr || error == eagain)
             {
-                Thread.Sleep(5);
+                PollWritable(fd, 20);
                 continue;
             }
 
@@ -328,20 +337,52 @@ internal static class UnixSerialNative
         return IoctlNative(fd, request, ref argp);
     }
 
-    private static string? TryReadLink(string entry)
+    private static void PollWritable(int fd, int timeoutMs)
     {
-        try
+        PollFd pollFd = new() { Fd = fd, Events = PollOut };
+        _ = Poll(ref pollFd, 1, timeoutMs);
+    }
+
+    private static bool TryGetIdentity(string path, bool followSymlink, out ulong device, out ulong inode)
+    {
+        device = 0;
+        inode = 0;
+        byte[] buffer = new byte[256];
+        int result = followSymlink ? Stat(path, buffer) : LStat(path, buffer);
+        if (result != 0)
         {
-            return new FileInfo(entry).LinkTarget;
+            return false;
         }
-        catch (IOException)
+
+        ReadIdentity(buffer, out device, out inode);
+        return true;
+    }
+
+    private static bool TryGetDescriptorIdentity(int fd, out ulong device, out ulong inode)
+    {
+        device = 0;
+        inode = 0;
+        byte[] buffer = new byte[256];
+        if (FStat(fd, buffer) != 0)
         {
-            return null;
+            return false;
         }
-        catch (UnauthorizedAccessException)
+
+        ReadIdentity(buffer, out device, out inode);
+        return true;
+    }
+
+    private static void ReadIdentity(byte[] buffer, out ulong device, out ulong inode)
+    {
+        if (OperatingSystem.IsMacOS())
         {
-            return null;
+            device = BitConverter.ToUInt32(buffer, 0);
+            inode = BitConverter.ToUInt64(buffer, 8);
+            return;
         }
+
+        device = BitConverter.ToUInt64(buffer, 0);
+        inode = BitConverter.ToUInt64(buffer, 8);
     }
 
     [DllImport("libc", EntryPoint = "posix_openpt", SetLastError = true)]
@@ -406,6 +447,15 @@ internal static class UnixSerialNative
 
     [DllImport("libc", EntryPoint = "cfmakeraw", SetLastError = true)]
     private static extern void CfmakerawMac(ref MacTermios termios);
+
+    [DllImport("libc", EntryPoint = "stat", SetLastError = true)]
+    private static extern int Stat(string path, byte[] buffer);
+
+    [DllImport("libc", EntryPoint = "lstat", SetLastError = true)]
+    private static extern int LStat(string path, byte[] buffer);
+
+    [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
+    private static extern int FStat(int fd, byte[] buffer);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PollFd

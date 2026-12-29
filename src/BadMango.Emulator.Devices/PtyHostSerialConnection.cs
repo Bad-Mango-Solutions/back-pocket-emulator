@@ -19,6 +19,7 @@ internal sealed class PtyHostSerialConnection : IHostSerialConnection
     private readonly int masterFd;
     private readonly int slaveFd;
     private bool disposed;
+    private bool stopping;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PtyHostSerialConnection"/> class.
@@ -46,10 +47,13 @@ internal sealed class PtyHostSerialConnection : IHostSerialConnection
     public bool IsOpen => !disposed && masterFd >= 0;
 
     /// <inheritdoc />
+    public void RequestStop() => stopping = true;
+
+    /// <inheritdoc />
     public int Read(byte[] buffer, int timeoutMs)
     {
         ArgumentNullException.ThrowIfNull(buffer);
-        if (!IsOpen)
+        if (!IsOpen || stopping)
         {
             return -1;
         }
@@ -93,7 +97,7 @@ internal sealed class PtyHostSerialConnection : IHostSerialConnection
 
         try
         {
-            UnixSerialNative.WriteFd(masterFd, buffer, () => IsOpen);
+            UnixSerialNative.WriteFd(masterFd, buffer, () => IsOpen && !stopping);
         }
         catch (IOException)
         {
