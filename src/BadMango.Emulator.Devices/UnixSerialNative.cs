@@ -283,22 +283,14 @@ internal static class UnixSerialNative
     {
         path = string.Empty;
         byte[] buffer = new byte[128];
-        if (PtsnameR(fd, buffer, (nuint)buffer.Length) == 0)
-        {
-            int length = Array.IndexOf(buffer, (byte)0);
-            path = System.Text.Encoding.ASCII.GetString(buffer, 0, length < 0 ? buffer.Length : length);
-            return !string.IsNullOrWhiteSpace(path);
-        }
-
-        nint name = Ptsname(fd);
-        string? fallback = name == 0 ? null : Marshal.PtrToStringAnsi(name);
-        if (string.IsNullOrWhiteSpace(fallback))
+        if (PtsnameR(fd, buffer, (nuint)buffer.Length) != 0)
         {
             return false;
         }
 
-        path = fallback;
-        return true;
+        int length = Array.IndexOf(buffer, (byte)0);
+        path = System.Text.Encoding.ASCII.GetString(buffer, 0, length < 0 ? buffer.Length : length);
+        return !string.IsNullOrWhiteSpace(path);
     }
 
     private static bool TrySetRaw(int fd)
@@ -393,9 +385,6 @@ internal static class UnixSerialNative
 
     [DllImport("libc", EntryPoint = "unlockpt", SetLastError = true)]
     private static extern int Unlockpt(int fd);
-
-    [DllImport("libc", EntryPoint = "ptsname", SetLastError = true)]
-    private static extern nint Ptsname(int fd);
 
     [DllImport("libc", EntryPoint = "ptsname_r", SetLastError = true)]
     private static extern int PtsnameR(int fd, byte[] buffer, nuint buflen);
