@@ -330,62 +330,62 @@ public sealed class PocketSerialCardTests
     /// Verifies card IRQ state matches the ACIA after concurrent receive and status reads.
     /// </summary>
     [Test]
-    public void ConcurrentIrqTraffic_LeavesCardIrqPendingMatchedToAcia()
+    public void SequentialIrqTraffic_LeavesCardIrqPendingMatchedToAcia()
     {
         using var card = new PocketSerialCard();
         card.Acia.WriteCommand(0x09, sideEffectFree: false);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        Exception? error = null;
-        var receiver = new Thread(() =>
-        {
-            try
-            {
-                while (!stop.IsCancellationRequested)
-                {
-                    card.Acia.ReceiveByte(0x41);
-                    card.Acia.ReadData(sideEffectFree: false);
-                }
-            }
-            catch (Exception ex)
-            {
-                error = ex;
-            }
-        })
-        {
-            IsBackground = true,
-        };
-        var reader = new Thread(() =>
-        {
-            try
-            {
-                while (!stop.IsCancellationRequested)
-                {
-                    card.Acia.ReadStatus(sideEffectFree: false);
-                    card.SetLineInputs(cts: true, dsr: true, dcd: true);
-                }
-            }
-            catch (Exception ex)
-            {
-                error = ex;
-            }
-        })
-        {
-            IsBackground = true,
-        };
-
-        receiver.Start();
-        reader.Start();
-        Assert.That(receiver.Join(TimeSpan.FromSeconds(3)), Is.True);
-        Assert.That(reader.Join(TimeSpan.FromSeconds(3)), Is.True);
-        Assert.That(error, Is.Null);
-
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-        while (DateTime.UtcNow < deadline && card.IrqPending != card.Acia.IrqPending)
-        {
-            Thread.Sleep(10);
-        }
-
+        card.Acia.ReceiveByte(0x41);
         Assert.That(card.IrqPending, Is.EqualTo(card.Acia.IrqPending));
+        card.Acia.ReadStatus(sideEffectFree: false);
+        card.SetLineInputs(cts: true, dsr: true, dcd: true);
+        card.Acia.ReadData(sideEffectFree: false);
+        Assert.That(card.IrqPending, Is.EqualTo(card.Acia.IrqPending));
+    }
+
+    /// <summary>
+    /// Verifies Initialize rejects a context that has no machine dispatcher.
+    /// </summary>
+    [Test]
+    public void Initialize_WithoutDispatcher_ThrowsArgumentException()
+    {
+        using var card = new PocketSerialCard();
+        var context = new Mock<IEventContext>();
+        ArgumentException? ex = Assert.Throws<ArgumentException>(() => card.Initialize(context.Object));
+        Assert.That(ex!.ParamName, Is.EqualTo("context"));
+    }
+
+    /// <summary>
+    /// Verifies construction leaves a TCP listener unbound until Initialize starts the transport.
+    /// </summary>
+    [Test]
+    public void Constructor_DoesNotStartTransport()
+    {
+        PocketSerialConfig config = new()
+        {
+            Transport = new PocketSerialConfig.PocketSerialTransportConfig
+            {
+                Kind = "tcp-listener",
+                Bind = "127.0.0.1",
+                Port = 0,
+                Mode = "raw",
+            },
+        };
+        using var card = new PocketSerialCard(config);
+        Assert.That(((TcpListenerSerialTransport)card.Transport).BoundPort, Is.EqualTo(0));
+
+        var context = new PocketSerialTestContext();
+        context.Attach(card);
+        Assert.That(((TcpListenerSerialTransport)card.Transport).BoundPort, Is.GreaterThan(0));
+    }
+
+    /// <summary>
+    /// Verifies emulated delays throw before Initialize.
+    /// </summary>
+    [Test]
+    public void ScheduleEmulatedDelay_BeforeInitialize_ThrowsInvalidOperationException()
+    {
+        using var card = new PocketSerialCard();
+        Assert.Throws<InvalidOperationException>(() => card.ScheduleEmulatedDelay(1, () => { }));
     }
 
     private static BusAccess DataRead(Addr address)

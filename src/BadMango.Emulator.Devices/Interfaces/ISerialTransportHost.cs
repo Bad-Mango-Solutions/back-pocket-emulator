@@ -10,10 +10,12 @@ namespace BadMango.Emulator.Devices.Interfaces;
 /// <remarks>
 /// <para>
 /// <see cref="PostReceive(byte)"/>, <see cref="PostLines"/>, <see cref="PostFarEndLines"/>,
-/// session notifications, and <see cref="SetCommandModeProtection"/> are thread-safe. They
-/// enqueue and marshal a drain onto the machine thread. The drain schedules
-/// <c>ScheduledEventKind.DeferredWork</c> that applies the queue in posting order. Transport
-/// I/O never touches the scheduler, the signal bus, or ACIA registers from a host thread.
+/// session notifications, and <see cref="SetCommandModeProtection"/> are thread-safe. After
+/// <c>PocketSerialCard.Initialize</c> they enqueue into the card mailbox and marshal a drain
+/// onto the machine thread. The drain schedules <c>ScheduledEventKind.DeferredWork</c> that
+/// applies the queue in posting order. Before <c>Initialize</c>, those posts apply immediately
+/// on the calling thread. Transport I/O never touches the scheduler, the signal bus, or ACIA
+/// registers from a host thread.
 /// </para>
 /// <para>
 /// Line booleans are logical asserted/not-asserted on the modem side.
@@ -109,8 +111,8 @@ public interface ISerialTransportHost
     /// <param name="callback">The callback to run when the delay elapses.</param>
     /// <remarks>
     /// This method is thread-safe. Hayes RING cadence uses emulated time so unthrottled runs
-    /// keep the 2-second interval. When no scheduler is attached, the card falls back to a
-    /// wall-clock delay.
+    /// keep the 2-second interval. Calls before <c>Initialize</c> throw
+    /// <see cref="InvalidOperationException"/>. Calls after disposal are ignored.
     /// </remarks>
     void ScheduleEmulatedDelay(int milliseconds, Action callback);
 }

@@ -145,7 +145,8 @@ public sealed class PocketSerialTransportTests
     [Test]
     public void Loopback_CrossLines_ReturnsBytesAndTiesControlLines()
     {
-        using var card = new PocketSerialCard(Config("loopback", crossLines: true));
+        using PocketSerialLiveCard session = PocketSerialLiveCard.Start(Config("loopback", crossLines: true));
+        PocketSerialCard card = session.Card;
         Assert.Multiple(() =>
         {
             Assert.That(card.DtrAsserted, Is.False);
@@ -156,6 +157,7 @@ public sealed class PocketSerialTransportTests
         });
 
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        session.Context.Pump();
         Assert.Multiple(() =>
         {
             Assert.That(card.DtrAsserted, Is.True);
@@ -166,9 +168,15 @@ public sealed class PocketSerialTransportTests
         });
 
         card.Acia.WriteData(0x33, sideEffectFree: false);
+        session.Context.Pump();
+        session.Context.AdvanceTransmit(card);
+        session.Context.Pump();
+        session.Context.AdvanceReceive(card);
+        session.Context.Pump();
         Assert.That(card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x33));
 
         card.Acia.WriteCommand(0x00, sideEffectFree: false);
+        session.Context.Pump();
         Assert.Multiple(() =>
         {
             Assert.That(card.CtsAsserted, Is.False);
@@ -183,9 +191,15 @@ public sealed class PocketSerialTransportTests
     [Test]
     public void Loopback_WithoutCrossLines_HoldsCarrierAndReturnsBytes()
     {
-        using var card = new PocketSerialCard(Config("loopback", crossLines: false));
+        using PocketSerialLiveCard session = PocketSerialLiveCard.Start(Config("loopback", crossLines: false));
+        PocketSerialCard card = session.Card;
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         card.Acia.WriteData(0x44, sideEffectFree: false);
+        session.Context.Pump();
+        session.Context.AdvanceTransmit(card);
+        session.Context.Pump();
+        session.Context.AdvanceReceive(card);
+        session.Context.Pump();
 
         Assert.Multiple(() =>
         {
@@ -233,7 +247,7 @@ public sealed class PocketSerialTransportTests
             Assert.That(harness.ApplyThreadIds, Is.Empty);
         });
 
-        harness.Dispatcher.Run();
+        harness.Dispatcher.RunPosted();
         Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0), "The drain only schedules DeferredWork");
 
         harness.Scheduler.DispatchDue();
@@ -246,7 +260,7 @@ public sealed class PocketSerialTransportTests
             Assert.That(card.DsrAsserted, Is.False);
             Assert.That(card.RiAsserted, Is.True);
             Assert.That(harness.ApplyThreadIds, Is.Not.Empty);
-            Assert.That(harness.ApplyThreadIds.All(id => id == harness.Dispatcher.ThreadId), Is.True);
+            Assert.That(harness.ApplyThreadIds.All(id => id == harness.Dispatcher.DispatcherThreadId), Is.True);
             Assert.That(harness.ApplyThreadIds.All(id => id != backgroundThread), Is.True);
         });
     }
@@ -267,7 +281,7 @@ public sealed class PocketSerialTransportTests
 
         card.Acia.ReadData(sideEffectFree: false);
         card.PostReceive(0x72);
-        harness.Dispatcher.Run();
+        harness.Dispatcher.RunPosted();
         harness.Scheduler.FlushPending(keepDeferredWork: true);
         card.OnResetAsserted(new Cycle(0));
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
@@ -277,7 +291,7 @@ public sealed class PocketSerialTransportTests
         Assert.That(card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x72), "RESET keeps DeferredWork host bytes");
 
         card.PostReceive(0x73);
-        harness.Dispatcher.Run();
+        harness.Dispatcher.RunPosted();
         card.PowerOnReset();
         harness.Scheduler.FlushPending(keepDeferredWork: false);
         card.Reset();
@@ -298,7 +312,8 @@ public sealed class PocketSerialTransportTests
     public void Dispose_StopsTransport()
     {
         var factory = new RecordingFactory();
-        var card = new PocketSerialCard(Config("null"), logger: null, factory);
+        using PocketSerialLiveCard session = PocketSerialLiveCard.Start(Config("null"), factory);
+        var card = session.Card;
         var transport = (RecordingTransport)card.Transport;
 
         card.Dispose();
@@ -375,9 +390,14 @@ public sealed class PocketSerialTransportTests
     {
         PocketSerialConfig config = Config("loopback", crossLines: false);
         config.Transport.HonorRts = false;
-        using var card = new PocketSerialCard(config);
+        using PocketSerialLiveCard session = PocketSerialLiveCard.Start(config);
+        PocketSerialCard card = session.Card;
         card.Acia.WriteCommand(0x11, sideEffectFree: false);
         card.PostReceive(0x41);
+        session.Context.Pump();
+        session.Context.AdvanceReceive(card);
+        session.Context.AdvanceTransmit(card);
+        session.Context.Pump();
 
         Assert.Multiple(() =>
         {
@@ -497,10 +517,12 @@ public sealed class PocketSerialTransportTests
     [Test]
     public void Loopback_CrossLines_MapsFarEndLinesThroughNullModem()
     {
-        using var card = new PocketSerialCard(Config("loopback", crossLines: true));
+        using PocketSerialLiveCard session = PocketSerialLiveCard.Start(Config("loopback", crossLines: true));
+        PocketSerialCard card = session.Card;
         Assert.That(card.Cable, Is.EqualTo("null-modem"));
 
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        session.Context.Pump();
         Assert.Multiple(() =>
         {
             Assert.That(card.CardCtsAsserted, Is.True);
@@ -512,6 +534,7 @@ public sealed class PocketSerialTransportTests
         });
 
         card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        session.Context.Pump();
         Assert.Multiple(() =>
         {
             Assert.That(card.RtsAsserted, Is.False);
@@ -569,8 +592,10 @@ public sealed class PocketSerialTransportTests
     {
         var dispatcher = new IOPageDispatcher();
         var slots = new SlotManager(dispatcher);
-        using var slot1 = new PocketSerialCard(Config("loopback", crossLines: false));
-        using var slot2 = new PocketSerialCard(Config("local-ready"));
+        using PocketSerialLiveCard live1 = PocketSerialLiveCard.Start(Config("loopback", crossLines: false));
+        using PocketSerialLiveCard live2 = PocketSerialLiveCard.Start(Config("local-ready"));
+        PocketSerialCard slot1 = live1.Card;
+        PocketSerialCard slot2 = live2.Card;
         slots.Install(1, slot1);
         slots.Install(2, slot2);
 
@@ -578,6 +603,13 @@ public sealed class PocketSerialTransportTests
         slot2.Acia.WriteCommand(0x0B, sideEffectFree: false);
         slot1.Acia.WriteData(0x81, sideEffectFree: false);
         slot2.Acia.WriteData(0x82, sideEffectFree: false);
+        live1.Context.Pump();
+        live1.Context.AdvanceTransmit(slot1);
+        live1.Context.Pump();
+        live1.Context.AdvanceReceive(slot1);
+        live1.Context.Pump();
+        live2.Context.Pump();
+        live2.Context.AdvanceTransmit(slot2);
 
         Assert.Multiple(() =>
         {
@@ -718,267 +750,38 @@ public sealed class PocketSerialTransportTests
 
     private sealed class TransportHarness
     {
-        private TransportHarness(PocketSerialCard card, ManualScheduler scheduler, QueueDispatcher dispatcher, List<int> applyThreadIds)
+        private TransportHarness(PocketSerialCard card, PocketSerialTestContext context)
         {
             Card = card;
-            Scheduler = scheduler;
-            Dispatcher = dispatcher;
-            ApplyThreadIds = applyThreadIds;
+            Context = context;
         }
 
         public PocketSerialCard Card { get; }
 
-        public ManualScheduler Scheduler { get; }
+        public PocketSerialTestContext Context { get; }
 
-        public QueueDispatcher Dispatcher { get; }
+        public IScheduler Scheduler => Context.Scheduler;
 
-        public List<int> ApplyThreadIds { get; }
+        public PocketSerialTestContext Dispatcher => Context;
+
+        public List<int> ApplyThreadIds => Context.ApplyThreadIds;
 
         public static TransportHarness Create(PocketSerialConfig config, ISerialTransportFactory? factory = null)
         {
-            var applyThreadIds = new List<int>();
-            var scheduler = new ManualScheduler(applyThreadIds);
-            var dispatcher = new QueueDispatcher();
-            var context = new FakeEventContext(scheduler);
+            var context = new PocketSerialTestContext();
             var card = new PocketSerialCard(config, logger: null, factory);
-            card.Initialize(new DispatchingContext(context, dispatcher));
-            return new TransportHarness(card, scheduler, dispatcher, applyThreadIds);
+            card.Initialize(context);
+            context.Pump();
+            context.ApplyThreadIds.Clear();
+            return new TransportHarness(card, context);
         }
 
-        public void Pump()
-        {
-            Dispatcher.Run();
-            Scheduler.DispatchDue();
-        }
+        public void Pump() => Context.Pump();
 
         public void AdvanceTransmit()
-            => Scheduler.Advance((ulong)Card.TransmitCyclesPerFrame);
+            => Context.AdvanceTransmit(Card);
 
         public void AdvanceReceive()
-            => Scheduler.Advance((ulong)Card.ReceiveCyclesPerFrame);
-    }
-
-    private sealed class QueueDispatcher : IMachineDispatcher
-    {
-        private readonly Queue<Action> actions = new();
-
-        public bool IsOnMachineThread => false;
-
-        public int ThreadId { get; private set; }
-
-        public void Post(Action action) => actions.Enqueue(action);
-
-        public void Run()
-        {
-            ThreadId = Environment.CurrentManagedThreadId;
-            while (actions.Count > 0)
-            {
-                actions.Dequeue()();
-            }
-        }
-    }
-
-    private sealed class DispatchingContext(FakeEventContext inner, IMachineDispatcher dispatcher) : IEventContext, IMachineDispatcher
-    {
-        public Cycle Now => inner.Now;
-
-        public IScheduler Scheduler => inner.Scheduler;
-
-        public ISignalBus Signals => inner.Signals;
-
-        public IMemoryBus Bus => inner.Bus;
-
-        public bool IsOnMachineThread => dispatcher.IsOnMachineThread;
-
-        public T? GetComponent<T>()
-            where T : class
-            => inner.GetComponent<T>();
-
-        public IEnumerable<T> GetComponents<T>()
-            where T : class
-            => inner.GetComponents<T>();
-
-        public bool HasComponent<T>()
-            where T : class
-            => inner.HasComponent<T>();
-
-        public void AddComponent<T>(T component)
-            where T : class
-            => inner.AddComponent(component);
-
-        public void Post(Action action) => dispatcher.Post(action);
-    }
-
-    private sealed class FakeEventContext : IEventContext
-    {
-        public FakeEventContext(IScheduler scheduler)
-        {
-            Scheduler = scheduler;
-        }
-
-        public Cycle Now => Scheduler.Now;
-
-        public IScheduler Scheduler { get; }
-
-        public ISignalBus Signals { get; } = new SignalBus();
-
-        public IMemoryBus Bus => throw new NotSupportedException();
-
-        public T? GetComponent<T>()
-            where T : class
-            => null;
-
-        public IEnumerable<T> GetComponents<T>()
-            where T : class
-            => [];
-
-        public bool HasComponent<T>()
-            where T : class
-            => false;
-
-        public void AddComponent<T>(T component)
-            where T : class
-        {
-        }
-    }
-
-    private sealed class ManualScheduler(List<int> applyThreadIds) : IScheduler
-    {
-        private readonly List<Scheduled> events = [];
-        private ulong now;
-        private ulong nextId = 1;
-
-        public Cycle Now => now;
-
-        public int PendingEventCount => events.Count(evt => !evt.Consumed);
-
-        public EventHandle ScheduleAt(Cycle due, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
-        {
-            ArgumentNullException.ThrowIfNull(callback);
-            var handle = new EventHandle(nextId++);
-            events.Add(new Scheduled(handle, due, kind, priority, callback));
-            return handle;
-        }
-
-        public EventHandle ScheduleAfter(Cycle delta, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
-            => ScheduleAt(now + delta, kind, priority, callback, tag);
-
-        public bool Cancel(EventHandle handle)
-        {
-            Scheduled? match = events.FirstOrDefault(evt => evt.Handle == handle && !evt.Consumed);
-            if (match is null)
-            {
-                return false;
-            }
-
-            match.Consumed = true;
-            return true;
-        }
-
-        public void Advance(Cycle delta)
-        {
-            if (delta == 0)
-            {
-                return;
-            }
-
-            ulong target = now + delta;
-            DispatchUntil(target);
-            now = target;
-        }
-
-        public void DispatchDue() => DispatchUntil(now);
-
-        public Cycle? PeekNextDue()
-        {
-            Scheduled? next = FindNext(ulong.MaxValue);
-            return next is null ? null : next.Due;
-        }
-
-        public bool JumpToNextEventAndDispatch()
-        {
-            Scheduled? next = FindNext(ulong.MaxValue);
-            if (next is null)
-            {
-                return false;
-            }
-
-            if (next.Due > now)
-            {
-                now = next.Due;
-            }
-
-            DispatchUntil(now);
-            return true;
-        }
-
-        public void FlushPending(bool keepDeferredWork = true)
-        {
-            foreach (Scheduled evt in events)
-            {
-                if (!evt.Consumed && (!keepDeferredWork || evt.Kind != ScheduledEventKind.DeferredWork))
-                {
-                    evt.Consumed = true;
-                }
-            }
-        }
-
-        public void Reset()
-        {
-            events.Clear();
-            now = 0;
-        }
-
-        private void DispatchUntil(ulong target)
-        {
-            while (FindNext(target) is Scheduled next)
-            {
-                next.Consumed = true;
-                if (next.Due > now)
-                {
-                    now = next.Due;
-                }
-
-                applyThreadIds.Add(Environment.CurrentManagedThreadId);
-                next.Callback(null!);
-            }
-        }
-
-        private Scheduled? FindNext(ulong target)
-        {
-            Scheduled? next = null;
-            foreach (Scheduled evt in events)
-            {
-                if (evt.Consumed || evt.Due > target)
-                {
-                    continue;
-                }
-
-                if (next is null
-                    || evt.Due < next.Due
-                    || (evt.Due == next.Due && evt.Priority < next.Priority)
-                    || (evt.Due == next.Due && evt.Priority == next.Priority && evt.Handle.Id < next.Handle.Id))
-                {
-                    next = evt;
-                }
-            }
-
-            return next;
-        }
-
-        private sealed class Scheduled(EventHandle handle, ulong due, ScheduledEventKind kind, int priority, Action<IEventContext> callback)
-        {
-            public EventHandle Handle { get; } = handle;
-
-            public ulong Due { get; } = due;
-
-            public ScheduledEventKind Kind { get; } = kind;
-
-            public int Priority { get; } = priority;
-
-            public Action<IEventContext> Callback { get; } = callback;
-
-            public bool Consumed { get; set; }
-        }
+            => Context.AdvanceReceive(Card);
     }
 }

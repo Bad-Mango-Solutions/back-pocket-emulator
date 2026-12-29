@@ -260,6 +260,7 @@ public sealed class PocketSerialPacingTests
 
         harness.Card.PostReceive(0x01);
         harness.Card.PostReceive(0x02);
+        harness.Pump();
         Assert.Multiple(() =>
         {
             Assert.That(harness.Card.ReceiveFifoFull, Is.True);
@@ -581,25 +582,27 @@ public sealed class PocketSerialPacingTests
 
     private sealed class PacingHarness : IDisposable
     {
-        private PacingHarness(PocketSerialCard card, ManualScheduler scheduler)
+        private readonly PocketSerialTestContext context;
+
+        private PacingHarness(PocketSerialCard card, PocketSerialTestContext context)
         {
             Card = card;
-            Scheduler = scheduler;
+            this.context = context;
         }
 
         public PocketSerialCard Card { get; }
 
-        public ManualScheduler Scheduler { get; }
+        public IScheduler Scheduler => context.Scheduler;
 
         public static PacingHarness Create(int externalBaud = 9600)
             => Create(LocalReadyConfig(externalBaud));
 
         public static PacingHarness Create(PocketSerialConfig config, ISerialTransportFactory? factory = null)
         {
-            var scheduler = new ManualScheduler();
+            var context = new PocketSerialTestContext();
             var card = new PocketSerialCard(config, logger: null, factory, CpuClockHz);
-            card.Initialize(new FakeEventContext(scheduler));
-            return new PacingHarness(card, scheduler);
+            context.Attach(card);
+            return new PacingHarness(card, context);
         }
 
         public void EnablePort()
@@ -608,13 +611,13 @@ public sealed class PocketSerialPacingTests
             Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         }
 
-        public void Pump() => Scheduler.DispatchDue();
+        public void Pump() => context.Pump();
 
         public void AdvanceTransmit()
-            => Scheduler.Advance((ulong)Card.TransmitCyclesPerFrame);
+            => context.AdvanceTransmit(Card);
 
         public void AdvanceReceive()
-            => Scheduler.Advance((ulong)Card.ReceiveCyclesPerFrame);
+            => context.AdvanceReceive(Card);
 
         public void Dispose() => Card.Dispose();
     }
@@ -716,173 +719,6 @@ public sealed class PocketSerialPacingTests
 
         public void Dispose()
         {
-        }
-    }
-
-    private sealed class FakeEventContext(IScheduler scheduler) : IEventContext
-    {
-        public Cycle Now => Scheduler.Now;
-
-        public IScheduler Scheduler { get; } = scheduler;
-
-        public ISignalBus Signals { get; } = new SignalBus();
-
-        public IMemoryBus Bus => throw new NotSupportedException();
-
-        public T? GetComponent<T>()
-            where T : class
-            => null;
-
-        public IEnumerable<T> GetComponents<T>()
-            where T : class
-            => [];
-
-        public bool HasComponent<T>()
-            where T : class
-            => false;
-
-        public void AddComponent<T>(T component)
-            where T : class
-        {
-        }
-    }
-
-    private sealed class ManualScheduler : IScheduler
-    {
-        private readonly List<Scheduled> events = [];
-        private ulong now;
-        private ulong nextId = 1;
-
-        public Cycle Now => now;
-
-        public int PendingEventCount => events.Count(evt => !evt.Consumed);
-
-        public EventHandle ScheduleAt(Cycle due, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
-        {
-            ArgumentNullException.ThrowIfNull(callback);
-            var handle = new EventHandle(nextId++);
-            events.Add(new Scheduled(handle, due, kind, priority, callback));
-            return handle;
-        }
-
-        public EventHandle ScheduleAfter(Cycle delta, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
-            => ScheduleAt(now + delta, kind, priority, callback, tag);
-
-        public bool Cancel(EventHandle handle)
-        {
-            Scheduled? match = events.FirstOrDefault(evt => evt.Handle == handle && !evt.Consumed);
-            if (match is null)
-            {
-                return false;
-            }
-
-            match.Consumed = true;
-            return true;
-        }
-
-        public void Advance(Cycle delta)
-        {
-            if (delta == 0)
-            {
-                return;
-            }
-
-            ulong target = now + delta;
-            DispatchUntil(target);
-            now = target;
-        }
-
-        public void DispatchDue() => DispatchUntil(now);
-
-        public Cycle? PeekNextDue()
-        {
-            Scheduled? next = FindNext(ulong.MaxValue);
-            return next is null ? null : next.Due;
-        }
-
-        public bool JumpToNextEventAndDispatch()
-        {
-            Scheduled? next = FindNext(ulong.MaxValue);
-            if (next is null)
-            {
-                return false;
-            }
-
-            if (next.Due > now)
-            {
-                now = next.Due;
-            }
-
-            DispatchUntil(now);
-            return true;
-        }
-
-        public void FlushPending(bool keepDeferredWork = true)
-        {
-            foreach (Scheduled evt in events)
-            {
-                if (!evt.Consumed && (!keepDeferredWork || evt.Kind != ScheduledEventKind.DeferredWork))
-                {
-                    evt.Consumed = true;
-                }
-            }
-        }
-
-        public void Reset()
-        {
-            events.Clear();
-            now = 0;
-        }
-
-        private void DispatchUntil(ulong target)
-        {
-            while (FindNext(target) is Scheduled next)
-            {
-                next.Consumed = true;
-                if (next.Due > now)
-                {
-                    now = next.Due;
-                }
-
-                next.Callback(null!);
-            }
-        }
-
-        private Scheduled? FindNext(ulong target)
-        {
-            Scheduled? next = null;
-            foreach (Scheduled evt in events)
-            {
-                if (evt.Consumed || evt.Due > target)
-                {
-                    continue;
-                }
-
-                if (next is null
-                    || evt.Due < next.Due
-                    || (evt.Due == next.Due && evt.Priority < next.Priority)
-                    || (evt.Due == next.Due && evt.Priority == next.Priority && evt.Handle.Id < next.Handle.Id))
-                {
-                    next = evt;
-                }
-            }
-
-            return next;
-        }
-
-        private sealed class Scheduled(EventHandle handle, ulong due, ScheduledEventKind kind, int priority, Action<IEventContext> callback)
-        {
-            public EventHandle Handle { get; } = handle;
-
-            public ulong Due { get; } = due;
-
-            public ScheduledEventKind Kind { get; } = kind;
-
-            public int Priority { get; } = priority;
-
-            public Action<IEventContext> Callback { get; } = callback;
-
-            public bool Consumed { get; set; }
         }
     }
 }

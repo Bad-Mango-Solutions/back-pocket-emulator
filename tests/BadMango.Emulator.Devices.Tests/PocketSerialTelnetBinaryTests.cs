@@ -27,13 +27,16 @@ public sealed class PocketSerialTelnetBinaryTests
         TelnetIac, TelnetDo, 0x00,
     ];
 
+    private PocketSerialLiveCard? live;
+
     /// <summary>
     /// Verifies a telnet listener offers BINARY, accepts the peer ack, and keeps IAC escaping.
     /// </summary>
     [Test]
     public void Listener_OffersBinaryAndKeepsIacEscaping()
     {
-        using PocketSerialCard card = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: false));
+        using PocketSerialLiveCard session = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: false));
+        PocketSerialCard card = session.Card;
         using TcpClient client = ConnectListener(card);
         NetworkStream stream = client.GetStream();
 
@@ -53,7 +56,8 @@ public sealed class PocketSerialTelnetBinaryTests
     {
         PocketSerialConfig config = ListenerConfig(mode: "telnet");
         config.Transport.Mode = null;
-        using PocketSerialCard card = StartListener(config);
+        using PocketSerialLiveCard session = StartListener(config);
+        PocketSerialCard card = session.Card;
         using TcpClient client = ConnectListener(card);
         Assert.That(ReadBytes(client.GetStream(), 6), Is.EqualTo(BinaryOffer));
     }
@@ -64,7 +68,8 @@ public sealed class PocketSerialTelnetBinaryTests
     [Test]
     public void Listener_InboundBinary_BypassesCrFilters()
     {
-        using PocketSerialCard card = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: true, stripLfAfterCr: true));
+        using PocketSerialLiveCard session = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: true, stripLfAfterCr: true));
+        PocketSerialCard card = session.Card;
         using TcpClient client = ConnectListener(card);
         NetworkStream stream = client.GetStream();
         Assert.That(ReadBytes(stream, 6), Is.EqualTo(BinaryOffer));
@@ -84,7 +89,8 @@ public sealed class PocketSerialTelnetBinaryTests
     [Test]
     public void Listener_InboundBinaryOff_RestoresCrFilters()
     {
-        using PocketSerialCard card = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: true));
+        using PocketSerialLiveCard session = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: true));
+        PocketSerialCard card = session.Card;
         using TcpClient client = ConnectListener(card);
         NetworkStream stream = client.GetStream();
         Assert.That(ReadBytes(stream, 6), Is.EqualTo(BinaryOffer));
@@ -103,7 +109,8 @@ public sealed class PocketSerialTelnetBinaryTests
     [Test]
     public void Listener_RefusedBinary_KeepsNvtFilters()
     {
-        using PocketSerialCard card = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: true));
+        using PocketSerialLiveCard session = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: true));
+        PocketSerialCard card = session.Card;
         using TcpClient client = ConnectListener(card);
         NetworkStream stream = client.GetStream();
         Assert.That(ReadBytes(stream, 6), Is.EqualTo(BinaryOffer));
@@ -118,7 +125,8 @@ public sealed class PocketSerialTelnetBinaryTests
     [Test]
     public void Listener_NewConnection_StartsInNvtMode()
     {
-        using PocketSerialCard card = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: true));
+        using PocketSerialLiveCard session = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: true));
+        PocketSerialCard card = session.Card;
         using (TcpClient first = ConnectListener(card))
         {
             NetworkStream stream = first.GetStream();
@@ -141,7 +149,8 @@ public sealed class PocketSerialTelnetBinaryTests
     [Test]
     public void Listener_ReplyQueueOverflow_ClosesConnection()
     {
-        using PocketSerialCard card = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: false));
+        using PocketSerialLiveCard session = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: false));
+        PocketSerialCard card = session.Card;
         using TcpClient client = ConnectListener(card, receiveBufferSize: 1024);
         NetworkStream stream = client.GetStream();
 
@@ -176,7 +185,8 @@ public sealed class PocketSerialTelnetBinaryTests
     [Test]
     public void Listener_PeerWillAfterRefusal_RepliesDo()
     {
-        using PocketSerialCard card = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: true));
+        using PocketSerialLiveCard session = StartListener(ListenerConfig(mode: "telnet", stripNullAfterCr: true));
+        PocketSerialCard card = session.Card;
         using TcpClient client = ConnectListener(card);
         NetworkStream stream = client.GetStream();
         Assert.That(ReadBytes(stream, 6), Is.EqualTo(BinaryOffer));
@@ -191,7 +201,8 @@ public sealed class PocketSerialTelnetBinaryTests
     [Test]
     public void Listener_RawMode_DoesNotOfferBinary()
     {
-        using PocketSerialCard card = StartListener(ListenerConfig(mode: "raw"));
+        using PocketSerialLiveCard session = StartListener(ListenerConfig(mode: "raw"));
+        PocketSerialCard card = session.Card;
         using TcpClient client = ConnectListener(card);
         NetworkStream stream = client.GetStream();
         WriteAll(stream, [0x41]);
@@ -206,7 +217,8 @@ public sealed class PocketSerialTelnetBinaryTests
     public void Client_OffersBinaryAndBypassesCrFilters()
     {
         using var server = StartServer(out int port);
-        using PocketSerialCard card = StartClient(ClientConfig(port, "telnet", stripNullAfterCr: true));
+        using PocketSerialLiveCard session = StartClient(ClientConfig(port, "telnet", stripNullAfterCr: true));
+        PocketSerialCard card = session.Card;
         using TcpClient peer = Accept(server);
         NetworkStream stream = peer.GetStream();
         Assert.That(ReadBytes(stream, 6), Is.EqualTo(BinaryOffer));
@@ -223,7 +235,8 @@ public sealed class PocketSerialTelnetBinaryTests
     [Test]
     public void Hayes_OffersBinaryOnlyAfterConnect()
     {
-        using PocketSerialCard card = StartHayes(HayesConfig(mode: "telnet"));
+        using PocketSerialLiveCard session = StartHayes(HayesConfig(mode: "telnet"));
+        PocketSerialCard card = session.Card;
         DisableEcho(card);
         using var caller = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
         caller.Connect("127.0.0.1", BoundHayesPort(card));
@@ -262,7 +275,8 @@ public sealed class PocketSerialTelnetBinaryTests
     public void Hayes_Dial_OffersBinaryAfterConnect()
     {
         using var server = StartServer(out int port);
-        using PocketSerialCard card = StartHayes(HayesConfig(mode: "telnet"));
+        using PocketSerialLiveCard session = StartHayes(HayesConfig(mode: "telnet"));
+        PocketSerialCard card = session.Card;
         DisableEcho(card);
         SendAt(card, $"ATDT127.0.0.1:{port}");
         using TcpClient peer = Accept(server);
@@ -270,30 +284,33 @@ public sealed class PocketSerialTelnetBinaryTests
         Assert.That(ReadBytes(peer.GetStream(), 6), Is.EqualTo(BinaryOffer));
     }
 
-    private static PocketSerialCard StartListener(PocketSerialConfig config)
+    private PocketSerialLiveCard StartListener(PocketSerialConfig config)
     {
-        var card = new PocketSerialCard(config);
-        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-        Assert.That(((TcpListenerSerialTransport)card.Transport).BoundPort, Is.GreaterThan(0));
-        return card;
+        live = PocketSerialLiveCard.Start(config);
+        live.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        live.Context.Pump();
+        Assert.That(((TcpListenerSerialTransport)live.Card.Transport).BoundPort, Is.GreaterThan(0));
+        return live;
     }
 
-    private static PocketSerialCard StartClient(PocketSerialConfig config)
+    private PocketSerialLiveCard StartClient(PocketSerialConfig config)
     {
-        var card = new PocketSerialCard(config);
-        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-        return card;
+        live = PocketSerialLiveCard.Start(config);
+        live.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        live.Context.Pump();
+        return live;
     }
 
-    private static PocketSerialCard StartHayes(PocketSerialConfig config)
+    private PocketSerialLiveCard StartHayes(PocketSerialConfig config)
     {
-        var card = new PocketSerialCard(config);
-        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-        Assert.That(BoundHayesPort(card), Is.GreaterThan(0));
-        return card;
+        live = PocketSerialLiveCard.Start(config);
+        live.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        live.Context.Pump();
+        Assert.That(BoundHayesPort(live.Card), Is.GreaterThan(0));
+        return live;
     }
 
-    private static TcpClient ConnectListener(PocketSerialCard card, int? receiveBufferSize = null)
+    private TcpClient ConnectListener(PocketSerialCard card, int? receiveBufferSize = null)
     {
         var client = new TcpClient
         {
@@ -322,7 +339,7 @@ public sealed class PocketSerialTelnetBinaryTests
         return client;
     }
 
-    private static TcpListener StartServer(out int port)
+    private TcpListener StartServer(out int port)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -330,7 +347,7 @@ public sealed class PocketSerialTelnetBinaryTests
         return listener;
     }
 
-    private static TcpClient Accept(TcpListener listener)
+    private TcpClient Accept(TcpListener listener)
     {
         TcpClient? accepted = null;
         WaitUntil(() =>
@@ -348,16 +365,16 @@ public sealed class PocketSerialTelnetBinaryTests
         return accepted!;
     }
 
-    private static int BoundHayesPort(PocketSerialCard card)
+    private int BoundHayesPort(PocketSerialCard card)
         => ((HayesSerialTransport)card.Transport).BoundListenPort;
 
-    private static void DisableEcho(PocketSerialCard card)
+    private void DisableEcho(PocketSerialCard card)
     {
         SendAt(card, "ATE0");
         ReadGuestText(card, "OK");
     }
 
-    private static void SendAt(PocketSerialCard card, string command)
+    private void SendAt(PocketSerialCard card, string command)
     {
         foreach (char ch in command)
         {
@@ -367,16 +384,18 @@ public sealed class PocketSerialTelnetBinaryTests
         WriteGuestByte(card, 0x0D);
     }
 
-    private static string ReadGuestText(PocketSerialCard card, string token)
+    private string ReadGuestText(PocketSerialCard card, string token)
     {
         var builder = new StringBuilder();
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
+            live?.Context.PumpLive(card);
             while ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
             {
                 builder.Append((char)card.Acia.ReadData(sideEffectFree: false));
                 card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+                live?.Context.PumpLive(card);
             }
 
             if (builder.ToString().Contains(token, StringComparison.Ordinal))
@@ -391,13 +410,13 @@ public sealed class PocketSerialTelnetBinaryTests
         return builder.ToString();
     }
 
-    private static void WriteAll(NetworkStream stream, byte[] bytes)
+    private void WriteAll(NetworkStream stream, byte[] bytes)
     {
         stream.Write(bytes, 0, bytes.Length);
         stream.Flush();
     }
 
-    private static byte[] ReadBytes(NetworkStream stream, int count)
+    private byte[] ReadBytes(NetworkStream stream, int count)
     {
         byte[] buffer = new byte[count];
         int offset = 0;
@@ -413,7 +432,7 @@ public sealed class PocketSerialTelnetBinaryTests
         return buffer;
     }
 
-    private static byte[] ReadGuestBytes(PocketSerialCard card, int count)
+    private byte[] ReadGuestBytes(PocketSerialCard card, int count)
     {
         byte[] buffer = new byte[count];
         for (int i = 0; i < count; i++)
@@ -426,17 +445,20 @@ public sealed class PocketSerialTelnetBinaryTests
         return buffer;
     }
 
-    private static void WriteGuestByte(PocketSerialCard card, byte value)
+    private void WriteGuestByte(PocketSerialCard card, byte value)
     {
         WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
         card.Acia.WriteData(value, sideEffectFree: false);
+        live?.Context.Pump();
+        live?.Context.AdvanceTransmit(card);
+        live?.Context.Pump();
         WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
     }
 
-    private static int HoldingCount(PocketSerialCard card)
+    private int HoldingCount(PocketSerialCard card)
         => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0 ? 1 : 0;
 
-    private static void DrainUntilClosed(TcpClient client)
+    private void DrainUntilClosed(TcpClient client)
     {
         client.ReceiveTimeout = 2000;
         NetworkStream stream = client.GetStream();
@@ -460,11 +482,12 @@ public sealed class PocketSerialTelnetBinaryTests
         }
     }
 
-    private static void WaitUntil(Func<bool> condition)
+    private void WaitUntil(Func<bool> condition)
     {
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
+            live?.Context.PumpLive(live.Card);
             if (condition())
             {
                 return;
@@ -476,7 +499,7 @@ public sealed class PocketSerialTelnetBinaryTests
         Assert.Fail("Timed out waiting for the telnet BINARY condition.");
     }
 
-    private static PocketSerialConfig ListenerConfig(
+    private PocketSerialConfig ListenerConfig(
         string mode,
         bool? stripNullAfterCr = null,
         bool? stripLfAfterCr = null)
@@ -493,7 +516,7 @@ public sealed class PocketSerialTelnetBinaryTests
             },
         };
 
-    private static PocketSerialConfig ClientConfig(int port, string mode, bool? stripNullAfterCr = null)
+    private PocketSerialConfig ClientConfig(int port, string mode, bool? stripNullAfterCr = null)
         => new()
         {
             Transport = new PocketSerialConfig.PocketSerialTransportConfig
@@ -506,7 +529,7 @@ public sealed class PocketSerialTelnetBinaryTests
             },
         };
 
-    private static PocketSerialConfig HayesConfig(string mode)
+    private PocketSerialConfig HayesConfig(string mode)
         => new()
         {
             Transport = new PocketSerialConfig.PocketSerialTransportConfig
