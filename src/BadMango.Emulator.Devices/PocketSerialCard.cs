@@ -105,9 +105,9 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private bool receiveShifterBusy;
     private bool deliveringTransmit;
     private bool receiveBackpressure;
+    private bool receiveSenderWaiting;
     private bool transportStarted;
-    private int pendingReceiveCount;
-    private int receiveFifoCount;
+    private int receiveOccupancy;
     private bool commandModeProtection;
     private bool applyingPolicyLines;
     private bool disposed;
@@ -391,7 +391,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         {
             lock (mailboxGate)
             {
-                return receiveFifoCount + pendingReceiveCount;
+                return receiveOccupancy;
             }
         }
     }
@@ -403,7 +403,13 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         {
             lock (mailboxGate)
             {
-                return OccupiedReceiveBytes() < config.ReceiveBufferBytes;
+                bool canAccept = OccupiedReceiveBytes() < config.ReceiveBufferBytes;
+                if (!canAccept)
+                {
+                    receiveSenderWaiting = true;
+                }
+
+                return canAccept;
             }
         }
     }
@@ -679,7 +685,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
                 pendingHostWork.Enqueue(new PocketSerialHostWork(
                     PocketSerialHostWorkKind.Receive,
                     Received: new SerialReceivedByte(value, parityError, framingError, breakCondition)));
-                pendingReceiveCount++;
+                receiveOccupancy++;
+            }
+            else
+            {
+                receiveSenderWaiting = true;
             }
         }
 
@@ -857,7 +867,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
                 pendingHostWork.Enqueue(new PocketSerialHostWork(
                     PocketSerialHostWorkKind.Receive,
                     Received: new SerialReceivedByte(value, parityError, framingError)));
-                pendingReceiveCount++;
+                receiveOccupancy++;
+            }
+            else
+            {
+                receiveSenderWaiting = true;
             }
         }
 
@@ -887,7 +901,16 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     {
         lock (mailboxGate)
         {
-            byte[] snapshot = new byte[receiveFifoCount + pendingReceiveCount];
+            int pendingReceives = 0;
+            foreach (PocketSerialHostWork work in pendingHostWork)
+            {
+                if (work.Kind == PocketSerialHostWorkKind.Receive)
+                {
+                    pendingReceives++;
+                }
+            }
+
+            byte[] snapshot = new byte[receiveFifo.Count + pendingReceives];
             int index = 0;
             foreach (SerialReceivedByte item in receiveFifo)
             {
@@ -1088,8 +1111,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         lock (mailboxGate)
         {
             pendingHostWork.Clear();
-            pendingReceiveCount = 0;
-            receiveFifoCount = 0;
+            receiveOccupancy = 0;
             drainPosted = false;
         }
 
@@ -1851,18 +1873,6 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         foreach (PocketSerialHostWork item in work)
         {
             ApplyHostWork(item);
-            if (item.Kind == PocketSerialHostWorkKind.Receive)
-            {
-                lock (mailboxGate)
-                {
-                    if (pendingReceiveCount > 0)
-                    {
-                        pendingReceiveCount--;
-                    }
-
-                    receiveFifoCount = receiveFifo.Count;
-                }
-            }
         }
 
         PublishBackpressureIfChanged();
@@ -2072,7 +2082,10 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
                 if (receiveFifo.Count < config.ReceiveBufferBytes)
                 {
                     receiveFifo.Enqueue(work.Received);
-                    SyncReceiveFifoCount();
+                }
+                else
+                {
+                    ReleaseReceiveOccupancy(1);
                 }
 
                 break;
@@ -2103,8 +2116,9 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             return;
         }
 
+        int removed = receiveFifo.Count;
         receiveFifo.Clear();
-        SyncReceiveFifoCount();
+        ReleaseReceiveOccupancy(removed);
         PublishBackpressureIfChanged();
     }
 
@@ -2150,7 +2164,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         }
 
         SerialReceivedByte next = receiveFifo.Dequeue();
-        SyncReceiveFifoCount();
+        ReleaseReceiveOccupancy(1);
         PublishBackpressureIfChanged();
         receiveShifterByte = next;
         receiveShifterBusy = true;
@@ -2235,7 +2249,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             receiveFifo.Enqueue(item);
         }
 
-        SyncReceiveFifoCount();
+        lock (mailboxGate)
+        {
+            receiveOccupancy++;
+        }
+
         PublishBackpressureIfChanged();
     }
 
@@ -2285,31 +2303,56 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     }
 
     private int OccupiedReceiveBytes()
-        => receiveFifoCount + pendingReceiveCount;
+        => receiveOccupancy;
 
-    private void SyncReceiveFifoCount()
+    private void ReleaseReceiveOccupancy(int count)
     {
+        if (count <= 0)
+        {
+            return;
+        }
+
         lock (mailboxGate)
         {
-            receiveFifoCount = receiveFifo.Count;
+            receiveOccupancy = Math.Max(0, receiveOccupancy - count);
         }
     }
 
     private void PublishBackpressureIfChanged()
     {
-        bool canAccept;
+        bool raiseFalse = false;
+        bool raiseTrue = false;
         lock (mailboxGate)
         {
-            canAccept = OccupiedReceiveBytes() < config.ReceiveBufferBytes;
+            bool canAccept = OccupiedReceiveBytes() < config.ReceiveBufferBytes;
+            if (!canAccept)
+            {
+                if (!receiveBackpressure)
+                {
+                    receiveBackpressure = true;
+                    raiseFalse = true;
+                }
+            }
+            else if (receiveSenderWaiting)
+            {
+                receiveSenderWaiting = false;
+                receiveBackpressure = false;
+                raiseTrue = true;
+            }
+            else
+            {
+                receiveBackpressure = false;
+            }
         }
 
-        bool full = !canAccept;
-        if (receiveBackpressure == full)
+        if (raiseFalse)
         {
-            return;
+            ReceiveBackpressureChanged?.Invoke(false);
         }
 
-        receiveBackpressure = full;
-        ReceiveBackpressureChanged?.Invoke(canAccept);
+        if (raiseTrue)
+        {
+            ReceiveBackpressureChanged?.Invoke(true);
+        }
     }
 }

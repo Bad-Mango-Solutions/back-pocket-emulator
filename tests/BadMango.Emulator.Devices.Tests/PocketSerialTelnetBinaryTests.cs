@@ -484,19 +484,8 @@ public sealed class PocketSerialTelnetBinaryTests
 
     private void WaitUntil(Func<bool> condition)
     {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            live?.Context.PumpLive(live.Card);
-            if (condition())
-            {
-                return;
-            }
-
-            Thread.Sleep(10);
-        }
-
-        Assert.Fail("Timed out waiting for the telnet BINARY condition.");
+        Assert.That(live, Is.Not.Null);
+        live!.WaitUntil(condition);
     }
 
     private PocketSerialConfig ListenerConfig(

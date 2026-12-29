@@ -16,10 +16,11 @@ using BadMango.Emulator.Core.Signaling;
 /// </summary>
 internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatcher
 {
+    private const int PumpRoundLimit = 64;
     private readonly ConcurrentQueue<Action> posted = new();
     private readonly ManualScheduler scheduler = new();
     private readonly Dictionary<Type, object> components = [];
-    private readonly int machineThreadId = Environment.CurrentManagedThreadId;
+    private int machineThreadId = Environment.CurrentManagedThreadId;
 
     /// <summary>
     /// Gets the thread ids that ran DeferredWork callbacks.
@@ -62,10 +63,18 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
     /// </summary>
     public void Pump()
     {
-        RunPosted();
-        scheduler.DispatchDue();
-        RunPosted();
-        scheduler.DispatchDue();
+        EnterMachineThread();
+        for (int round = 0; round < PumpRoundLimit; round++)
+        {
+            RunPosted();
+            scheduler.DispatchDue();
+            if (posted.IsEmpty)
+            {
+                return;
+            }
+        }
+
+        Assert.Fail("PocketSerialTestContext.Pump exceeded the posted-work round limit.");
     }
 
     /// <summary>
@@ -73,6 +82,7 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
     /// </summary>
     public void RunPosted()
     {
+        EnterMachineThread();
         while (posted.TryDequeue(out Action? action))
         {
             action();
@@ -83,7 +93,11 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
     /// Advances the manual scheduler by <paramref name="cycles"/>.
     /// </summary>
     /// <param name="cycles">The cycle count to advance.</param>
-    public void Advance(ulong cycles) => scheduler.Advance(cycles);
+    public void Advance(ulong cycles)
+    {
+        EnterMachineThread();
+        scheduler.Advance(cycles);
+    }
 
     /// <summary>
     /// Advances one receive frame on <paramref name="card"/>.
@@ -125,7 +139,11 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
     /// Jumps to the next scheduled event and dispatches it.
     /// </summary>
     /// <returns><see langword="true"/> when an event was dispatched.</returns>
-    public bool JumpToNextEventAndDispatch() => scheduler.JumpToNextEventAndDispatch();
+    public bool JumpToNextEventAndDispatch()
+    {
+        EnterMachineThread();
+        return scheduler.JumpToNextEventAndDispatch();
+    }
 
     /// <summary>
     /// Advances the scheduler by <paramref name="milliseconds"/> of emulated time.
@@ -170,6 +188,9 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
         ArgumentNullException.ThrowIfNull(action);
         posted.Enqueue(action);
     }
+
+    private void EnterMachineThread()
+        => machineThreadId = Environment.CurrentManagedThreadId;
 
     private sealed class ManualScheduler : IScheduler
     {

@@ -345,19 +345,8 @@ public sealed class PocketSerialTcpClientTests
 
     private void WaitUntil(Func<bool> condition)
     {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            live?.Context.PumpLive(live.Card);
-            if (condition())
-            {
-                return;
-            }
-
-            Thread.Sleep(10);
-        }
-
-        Assert.Fail("Timed out waiting for the TCP client condition.");
+        Assert.That(live, Is.Not.Null);
+        live!.WaitUntil(condition);
     }
 
     private PocketSerialConfig ClientConfig(

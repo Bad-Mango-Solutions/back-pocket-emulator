@@ -279,6 +279,59 @@ public sealed class PocketSerialPacingTests
     }
 
     /// <summary>
+    /// Verifies a rejected post still wakes the sender after unchanged line work clocks the buffer empty.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_RejectedPostThenUnchangedLines_WakesSender()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        harness.EnablePort();
+        var changes = new List<bool>();
+        harness.Card.ReceiveBackpressureChanged += changes.Add;
+
+        Assert.That(harness.Card.PostReceive(0x41), Is.True);
+        Assert.That(harness.Card.PostReceive(0x42), Is.False);
+        harness.Card.PostLines(SerialLineState.HoldCarrier);
+        harness.Pump();
+        harness.AdvanceReceive();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(changes, Does.Contain(true));
+            Assert.That(harness.Card.ReceiveCanAccept, Is.True);
+            Assert.That(harness.Card.PostReceive(0x42), Is.True);
+        });
+    }
+
+    /// <summary>
+    /// Verifies one pending receive occupies a single buffer slot before and after drain.
+    /// </summary>
+    [Test]
+    public void ReceiveOccupancy_PendingByte_IsNotDoubleCounted()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 2;
+        using var harness = PacingHarness.Create(config);
+
+        Assert.That(harness.Card.PostReceive(0x51), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(1));
+            Assert.That(harness.Card.ReceiveCanAccept, Is.True);
+        });
+
+        harness.Pump();
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(1));
+            Assert.That(harness.Card.ReceiveCanAccept, Is.True);
+            Assert.That(harness.Card.PostReceive(0x52), Is.True);
+        });
+    }
+
+    /// <summary>
     /// Verifies host posts can fill the FIFO while the scheduler is idle and do not set RDRF.
     /// </summary>
     [Test]

@@ -263,19 +263,8 @@ public sealed class PocketSerialHostSerialPtyTests
 
     private void WaitUntil(Func<bool> condition)
     {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            live?.Context.PumpLive(live.Card);
-            if (condition())
-            {
-                return;
-            }
-
-            Thread.Sleep(10);
-        }
-
-        Assert.Fail("Timed out waiting for the PTY condition.");
+        Assert.That(live, Is.Not.Null);
+        live!.WaitUntil(condition);
     }
 
     private bool TryCreatePair(out int master, out string slavePath)

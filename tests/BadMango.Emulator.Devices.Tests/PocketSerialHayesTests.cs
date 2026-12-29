@@ -36,6 +36,7 @@ public sealed class PocketSerialHayesTests
 
     private readonly StringBuilder pendingGuest = new();
     private PocketSerialLiveCard? live;
+    private bool commandEchoEnabled = true;
 
     /// <summary>
     /// Verifies the built-in factory creates a <c>hayes</c> transport.
@@ -92,7 +93,7 @@ public sealed class PocketSerialHayesTests
     {
         using PocketSerialLiveCard session = StartCard(HayesConfig(cable: "straight-modem"));
         PocketSerialCard card = session.Card;
-        SendAt(card, "ATE0");
+        SendAt(card, "ATE0", drainEcho: false);
         Thread.Sleep(150);
         Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
         Assert.That(card.ReceiveFifoCount, Is.GreaterThan(0));
@@ -475,6 +476,7 @@ public sealed class PocketSerialHayesTests
     private PocketSerialLiveCard StartCard(PocketSerialConfig config)
     {
         pendingGuest.Clear();
+        commandEchoEnabled = true;
         live = PocketSerialLiveCard.Start(config);
         live.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         live.Context.Pump();
@@ -562,16 +564,34 @@ public sealed class PocketSerialHayesTests
         ReadGuestText(card, "OK");
     }
 
-    private void SendAt(PocketSerialCard card, string command)
+    private void SendAt(PocketSerialCard card, string command, bool? drainEcho = null)
     {
+        bool waitForEcho = drainEcho ?? commandEchoEnabled;
         foreach (char ch in command)
         {
             WriteGuestByte(card, (byte)ch);
-            DrainOneEcho(card);
+            if (waitForEcho)
+            {
+                DrainOneEcho(card);
+            }
         }
 
         WriteGuestByte(card, 0x0D);
-        DrainOneEcho(card);
+        if (waitForEcho)
+        {
+            DrainOneEcho(card);
+        }
+
+        if (command.Contains("ATE0", StringComparison.OrdinalIgnoreCase))
+        {
+            commandEchoEnabled = false;
+        }
+
+        if (command.Contains("ATE1", StringComparison.OrdinalIgnoreCase)
+            || command.Equals("ATZ", StringComparison.OrdinalIgnoreCase))
+        {
+            commandEchoEnabled = true;
+        }
     }
 
     private void DrainOneEcho(PocketSerialCard card)
@@ -589,6 +609,8 @@ public sealed class PocketSerialHayesTests
 
             Thread.Sleep(5);
         }
+
+        Assert.Fail("Timed out waiting for the Hayes echo byte.");
     }
 
     private string ReadGuestText(PocketSerialCard card, string token)
@@ -751,19 +773,8 @@ public sealed class PocketSerialHayesTests
 
     private void WaitUntil(Func<bool> condition)
     {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            live?.Context.PumpLive(live.Card);
-            if (condition())
-            {
-                return;
-            }
-
-            Thread.Sleep(10);
-        }
-
-        Assert.Fail("Timed out waiting for the Hayes condition.");
+        Assert.That(live, Is.Not.Null);
+        live!.WaitUntil(condition);
     }
 
     private PocketSerialConfig HayesConfig(
