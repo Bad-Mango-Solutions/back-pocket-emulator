@@ -497,6 +497,21 @@ public sealed class DebugOutputRenderer : IDebugOutputRenderer
         output.WriteLine(text);
     }
 
+    /// <inheritdoc/>
+    public void WriteSerial(TextWriter output, SerialCommandPayload payload, string text, bool forceJson = false)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(text);
+        if (forceJson || this.JsonOutput)
+        {
+            this.WriteEnvelope(output, payload, DebugSessionJsonContext.Default.DebugEnvelopeSerialCommandPayload);
+            return;
+        }
+
+        output.Write(text);
+    }
+
     private void WriteEnvelope<T>(TextWriter output, T payload, JsonTypeInfo<DebugEnvelope<T>> typeInfo)
     {
         var envelope = new DebugEnvelope<T>(payload, this.clock(), null);

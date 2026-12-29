@@ -183,4 +183,16 @@ public interface IDebugOutputRenderer
     /// <param name="receipt">Whether trace is on, the range, and the ring.</param>
     /// <param name="text">The human-readable listing used when JSON is off.</param>
     void WriteMapTrace(TextWriter output, MapTraceReceipt receipt, string text);
+
+    /// <summary>
+    /// Writes a PocketSerial <c>serial</c> command result.
+    /// </summary>
+    /// <param name="output">The writer that receives the result.</param>
+    /// <param name="payload">The serial command payload.</param>
+    /// <param name="text">The human-readable listing used when JSON is off.</param>
+    /// <param name="forceJson">
+    /// When <see langword="true"/>, write the envelope even if <see cref="JsonOutput"/> is false.
+    /// <c>serial ... --json</c> uses this.
+    /// </param>
+    void WriteSerial(TextWriter output, SerialCommandPayload payload, string text, bool forceJson = false);
 }

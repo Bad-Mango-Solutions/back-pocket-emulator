@@ -255,6 +255,11 @@ public sealed class Acia6551
     public bool TransmitHoldingFull => transmitHoldingFull;
 
     /// <summary>
+    /// Gets the byte currently in the transmit holding register.
+    /// </summary>
+    public byte TransmitHoldingByte => transmitHolding;
+
+    /// <summary>
     /// Gets a value indicating whether the receive holding register is occupied.
     /// </summary>
     public bool ReceiveHoldingFull => receiveFull;

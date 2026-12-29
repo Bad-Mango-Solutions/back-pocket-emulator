@@ -88,6 +88,21 @@ using System.Text.Json.Serialization;
 [JsonSerializable(typeof(DiskHeaderRepairPayload))]
 [JsonSerializable(typeof(DebugEnvelope<DiskHeaderCheckPayload>))]
 [JsonSerializable(typeof(DebugEnvelope<DiskHeaderRepairPayload>))]
+[JsonSerializable(typeof(SerialTraceEntryPayload))]
+[JsonSerializable(typeof(IReadOnlyList<SerialTraceEntryPayload>))]
+[JsonSerializable(typeof(SerialCardStatusPayload))]
+[JsonSerializable(typeof(IReadOnlyList<SerialCardStatusPayload>))]
+[JsonSerializable(typeof(SerialCardLinesPayload))]
+[JsonSerializable(typeof(IReadOnlyList<SerialCardLinesPayload>))]
+[JsonSerializable(typeof(SerialCardBuffersPayload))]
+[JsonSerializable(typeof(IReadOnlyList<SerialCardBuffersPayload>))]
+[JsonSerializable(typeof(SerialInjectPayload))]
+[JsonSerializable(typeof(SerialLineActionPayload))]
+[JsonSerializable(typeof(SerialCardTracePayload))]
+[JsonSerializable(typeof(IReadOnlyList<SerialCardTracePayload>))]
+[JsonSerializable(typeof(IReadOnlyList<byte>))]
+[JsonSerializable(typeof(SerialCommandPayload))]
+[JsonSerializable(typeof(DebugEnvelope<SerialCommandPayload>))]
 public partial class DebugSessionJsonContext : JsonSerializerContext
 {
 }
