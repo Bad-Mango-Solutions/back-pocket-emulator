@@ -64,11 +64,11 @@ public sealed class TcpSerialSessionManagerTests
 
     private sealed class ClosingOwner : ITcpSerialSessionOwner
     {
-        private readonly bool notifyDisconnect;
+        private readonly bool closeNotifiesDisconnect;
 
-        public ClosingOwner(bool notifyDisconnect)
+        public ClosingOwner(bool closeNotifiesDisconnect)
         {
-            this.notifyDisconnect = notifyDisconnect;
+            this.closeNotifiesDisconnect = closeNotifiesDisconnect;
         }
 
         public TcpSerialSessionManager? Manager { get; set; }
@@ -95,11 +95,11 @@ public sealed class TcpSerialSessionManagerTests
         {
             Announcements.Add("up");
             ClosedSession = Manager!.Session;
-            Manager.CloseSession(ClosedSession!, notifyDisconnect, reason: "announce-close");
+            Manager.CloseSession(ClosedSession!, closeNotifiesDisconnect, reason: "announce-close");
         }
 
         public void AnnounceDisconnect() => Announcements.Add("disconnect");
 
-        public bool ShouldAnnounceDisconnect(bool shouldNotifyDisconnect) => shouldNotifyDisconnect;
+        public bool ShouldAnnounceDisconnect(bool notifyDisconnect) => notifyDisconnect;
     }
 }
