@@ -556,7 +556,7 @@ public sealed class Acia6551Tests
         Assert.That(entered.Wait(TimeSpan.FromSeconds(2)), Is.True);
 
         Exception? secondError = null;
-        var secondDone = new ManualResetEventSlim(false);
+        using var secondDone = new ManualResetEventSlim(false);
         var second = new Thread(() =>
         {
             try
@@ -578,6 +578,7 @@ public sealed class Acia6551Tests
 
         second.Start();
         Assert.That(secondDone.Wait(TimeSpan.FromSeconds(2)), Is.True, "The second ACIA caller blocked while a handler was open.");
+        Assert.That(second.Join(TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(secondError, Is.Null);
         lock (order)
         {
