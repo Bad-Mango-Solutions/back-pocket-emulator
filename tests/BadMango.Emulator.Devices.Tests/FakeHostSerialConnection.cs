@@ -157,7 +157,7 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(Math.Max(1, timeoutMs));
         while (count < buffer.Length && DateTime.UtcNow < deadline)
         {
-            if (!open)
+            if (!IsOpen)
             {
                 return count > 0 ? count : -1;
             }
@@ -187,7 +187,7 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
             throw new IOException("The synthetic port is closed.");
         }
 
-        while (BlockWrites && open)
+        while (BlockWrites && IsOpen)
         {
             Thread.Sleep(5);
         }

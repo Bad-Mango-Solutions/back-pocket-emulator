@@ -302,6 +302,55 @@ public sealed class PocketSerialHostSerialTests
     }
 
     /// <summary>
+    /// Verifies a full receive FIFO keeps unread host bytes until the guest drains them.
+    /// </summary>
+    [Test]
+    public void ReceiveFifo_WhenFull_PreservesUnreadHostBytes()
+    {
+        var backend = new FakeHostSerialBackend();
+        FakeHostSerialConnection port = backend.AddExisting("/dev/fake-fifo", reportsModemLines: true);
+        PocketSerialConfig config = HostConfig("/dev/fake-fifo");
+        config.ReceiveBufferBytes = 4;
+        using PocketSerialCard card = StartCard(config, backend);
+        EnablePort(card);
+        port.EnqueueInbound(0x01, 0x02, 0x03, 0x04, 0x05, 0x06);
+        Assert.That(ReadGuestBytes(card, 6), Is.EqualTo(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06 }));
+    }
+
+    /// <summary>
+    /// Verifies fallback host-serial restores session lines after reset.
+    /// </summary>
+    [Test]
+    public void FallbackReset_KeepsPortOpenSessionLines()
+    {
+        var backend = new FakeHostSerialBackend();
+        backend.AddExisting("/dev/pts/reset", reportsModemLines: false);
+        using PocketSerialCard card = StartCard(HostConfig("/dev/pts/reset"), backend);
+        WaitUntil(() => card.ModemDcdAsserted);
+        card.OnResetAsserted(new BadMango.Emulator.Core.Cycle(0));
+        Assert.That(card.ModemDcdAsserted, Is.True);
+        Assert.That(card.ModemDsrAsserted, Is.True);
+    }
+
+    /// <summary>
+    /// Verifies an unrelated line override does not drop hardware DCD or FIFO bytes.
+    /// </summary>
+    [Test]
+    public void HardwareOverride_UnrelatedLine_KeepsCarrierAndFifo()
+    {
+        var backend = new FakeHostSerialBackend();
+        FakeHostSerialConnection port = backend.AddExisting("/dev/fake-fifo-dcd", reportsModemLines: true);
+        using PocketSerialCard card = StartCard(HostConfig("/dev/fake-fifo-dcd"), backend);
+        EnablePort(card);
+        port.EnqueueInbound(0x77);
+        WaitUntil(() => card.ReceiveFifoCount == 1 || (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0);
+        card.OverrideModemLine(PocketSerialModemLine.Cts, asserted: false);
+        card.ReleaseLineOverrides();
+        Assert.That(card.ModemDcdAsserted, Is.True);
+        Assert.That(ReadGuestBytes(card, 1), Is.EqualTo(new byte[] { 0x77 }));
+    }
+
+    /// <summary>
     /// Verifies dispose releases the connection and is idempotent.
     /// </summary>
     [Test]

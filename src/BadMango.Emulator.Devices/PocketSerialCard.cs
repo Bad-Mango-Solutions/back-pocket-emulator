@@ -1497,8 +1497,17 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         receiveShifterBusy = false;
         pendingEchoes.Clear();
         ApplyMappedLines();
-        transport.ApplyIdleLines();
-        linePolicy.ResetToIdle(clearOverrides: false);
+        if (string.Equals(transport.Kind, "host-serial", StringComparison.OrdinalIgnoreCase))
+        {
+            linePolicy.ResetToIdle(clearOverrides: false);
+            transport.ApplyIdleLines();
+        }
+        else
+        {
+            transport.ApplyIdleLines();
+            linePolicy.ResetToIdle(clearOverrides: false);
+        }
+
         RestorePostedHostSerialLines();
         NotifyGuestFraming();
         TryStartReceiveFrame();
@@ -2019,6 +2028,13 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         applyingPolicyLines = true;
         try
         {
+            if (string.Equals(transport.Kind, "host-serial", StringComparison.OrdinalIgnoreCase)
+                && postedTransportLines is { } hardwareLines)
+            {
+                ApplyModemSideLines(hardwareLines);
+                return;
+            }
+
             PocketSerialPolicyLines policyLines = linePolicy.EffectiveLines;
             bool previousDcd = modemLines.Dcd;
             modemLines = modemLines with

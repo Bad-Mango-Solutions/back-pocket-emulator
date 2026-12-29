@@ -15,6 +15,7 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
 {
     private readonly SerialPort port;
     private readonly int ioctlFd;
+    private readonly nint windowsModemHandle;
     private readonly Lock errorGate = new();
     private HostSerialReceiveError pendingError;
     private bool disposed;
@@ -34,12 +35,17 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
             RtsEnable = false,
             ReadTimeout = 50,
             WriteTimeout = 500,
+            ParityReplace = 0,
         };
         port.ErrorReceived += OnErrorReceived;
+        port.PinChanged += OnPinChanged;
         port.Open();
         ReportsModemLines = ProbeModemLines();
         ioctlFd = OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
             ? UnixSerialNative.TryOpenForIoctl(path)
+            : -1;
+        windowsModemHandle = OperatingSystem.IsWindows()
+            ? WindowsSerialNative.TryOpen(path)
             : -1;
     }
 
@@ -125,6 +131,11 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
             if (ioctlFd >= 0 && UnixSerialNative.TryReadModemBits(ioctlFd, out HostSerialModemLines ioctlLines))
             {
                 ring = ioctlLines.Ri;
+                ringAvailable = true;
+            }
+            else if (windowsModemHandle >= 0 && WindowsSerialNative.TryReadRing(windowsModemHandle, out bool windowsRing))
+            {
+                ring = windowsRing;
                 ringAvailable = true;
             }
 
@@ -229,6 +240,7 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
 
         disposed = true;
         port.ErrorReceived -= OnErrorReceived;
+        port.PinChanged -= OnPinChanged;
         try
         {
             if (port.IsOpen)
@@ -247,6 +259,7 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
 
         port.Dispose();
         UnixSerialNative.CloseFd(ioctlFd);
+        WindowsSerialNative.Close(windowsModemHandle);
     }
 
     private static Parity ToParity(AciaParityMode parity)
@@ -298,6 +311,19 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
                 SerialError.Frame => pendingError with { FramingError = true },
                 _ => pendingError,
             };
+        }
+    }
+
+    private void OnPinChanged(object sender, SerialPinChangedEventArgs e)
+    {
+        if (e.EventType != SerialPinChange.Break)
+        {
+            return;
+        }
+
+        lock (errorGate)
+        {
+            pendingError = pendingError with { BreakCondition = true };
         }
     }
 }

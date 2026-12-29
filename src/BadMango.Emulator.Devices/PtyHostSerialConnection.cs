@@ -53,7 +53,15 @@ internal sealed class PtyHostSerialConnection : IHostSerialConnection
             return -1;
         }
 
-        if (!UnixSerialNative.PollReadable(masterFd, timeoutMs < 1 ? 1 : timeoutMs))
+        int waitMs = timeoutMs < 1 ? 1 : timeoutMs;
+        UnixPollResult poll = UnixSerialNative.PollReadable(masterFd, waitMs);
+        if (poll == UnixPollResult.Hangup)
+        {
+            Thread.Sleep(waitMs);
+            return IsOpen ? 0 : -1;
+        }
+
+        if (poll != UnixPollResult.Readable)
         {
             return IsOpen ? 0 : -1;
         }
@@ -83,7 +91,7 @@ internal sealed class PtyHostSerialConnection : IHostSerialConnection
 
         try
         {
-            UnixSerialNative.WriteFd(masterFd, buffer);
+            UnixSerialNative.WriteFd(masterFd, buffer, () => IsOpen);
         }
         catch (IOException)
         {

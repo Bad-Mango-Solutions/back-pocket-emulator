@@ -30,6 +30,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     private readonly int? hostBaud;
     private readonly bool honorRts;
     private readonly Queue<byte> transmitQueue = new();
+    private readonly Queue<PendingReceive> pendingReceive = new();
     private readonly ManualResetEventSlim resumeEvent = new(false);
     private ISerialTransportHost? host;
     private IHostSerialConnection? connection;
@@ -172,16 +173,14 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         IHostSerialConnection? current;
         bool hardware;
         HostSerialModemLines lines;
-        bool connected;
         lock (gate)
         {
             current = connection;
             hardware = hardwareLines;
             lines = lastHardwareLines;
-            connected = current is { IsOpen: true };
         }
 
-        if (!connected)
+        if (current is not { IsOpen: true })
         {
             PostDisconnectedLines(hardware);
             return;
@@ -189,7 +188,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
         if (hardware)
         {
-            if (current is not null && current.TryReadLines(out HostSerialModemLines fresh))
+            if (current.TryReadLines(out HostSerialModemLines fresh))
             {
                 lines = fresh;
                 lock (gate)
@@ -403,12 +402,23 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
             if (current is null || !current.IsOpen)
             {
+                if (!token.IsCancellationRequested)
+                {
+                    LoseDevice(reason: "device-removed");
+                }
+
                 return;
             }
 
             if (hardware)
             {
                 PublishHardwareLines(current);
+            }
+
+            if (!FlushPendingReceive(token) || HasPendingReceive())
+            {
+                WaitForSignal(token);
+                continue;
             }
 
             if (!CanRead())
@@ -445,10 +455,12 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
             if (read == 0)
             {
+                PostPendingBreak(current);
                 continue;
             }
 
-            PostReceivedBytes(current, buffer.AsSpan(0, read));
+            QueueReceivedBytes(current, buffer.AsSpan(0, read));
+            FlushPendingReceive(token);
         }
     }
 
@@ -464,6 +476,11 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
                 current = connection;
                 if (current is not { IsOpen: true })
                 {
+                    if (!token.IsCancellationRequested)
+                    {
+                        LoseDevice(reason: "device-removed");
+                    }
+
                     return;
                 }
 
@@ -505,25 +522,87 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         }
     }
 
-    private void PostReceivedBytes(IHostSerialConnection current, ReadOnlySpan<byte> buffer)
+    private void QueueReceivedBytes(IHostSerialConnection current, ReadOnlySpan<byte> buffer)
+    {
+        lock (gate)
+        {
+            foreach (byte value in buffer)
+            {
+                pendingReceive.Enqueue(new PendingReceive(value, current.TakeReceiveError()));
+            }
+        }
+    }
+
+    private bool HasPendingReceive()
+    {
+        lock (gate)
+        {
+            return pendingReceive.Count > 0;
+        }
+    }
+
+    private bool FlushPendingReceive(CancellationToken token)
     {
         ISerialTransportHost? currentHost = host;
         if (currentHost is null)
         {
-            return;
+            return false;
         }
 
-        foreach (byte value in buffer)
+        while (!token.IsCancellationRequested)
         {
-            HostSerialReceiveError error = current.TakeReceiveError();
+            PendingReceive next;
+            lock (gate)
+            {
+                if (pendingReceive.Count == 0)
+                {
+                    return true;
+                }
+
+                if (!CanReadUnlocked(currentHost))
+                {
+                    return true;
+                }
+
+                next = pendingReceive.Peek();
+            }
+
             try
             {
-                currentHost.PostReceive(value, error.ParityError, error.FramingError, error.BreakCondition);
+                currentHost.PostReceive(
+                    next.Value,
+                    next.Error.ParityError,
+                    next.Error.FramingError,
+                    next.Error.BreakCondition);
             }
             catch (ObjectDisposedException)
             {
-                return;
+                return false;
             }
+
+            lock (gate)
+            {
+                if (pendingReceive.Count > 0)
+                {
+                    pendingReceive.Dequeue();
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private void PostPendingBreak(IHostSerialConnection current)
+    {
+        HostSerialReceiveError error = current.TakeReceiveError();
+        if (!error.BreakCondition)
+        {
+            return;
+        }
+
+        lock (gate)
+        {
+            pendingReceive.Enqueue(new PendingReceive(0, error));
         }
     }
 
@@ -641,20 +720,25 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     private bool CanRead()
     {
         ISerialTransportHost? currentHost = host;
-        if (currentHost is null || !currentHost.ReceiveCanAccept)
+        if (currentHost is null)
         {
             return false;
         }
 
-        bool hardware;
-        bool rts;
         lock (gate)
         {
-            hardware = hardwareLines;
-            rts = rtsAsserted;
+            return CanReadUnlocked(currentHost);
+        }
+    }
+
+    private bool CanReadUnlocked(ISerialTransportHost currentHost)
+    {
+        if (!currentHost.ReceiveCanAccept)
+        {
+            return false;
         }
 
-        return hardware || !honorRts || rts;
+        return hardwareLines || !honorRts || rtsAsserted;
     }
 
     private void LoseDevice(Exception? error = null, string reason = "io-failed")
@@ -696,6 +780,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             connection = null;
             hardwareLines = false;
             transmitQueue.Clear();
+            pendingReceive.Clear();
             read = readThread;
             write = writeThread;
             readThread = null;
@@ -798,4 +883,6 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             logger.Warning("PocketSerial host-serial thread {Name} did not exit promptly.", thread.Name);
         }
     }
+
+    private readonly record struct PendingReceive(byte Value, HostSerialReceiveError Error);
 }

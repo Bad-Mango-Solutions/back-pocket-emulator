@@ -46,6 +46,11 @@ internal static class UnixSerialNative
     private const int FdCloexec = 1;
     private const int TcsaNow = 0;
     private const short PollIn = 0x0001;
+    private const short PollHup = 0x0010;
+    private const int LinuxEagain = 11;
+    private const int MacEagain = 35;
+    private const int Eintr = 4;
+    private const int Eio = 5;
 
     /// <summary>
     /// Creates a PTY master, unlocks the slave, and returns the master descriptor plus the slave path.
@@ -71,8 +76,12 @@ internal static class UnixSerialNative
             return false;
         }
 
-        nint name = Ptsname(fd);
-        string? path = name == 0 ? null : Marshal.PtrToStringAnsi(name);
+        if (!TryGetPtsName(fd, out string path))
+        {
+            Close(fd);
+            return false;
+        }
+
         if (string.IsNullOrWhiteSpace(path))
         {
             Close(fd);
@@ -169,11 +178,21 @@ internal static class UnixSerialNative
     /// <param name="fd">The descriptor.</param>
     /// <param name="timeoutMs">The wait in milliseconds.</param>
     /// <returns><see langword="true"/> when the descriptor is readable.</returns>
-    public static bool PollReadable(int fd, int timeoutMs)
+    public static UnixPollResult PollReadable(int fd, int timeoutMs)
     {
         PollFd pollFd = new() { Fd = fd, Events = PollIn };
         int result = Poll(ref pollFd, 1, timeoutMs);
-        return result > 0 && (pollFd.Revents & PollIn) != 0;
+        if (result > 0 && (pollFd.Revents & PollIn) != 0)
+        {
+            return UnixPollResult.Readable;
+        }
+
+        if (result > 0 && (pollFd.Revents & PollHup) != 0)
+        {
+            return UnixPollResult.Hangup;
+        }
+
+        return UnixPollResult.Timeout;
     }
 
     /// <summary>
@@ -190,20 +209,40 @@ internal static class UnixSerialNative
     /// </summary>
     /// <param name="fd">The descriptor.</param>
     /// <param name="buffer">The source.</param>
-    public static void WriteFd(int fd, ReadOnlySpan<byte> buffer)
+    /// <param name="isOpen">Returns whether the descriptor is still owned by an open connection.</param>
+    public static void WriteFd(int fd, ReadOnlySpan<byte> buffer, Func<bool> isOpen)
     {
         byte[] copy = buffer.ToArray();
         int offset = 0;
+        int eagain = OperatingSystem.IsMacOS() ? MacEagain : LinuxEagain;
         while (offset < copy.Length)
         {
-            byte[] slice = copy.AsSpan(offset).ToArray();
-            int written = Write(fd, slice, slice.Length);
-            if (written <= 0)
+            if (!isOpen())
             {
-                throw new IOException("The PTY master write failed.");
+                return;
             }
 
-            offset += written;
+            byte[] slice = copy.AsSpan(offset).ToArray();
+            int written = Write(fd, slice, slice.Length);
+            if (written > 0)
+            {
+                offset += written;
+                continue;
+            }
+
+            int error = LastError();
+            if (error is Eintr || error == eagain)
+            {
+                Thread.Sleep(5);
+                continue;
+            }
+
+            if (error == Eio)
+            {
+                return;
+            }
+
+            throw new IOException("The PTY master write failed.");
         }
     }
 
@@ -229,6 +268,28 @@ internal static class UnixSerialNative
         {
             _ = Fcntl(fd, FSetFd, flags | FdCloexec);
         }
+    }
+
+    private static bool TryGetPtsName(int fd, out string path)
+    {
+        path = string.Empty;
+        byte[] buffer = new byte[128];
+        if (PtsnameR(fd, buffer, buffer.Length) != 0)
+        {
+            nint name = Ptsname(fd);
+            string? fallback = name == 0 ? null : Marshal.PtrToStringAnsi(name);
+            if (string.IsNullOrWhiteSpace(fallback))
+            {
+                return false;
+            }
+
+            path = fallback;
+            return true;
+        }
+
+        int length = Array.IndexOf(buffer, (byte)0);
+        path = System.Text.Encoding.ASCII.GetString(buffer, 0, length < 0 ? buffer.Length : length);
+        return !string.IsNullOrWhiteSpace(path);
     }
 
     private static bool TrySetRaw(int fd)
@@ -268,6 +329,9 @@ internal static class UnixSerialNative
 
     [DllImport("libc", EntryPoint = "ptsname", SetLastError = true)]
     private static extern nint Ptsname(int fd);
+
+    [DllImport("libc", EntryPoint = "ptsname_r", SetLastError = true)]
+    private static extern int PtsnameR(int fd, byte[] buffer, int buflen);
 
     [DllImport("libc", EntryPoint = "open", SetLastError = true)]
     private static extern int Open(string pathname, int flags);
