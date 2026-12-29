@@ -306,6 +306,68 @@ public sealed class PocketSerialPacingTests
     }
 
     /// <summary>
+    /// Verifies a refused sender's availability handler can enqueue the next byte without losing order.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_HandlerEnqueue_DeliversBothBytesInOrder()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        harness.EnablePort();
+        var received = new List<byte>();
+        bool enqueued = false;
+        harness.Card.ReceiveBackpressureChanged += canAccept =>
+        {
+            if (canAccept && !enqueued)
+            {
+                enqueued = true;
+                harness.Card.EnqueueReceivedByte(0x42);
+            }
+        };
+
+        Assert.That(harness.Card.PostReceive(0x41), Is.True);
+        Assert.That(harness.Card.PostReceive(0x42), Is.False);
+        harness.Pump();
+        Assert.That(harness.Card.ReceiveShifterBusy, Is.True);
+
+        harness.AdvanceReceive();
+        Assert.That(harness.Card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x41));
+        received.Add(0x41);
+        harness.Pump();
+        harness.AdvanceReceive();
+        Assert.That(harness.Card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x42));
+        received.Add(0x42);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(received, Is.EqualTo(new byte[] { 0x41, 0x42 }));
+            Assert.That(harness.Card.ReceiveShifterBusy, Is.False);
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(0));
+        });
+    }
+
+    /// <summary>
+    /// Verifies filling a one-byte buffer publishes false, then true once the frame starts.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_ExactFillWithoutRefusal_RaisesFalseThenTrue()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        harness.EnablePort();
+        var changes = new List<bool>();
+        harness.Card.ReceiveBackpressureChanged += changes.Add;
+
+        Assert.That(harness.Card.PostReceive(0x41), Is.True);
+        harness.Pump();
+
+        Assert.That(changes, Is.EqualTo(new[] { false, true }));
+        Assert.That(harness.Card.ReceiveShifterBusy, Is.True);
+    }
+
+    /// <summary>
     /// Verifies one pending receive occupies a single buffer slot before and after drain.
     /// </summary>
     [Test]

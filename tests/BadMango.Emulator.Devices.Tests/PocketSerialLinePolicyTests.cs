@@ -4,6 +4,9 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Collections;
+using System.Reflection;
+
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
@@ -273,6 +276,50 @@ public sealed class PocketSerialLinePolicyTests
     }
 
     /// <summary>
+    /// Verifies a carrier-loss handler post does not overtake later work from the same drain batch.
+    /// </summary>
+    [Test]
+    public void FollowSession_CarrierLossHandlerPost_DoesNotReorderBatch()
+    {
+        var config = Config("local-ready");
+        config.LinePolicy = "follow-session";
+        config.ReceiveBufferBytes = 2;
+        using var harness = PolicyHarness.Create(config);
+        harness.Card.NotifySessionUp();
+        harness.Pump();
+        harness.Card.PostReceive(0x41);
+        harness.Card.PostReceive(0x42);
+        harness.Pump();
+        Assert.That(harness.Card.PostReceive(0x43), Is.False);
+
+        harness.Card.ReceiveBackpressureChanged += canAccept =>
+        {
+            if (canAccept)
+            {
+                harness.Card.EnqueueReceivedByte(0x99);
+            }
+        };
+
+        harness.Card.NotifyRemoteDisconnect();
+        harness.Card.SetCommandModeProtection(true);
+        harness.Context.RunPosted();
+        Assert.That(harness.Context.DispatchOneScheduledEvent(), Is.True);
+
+        var fifo = (ICollection)typeof(PocketSerialCard)
+            .GetField("receiveFifo", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(harness.Card)!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.CommandModeProtection, Is.True);
+            Assert.That(fifo.Count, Is.EqualTo(0));
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(1));
+        });
+
+        harness.Pump();
+        Assert.That(harness.Card.SnapshotReceiveFifo(), Is.EqualTo(new byte[] { 0x99 }));
+    }
+
+    /// <summary>
     /// Verifies unread FIFO bytes are discarded on modem-side DCD loss under <c>pulse-carrier</c>.
     /// </summary>
     [Test]
@@ -487,6 +534,8 @@ public sealed class PocketSerialLinePolicyTests
         }
 
         public PocketSerialCard Card { get; }
+
+        public PocketSerialTestContext Context => context;
 
         public IScheduler Scheduler => context.Scheduler;
 

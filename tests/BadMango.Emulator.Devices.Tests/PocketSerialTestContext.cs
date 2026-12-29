@@ -146,6 +146,16 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
     }
 
     /// <summary>
+    /// Dispatches exactly one scheduled event without running later events due at the same cycle.
+    /// </summary>
+    /// <returns><see langword="true"/> when an event was dispatched.</returns>
+    public bool DispatchOneScheduledEvent()
+    {
+        EnterMachineThread();
+        return scheduler.DispatchOne();
+    }
+
+    /// <summary>
     /// Advances the scheduler by <paramref name="milliseconds"/> of emulated time.
     /// </summary>
     /// <param name="card">The card whose CPU clock converts milliseconds to cycles.</param>
@@ -261,6 +271,29 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
             }
 
             DispatchUntil(now);
+            return true;
+        }
+
+        public bool DispatchOne()
+        {
+            Scheduled? next = FindNext(ulong.MaxValue);
+            if (next is null)
+            {
+                return false;
+            }
+
+            next.Consumed = true;
+            if (next.Due > now)
+            {
+                now = next.Due;
+            }
+
+            if (next.Kind == ScheduledEventKind.DeferredWork)
+            {
+                ApplyThreadIds.Add(Environment.CurrentManagedThreadId);
+            }
+
+            next.Callback(null!);
             return true;
         }
 

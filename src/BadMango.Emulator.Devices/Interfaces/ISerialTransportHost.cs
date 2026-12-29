@@ -29,7 +29,8 @@ public interface ISerialTransportHost
 {
     /// <summary>
     /// Raised when FIFO-full backpressure changes. The argument is the new
-    /// <see cref="ReceiveCanAccept"/> value.
+    /// <see cref="ReceiveCanAccept"/> value. <see langword="true"/> is raised whenever
+    /// space opens after a published <see langword="false"/> or a refused sender.
     /// </summary>
     event Action<bool>? ReceiveBackpressureChanged;
 
