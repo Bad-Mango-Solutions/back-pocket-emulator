@@ -135,11 +135,11 @@ internal sealed class PocketSerialLiveCard : IDisposable
         ArgumentNullException.ThrowIfNull(condition);
         DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
         ManualResetEventSlim? socketReady = sockets.Length == 0 ? null : new ManualResetEventSlim(false);
+        ManualResetEventSlim? rearmSockets = sockets.Length == 0 ? null : new ManualResetEventSlim(false);
         CancellationTokenSource? cancelSockets = sockets.Length == 0 ? null : new CancellationTokenSource();
-        Task? socketWait = socketReady is null || cancelSockets is null
+        Task? socketWait = socketReady is null || rearmSockets is null || cancelSockets is null
             ? null
-            : Task.Run(() => WaitForSockets(sockets, socketReady, deadline, cancelSockets.Token));
-        bool socketWakeConsumed = false;
+            : Task.Run(() => WaitForSockets(sockets, socketReady, rearmSockets, deadline, cancelSockets.Token));
         try
         {
             while (DateTime.UtcNow < deadline)
@@ -158,21 +158,39 @@ internal sealed class PocketSerialLiveCard : IDisposable
                 }
 
                 WaitHandle[] handles = CollectHandles(contexts, signals);
-                if (socketReady is not null && !socketWakeConsumed)
+                if (socketReady is not null)
                 {
                     handles = [.. handles, socketReady.WaitHandle];
                 }
 
                 WaitHandle.WaitAny(handles, remaining);
-                if (socketReady is not null && socketReady.IsSet)
+                if (socketReady is null || rearmSockets is null || !socketReady.IsSet)
                 {
-                    socketWakeConsumed = true;
-                    socketReady.Reset();
+                    continue;
                 }
-                else
+
+                socketReady.Reset();
+                pump();
+                if (condition())
                 {
-                    socketWakeConsumed = false;
+                    return;
                 }
+
+                if (AnySocketReadable(sockets))
+                {
+                    TimeSpan slice = deadline - DateTime.UtcNow;
+                    if (slice > TimeSpan.FromMilliseconds(10))
+                    {
+                        slice = TimeSpan.FromMilliseconds(10);
+                    }
+
+                    if (slice > TimeSpan.Zero)
+                    {
+                        WaitHandle.WaitAny(CollectHandles(contexts, signals), slice);
+                    }
+                }
+
+                rearmSockets.Set();
             }
 
             Assert.Fail("Timed out waiting for the PocketSerial condition.");
@@ -180,8 +198,10 @@ internal sealed class PocketSerialLiveCard : IDisposable
         finally
         {
             cancelSockets?.Cancel();
+            rearmSockets?.Set();
             socketWait?.Wait();
             socketReady?.Dispose();
+            rearmSockets?.Dispose();
             cancelSockets?.Dispose();
         }
     }
@@ -212,6 +232,7 @@ internal sealed class PocketSerialLiveCard : IDisposable
     private static void WaitForSockets(
         Socket[] sockets,
         ManualResetEventSlim socketReady,
+        ManualResetEventSlim rearmSockets,
         DateTime deadline,
         CancellationToken token)
     {
@@ -219,24 +240,31 @@ internal sealed class PocketSerialLiveCard : IDisposable
         {
             while (!token.IsCancellationRequested && DateTime.UtcNow < deadline)
             {
-                if (AnySocketReadable(sockets))
+                if (!AnySocketReadable(sockets))
                 {
-                    socketReady.Set();
+                    TimeSpan remaining = deadline - DateTime.UtcNow;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        return;
+                    }
+
+                    var readable = new List<Socket>(sockets);
+                    int microseconds = (int)Math.Clamp(
+                        Math.Min(remaining.TotalMilliseconds, 100.0) * 1000.0,
+                        0,
+                        int.MaxValue);
+                    Socket.Select(readable, null, null, microseconds);
+                    continue;
+                }
+
+                socketReady.Set();
+                WaitHandle.WaitAny([rearmSockets.WaitHandle, token.WaitHandle]);
+                if (token.IsCancellationRequested)
+                {
                     return;
                 }
 
-                TimeSpan remaining = deadline - DateTime.UtcNow;
-                if (remaining <= TimeSpan.Zero)
-                {
-                    return;
-                }
-
-                var readable = new List<Socket>(sockets);
-                int microseconds = (int)Math.Clamp(
-                    Math.Min(remaining.TotalMilliseconds, 100.0) * 1000.0,
-                    0,
-                    int.MaxValue);
-                Socket.Select(readable, null, null, microseconds);
+                rearmSockets.Reset();
             }
         }
         catch (SocketException)
@@ -246,9 +274,6 @@ internal sealed class PocketSerialLiveCard : IDisposable
         catch (ObjectDisposedException)
         {
             socketReady.Set();
-        }
-        catch (OperationCanceledException)
-        {
         }
     }
 

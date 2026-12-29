@@ -1060,6 +1060,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void RequestDrain()
     {
+        if (disposed)
+        {
+            return;
+        }
+
         if (dispatcher is null)
         {
             DrainOnMachineThread();
@@ -1118,11 +1123,6 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         finally
         {
             draining = false;
-        }
-
-        if (disposed)
-        {
-            return;
         }
 
         if (mailbox.HasPendingWork)

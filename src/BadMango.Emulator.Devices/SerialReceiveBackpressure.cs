@@ -151,7 +151,7 @@ internal sealed class SerialReceiveBackpressure : IDisposable
 
         try
         {
-            do
+            while (true)
             {
                 lock (gate)
                 {
@@ -162,8 +162,29 @@ internal sealed class SerialReceiveBackpressure : IDisposable
                 {
                     // postNext posts one accepted byte per iteration.
                 }
+
+                if (token.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                lock (gate)
+                {
+                    bool again = flushAgain;
+                    flushAgain = false;
+                    bool retry = again && canRetry();
+                    if (!retry && flushAgain)
+                    {
+                        continue;
+                    }
+
+                    if (!retry)
+                    {
+                        flushing = false;
+                        break;
+                    }
+                }
             }
-            while (!token.IsCancellationRequested && ShouldRetry(canRetry));
         }
         finally
         {
@@ -188,16 +209,5 @@ internal sealed class SerialReceiveBackpressure : IDisposable
         Detach();
         resumeEvent.Dispose();
         readPauseSignal.Dispose();
-    }
-
-    private bool ShouldRetry(Func<bool> canRetry)
-    {
-        bool again;
-        lock (gate)
-        {
-            again = flushAgain;
-        }
-
-        return again && canRetry();
     }
 }

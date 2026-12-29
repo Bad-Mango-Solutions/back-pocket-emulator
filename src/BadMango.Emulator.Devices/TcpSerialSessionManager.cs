@@ -199,18 +199,29 @@ internal sealed class TcpSerialSessionManager
         logger.Information("PocketSerial TCP client connected.");
         created.OfferTelnetBinary();
 
-        created.ReadThread = new Thread(created.ReadLoop)
+        var readThread = new Thread(created.ReadLoop)
         {
             IsBackground = true,
             Name = readThreadName,
         };
-        created.WriteThread = new Thread(created.WriteLoop)
+        var writeThread = new Thread(created.WriteLoop)
         {
             IsBackground = true,
             Name = writeThreadName,
         };
-        created.ReadThread.Start();
-        created.WriteThread.Start();
+        lock (gate)
+        {
+            if (!IsCurrentSessionUnlocked(created))
+            {
+                return;
+            }
+
+            created.ReadThread = readThread;
+            created.WriteThread = writeThread;
+            readThread.Start();
+            writeThread.Start();
+        }
+
         SignalResume();
     }
 
@@ -278,19 +289,23 @@ internal sealed class TcpSerialSessionManager
     /// </summary>
     public void RetireSessionWorkers()
     {
-        TcpSerialSessionHelpers.JoinThread(retiredReadThread, logger, TcpJoinWarning);
-        retiredReadThread = null;
-        TcpSerialSessionHelpers.JoinThread(retiredWriteThread, logger, TcpJoinWarning);
-        retiredWriteThread = null;
+        Thread? retiredRead;
+        Thread? retiredWrite;
         TcpSerialSession? retired;
         TcpSerialSession? current;
         lock (gate)
         {
+            retiredRead = retiredReadThread;
+            retiredWrite = retiredWriteThread;
             retired = retiredSession;
+            retiredReadThread = null;
+            retiredWriteThread = null;
             retiredSession = null;
             current = session;
         }
 
+        TcpSerialSessionHelpers.JoinThread(retiredRead, logger, TcpJoinWarning);
+        TcpSerialSessionHelpers.JoinThread(retiredWrite, logger, TcpJoinWarning);
         DisposeSessionCancellation(retired);
         if (current is null)
         {
