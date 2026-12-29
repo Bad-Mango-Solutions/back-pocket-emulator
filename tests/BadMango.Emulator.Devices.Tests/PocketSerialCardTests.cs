@@ -326,6 +326,68 @@ public sealed class PocketSerialCardTests
         Assert.That(states, Is.EqualTo(new[] { true, false }));
     }
 
+    /// <summary>
+    /// Verifies card IRQ state matches the ACIA after concurrent receive and status reads.
+    /// </summary>
+    [Test]
+    public void ConcurrentIrqTraffic_LeavesCardIrqPendingMatchedToAcia()
+    {
+        using var card = new PocketSerialCard();
+        card.Acia.WriteCommand(0x09, sideEffectFree: false);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        Exception? error = null;
+        var receiver = new Thread(() =>
+        {
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    card.Acia.ReceiveByte(0x41);
+                    card.Acia.ReadData(sideEffectFree: false);
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+        })
+        {
+            IsBackground = true,
+        };
+        var reader = new Thread(() =>
+        {
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    card.Acia.ReadStatus(sideEffectFree: false);
+                    card.SetLineInputs(cts: true, dsr: true, dcd: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+        })
+        {
+            IsBackground = true,
+        };
+
+        receiver.Start();
+        reader.Start();
+        Assert.That(receiver.Join(TimeSpan.FromSeconds(3)), Is.True);
+        Assert.That(reader.Join(TimeSpan.FromSeconds(3)), Is.True);
+        Assert.That(error, Is.Null);
+
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (DateTime.UtcNow < deadline && card.IrqPending != card.Acia.IrqPending)
+        {
+            Thread.Sleep(10);
+        }
+
+        Assert.That(card.IrqPending, Is.EqualTo(card.Acia.IrqPending));
+    }
+
     private static BusAccess DataRead(Addr address)
         => new(
             Address: address,

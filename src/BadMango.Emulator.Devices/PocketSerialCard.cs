@@ -99,6 +99,10 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private bool transmitRetryPosted;
     private bool applyingPostedWork;
     private bool drainAgain;
+    private bool transmitWorkActive;
+    private int transmitWorkThreadId;
+    private int transmitWorkDepth;
+    private bool transmitWorkPending;
     private bool clockingReceive;
     private bool receiveClockPending;
     private bool receiveShifterBusy;
@@ -517,7 +521,16 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <summary>
     /// Gets the bytes retained while <see cref="CaptureTransmittedBytes"/> is enabled.
     /// </summary>
-    public IReadOnlyList<byte> TransmittedBytes => transmittedBytes;
+    public IReadOnlyList<byte> TransmittedBytes
+    {
+        get
+        {
+            lock (gate)
+            {
+                return [.. transmittedBytes];
+            }
+        }
+    }
 
     /// <summary>
     /// Creates a PocketSerial card from a profile card <c>config</c> object.
@@ -1024,7 +1037,13 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <summary>
     /// Clears the disconnected-path transmit capture list.
     /// </summary>
-    public void ClearTransmittedBytes() => transmittedBytes.Clear();
+    public void ClearTransmittedBytes()
+    {
+        lock (gate)
+        {
+            transmittedBytes.Clear();
+        }
+    }
 
     /// <inheritdoc />
     public void Initialize(IEventContext context)
@@ -1079,7 +1098,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         CancelPacingTimers();
         linePolicy.ResetToIdle(clearOverrides: true);
         receiveShifterBusy = false;
-        pendingEchoes.Clear();
+        lock (gate)
+        {
+            pendingEchoes.Clear();
+        }
+
         overrunCount = 0;
         commandModeProtection = false;
         postedTransportLines = null;
@@ -1503,11 +1526,15 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private void HardwareReset()
     {
         acia.HardwareReset();
-        transmittedBytes.Clear();
+        lock (gate)
+        {
+            transmittedBytes.Clear();
+            pendingEchoes.Clear();
+        }
+
         ReleaseBusIrqSource();
         CancelPacingTimers();
         receiveShifterBusy = false;
-        pendingEchoes.Clear();
         ApplyMappedLines();
         if (string.Equals(transport.Kind, "host-serial", StringComparison.OrdinalIgnoreCase))
         {
@@ -1705,7 +1732,12 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void OnByteTransmitted(byte value)
     {
-        if (CaptureTransmittedBytes)
+        if (!CaptureTransmittedBytes)
+        {
+            return;
+        }
+
+        lock (gate)
         {
             transmittedBytes.Add(value);
         }
@@ -1900,24 +1932,82 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void OnEchoRequested(byte value)
     {
-        if (acia.TryStartEchoTransmit(value))
+        if (!TryEnterTransmitWork())
         {
+            lock (gate)
+            {
+                pendingEchoes.Enqueue(value);
+                transmitWorkPending = true;
+            }
+
             return;
         }
 
-        pendingEchoes.Enqueue(value);
+        try
+        {
+            if (!acia.TryStartEchoTransmit(value))
+            {
+                lock (gate)
+                {
+                    pendingEchoes.Enqueue(value);
+                }
+            }
+        }
+        finally
+        {
+            ExitTransmitWork();
+        }
     }
 
     private void TryScheduleTransmit()
     {
+        if (!TryEnterTransmitWork())
+        {
+            return;
+        }
+
+        try
+        {
+            do
+            {
+                lock (gate)
+                {
+                    transmitWorkPending = false;
+                }
+
+                TryScheduleTransmitOwned();
+            }
+            while (HasPendingTransmitWork());
+        }
+        finally
+        {
+            ExitTransmitWork();
+        }
+    }
+
+    private void TryScheduleTransmitOwned()
+    {
         if (!acia.TransmitShifterBusy)
         {
-            if (pendingEchoes.Count > 0)
+            byte echo = 0;
+            bool hasEcho;
+            lock (gate)
             {
-                byte echo = pendingEchoes.Peek();
-                if (acia.TryStartEchoTransmit(echo))
+                hasEcho = pendingEchoes.Count > 0;
+                if (hasEcho)
                 {
-                    pendingEchoes.Dequeue();
+                    echo = pendingEchoes.Peek();
+                }
+            }
+
+            if (hasEcho && acia.TryStartEchoTransmit(echo))
+            {
+                lock (gate)
+                {
+                    if (pendingEchoes.Count > 0)
+                    {
+                        pendingEchoes.Dequeue();
+                    }
                 }
             }
 
@@ -1929,7 +2019,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
         if (scheduler is null)
         {
-            DeliverTransmitFrame();
+            DeliverTransmitFrameOwned();
             return;
         }
 
@@ -1954,6 +2044,23 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void DeliverTransmitFrame()
     {
+        if (!TryEnterTransmitWork())
+        {
+            return;
+        }
+
+        try
+        {
+            DeliverTransmitFrameOwned();
+        }
+        finally
+        {
+            ExitTransmitWork();
+        }
+    }
+
+    private void DeliverTransmitFrameOwned()
+    {
         if (deliveringTransmit || !acia.TransmitShifterBusy)
         {
             return;
@@ -1976,7 +2083,62 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             deliveringTransmit = false;
         }
 
-        TryScheduleTransmit();
+        TryScheduleTransmitOwned();
+    }
+
+    private bool TryEnterTransmitWork()
+    {
+        int threadId = Environment.CurrentManagedThreadId;
+        lock (gate)
+        {
+            if (transmitWorkActive && transmitWorkThreadId != threadId)
+            {
+                transmitWorkPending = true;
+                return false;
+            }
+
+            transmitWorkActive = true;
+            transmitWorkThreadId = threadId;
+            transmitWorkDepth++;
+            return true;
+        }
+    }
+
+    private void ExitTransmitWork()
+    {
+        bool rerun = false;
+        lock (gate)
+        {
+            transmitWorkDepth--;
+            if (transmitWorkDepth > 0)
+            {
+                return;
+            }
+
+            if (transmitWorkPending)
+            {
+                transmitWorkPending = false;
+                rerun = true;
+            }
+            else
+            {
+                transmitWorkActive = false;
+                transmitWorkThreadId = 0;
+            }
+        }
+
+        if (rerun)
+        {
+            TryScheduleTransmit();
+        }
+    }
+
+    private bool HasPendingTransmitWork()
+    {
+        lock (gate)
+        {
+            return transmitWorkPending;
+        }
     }
 
     private void ScheduleTransmitRetry()

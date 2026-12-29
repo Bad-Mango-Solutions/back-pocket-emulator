@@ -86,6 +86,9 @@ public sealed class Acia6551
     private readonly Lock sync = new();
     private readonly Queue<(byte Kind, bool IrqPending, byte Value)> pendingEvents = new();
     private readonly int externalBaud;
+    private bool deliveringEvents;
+    private int deliveringEventsThreadId;
+    private int deliveringEventsDepth;
     private byte command;
     private byte control;
     private byte receiveHolding;
@@ -877,22 +880,43 @@ public sealed class Acia6551
 
     private void RaisePendingEvents()
     {
-        while (true)
+        int threadId = Environment.CurrentManagedThreadId;
+        lock (sync)
         {
-            (byte Kind, bool IrqPending, byte Value)[] batch;
-            lock (sync)
+            if (deliveringEvents && deliveringEventsThreadId != threadId)
             {
-                if (pendingEvents.Count == 0)
-                {
-                    return;
-                }
-
-                batch = [.. pendingEvents];
-                pendingEvents.Clear();
+                return;
             }
 
-            foreach ((byte kind, bool irqPending, byte value) in batch)
+            deliveringEvents = true;
+            deliveringEventsThreadId = threadId;
+            deliveringEventsDepth++;
+        }
+
+        try
+        {
+            while (true)
             {
+                byte kind;
+                bool irqPending;
+                byte value;
+                lock (sync)
+                {
+                    if (pendingEvents.Count == 0)
+                    {
+                        deliveringEventsDepth--;
+                        if (deliveringEventsDepth == 0)
+                        {
+                            deliveringEvents = false;
+                            deliveringEventsThreadId = 0;
+                        }
+
+                        return;
+                    }
+
+                    (kind, irqPending, value) = pendingEvents.Dequeue();
+                }
+
                 switch (kind)
                 {
                     case PendingIrq:
@@ -915,6 +939,17 @@ public sealed class Acia6551
                         break;
                 }
             }
+        }
+        catch
+        {
+            lock (sync)
+            {
+                deliveringEventsDepth = 0;
+                deliveringEvents = false;
+                deliveringEventsThreadId = 0;
+            }
+
+            throw;
         }
     }
 }
