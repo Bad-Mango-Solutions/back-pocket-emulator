@@ -94,6 +94,54 @@ internal static class PocketSerialTestHelpers
     }
 
     /// <summary>
+    /// Connects a loopback TCP client to <paramref name="port"/>.
+    /// </summary>
+    /// <param name="port">The listener port.</param>
+    /// <returns>The connected client.</returns>
+    public static TcpClient ConnectLoopback(int port)
+    {
+        var client = new TcpClient
+        {
+            NoDelay = true,
+        };
+        client.Connect("127.0.0.1", port);
+        return client;
+    }
+
+    /// <summary>
+    /// Reads bytes already available on <paramref name="client"/> without blocking.
+    /// </summary>
+    /// <param name="client">The connected client.</param>
+    /// <param name="receive">The callback for each received byte.</param>
+    public static void ReadAvailable(TcpClient client, Action<byte> receive)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(receive);
+        NetworkStream stream = client.GetStream();
+        while (client.Available > 0)
+        {
+            int value = stream.ReadByte();
+            if (value < 0)
+            {
+                return;
+            }
+
+            receive((byte)value);
+        }
+    }
+
+    /// <summary>
+    /// Returns whether the peer has closed and no unread bytes remain.
+    /// </summary>
+    /// <param name="client">The connected client.</param>
+    /// <returns><see langword="true"/> when the connection is closed.</returns>
+    public static bool IsPeerClosed(TcpClient client)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        return client.Client.Poll(0, SelectMode.SelectRead) && client.Available == 0;
+    }
+
+    /// <summary>
     /// Starts a loopback listener on an ephemeral port.
     /// </summary>
     /// <param name="port">The bound port.</param>

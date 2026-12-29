@@ -277,6 +277,32 @@ internal sealed class PocketSerialGuestMachine : IDisposable
     }
 
     /// <summary>
+    /// Loads a polled guest program, reset/IRQ vectors, and resets the CPU.
+    /// </summary>
+    /// <param name="program">The program bytes loaded at <c>$0800</c>.</param>
+    public void LoadPolledProgram(byte[] program)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+        WriteIrqAndResetVectors();
+        WriteBytes(PocketSerialGuestPrograms.ProgramAddress, program);
+        Machine.Cpu.Reset();
+    }
+
+    /// <summary>
+    /// Loads the default slot handler, an interrupt-driven program, and resets the CPU.
+    /// </summary>
+    /// <param name="program">The program bytes loaded at <c>$0800</c>.</param>
+    /// <param name="slot">The slot whose handler is installed at <c>$0320</c>.</param>
+    public void LoadInterruptProgram(byte[] program, int slot = 2)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+        LoadInterruptVectors();
+        WriteBytes(PocketSerialGuestPrograms.HandlerAddress, PocketSerialGuestPrograms.Handler(slot));
+        WriteBytes(PocketSerialGuestPrograms.ProgramAddress, program);
+        Machine.Cpu.Reset();
+    }
+
+    /// <summary>
     /// Loads the IRQ dispatcher, handler vector, and reset vector.
     /// </summary>
     /// <param name="handlerAddress">The <c>$03FE</c> handler address.</param>
@@ -307,10 +333,16 @@ internal sealed class PocketSerialGuestMachine : IDisposable
     /// <param name="wait">The wait name reported on failure.</param>
     /// <param name="describe">Optional state text included in the failure message.</param>
     /// <param name="onStep">Optional callback run before each condition check.</param>
-    public void WaitUntil(Func<bool> done, string wait, Func<string>? describe = null, Action? onStep = null)
+    /// <param name="maxSteps">Optional step bound. The default is <see cref="MaxGuestSteps"/>.</param>
+    public void WaitUntil(
+        Func<bool> done,
+        string wait,
+        Func<string>? describe = null,
+        Action? onStep = null,
+        int maxSteps = MaxGuestSteps)
     {
         ArgumentNullException.ThrowIfNull(done);
-        for (int step = 0; step < MaxGuestSteps; step++)
+        for (int step = 0; step < maxSteps; step++)
         {
             onStep?.Invoke();
             if (done())
@@ -326,7 +358,7 @@ internal sealed class PocketSerialGuestMachine : IDisposable
         }
 
         string state = describe is null ? string.Empty : $" {describe()}";
-        Assert.Fail($"Timed out waiting for {wait} within {MaxGuestSteps} steps.{state}");
+        Assert.Fail($"Timed out waiting for {wait} within {maxSteps} steps.{state}");
     }
 
     /// <inheritdoc />

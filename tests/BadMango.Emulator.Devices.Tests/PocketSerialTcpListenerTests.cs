@@ -22,13 +22,6 @@ using BadMango.Emulator.Devices.Interfaces;
 public sealed class PocketSerialTcpListenerTests
 {
     private const double CpuClockHz = 1_020_484;
-    private const byte TelnetSb = 250;
-    private const byte TelnetSe = 240;
-    private static readonly byte[] BinaryOffer =
-    [
-        TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00,
-        TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x00,
-    ];
 
     private PocketSerialLiveCard? live;
     private PocketSerialTestContext? activeContext;
@@ -95,7 +88,7 @@ public sealed class PocketSerialTcpListenerTests
         using TcpClient client = Connect(card);
         NetworkStream stream = client.GetStream();
 
-        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(BinaryOffer));
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
         PocketSerialTestHelpers.WriteAll(
             stream,
             [
@@ -103,7 +96,7 @@ public sealed class PocketSerialTcpListenerTests
                 TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x03,
                 TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDont, 0x00,
                 TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWont, 0x01,
-                TelnetTestClient.TelnetIac, TelnetSb, 0x18, 0x01, TelnetTestClient.TelnetIac, TelnetSe,
+                TelnetTestClient.TelnetIac, TelnetTestClient.TelnetSb, 0x18, 0x01, TelnetTestClient.TelnetIac, TelnetTestClient.TelnetSe,
                 TelnetTestClient.TelnetIac, 244,
                 0x48, TelnetTestClient.TelnetIac, TelnetTestClient.TelnetIac, 0x49,
             ]);
@@ -129,7 +122,7 @@ public sealed class PocketSerialTcpListenerTests
         PocketSerialCard card = session.Card;
         using TcpClient client = Connect(card);
         NetworkStream stream = client.GetStream();
-        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(BinaryOffer));
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
 
         for (int i = 0; i < 511; i++)
         {
@@ -144,7 +137,7 @@ public sealed class PocketSerialTcpListenerTests
         {
             Assert.That(received.Count(value => value == 0x41), Is.EqualTo(511));
             Assert.That(HasIntactEscapedFf(received), Is.True, "Escaped guest $FF must remain IAC IAC.");
-            Assert.That(ContainsReply(received), Is.True);
+            Assert.That(TelnetTestClient.ContainsWontEcho(received), Is.True);
         });
     }
 
@@ -431,19 +424,6 @@ public sealed class PocketSerialTcpListenerTests
             if (received[i] == TelnetTestClient.TelnetIac
                 && received[i + 1] == TelnetTestClient.TelnetIac
                 && (i + 2 == received.Length || received[i + 2] != TelnetTestClient.TelnetWont))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private bool ContainsReply(byte[] received)
-    {
-        for (int i = 0; i < received.Length - 2; i++)
-        {
-            if (received[i] == TelnetTestClient.TelnetIac && received[i + 1] == TelnetTestClient.TelnetWont && received[i + 2] == 0x01)
             {
                 return true;
             }

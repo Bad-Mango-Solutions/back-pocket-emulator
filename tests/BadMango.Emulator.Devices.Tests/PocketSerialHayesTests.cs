@@ -25,11 +25,6 @@ using BadMango.Emulator.Devices.Interfaces;
 public sealed class PocketSerialHayesTests
 {
     private const double CpuClockHz = 1_020_484;
-    private static readonly byte[] BinaryOffer =
-    [
-        TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00,
-        TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x00,
-    ];
 
     private readonly StringBuilder pendingGuest = new();
     private PocketSerialLiveCard? live;
@@ -373,7 +368,7 @@ public sealed class PocketSerialHayesTests
         Assert.That(ReadGuestText(card, "CONNECT"), Does.Contain("CONNECT"));
         NetworkStream stream = peer.GetStream();
 
-        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(BinaryOffer));
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
         PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x01, 0x48]);
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 3), Is.EqualTo(new byte[] { TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWont, 0x01 }));
         Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, _ => (byte)0x0B), Is.EqualTo(new byte[] { 0x48 }));

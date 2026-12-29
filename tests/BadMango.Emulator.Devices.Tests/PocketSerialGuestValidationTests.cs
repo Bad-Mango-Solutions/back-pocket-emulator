@@ -55,17 +55,7 @@ public sealed class PocketSerialGuestValidationTests
 
         using TcpClient raw = ConnectRaw(machine);
         WaitArrivalPulse(machine);
-        var received = new List<byte>();
-        PocketSerialTestHelpers.WriteAll(raw.GetStream(), EchoPayload);
-        machine.WaitUntil(
-            () =>
-            {
-                Drain(raw, received);
-                return received.Count >= EchoPayload.Length;
-            },
-            "raw echo",
-            () => Describe(machine, EchoPayload, received));
-        Assert.That(received, Is.EqualTo(EchoPayload));
+        EchoOnce(machine, raw, EchoPayload);
     }
 
     /// <summary>
@@ -88,13 +78,13 @@ public sealed class PocketSerialGuestValidationTests
             () =>
             {
                 client.Pump();
-                return ContainsWontEcho(client) && client.Data.Count >= expected.Length;
+                return TelnetTestClient.ContainsWontEcho(client.Negotiation) && client.Data.Count >= expected.Length;
             },
             "telnet NVT echo",
             () => Describe(machine, payload, [.. client.Data]));
         Assert.Multiple(() =>
         {
-            Assert.That(ContainsWontEcho(client), Is.True);
+            Assert.That(TelnetTestClient.ContainsWontEcho(client.Negotiation), Is.True);
             Assert.That(client.Data, Is.EqualTo(expected));
         });
     }
@@ -106,7 +96,7 @@ public sealed class PocketSerialGuestValidationTests
     public void StatusBits_GuestReadsTdreRdrfDsrAndDcd()
     {
         using PocketSerialGuestMachine machine = CreateDefault();
-        LoadStatus(machine);
+        machine.LoadPolledProgram(PocketSerialGuestPrograms.StatusRecording(Slot));
         WaitSetup(machine);
         using TcpClient client = ConnectRaw(machine);
         WaitArrivalPulse(machine);
@@ -154,7 +144,7 @@ public sealed class PocketSerialGuestValidationTests
     public void PulseCarrier_ConnectAndDisconnect_PulsesCardDsr()
     {
         using PocketSerialGuestMachine machine = CreateDefault();
-        LoadStatus(machine);
+        machine.LoadPolledProgram(PocketSerialGuestPrograms.StatusRecording(Slot));
         WaitSetup(machine);
         PocketSerialCard card = machine.Card(Slot);
         Assert.That(card.CardDsrAsserted, Is.True);
@@ -189,16 +179,11 @@ public sealed class PocketSerialGuestValidationTests
     public void DtrHangup_GuestClearsDtr_ClosesClient()
     {
         using PocketSerialGuestMachine machine = CreateDefault();
-        LoadHangup(machine);
+        machine.LoadPolledProgram(PocketSerialGuestPrograms.DtrHangup(Slot));
         WaitSetup(machine);
         using TcpClient client = ConnectRaw(machine);
         WaitArrivalPulse(machine);
-        EchoOnce(machine, client, 0x41);
-        PocketSerialTestHelpers.WriteAll(client.GetStream(), [0x04]);
-        machine.WaitUntil(
-            () => IsClosed(client),
-            "DTR hangup close",
-            () => Describe(machine, [0x04], []));
+        HangupWithEot(machine, client);
         Assert.That(machine.Card(Slot).DtrAsserted, Is.False);
     }
 
@@ -210,20 +195,18 @@ public sealed class PocketSerialGuestValidationTests
     {
         using (PocketSerialGuestMachine machine = CreateDefault())
         {
-            LoadHangup(machine);
+            machine.LoadPolledProgram(PocketSerialGuestPrograms.DtrHangup(Slot));
             WaitSetup(machine);
             using (TcpClient first = ConnectRaw(machine))
             {
                 WaitArrivalPulse(machine);
-                EchoOnce(machine, first, 0x41);
-                PocketSerialTestHelpers.WriteAll(first.GetStream(), [0x04]);
-                machine.WaitUntil(() => IsClosed(first), "DTR hangup close", () => Describe(machine, [0x04], []));
+                HangupWithEot(machine, first);
             }
 
             WaitDisconnectPulse(machine);
             using (TcpClient rejected = ConnectRaw(machine))
             {
-                machine.WaitUntil(() => IsClosed(rejected), "reject while DTR low", () => Describe(machine, [], []));
+                machine.WaitUntil(() => PocketSerialTestHelpers.IsPeerClosed(rejected), "reject while DTR low", () => Describe(machine, [], []));
             }
 
             machine.Write(PocketSerialGuestPrograms.HangupResumeAddress, 0x01);
@@ -233,12 +216,12 @@ public sealed class PocketSerialGuestValidationTests
                 () => Describe(machine, [], []));
             using TcpClient second = ConnectRaw(machine);
             WaitArrivalPulse(machine);
-            EchoOnce(machine, second, 0x42);
+            EchoOnce(machine, second, [0x42]);
         }
 
         using (PocketSerialGuestMachine machine = CreateDefault())
         {
-            LoadHangup(machine);
+            machine.LoadPolledProgram(PocketSerialGuestPrograms.DtrHangup(Slot));
             WaitSetup(machine);
             using (TcpClient first = ConnectRaw(machine))
             {
@@ -248,7 +231,7 @@ public sealed class PocketSerialGuestValidationTests
             WaitDisconnectPulse(machine);
             using TcpClient second = ConnectRaw(machine);
             WaitArrivalPulse(machine);
-            EchoOnce(machine, second, 0x42);
+            EchoOnce(machine, second, [0x42]);
         }
     }
 
@@ -259,7 +242,7 @@ public sealed class PocketSerialGuestValidationTests
     public void RtsFlowControl_Burst_LowersRtsAndEchoesInOrder()
     {
         using PocketSerialGuestMachine machine = CreateDefault();
-        LoadInterruptEcho(machine, slow: true, rtsFlow: true, xonFlow: false);
+        machine.LoadInterruptProgram(PocketSerialGuestPrograms.InterruptEcho(Slot, slow: true, rtsFlow: true), Slot);
         WaitSetup(machine);
         using TcpClient client = ConnectRaw(machine);
         WaitArrivalPulse(machine);
@@ -270,7 +253,7 @@ public sealed class PocketSerialGuestValidationTests
         machine.WaitUntil(
             () =>
             {
-                Drain(client, received);
+                PocketSerialTestHelpers.ReadAvailable(client, received.Add);
                 if (!machine.Card(Slot).RtsAsserted)
                 {
                     rtsDropped = true;
@@ -294,7 +277,7 @@ public sealed class PocketSerialGuestValidationTests
     public void XonXoff_Burst_PausesOnXoffAndEchoesPayload()
     {
         using PocketSerialGuestMachine machine = CreateDefault();
-        LoadInterruptEcho(machine, slow: true, rtsFlow: false, xonFlow: true);
+        machine.LoadInterruptProgram(PocketSerialGuestPrograms.InterruptEcho(Slot, slow: true, xonFlow: true), Slot);
         WaitSetup(machine);
         using TcpClient client = ConnectRaw(machine);
         WaitArrivalPulse(machine);
@@ -308,7 +291,7 @@ public sealed class PocketSerialGuestValidationTests
         machine.WaitUntil(
             () =>
             {
-                Drain(client, received);
+                PocketSerialTestHelpers.ReadAvailable(client, received.Add);
                 foreach (byte value in received)
                 {
                     if (value == 0x13)
@@ -418,8 +401,7 @@ public sealed class PocketSerialGuestValidationTests
         machine.Card(1).Acia.ReadData(sideEffectFree: false);
         machine.Card(2).Acia.ReadData(sideEffectFree: false);
 
-        LoadDualSlot(machine);
-        machine.Machine.Cpu.Reset();
+        machine.LoadInterruptProgram(PocketSerialGuestPrograms.DualSlot(), slot: 2);
         WaitSetup(machine);
         using TcpClient client = ConnectRaw(machine);
         WaitArrivalPulse(machine);
@@ -428,7 +410,7 @@ public sealed class PocketSerialGuestValidationTests
         machine.WaitUntil(
             () =>
             {
-                Drain(client, echoed);
+                PocketSerialTestHelpers.ReadAvailable(client, echoed.Add);
                 return machine.Read(PocketSerialGuestPrograms.Slot1StoreAddress) == 0xA1
                     && machine.Read((ushort)(PocketSerialGuestPrograms.Slot1StoreAddress + 1)) == 0xA2
                     && machine.Read((ushort)(PocketSerialGuestPrograms.Slot1StoreAddress + 2)) == 0xA3
@@ -509,44 +491,11 @@ public sealed class PocketSerialGuestValidationTests
     {
         if (interrupt)
         {
-            LoadInterruptEcho(machine, slow: false, rtsFlow: false, xonFlow: false);
+            machine.LoadInterruptProgram(PocketSerialGuestPrograms.InterruptEcho(Slot), Slot);
             return;
         }
 
-        machine.WriteIrqAndResetVectors();
-        machine.WriteBytes(PocketSerialGuestPrograms.ProgramAddress, PocketSerialGuestPrograms.PolledEcho(Slot));
-        machine.Machine.Cpu.Reset();
-    }
-
-    private static void LoadInterruptEcho(PocketSerialGuestMachine machine, bool slow, bool rtsFlow, bool xonFlow)
-    {
-        machine.LoadInterruptVectors();
-        machine.WriteBytes(PocketSerialGuestPrograms.HandlerAddress, PocketSerialGuestPrograms.Handler(Slot));
-        machine.WriteBytes(
-            PocketSerialGuestPrograms.ProgramAddress,
-            PocketSerialGuestPrograms.InterruptEcho(Slot, slow, rtsFlow, xonFlow));
-        machine.Machine.Cpu.Reset();
-    }
-
-    private static void LoadHangup(PocketSerialGuestMachine machine)
-    {
-        machine.WriteIrqAndResetVectors();
-        machine.WriteBytes(PocketSerialGuestPrograms.ProgramAddress, PocketSerialGuestPrograms.DtrHangup(Slot));
-        machine.Machine.Cpu.Reset();
-    }
-
-    private static void LoadStatus(PocketSerialGuestMachine machine)
-    {
-        machine.WriteIrqAndResetVectors();
-        machine.WriteBytes(PocketSerialGuestPrograms.ProgramAddress, PocketSerialGuestPrograms.StatusRecording(Slot));
-        machine.Machine.Cpu.Reset();
-    }
-
-    private static void LoadDualSlot(PocketSerialGuestMachine machine)
-    {
-        machine.LoadInterruptVectors();
-        machine.WriteBytes(PocketSerialGuestPrograms.HandlerAddress, PocketSerialGuestPrograms.Handler(2));
-        machine.WriteBytes(PocketSerialGuestPrograms.ProgramAddress, PocketSerialGuestPrograms.DualSlot());
+        machine.LoadPolledProgram(PocketSerialGuestPrograms.PolledEcho(Slot));
     }
 
     private static void LoadCrossWired(PocketSerialGuestMachine machine, bool interrupt)
@@ -575,21 +524,10 @@ public sealed class PocketSerialGuestValidationTests
             () => Describe(machine, [], []));
 
     private static TcpClient ConnectRaw(PocketSerialGuestMachine machine)
-    {
-        int port = ((TcpListenerSerialTransport)machine.Card(Slot).Transport).BoundPort;
-        var client = new TcpClient
-        {
-            NoDelay = true,
-        };
-        client.Connect("127.0.0.1", port);
-        return client;
-    }
+        => PocketSerialTestHelpers.ConnectLoopback(((TcpListenerSerialTransport)machine.Card(Slot).Transport).BoundPort);
 
     private static TelnetTestClient ConnectTelnet(PocketSerialGuestMachine machine)
-    {
-        int port = ((TcpListenerSerialTransport)machine.Card(Slot).Transport).BoundPort;
-        return TelnetTestClient.Connect(port, answerBinary: false);
-    }
+        => TelnetTestClient.Connect(((TcpListenerSerialTransport)machine.Card(Slot).Transport).BoundPort, answerBinary: false);
 
     private static void WaitTelnetOffer(PocketSerialGuestMachine machine, TelnetTestClient client)
         => machine.WaitUntil(
@@ -686,53 +624,29 @@ public sealed class PocketSerialGuestValidationTests
             () => Describe(machine, [], []));
     }
 
-    private static void EchoOnce(PocketSerialGuestMachine machine, TcpClient client, byte value)
+    private static void EchoOnce(PocketSerialGuestMachine machine, TcpClient client, byte[] payload)
     {
         var received = new List<byte>();
-        PocketSerialTestHelpers.WriteAll(client.GetStream(), [value]);
+        PocketSerialTestHelpers.WriteAll(client.GetStream(), payload);
         machine.WaitUntil(
             () =>
             {
-                Drain(client, received);
-                return received.Count >= 1;
+                PocketSerialTestHelpers.ReadAvailable(client, received.Add);
+                return received.Count >= payload.Length;
             },
-            $"echo ${value:X2}",
-            () => Describe(machine, [value], received));
-        Assert.That(received, Is.EqualTo(new byte[] { value }));
+            "echo payload",
+            () => Describe(machine, payload, received));
+        Assert.That(received, Is.EqualTo(payload));
     }
 
-    private static void Drain(TcpClient client, List<byte> received)
+    private static void HangupWithEot(PocketSerialGuestMachine machine, TcpClient client)
     {
-        NetworkStream stream = client.GetStream();
-        while (client.Available > 0)
-        {
-            int value = stream.ReadByte();
-            if (value < 0)
-            {
-                return;
-            }
-
-            received.Add((byte)value);
-        }
-    }
-
-    private static bool IsClosed(TcpClient client)
-        => client.Client.Poll(0, SelectMode.SelectRead) && client.Available == 0;
-
-    private static bool ContainsWontEcho(TelnetTestClient client)
-    {
-        IReadOnlyList<byte> negotiation = client.Negotiation;
-        for (int i = 0; i < negotiation.Count - 2; i++)
-        {
-            if (negotiation[i] == TelnetTestClient.TelnetIac
-                && negotiation[i + 1] == TelnetTestClient.TelnetWont
-                && negotiation[i + 2] == 0x01)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        EchoOnce(machine, client, [0x41]);
+        PocketSerialTestHelpers.WriteAll(client.GetStream(), [0x04]);
+        machine.WaitUntil(
+            () => PocketSerialTestHelpers.IsPeerClosed(client),
+            "DTR hangup close",
+            () => Describe(machine, [0x04], []));
     }
 
     private static byte[] BurstPayload()

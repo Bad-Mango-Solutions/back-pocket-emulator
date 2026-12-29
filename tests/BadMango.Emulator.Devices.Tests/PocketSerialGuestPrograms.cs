@@ -250,13 +250,7 @@ internal static class PocketSerialGuestPrograms
         asm.Emit(0x29, 0x08);                             // AND #$08
         asm.Beq("loop");                                  // BEQ loop
         asm.EmitAbs(0xAD, DataAddress(slot));             // LDA data
-        asm.Emit(0x48);                                   // PHA
-        asm.Label("tdre");
-        asm.EmitAbs(0xAD, StatusAddress(slot));           // LDA status
-        asm.Emit(0x29, 0x10);                             // AND #$10
-        asm.Beq("tdre");                                  // BEQ tdre
-        asm.Emit(0x68);                                   // PLA
-        asm.EmitAbs(0x8D, DataAddress(slot));             // STA data
+        EmitPolledTransmit(asm, slot);                    // wait TDRE and echo
         asm.Jmp("loop");                                  // JMP loop
         return asm.ToArray();
     }
@@ -279,25 +273,15 @@ internal static class PocketSerialGuestPrograms
             EmitFlowControl(asm, slot, rtsFlow);
         }
 
-        asm.EmitAbs(0xAD, RingTailAddress);               // LDA tail
-        asm.EmitAbs(0xCD, RingHeadAddress);               // CMP head
-        asm.Beq("loop");                                  // BEQ loop
         if (rtsFlow)
         {
-            asm.EmitAbs(0xAD, PausedFlagAddress);         // LDA paused
-            asm.Beq("tdre");                              // BEQ tdre
-            asm.Emit(0xA9, 0x09);                         // LDA #$09
-            asm.EmitAbs(0x8D, CommandAddress(slot));      // STA command
+            EmitRingEcho(asm, slot, "loop", emitBeforeTransmit: true);
+        }
+        else
+        {
+            EmitRingEcho(asm, slot, "loop");
         }
 
-        asm.Label("tdre");
-        asm.EmitAbs(0xAD, StatusAddress(slot));           // LDA status
-        asm.Emit(0x29, 0x10);                             // AND #$10
-        asm.Beq("loop");                                  // BEQ loop
-        asm.EmitAbs(0xAE, RingTailAddress);               // LDX tail
-        asm.Emit(0xBD, 0x00, 0x04);                       // LDA $0400,X
-        asm.EmitAbs(0x8D, DataAddress(slot));             // STA data
-        asm.EmitAbs(0xEE, RingTailAddress);               // INC tail
         if (rtsFlow)
         {
             asm.EmitAbs(0xAD, PausedFlagAddress);         // LDA paused
@@ -355,13 +339,7 @@ internal static class PocketSerialGuestPrograms
         asm.EmitAbs(0x8D, HangupFlagAddress);             // STA $0211
         asm.Jmp("loop");                                  // JMP loop
         asm.Label("echo");
-        asm.Emit(0x48);                                   // PHA
-        asm.Label("tdre");
-        asm.EmitAbs(0xAD, StatusAddress(slot));           // LDA status
-        asm.Emit(0x29, 0x10);                             // AND #$10
-        asm.Beq("tdre");                                  // BEQ tdre
-        asm.Emit(0x68);                                   // PLA
-        asm.EmitAbs(0x8D, DataAddress(slot));             // STA data
+        EmitPolledTransmit(asm, slot);                    // wait TDRE and echo
         asm.Jmp("loop");                                  // JMP loop
         return asm.ToArray();
     }
@@ -413,16 +391,7 @@ internal static class PocketSerialGuestPrograms
         asm.Label("loop");
         EmitTransmitOnce(asm, slot: 1, Slot1TxIndexAddress, [0xA1, 0xA2, 0xA3]);
         EmitStoreReceive(asm, slot: 1, Slot1RxIndexAddress, Slot1StoreAddress);
-        asm.EmitAbs(0xAD, RingTailAddress);               // LDA tail
-        asm.EmitAbs(0xCD, RingHeadAddress);               // CMP head
-        asm.Beq("loop");                                  // BEQ loop
-        asm.EmitAbs(0xAD, StatusAddress(2));              // LDA slot 2 status
-        asm.Emit(0x29, 0x10);                             // AND #$10
-        asm.Beq("loop");                                  // BEQ loop
-        asm.EmitAbs(0xAE, RingTailAddress);               // LDX tail
-        asm.Emit(0xBD, 0x00, 0x04);                       // LDA $0400,X
-        asm.EmitAbs(0x8D, DataAddress(2));                // STA slot 2 data
-        asm.EmitAbs(0xEE, RingTailAddress);               // INC tail
+        EmitRingEcho(asm, slot: 2, "loop");               // echo slot 2 ring, skip if busy
         asm.Jmp("loop");                                  // JMP loop
         return asm.ToArray();
     }
@@ -568,12 +537,7 @@ internal static class PocketSerialGuestPrograms
         }
         else
         {
-            asm.Label("xoff_tdre");
-            asm.EmitAbs(0xAD, StatusAddress(slot));       // LDA status
-            asm.Emit(0x29, 0x10);                         // AND #$10
-            asm.Beq("xoff_tdre");                         // BEQ xoff_tdre
-            asm.Emit(0xA9, 0x13);                         // LDA #$13
-            asm.EmitAbs(0x8D, DataAddress(slot));         // STA data
+            EmitWaitAndSend(asm, slot, 0x13, "xoff_tdre"); // wait TDRE and send XOFF
         }
 
         asm.Label("resume");
@@ -591,15 +555,65 @@ internal static class PocketSerialGuestPrograms
         }
         else
         {
-            asm.Label("xon_tdre");
-            asm.EmitAbs(0xAD, StatusAddress(slot));       // LDA status
-            asm.Emit(0x29, 0x10);                         // AND #$10
-            asm.Beq("xon_tdre");                          // BEQ xon_tdre
-            asm.Emit(0xA9, 0x11);                         // LDA #$11
-            asm.EmitAbs(0x8D, DataAddress(slot));         // STA data
+            EmitWaitAndSend(asm, slot, 0x11, "xon_tdre"); // wait TDRE and send XON
         }
 
         asm.Label("flow_done");
+    }
+
+    private static void EmitPolledTransmit(GuestAssembler asm, int slot)
+    {
+        asm.Emit(0x48);                                   // PHA
+        EmitWaitAndSend(asm, slot, stacked: true, waitLabel: asm.NextLabel("tdre"));
+    }
+
+    private static void EmitWaitAndSend(GuestAssembler asm, int slot, byte value, string waitLabel)
+        => EmitWaitAndSend(asm, slot, waitLabel, stacked: false, value);
+
+    private static void EmitWaitAndSend(
+        GuestAssembler asm,
+        int slot,
+        string waitLabel,
+        bool stacked,
+        byte value = 0)
+    {
+        asm.Label(waitLabel);
+        asm.EmitAbs(0xAD, StatusAddress(slot));           // LDA status
+        asm.Emit(0x29, 0x10);                             // AND #$10
+        asm.Beq(waitLabel);                               // BEQ wait
+        if (stacked)
+        {
+            asm.Emit(0x68);                               // PLA
+        }
+        else
+        {
+            asm.Emit(0xA9, value);                        // LDA #value
+        }
+
+        asm.EmitAbs(0x8D, DataAddress(slot));             // STA data
+    }
+
+    private static void EmitRingEcho(GuestAssembler asm, int slot, string loopLabel, bool emitBeforeTransmit = false)
+    {
+        asm.EmitAbs(0xAD, RingTailAddress);               // LDA tail
+        asm.EmitAbs(0xCD, RingHeadAddress);               // CMP head
+        asm.Beq(loopLabel);                               // BEQ loop
+        if (emitBeforeTransmit)
+        {
+            asm.EmitAbs(0xAD, PausedFlagAddress);         // LDA paused
+            asm.Beq("tdre");                              // BEQ tdre
+            asm.Emit(0xA9, 0x09);                         // LDA #$09
+            asm.EmitAbs(0x8D, CommandAddress(slot));      // STA command
+            asm.Label("tdre");
+        }
+
+        asm.EmitAbs(0xAD, StatusAddress(slot));           // LDA status
+        asm.Emit(0x29, 0x10);                             // AND #$10
+        asm.Beq(loopLabel);                               // BEQ loop
+        asm.EmitAbs(0xAE, RingTailAddress);               // LDX tail
+        asm.Emit(0xBD, 0x00, 0x04);                       // LDA $0400,X
+        asm.EmitAbs(0x8D, DataAddress(slot));             // STA data
+        asm.EmitAbs(0xEE, RingTailAddress);               // INC tail
     }
 
     private static void EmitOccupancy(GuestAssembler asm)
@@ -679,6 +693,7 @@ internal static class PocketSerialGuestPrograms
         private readonly List<byte> bytes = [];
         private readonly Dictionary<string, int> labels = new(StringComparer.Ordinal);
         private readonly List<(int Offset, string Label, bool Relative)> patches = [];
+        private int nextLabel;
 
         public void Emit(params byte[] values) => bytes.AddRange(values);
 
@@ -690,6 +705,8 @@ internal static class PocketSerialGuestPrograms
         }
 
         public void Label(string name) => labels[name] = bytes.Count;
+
+        public string NextLabel(string prefix) => $"{prefix}{nextLabel++}";
 
         public void Bpl(string label) => Branch(0x10, label);
 

@@ -15,12 +15,6 @@ using BadMango.Emulator.Core.Signaling;
 public sealed class PocketSerialInterruptTests
 {
     private const int OtherIrqSourceId = 0x51FE;
-    private const ushort ProgramAddress = 0x0800;
-    private const ushort DispatcherAddress = 0x0300;
-    private const ushort HandlerAddress = 0x0320;
-    private const ushort RingIndexAddress = 0x0200;
-    private const ushort HandlerStatusAddress = 0x0202;
-    private const ushort RingAddress = 0x0400;
     private const int MaxGuestSteps = 20_000;
     private int cliOffset;
 
@@ -156,18 +150,18 @@ public sealed class PocketSerialInterruptTests
         {
             Assert.That(machine.Machine.Signals.IsAsserted(SignalLine.IRQ), Is.True);
             Assert.That(machine.Card(2).Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(Acia6551.StatusRdrf));
-            Assert.That(machine.Read(RingIndexAddress), Is.EqualTo(0));
+            Assert.That(machine.Read(PocketSerialGuestPrograms.RingHeadAddress), Is.EqualTo(0));
             Assert.That(machine.Machine.Cpu.Registers.P.IsInterruptDisabled(), Is.True);
         });
 
-        machine.Write((ushort)(ProgramAddress + cliOffset), 0x58);
-        machine.Machine.Cpu.Registers.PC.SetAddr(ProgramAddress);
+        machine.Write((ushort)(PocketSerialGuestPrograms.ProgramAddress + cliOffset), 0x58);
+        machine.Machine.Cpu.Registers.PC.SetAddr(PocketSerialGuestPrograms.ProgramAddress);
         RunUntil(machine, () => machine.Machine.Cpu.Halted, "handler after CLI");
 
         Assert.Multiple(() =>
         {
-            Assert.That(machine.Read(RingIndexAddress), Is.EqualTo(1));
-            Assert.That(machine.Read(RingAddress), Is.EqualTo(0x71));
+            Assert.That(machine.Read(PocketSerialGuestPrograms.RingHeadAddress), Is.EqualTo(1));
+            Assert.That(machine.Read(PocketSerialGuestPrograms.RingAddress), Is.EqualTo(0x71));
             Assert.That(machine.Machine.Signals.IsAsserted(SignalLine.IRQ), Is.False);
         });
     }
@@ -187,8 +181,8 @@ public sealed class PocketSerialInterruptTests
         foreach (byte value in payload)
         {
             Assert.That(machine.Card(2).InjectReceivedByte(value), Is.True);
-            byte expected = (byte)(machine.Read(RingIndexAddress) + 1);
-            RunUntil(machine, () => machine.Read(RingIndexAddress) >= expected, $"ring byte ${value:X2}");
+            byte expected = (byte)(machine.Read(PocketSerialGuestPrograms.RingHeadAddress) + 1);
+            RunUntil(machine, () => machine.Read(PocketSerialGuestPrograms.RingHeadAddress) >= expected, $"ring byte ${value:X2}");
         }
 
         RunUntil(machine, () => machine.Machine.Cpu.Halted, "guest STP");
@@ -196,17 +190,17 @@ public sealed class PocketSerialInterruptTests
         Assert.Multiple(() =>
         {
             Assert.That(machine.Machine.Cpu.HaltReason, Is.EqualTo(HaltState.Stp));
-            Assert.That(machine.Read(RingIndexAddress), Is.EqualTo(4));
+            Assert.That(machine.Read(PocketSerialGuestPrograms.RingHeadAddress), Is.EqualTo(4));
             Assert.That(
                 new[]
                 {
-                    machine.Read(RingAddress),
-                    machine.Read((ushort)(RingAddress + 1)),
-                    machine.Read((ushort)(RingAddress + 2)),
-                    machine.Read((ushort)(RingAddress + 3)),
+                    machine.Read(PocketSerialGuestPrograms.RingAddress),
+                    machine.Read((ushort)(PocketSerialGuestPrograms.RingAddress + 1)),
+                    machine.Read((ushort)(PocketSerialGuestPrograms.RingAddress + 2)),
+                    machine.Read((ushort)(PocketSerialGuestPrograms.RingAddress + 3)),
                 },
                 Is.EqualTo(payload));
-            Assert.That(machine.Read(HandlerStatusAddress) & 0x01, Is.EqualTo(0));
+            Assert.That(machine.Read(PocketSerialGuestPrograms.HandlerStatusAddress) & 0x01, Is.EqualTo(0));
         });
     }
 
@@ -222,11 +216,11 @@ public sealed class PocketSerialInterruptTests
         RunUntil(machine, () => machine.Read(0x0203) == 0xA5, "guest setup");
 
         machine.Machine.Signals.Assert(SignalLine.IRQ, OtherIrqSourceId, machine.Machine.Now);
-        RunUntil(machine, () => machine.Read(HandlerStatusAddress) != 0, "foreign IRQ handler");
+        RunUntil(machine, () => machine.Read(PocketSerialGuestPrograms.HandlerStatusAddress) != 0, "foreign IRQ handler");
         machine.Machine.Signals.Deassert(SignalLine.IRQ, OtherIrqSourceId, machine.Machine.Now);
 
-        Assert.That(machine.Read(HandlerStatusAddress) & 0x01, Is.EqualTo(0x01));
-        Assert.That(machine.Read(RingIndexAddress), Is.EqualTo(0));
+        Assert.That(machine.Read(PocketSerialGuestPrograms.HandlerStatusAddress) & 0x01, Is.EqualTo(0x01));
+        Assert.That(machine.Read(PocketSerialGuestPrograms.RingHeadAddress), Is.EqualTo(0));
     }
 
     /// <summary>
@@ -358,19 +352,7 @@ public sealed class PocketSerialInterruptTests
     }
 
     private static void RunUntil(PocketSerialGuestMachine machine, Func<bool> done, string reason)
-    {
-        for (int step = 0; step < MaxGuestSteps; step++)
-        {
-            if (done())
-            {
-                return;
-            }
-
-            machine.Machine.Step();
-        }
-
-        Assert.Fail($"Guest program did not reach {reason} within {MaxGuestSteps} steps.");
-    }
+        => machine.WaitUntil(done, reason, maxSteps: MaxGuestSteps);
 
     private static byte[] BuildMainProgram(byte waitCount, bool enableCli, out int cliOffset)
     {
@@ -399,12 +381,12 @@ public sealed class PocketSerialInterruptTests
     private void LoadGuestProgram(PocketSerialGuestMachine machine, byte waitCount, bool enableCli)
     {
         machine.LoadInterruptVectors();
-        machine.WriteBytes(HandlerAddress, PocketSerialGuestPrograms.Handler(slot: 2));
+        machine.WriteBytes(PocketSerialGuestPrograms.HandlerAddress, PocketSerialGuestPrograms.Handler(slot: 2));
         byte[] program = BuildMainProgram(waitCount, enableCli, out int builtCliOffset);
         cliOffset = builtCliOffset;
-        machine.WriteBytes(ProgramAddress, program);
-        machine.Write(RingIndexAddress, 0);
-        machine.Write(HandlerStatusAddress, 0);
+        machine.WriteBytes(PocketSerialGuestPrograms.ProgramAddress, program);
+        machine.Write(PocketSerialGuestPrograms.RingHeadAddress, 0);
+        machine.Write(PocketSerialGuestPrograms.HandlerStatusAddress, 0);
         machine.Write(0x0203, 0);
     }
 }

@@ -36,8 +36,25 @@ internal sealed class TelnetTestClient : IDisposable
     /// </summary>
     public const byte TelnetDont = 254;
 
-    private const byte TelnetSb = 250;
-    private const byte TelnetSe = 240;
+    /// <summary>
+    /// Telnet subnegotiation begin.
+    /// </summary>
+    public const byte TelnetSb = 250;
+
+    /// <summary>
+    /// Telnet subnegotiation end.
+    /// </summary>
+    public const byte TelnetSe = 240;
+
+    /// <summary>
+    /// Expected <c>IAC WILL 0</c> / <c>IAC DO 0</c> binary offer.
+    /// </summary>
+    public static readonly byte[] ExpectedBinaryOffer =
+    [
+        TelnetIac, TelnetWill, 0x00,
+        TelnetIac, TelnetDo, 0x00,
+    ];
+
     private const byte TransmitBinary = 0;
 
     private readonly TcpClient client;
@@ -102,13 +119,35 @@ internal sealed class TelnetTestClient : IDisposable
     /// <param name="answerBinary">Whether to answer the binary offer.</param>
     /// <returns>The connected telnet client.</returns>
     public static TelnetTestClient Connect(int port, bool answerBinary)
+        => new(PocketSerialTestHelpers.ConnectLoopback(port), answerBinary);
+
+    /// <summary>
+    /// Returns whether <paramref name="bytes"/> contains <c>IAC WONT 1</c>.
+    /// </summary>
+    /// <param name="bytes">The bytes to search.</param>
+    /// <returns><see langword="true"/> when the reply is present.</returns>
+    public static bool ContainsWontEcho(IReadOnlyList<byte> bytes)
+        => ContainsReply(bytes, TelnetWont, 0x01);
+
+    /// <summary>
+    /// Returns whether <paramref name="bytes"/> contains the given IAC reply.
+    /// </summary>
+    /// <param name="bytes">The bytes to search.</param>
+    /// <param name="verb">The telnet verb.</param>
+    /// <param name="option">The telnet option.</param>
+    /// <returns><see langword="true"/> when the reply is present.</returns>
+    public static bool ContainsReply(IReadOnlyList<byte> bytes, byte verb, byte option)
     {
-        var client = new TcpClient
+        ArgumentNullException.ThrowIfNull(bytes);
+        for (int i = 0; i < bytes.Count - 2; i++)
         {
-            NoDelay = true,
-        };
-        client.Connect("127.0.0.1", port);
-        return new TelnetTestClient(client, answerBinary);
+            if (bytes[i] == TelnetIac && bytes[i + 1] == verb && bytes[i + 2] == option)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -147,24 +186,8 @@ internal sealed class TelnetTestClient : IDisposable
     public void Pump()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        while (client.Available > 0)
-        {
-            int value = stream.ReadByte();
-            if (value < 0)
-            {
-                return;
-            }
-
-            Decode((byte)value);
-        }
+        PocketSerialTestHelpers.ReadAvailable(client, Decode);
     }
-
-    /// <summary>
-    /// Returns whether the peer has closed and no unread bytes remain.
-    /// </summary>
-    /// <returns><see langword="true"/> when the connection is closed.</returns>
-    public bool IsClosed()
-        => client.Client.Poll(0, SelectMode.SelectRead) && client.Available == 0;
 
     /// <inheritdoc />
     public void Dispose()
