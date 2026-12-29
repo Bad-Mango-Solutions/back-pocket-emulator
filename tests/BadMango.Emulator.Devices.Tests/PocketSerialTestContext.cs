@@ -18,6 +18,7 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
 {
     private const int PumpRoundLimit = 64;
     private readonly ConcurrentQueue<Action> posted = new();
+    private readonly ManualResetEventSlim postedSignal = new(false);
     private readonly ManualScheduler scheduler = new();
     private readonly Dictionary<Type, object> components = [];
     private int machineThreadId = Environment.CurrentManagedThreadId;
@@ -40,6 +41,21 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
 
     /// <inheritdoc />
     public ISignalBus Signals { get; } = new SignalBus();
+
+    /// <summary>
+    /// Gets the wait handle signaled when a transport thread posts work.
+    /// </summary>
+    public WaitHandle PostedWorkWaitHandle => postedSignal.WaitHandle;
+
+    /// <summary>
+    /// Gets a value indicating whether dispatcher work is queued.
+    /// </summary>
+    public bool HasPostedWork => !posted.IsEmpty;
+
+    /// <summary>
+    /// Gets a value indicating whether the manual scheduler has a pending event.
+    /// </summary>
+    public bool HasPendingEvent => scheduler.PeekNextDue() is not null;
 
     /// <inheritdoc />
     public IMemoryBus Bus => throw new NotSupportedException();
@@ -86,6 +102,34 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
         while (posted.TryDequeue(out Action? action))
         {
             action();
+        }
+
+        postedSignal.Reset();
+        if (!posted.IsEmpty)
+        {
+            postedSignal.Set();
+        }
+    }
+
+    /// <summary>
+    /// Waits until a transport thread posts work, or until <paramref name="timeout"/> elapses.
+    /// </summary>
+    /// <param name="timeout">The wait ceiling.</param>
+    /// <returns><see langword="true"/> when work is queued.</returns>
+    public bool WaitForPostedWork(TimeSpan timeout)
+    {
+        if (!posted.IsEmpty)
+        {
+            return true;
+        }
+
+        try
+        {
+            return postedSignal.Wait(timeout) || !posted.IsEmpty;
+        }
+        catch (ObjectDisposedException)
+        {
+            return !posted.IsEmpty;
         }
     }
 
@@ -197,6 +241,7 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
     {
         ArgumentNullException.ThrowIfNull(action);
         posted.Enqueue(action);
+        postedSignal.Set();
     }
 
     private void EnterMachineThread()

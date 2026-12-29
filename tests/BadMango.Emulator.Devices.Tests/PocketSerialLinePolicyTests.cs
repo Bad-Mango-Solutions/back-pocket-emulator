@@ -305,9 +305,12 @@ public sealed class PocketSerialLinePolicyTests
         harness.Context.RunPosted();
         Assert.That(harness.Context.DispatchOneScheduledEvent(), Is.True);
 
-        var fifo = (ICollection)typeof(PocketSerialCard)
-            .GetField("receiveFifo", BindingFlags.Instance | BindingFlags.NonPublic)!
+        object receivePath = typeof(PocketSerialCard)
+            .GetField("receivePath", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(harness.Card)!;
+        var fifo = (ICollection)receivePath.GetType()
+            .GetField("receiveFifo", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(receivePath)!;
         Assert.Multiple(() =>
         {
             Assert.That(harness.Card.CommandModeProtection, Is.True);

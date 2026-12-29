@@ -556,10 +556,10 @@ public sealed class PocketSerialInterruptTests
         public void WriteCommand(int slot, byte command)
             => Card(slot).Acia.WriteCommand(command, sideEffectFree: false);
 
-        public byte Read(ushort address) => Machine.Bus.Read8(Access(address, AccessIntent.DataRead, AccessFlags.None));
+        public byte Read(ushort address) => Machine.Bus.Read8(PocketSerialTestHelpers.Access(address, AccessIntent.DataRead, AccessFlags.None, (ulong)Machine.Scheduler.Now));
 
         public void Write(ushort address, byte value)
-            => Machine.Bus.Write8(Access(address, AccessIntent.DataWrite, AccessFlags.None), value);
+            => Machine.Bus.Write8(PocketSerialTestHelpers.Access(address, AccessIntent.DataWrite, AccessFlags.None, (ulong)Machine.Scheduler.Now), value);
 
         public void Dispose() => Machine.Dispose();
 
@@ -599,17 +599,5 @@ public sealed class PocketSerialInterruptTests
                 Permissions = "rw",
                 Handler = "composite-io",
             };
-
-        private BusAccess Access(ushort address, AccessIntent intent, AccessFlags flags)
-            => new(
-                Address: address,
-                Value: 0,
-                WidthBits: 8,
-                Mode: BusAccessMode.Atomic,
-                EmulationFlag: true,
-                Intent: intent,
-                SourceId: 1,
-                Cycle: (ulong)Machine.Scheduler.Now,
-                Flags: flags);
     }
 }

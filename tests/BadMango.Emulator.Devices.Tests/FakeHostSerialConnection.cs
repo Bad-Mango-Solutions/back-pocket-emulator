@@ -16,10 +16,13 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
 {
     private readonly ConcurrentQueue<byte> inbound = new();
     private readonly ConcurrentQueue<byte> outbound = new();
+    private readonly ManualResetEventSlim changed = new(false);
+    private readonly ManualResetEventSlim readerChanged = new(false);
     private readonly Lock gate = new();
     private HostSerialReceiveError pendingError;
     private HostSerialModemLines lines = new(true, true, true, false, true);
     private bool open = true;
+    private bool blockWrites;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FakeHostSerialConnection"/> class.
@@ -89,12 +92,32 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     /// <summary>
     /// Gets or sets a value indicating whether writes block so the transmit queue can fill.
     /// </summary>
-    public bool BlockWrites { get; set; }
+    public bool BlockWrites
+    {
+        get => blockWrites;
+        set
+        {
+            blockWrites = value;
+            if (!value)
+            {
+                NotifyChanged();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the signal raised when inbound bytes, outbound bytes, or connection state change.
+    /// </summary>
+    public ManualResetEventSlim Changed => changed;
 
     /// <summary>
     /// Marks the connection open again after a synthetic reuse.
     /// </summary>
-    public void Reopen() => open = true;
+    public void Reopen()
+    {
+        open = true;
+        NotifyChanged();
+    }
 
     /// <summary>
     /// Queues bytes that the guest will receive.
@@ -106,6 +129,8 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
         {
             inbound.Enqueue(value);
         }
+
+        NotifyChanged();
     }
 
     /// <summary>
@@ -148,7 +173,11 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     /// <summary>
     /// Marks the device removed.
     /// </summary>
-    public void Remove() => open = false;
+    public void Remove()
+    {
+        open = false;
+        NotifyChanged();
+    }
 
     /// <inheritdoc />
     public int Read(byte[] buffer, int timeoutMs)
@@ -178,7 +207,19 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
                 return count;
             }
 
-            Thread.Sleep(5);
+            TimeSpan remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                break;
+            }
+
+            readerChanged.Reset();
+            if (!inbound.IsEmpty || !IsOpen)
+            {
+                continue;
+            }
+
+            readerChanged.Wait(remaining);
         }
 
         return 0;
@@ -194,13 +235,21 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
 
         while (BlockWrites && IsOpen)
         {
-            Thread.Sleep(5);
+            readerChanged.Reset();
+            if (!BlockWrites || !IsOpen)
+            {
+                break;
+            }
+
+            readerChanged.Wait();
         }
 
         foreach (byte value in buffer)
         {
             outbound.Enqueue(value);
         }
+
+        NotifyChanged();
     }
 
     /// <inheritdoc />
@@ -256,8 +305,21 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     /// <inheritdoc />
     public void RequestStop()
     {
+        NotifyChanged();
     }
 
     /// <inheritdoc />
-    public void Dispose() => open = false;
+    public void Dispose()
+    {
+        open = false;
+        NotifyChanged();
+        changed.Dispose();
+        readerChanged.Dispose();
+    }
+
+    private void NotifyChanged()
+    {
+        changed.Set();
+        readerChanged.Set();
+    }
 }

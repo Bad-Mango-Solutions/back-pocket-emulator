@@ -453,20 +453,8 @@ public sealed class PocketSerialDipCableFirmwareTests
         var dispatcher = new IOPageDispatcher();
         var slots = new SlotManager(dispatcher);
         slots.Install(2, card);
-        return dispatcher.Read((byte)(0xA0 + offset), DataRead(0xC0A0u + offset));
+        return dispatcher.Read((byte)(0xA0 + offset), PocketSerialTestHelpers.DataRead(0xC0A0u + offset));
     }
-
-    private static BusAccess DataRead(Addr address)
-        => new(
-            Address: address,
-            Value: 0,
-            WidthBits: 8,
-            Mode: BusAccessMode.Decomposed,
-            EmulationFlag: true,
-            Intent: AccessIntent.DataRead,
-            SourceId: 0,
-            Cycle: 0,
-            Flags: AccessFlags.None);
 
     private static IMachine BuildSerialMachine(string firmware)
     {

@@ -24,7 +24,7 @@ public sealed class PocketSerialDebugHooksTests
     public void EnqueueReceivedByte_WaitsForReceiveFrame()
     {
         using var harness = DebugHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
 
         Assert.That(harness.Card.EnqueueReceivedByte(0x5A), Is.True);
         harness.Pump();
@@ -51,7 +51,7 @@ public sealed class PocketSerialDebugHooksTests
     public void EnqueueReceivedByte_TwoBytesWithoutRead_SetsOverrun()
     {
         using var harness = DebugHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.EnqueueReceivedByte(0x11);
         harness.Card.EnqueueReceivedByte(0x22);
         harness.Pump();
@@ -95,7 +95,7 @@ public sealed class PocketSerialDebugHooksTests
     public void EnqueueReceivedByte_PreservesPendingTransportOrder()
     {
         using var harness = DebugHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.PostReceive(0x41);
         Assert.That(harness.Card.SnapshotReceiveFifo(), Is.EqualTo(new byte[] { 0x41 }));
 
@@ -139,7 +139,7 @@ public sealed class PocketSerialDebugHooksTests
     public void TransmitState_ExposesHoldingAndShifterBytes()
     {
         using var harness = DebugHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.Acia.WriteData(0x41, sideEffectFree: false);
 
         Assert.Multiple(() =>
@@ -276,12 +276,6 @@ public sealed class PocketSerialDebugHooksTests
             return new DebugHarness(card, dispatcher, slot, context: null);
         }
 
-        public void EnablePort()
-        {
-            Card.Acia.WriteControl(0x1E, sideEffectFree: false);
-            Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-        }
-
         public void Pump() => context?.Pump();
 
         public void AdvanceReceive()
@@ -291,64 +285,16 @@ public sealed class PocketSerialDebugHooksTests
         {
             byte pageOffset = (byte)(pageBase + offset);
             Addr address = 0xC000u + pageOffset;
-            return dispatcher!.Read(pageOffset, debug ? DebugRead(address) : DataRead(address));
+            return dispatcher!.Read(pageOffset, debug ? PocketSerialTestHelpers.DebugRead(address, 1) : PocketSerialTestHelpers.DataRead(address, 1));
         }
 
         public void Write(byte offset, byte value, bool debug = false)
         {
             byte pageOffset = (byte)(pageBase + offset);
             Addr address = 0xC000u + pageOffset;
-            dispatcher!.Write(pageOffset, value, debug ? DebugWrite(address, value) : DataWrite(address, value));
+            dispatcher!.Write(pageOffset, value, debug ? PocketSerialTestHelpers.DebugWrite(address, value, 1) : PocketSerialTestHelpers.DataWrite(address, value, 1));
         }
 
         public void Dispose() => Card.Dispose();
-
-        private static BusAccess DataRead(Addr address)
-            => new(
-                Address: address,
-                Value: 0,
-                WidthBits: 8,
-                Mode: BusAccessMode.Decomposed,
-                EmulationFlag: true,
-                Intent: AccessIntent.DataRead,
-                SourceId: 0,
-                Cycle: 1,
-                Flags: AccessFlags.None);
-
-        private static BusAccess DataWrite(Addr address, byte value)
-            => new(
-                Address: address,
-                Value: value,
-                WidthBits: 8,
-                Mode: BusAccessMode.Decomposed,
-                EmulationFlag: true,
-                Intent: AccessIntent.DataWrite,
-                SourceId: 0,
-                Cycle: 1,
-                Flags: AccessFlags.None);
-
-        private static BusAccess DebugRead(Addr address)
-            => new(
-                Address: address,
-                Value: 0,
-                WidthBits: 8,
-                Mode: BusAccessMode.Decomposed,
-                EmulationFlag: true,
-                Intent: AccessIntent.DebugRead,
-                SourceId: 0,
-                Cycle: 1,
-                Flags: AccessFlags.NoSideEffects);
-
-        private static BusAccess DebugWrite(Addr address, byte value)
-            => new(
-                Address: address,
-                Value: value,
-                WidthBits: 8,
-                Mode: BusAccessMode.Decomposed,
-                EmulationFlag: true,
-                Intent: AccessIntent.DebugWrite,
-                SourceId: 0,
-                Cycle: 1,
-                Flags: AccessFlags.NoSideEffects);
     }
 }

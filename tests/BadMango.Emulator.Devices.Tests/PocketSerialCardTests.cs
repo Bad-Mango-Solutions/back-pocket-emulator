@@ -105,11 +105,11 @@ public sealed class PocketSerialCardTests
                 Assert.That(dispatcher.GetWriteHandler(pageOffset), Is.Not.Null, $"write $C0{pageOffset:X2}");
             }
 
-            Assert.That(dispatcher.Read(0xA0, DataRead(0xC0A0)), Is.EqualTo(0x00));
-            Assert.That(dispatcher.Read(0xA3, DataRead(0xC0A3)), Is.EqualTo(0x00));
-            Assert.That(dispatcher.Read(0xAF, DataRead(0xC0AF)), Is.EqualTo(0x00));
-            Assert.That(dispatcher.Read(0xA1, DataRead(0xC0A1)), Is.EqualTo(0xE0));
-            Assert.That(dispatcher.Read(0xA2, DataRead(0xC0A2)), Is.EqualTo(0x2A));
+            Assert.That(dispatcher.Read(0xA0, PocketSerialTestHelpers.DataRead(0xC0A0)), Is.EqualTo(0x00));
+            Assert.That(dispatcher.Read(0xA3, PocketSerialTestHelpers.DataRead(0xC0A3)), Is.EqualTo(0x00));
+            Assert.That(dispatcher.Read(0xAF, PocketSerialTestHelpers.DataRead(0xC0AF)), Is.EqualTo(0x00));
+            Assert.That(dispatcher.Read(0xA1, PocketSerialTestHelpers.DataRead(0xC0A1)), Is.EqualTo(0xE0));
+            Assert.That(dispatcher.Read(0xA2, PocketSerialTestHelpers.DataRead(0xC0A2)), Is.EqualTo(0x2A));
         });
     }
 
@@ -175,23 +175,23 @@ public sealed class PocketSerialCardTests
         slots.Install(1, slot1);
         slots.Install(2, slot2);
 
-        dispatcher.Write(0x9A, 0x09, DataWrite(0xC09A, 0x09));
-        dispatcher.Write(0x9B, 0x1E, DataWrite(0xC09B, 0x1E));
+        dispatcher.Write(0x9A, 0x09, PocketSerialTestHelpers.DataWrite(0xC09A, 0x09));
+        dispatcher.Write(0x9B, 0x1E, PocketSerialTestHelpers.DataWrite(0xC09B, 0x1E));
         slot1.InjectReceivedByte(0x11);
 
         Assert.Multiple(() =>
         {
-            Assert.That(dispatcher.Read(0x9A, DataRead(0xC09A)), Is.EqualTo(0x09));
-            Assert.That(dispatcher.Read(0xAA, DataRead(0xC0AA)), Is.EqualTo(0x00));
-            Assert.That(dispatcher.Read(0x9B, DataRead(0xC09B)), Is.EqualTo(0x1E));
-            Assert.That(dispatcher.Read(0xAB, DataRead(0xC0AB)), Is.EqualTo(0x00));
+            Assert.That(dispatcher.Read(0x9A, PocketSerialTestHelpers.DataRead(0xC09A)), Is.EqualTo(0x09));
+            Assert.That(dispatcher.Read(0xAA, PocketSerialTestHelpers.DataRead(0xC0AA)), Is.EqualTo(0x00));
+            Assert.That(dispatcher.Read(0x9B, PocketSerialTestHelpers.DataRead(0xC09B)), Is.EqualTo(0x1E));
+            Assert.That(dispatcher.Read(0xAB, PocketSerialTestHelpers.DataRead(0xC0AB)), Is.EqualTo(0x00));
             Assert.That(slot1.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(Acia6551.StatusRdrf));
             Assert.That(slot2.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
             Assert.That(slot1.Acia, Is.Not.SameAs(slot2.Acia));
             Assert.That(slot1.Config, Is.Not.SameAs(slot2.Config));
             Assert.That(slot1.Config.Dip.Sw1.Baud, Is.EqualTo(1200));
             Assert.That(slot2.Config.Dip.Sw1.Baud, Is.EqualTo(9600));
-            Assert.That(dispatcher.Read(0x91, DataRead(0xC091)), Is.Not.EqualTo(dispatcher.Read(0xA1, DataRead(0xC0A1))));
+            Assert.That(dispatcher.Read(0x91, PocketSerialTestHelpers.DataRead(0xC091)), Is.Not.EqualTo(dispatcher.Read(0xA1, PocketSerialTestHelpers.DataRead(0xC0A1))));
         });
     }
 
@@ -415,54 +415,6 @@ public sealed class PocketSerialCardTests
         Assert.Throws<InvalidOperationException>(() => card.ScheduleEmulatedDelay(1, () => { }));
     }
 
-    private static BusAccess DataRead(Addr address)
-        => new(
-            Address: address,
-            Value: 0,
-            WidthBits: 8,
-            Mode: BusAccessMode.Decomposed,
-            EmulationFlag: true,
-            Intent: AccessIntent.DataRead,
-            SourceId: 0,
-            Cycle: 0,
-            Flags: AccessFlags.None);
-
-    private static BusAccess DataWrite(Addr address, byte value)
-        => new(
-            Address: address,
-            Value: value,
-            WidthBits: 8,
-            Mode: BusAccessMode.Decomposed,
-            EmulationFlag: true,
-            Intent: AccessIntent.DataWrite,
-            SourceId: 0,
-            Cycle: 0,
-            Flags: AccessFlags.None);
-
-    private static BusAccess DebugRead(Addr address)
-        => new(
-            Address: address,
-            Value: 0,
-            WidthBits: 8,
-            Mode: BusAccessMode.Decomposed,
-            EmulationFlag: true,
-            Intent: AccessIntent.DebugRead,
-            SourceId: 0,
-            Cycle: 0,
-            Flags: AccessFlags.NoSideEffects);
-
-    private static BusAccess DebugWrite(Addr address, byte value)
-        => new(
-            Address: address,
-            Value: value,
-            WidthBits: 8,
-            Mode: BusAccessMode.Decomposed,
-            EmulationFlag: true,
-            Intent: AccessIntent.DebugWrite,
-            SourceId: 0,
-            Cycle: 0,
-            Flags: AccessFlags.NoSideEffects);
-
     private sealed class CardHarness : IDisposable
     {
         private readonly IOPageDispatcher dispatcher;
@@ -490,14 +442,14 @@ public sealed class PocketSerialCardTests
         {
             byte pageOffset = (byte)(pageBase + offset);
             Addr address = 0xC000u + pageOffset;
-            return dispatcher.Read(pageOffset, debug ? DebugRead(address) : DataRead(address));
+            return dispatcher.Read(pageOffset, debug ? PocketSerialTestHelpers.DebugRead(address) : PocketSerialTestHelpers.DataRead(address));
         }
 
         public void Write(byte offset, byte value, bool debug = false)
         {
             byte pageOffset = (byte)(pageBase + offset);
             Addr address = 0xC000u + pageOffset;
-            dispatcher.Write(pageOffset, value, debug ? DebugWrite(address, value) : DataWrite(address, value));
+            dispatcher.Write(pageOffset, value, debug ? PocketSerialTestHelpers.DebugWrite(address, value) : PocketSerialTestHelpers.DataWrite(address, value));
         }
 
         public void Dispose() => Card.Dispose();

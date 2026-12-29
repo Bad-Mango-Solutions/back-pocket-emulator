@@ -8,11 +8,24 @@ using System.Runtime.InteropServices;
 
 using BadMango.Emulator.Devices.Interfaces;
 
+using Serilog;
+
 /// <summary>
 /// Production host-serial backend that opens <c>System.IO.Ports</c> devices and POSIX PTYs.
 /// </summary>
 public sealed class SystemHostSerialBackend : IHostSerialBackend
 {
+    private readonly ILogger? logger;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="SystemHostSerialBackend"/> class.
+    /// </summary>
+    /// <param name="logger">Optional logger for native-handle diagnostics.</param>
+    public SystemHostSerialBackend(ILogger? logger = null)
+    {
+        this.logger = logger;
+    }
+
     /// <summary>
     /// Gets a shared backend. The instance is immutable.
     /// </summary>
@@ -49,7 +62,7 @@ public sealed class SystemHostSerialBackend : IHostSerialBackend
     public IHostSerialConnection OpenExisting(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return new SerialPortHostSerialConnection(path);
+        return new SerialPortHostSerialConnection(path, logger);
     }
 
     /// <inheritdoc />

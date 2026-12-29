@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.IO.Ports;
 using System.Runtime.InteropServices;
 
 using BadMango.Emulator.Core.Configuration;
@@ -16,6 +17,35 @@ using BadMango.Emulator.Core.Configuration;
 public sealed class PocketSerialHostSerialPtyTests
 {
     private PocketSerialLiveCard? live;
+
+    /// <summary>
+    /// Verifies <see cref="SerialPortNativeHandle.TryBorrow"/> succeeds on an open PTY serial port.
+    /// </summary>
+    [Test]
+    public void SerialPort_OnPty_TryBorrowSucceeds()
+    {
+        AssumePtyAvailable();
+        if (!TryCreatePair(out int master, out string slavePath))
+        {
+            Assert.Inconclusive("The host could not create a PTY pair.");
+        }
+
+        try
+        {
+            using var port = new SerialPort(slavePath, 9600)
+            {
+                ReadTimeout = 500,
+                WriteTimeout = 500,
+            };
+            port.Open();
+            Assert.That(SerialPortNativeHandle.TryBorrow(port, out nint handle), Is.True);
+            Assert.That(handle >= 0, Is.True);
+        }
+        finally
+        {
+            Close(master);
+        }
+    }
 
     /// <summary>
     /// Verifies a guest exchanges bytes through a PTY created with <c>auto</c>.
@@ -32,14 +62,14 @@ public sealed class PocketSerialHostSerialPtyTests
             Assert.Inconclusive("The host did not create a PTY.");
         }
 
-        EnablePort(card);
+        PocketSerialTestHelpers.EnablePort(card);
         int slave = OpenSlave(transport.HostPath!);
         try
         {
             WriteSlave(slave, [0x41, 0x0D, 0x00]);
-            Assert.That(ReadGuestBytes(card, 3), Is.EqualTo(new byte[] { 0x41, 0x0D, 0x00 }));
+            Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 3, _ => (byte)0x0B), Is.EqualTo(new byte[] { 0x41, 0x0D, 0x00 }));
 
-            WriteGuestByte(card, 0x42);
+            PocketSerialTestHelpers.WriteGuestByte(live!, 0x42);
             Assert.That(ReadSlave(slave, 1), Is.EqualTo(new byte[] { 0x42 }));
         }
         finally
@@ -70,48 +100,14 @@ public sealed class PocketSerialHostSerialPtyTests
                 Assert.Inconclusive($"The host could not open existing PTY path '{slavePath}'.");
             }
 
-            EnablePort(card);
+            PocketSerialTestHelpers.EnablePort(card);
             WriteFd(master, [0x51]);
-            Assert.That(ReadGuestBytes(card, 1), Is.EqualTo(new byte[] { 0x51 }));
-            WriteGuestByte(card, 0x52);
+            Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, _ => (byte)0x0B), Is.EqualTo(new byte[] { 0x51 }));
+            PocketSerialTestHelpers.WriteGuestByte(live!, 0x52);
             Assert.That(ReadFd(master, 1), Is.EqualTo(new byte[] { 0x52 }));
         }
         finally
         {
-            Close(master);
-        }
-    }
-
-    /// <summary>
-    /// Verifies a symlinked existing path still resolves the descriptor SerialPort opened.
-    /// </summary>
-    [Test]
-    public void ExistingSymlinkPath_FindsOpenedDescriptor()
-    {
-        AssumePtyAvailable();
-        if (!TryCreatePair(out int master, out string slavePath))
-        {
-            Assert.Inconclusive("The host could not create a PTY pair.");
-        }
-
-        string link = Path.Combine(Path.GetTempPath(), "pocketserial-pty-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            File.CreateSymbolicLink(link, slavePath);
-            using var connection = new SerialPortHostSerialConnection(link);
-            Assert.That(UnixSerialNative.TryFindOpenDescriptor(link), Is.GreaterThanOrEqualTo(0));
-            if (connection.TryReadLines(out HostSerialModemLines lines) && !lines.RingAvailable)
-            {
-                Assert.That(lines.Ri, Is.False);
-            }
-        }
-        finally
-        {
-            if (File.Exists(link) || Directory.Exists(link))
-            {
-                File.Delete(link);
-            }
-
             Close(master);
         }
     }
@@ -144,7 +140,7 @@ public sealed class PocketSerialHostSerialPtyTests
         };
         writer.Start();
         Assert.That(started.Wait(TimeSpan.FromSeconds(2)), Is.True);
-        Thread.Sleep(50);
+        Assert.That(writer.Join(TimeSpan.FromMilliseconds(50)), Is.False);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         connection.RequestStop();
         Assert.That(writer.Join(TimeSpan.FromSeconds(1)), Is.True);
@@ -167,17 +163,17 @@ public sealed class PocketSerialHostSerialPtyTests
             Assert.Inconclusive("The host did not create a PTY.");
         }
 
-        EnablePort(card);
+        PocketSerialTestHelpers.EnablePort(card);
         int first = OpenSlave(transport.HostPath!);
         WriteSlave(first, [0x61]);
-        Assert.That(ReadGuestBytes(card, 1), Is.EqualTo(new byte[] { 0x61 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, _ => (byte)0x0B), Is.EqualTo(new byte[] { 0x61 }));
         Close(first);
 
         int second = OpenSlave(transport.HostPath!);
         try
         {
             WriteSlave(second, [0x62]);
-            Assert.That(ReadGuestBytes(card, 1), Is.EqualTo(new byte[] { 0x62 }));
+            Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, _ => (byte)0x0B), Is.EqualTo(new byte[] { 0x62 }));
             Assert.That(transport.HostConnected, Is.True);
         }
         finally
@@ -210,6 +206,16 @@ public sealed class PocketSerialHostSerialPtyTests
     [DllImport("libc", EntryPoint = "write", SetLastError = true)]
     private static extern int Write(int fd, byte[] buf, int count);
 
+    [DllImport("libc", EntryPoint = "poll", SetLastError = true)]
+    private static extern int Poll(ref PollFd fds, nuint nfds, int timeout);
+
+    private static void WaitForDescriptor(int fd, TimeSpan timeout)
+    {
+        int milliseconds = (int)Math.Clamp(timeout.TotalMilliseconds, 0, int.MaxValue);
+        PollFd pollFd = new() { Fd = fd, Events = 0x0001 };
+        _ = Poll(ref pollFd, 1, milliseconds);
+    }
+
     private void AssumePtyAvailable()
     {
         Assume.That(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Is.True, "POSIX PTY platforms only.");
@@ -226,45 +232,10 @@ public sealed class PocketSerialHostSerialPtyTests
             },
         };
 
-    private void EnablePort(PocketSerialCard card)
-    {
-        card.Acia.WriteControl(0x1E, sideEffectFree: false);
-        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-    }
-
-    private byte[] ReadGuestBytes(PocketSerialCard card, int count)
-    {
-        byte[] buffer = new byte[count];
-        for (int i = 0; i < count; i++)
-        {
-            WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0);
-            buffer[i] = card.Acia.ReadData(sideEffectFree: false);
-            card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-        }
-
-        return buffer;
-    }
-
-    private void WriteGuestByte(PocketSerialCard card, byte value)
-    {
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
-        card.Acia.WriteData(value, sideEffectFree: false);
-        live?.Context.Pump();
-        live?.Context.AdvanceTransmit(card);
-        live?.Context.Pump();
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
-    }
-
     private PocketSerialLiveCard StartLive(PocketSerialConfig config)
     {
         live = PocketSerialLiveCard.Start(config);
         return live;
-    }
-
-    private void WaitUntil(Func<bool> condition)
-    {
-        Assert.That(live, Is.Not.Null);
-        live!.WaitUntil(condition);
     }
 
     private bool TryCreatePair(out int master, out string slavePath)
@@ -322,7 +293,7 @@ public sealed class PocketSerialHostSerialPtyTests
                 continue;
             }
 
-            Thread.Sleep(10);
+            WaitForDescriptor(fd, deadline - DateTime.UtcNow);
         }
 
         Assert.That(offset, Is.EqualTo(count));
@@ -330,4 +301,12 @@ public sealed class PocketSerialHostSerialPtyTests
     }
 
     private void Close(int fd) => CloseFd(fd);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollFd
+    {
+        public int Fd;
+        public short Events;
+        public short Revents;
+    }
 }

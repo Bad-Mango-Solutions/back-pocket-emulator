@@ -20,6 +20,10 @@ internal static class SerialPortNativeHandle
         "_internalSerialStream",
         BindingFlags.Instance | BindingFlags.NonPublic);
 
+    private static readonly FieldInfo? HandleField = StreamField?.FieldType.GetField(
+        "_handle",
+        BindingFlags.Instance | BindingFlags.NonPublic);
+
     /// <summary>
     /// Reads the Unix descriptor or Windows handle owned by <paramref name="port"/>.
     /// </summary>
@@ -32,10 +36,7 @@ internal static class SerialPortNativeHandle
         try
         {
             object? stream = StreamField?.GetValue(port);
-            FieldInfo? handleField = stream?.GetType().GetField(
-                "_handle",
-                BindingFlags.Instance | BindingFlags.NonPublic);
-            if (handleField?.GetValue(stream) is not SafeHandle safe || safe.IsInvalid || safe.IsClosed)
+            if (HandleField?.GetValue(stream) is not SafeHandle safe || safe.IsInvalid || safe.IsClosed)
             {
                 return false;
             }
