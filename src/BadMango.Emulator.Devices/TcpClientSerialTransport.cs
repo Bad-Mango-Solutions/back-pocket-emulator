@@ -46,6 +46,8 @@ public sealed class TcpClientSerialTransport : ISerialTransport
     private TcpClient? pendingConnectClient;
     private ISerialTransportHost? host;
     private ClientSession? session;
+    private bool sessionUpPosted;
+    private bool deferredSessionDisconnect;
     private Thread? connectThread;
     private Thread? retiredReadThread;
     private Thread? retiredWriteThread;
@@ -579,9 +581,24 @@ public sealed class TcpClientSerialTransport : ISerialTransport
                 stripNullAfterCr,
                 stripLfAfterCr);
             session = created;
+            sessionUpPosted = false;
+            deferredSessionDisconnect = false;
         }
 
         NotifyHostSessionUp();
+        bool closedBeforeAnnounce;
+        lock (gate)
+        {
+            sessionUpPosted = true;
+            closedBeforeAnnounce = deferredSessionDisconnect;
+            deferredSessionDisconnect = false;
+        }
+
+        if (closedBeforeAnnounce)
+        {
+            NotifyHostDisconnect();
+        }
+
         logger.Information("PocketSerial TCP client connected.");
         OfferTelnetBinary(created);
 
@@ -951,12 +968,19 @@ public sealed class TcpClientSerialTransport : ISerialTransport
     private void CloseSession(ClientSession current, bool notifyDisconnect, string reason)
     {
         bool closed;
+        bool announceDisconnect;
         lock (gate)
         {
             closed = ReferenceEquals(session, current);
+            announceDisconnect = closed && sessionUpPosted && (notifyDisconnect || !notifySession);
             if (closed)
             {
                 session = null;
+                if (!sessionUpPosted && (notifyDisconnect || !notifySession))
+                {
+                    deferredSessionDisconnect = true;
+                }
+
                 retiredReadThread = current.ReadThread;
                 retiredWriteThread = current.WriteThread;
                 retiredSession = current;
@@ -980,7 +1004,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport
         CloseSocket(current.Client);
         SignalResume();
         logger.Information("PocketSerial TCP client closed ({Reason}).", reason);
-        if (notifyDisconnect || !notifySession)
+        if (announceDisconnect)
         {
             NotifyHostDisconnect();
         }
