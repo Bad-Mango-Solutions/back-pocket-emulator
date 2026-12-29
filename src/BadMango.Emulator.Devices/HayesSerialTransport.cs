@@ -895,6 +895,7 @@ public sealed class HayesSerialTransport : ISerialTransport
 
                 while (TryPostNextGuestByte(currentHost))
                 {
+                    // TryPostNextGuestByte posts one accepted byte per iteration.
                 }
             }
             while (ShouldRetryGuestFlush(currentHost));

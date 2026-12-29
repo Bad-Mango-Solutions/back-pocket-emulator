@@ -661,6 +661,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport
 
                 while (TryPostNextGuestByte(current, currentHost))
                 {
+                    // TryPostNextGuestByte posts one accepted byte per iteration.
                 }
             }
             while (ShouldRetryGuestFlush(current, currentHost));

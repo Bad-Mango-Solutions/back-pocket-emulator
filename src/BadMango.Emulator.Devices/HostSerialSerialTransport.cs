@@ -577,6 +577,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
                 while (!token.IsCancellationRequested && TryPostNextReceive(currentHost))
                 {
+                    // TryPostNextReceive posts one accepted byte per iteration.
                 }
             }
             while (!token.IsCancellationRequested && ShouldRetryReceiveFlush(currentHost));

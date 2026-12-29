@@ -819,6 +819,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport
 
                 while (TryPostNextGuestByte(current, currentHost))
                 {
+                    // TryPostNextGuestByte posts one accepted byte per iteration.
                 }
             }
             while (ShouldRetryGuestFlush(current, currentHost));
