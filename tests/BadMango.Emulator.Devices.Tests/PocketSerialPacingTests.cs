@@ -260,6 +260,7 @@ public sealed class PocketSerialPacingTests
 
         harness.Card.PostReceive(0x01);
         harness.Card.PostReceive(0x02);
+        harness.Pump();
         Assert.Multiple(() =>
         {
             Assert.That(harness.Card.ReceiveFifoFull, Is.True);
@@ -275,6 +276,171 @@ public sealed class PocketSerialPacingTests
         harness.AdvanceReceive();
         harness.Card.Acia.ReadData(sideEffectFree: false);
         Assert.That(harness.Card.ReceiveCanAccept, Is.True);
+    }
+
+    /// <summary>
+    /// Verifies a rejected post still wakes the sender after unchanged line work clocks the buffer empty.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_RejectedPostThenUnchangedLines_WakesSender()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        harness.EnablePort();
+        var changes = new List<bool>();
+        harness.Card.ReceiveBackpressureChanged += changes.Add;
+
+        Assert.That(harness.Card.PostReceive(0x41), Is.True);
+        Assert.That(harness.Card.PostReceive(0x42), Is.False);
+        harness.Card.PostLines(SerialLineState.HoldCarrier);
+        harness.Pump();
+        harness.AdvanceReceive();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(changes, Does.Contain(true));
+            Assert.That(harness.Card.ReceiveCanAccept, Is.True);
+            Assert.That(harness.Card.PostReceive(0x42), Is.True);
+        });
+    }
+
+    /// <summary>
+    /// Verifies a refused sender's availability handler can enqueue the next byte without losing order.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_HandlerEnqueue_DeliversBothBytesInOrder()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        harness.EnablePort();
+        var received = new List<byte>();
+        bool enqueued = false;
+        harness.Card.ReceiveBackpressureChanged += canAccept =>
+        {
+            if (canAccept && !enqueued)
+            {
+                enqueued = true;
+                harness.Card.EnqueueReceivedByte(0x42);
+            }
+        };
+
+        Assert.That(harness.Card.PostReceive(0x41), Is.True);
+        Assert.That(harness.Card.PostReceive(0x42), Is.False);
+        harness.Pump();
+        Assert.That(harness.Card.ReceiveShifterBusy, Is.True);
+
+        harness.AdvanceReceive();
+        Assert.That(harness.Card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x41));
+        received.Add(0x41);
+        harness.Pump();
+        harness.AdvanceReceive();
+        Assert.That(harness.Card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x42));
+        received.Add(0x42);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(received, Is.EqualTo(new byte[] { 0x41, 0x42 }));
+            Assert.That(harness.Card.ReceiveShifterBusy, Is.False);
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(0));
+        });
+    }
+
+    /// <summary>
+    /// Verifies filling a one-byte buffer publishes false, then true once the frame starts.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_ExactFillWithoutRefusal_RaisesFalseThenTrue()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        harness.EnablePort();
+        var changes = new List<bool>();
+        harness.Card.ReceiveBackpressureChanged += changes.Add;
+
+        Assert.That(harness.Card.PostReceive(0x41), Is.True);
+        harness.Pump();
+
+        Assert.That(changes, Is.EqualTo(new[] { false, true }));
+        Assert.That(harness.Card.ReceiveShifterBusy, Is.True);
+    }
+
+    /// <summary>
+    /// Verifies a refused post before drain still publishes false, then true once space opens.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_RefusedPostBeforeDrain_RaisesFalseThenTrue()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        var changes = new List<bool>();
+        harness.Card.ReceiveBackpressureChanged += changes.Add;
+
+        Assert.That(harness.Card.PostReceive(0x41), Is.True);
+        Assert.That(harness.Card.PostReceive(0x42), Is.False);
+        harness.Pump();
+        Assert.That(changes, Is.EqualTo(new[] { false }));
+
+        harness.EnablePort();
+        harness.Pump();
+        harness.AdvanceReceive();
+        Assert.That(changes, Is.EqualTo(new[] { false, true }));
+    }
+
+    /// <summary>
+    /// Verifies a pre-Initialize availability handler post is applied without a later unrelated post.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_BeforeInitialize_HandlerPostIsApplied()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var card = new PocketSerialCard(config);
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        bool posted = false;
+        card.ReceiveBackpressureChanged += canAccept =>
+        {
+            if (canAccept && !posted)
+            {
+                posted = true;
+                card.PostReceive(0x42);
+            }
+        };
+
+        Assert.That(card.PostReceive(0x41), Is.True);
+        Assert.That(posted, Is.True);
+        Assert.That(card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x41));
+        card.SetLineInputs(cts: true, dsr: true, dcd: true);
+        Assert.That(card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x42));
+    }
+
+    /// <summary>
+    /// Verifies one pending receive occupies a single buffer slot before and after drain.
+    /// </summary>
+    [Test]
+    public void ReceiveOccupancy_PendingByte_IsNotDoubleCounted()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 2;
+        using var harness = PacingHarness.Create(config);
+
+        Assert.That(harness.Card.PostReceive(0x51), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(1));
+            Assert.That(harness.Card.ReceiveCanAccept, Is.True);
+        });
+
+        harness.Pump();
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(1));
+            Assert.That(harness.Card.ReceiveCanAccept, Is.True);
+            Assert.That(harness.Card.PostReceive(0x52), Is.True);
+        });
     }
 
     /// <summary>
@@ -581,25 +747,27 @@ public sealed class PocketSerialPacingTests
 
     private sealed class PacingHarness : IDisposable
     {
-        private PacingHarness(PocketSerialCard card, ManualScheduler scheduler)
+        private readonly PocketSerialTestContext context;
+
+        private PacingHarness(PocketSerialCard card, PocketSerialTestContext context)
         {
             Card = card;
-            Scheduler = scheduler;
+            this.context = context;
         }
 
         public PocketSerialCard Card { get; }
 
-        public ManualScheduler Scheduler { get; }
+        public IScheduler Scheduler => context.Scheduler;
 
         public static PacingHarness Create(int externalBaud = 9600)
             => Create(LocalReadyConfig(externalBaud));
 
         public static PacingHarness Create(PocketSerialConfig config, ISerialTransportFactory? factory = null)
         {
-            var scheduler = new ManualScheduler();
+            var context = new PocketSerialTestContext();
             var card = new PocketSerialCard(config, logger: null, factory, CpuClockHz);
-            card.Initialize(new FakeEventContext(scheduler));
-            return new PacingHarness(card, scheduler);
+            context.Attach(card);
+            return new PacingHarness(card, context);
         }
 
         public void EnablePort()
@@ -608,13 +776,13 @@ public sealed class PocketSerialPacingTests
             Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         }
 
-        public void Pump() => Scheduler.DispatchDue();
+        public void Pump() => context.Pump();
 
         public void AdvanceTransmit()
-            => Scheduler.Advance((ulong)Card.TransmitCyclesPerFrame);
+            => context.AdvanceTransmit(Card);
 
         public void AdvanceReceive()
-            => Scheduler.Advance((ulong)Card.ReceiveCyclesPerFrame);
+            => context.AdvanceReceive(Card);
 
         public void Dispose() => Card.Dispose();
     }
@@ -716,173 +884,6 @@ public sealed class PocketSerialPacingTests
 
         public void Dispose()
         {
-        }
-    }
-
-    private sealed class FakeEventContext(IScheduler scheduler) : IEventContext
-    {
-        public Cycle Now => Scheduler.Now;
-
-        public IScheduler Scheduler { get; } = scheduler;
-
-        public ISignalBus Signals { get; } = new SignalBus();
-
-        public IMemoryBus Bus => throw new NotSupportedException();
-
-        public T? GetComponent<T>()
-            where T : class
-            => null;
-
-        public IEnumerable<T> GetComponents<T>()
-            where T : class
-            => [];
-
-        public bool HasComponent<T>()
-            where T : class
-            => false;
-
-        public void AddComponent<T>(T component)
-            where T : class
-        {
-        }
-    }
-
-    private sealed class ManualScheduler : IScheduler
-    {
-        private readonly List<Scheduled> events = [];
-        private ulong now;
-        private ulong nextId = 1;
-
-        public Cycle Now => now;
-
-        public int PendingEventCount => events.Count(evt => !evt.Consumed);
-
-        public EventHandle ScheduleAt(Cycle due, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
-        {
-            ArgumentNullException.ThrowIfNull(callback);
-            var handle = new EventHandle(nextId++);
-            events.Add(new Scheduled(handle, due, kind, priority, callback));
-            return handle;
-        }
-
-        public EventHandle ScheduleAfter(Cycle delta, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
-            => ScheduleAt(now + delta, kind, priority, callback, tag);
-
-        public bool Cancel(EventHandle handle)
-        {
-            Scheduled? match = events.FirstOrDefault(evt => evt.Handle == handle && !evt.Consumed);
-            if (match is null)
-            {
-                return false;
-            }
-
-            match.Consumed = true;
-            return true;
-        }
-
-        public void Advance(Cycle delta)
-        {
-            if (delta == 0)
-            {
-                return;
-            }
-
-            ulong target = now + delta;
-            DispatchUntil(target);
-            now = target;
-        }
-
-        public void DispatchDue() => DispatchUntil(now);
-
-        public Cycle? PeekNextDue()
-        {
-            Scheduled? next = FindNext(ulong.MaxValue);
-            return next is null ? null : next.Due;
-        }
-
-        public bool JumpToNextEventAndDispatch()
-        {
-            Scheduled? next = FindNext(ulong.MaxValue);
-            if (next is null)
-            {
-                return false;
-            }
-
-            if (next.Due > now)
-            {
-                now = next.Due;
-            }
-
-            DispatchUntil(now);
-            return true;
-        }
-
-        public void FlushPending(bool keepDeferredWork = true)
-        {
-            foreach (Scheduled evt in events)
-            {
-                if (!evt.Consumed && (!keepDeferredWork || evt.Kind != ScheduledEventKind.DeferredWork))
-                {
-                    evt.Consumed = true;
-                }
-            }
-        }
-
-        public void Reset()
-        {
-            events.Clear();
-            now = 0;
-        }
-
-        private void DispatchUntil(ulong target)
-        {
-            while (FindNext(target) is Scheduled next)
-            {
-                next.Consumed = true;
-                if (next.Due > now)
-                {
-                    now = next.Due;
-                }
-
-                next.Callback(null!);
-            }
-        }
-
-        private Scheduled? FindNext(ulong target)
-        {
-            Scheduled? next = null;
-            foreach (Scheduled evt in events)
-            {
-                if (evt.Consumed || evt.Due > target)
-                {
-                    continue;
-                }
-
-                if (next is null
-                    || evt.Due < next.Due
-                    || (evt.Due == next.Due && evt.Priority < next.Priority)
-                    || (evt.Due == next.Due && evt.Priority == next.Priority && evt.Handle.Id < next.Handle.Id))
-                {
-                    next = evt;
-                }
-            }
-
-            return next;
-        }
-
-        private sealed class Scheduled(EventHandle handle, ulong due, ScheduledEventKind kind, int priority, Action<IEventContext> callback)
-        {
-            public EventHandle Handle { get; } = handle;
-
-            public ulong Due { get; } = due;
-
-            public ScheduledEventKind Kind { get; } = kind;
-
-            public int Priority { get; } = priority;
-
-            public Action<IEventContext> Callback { get; } = callback;
-
-            public bool Consumed { get; set; }
         }
     }
 }

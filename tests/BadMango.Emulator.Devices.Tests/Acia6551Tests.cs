@@ -504,107 +504,72 @@ public sealed class Acia6551Tests
     }
 
     /// <summary>
-    /// Verifies concurrent ACIA events are delivered by one thread and in queue order.
+    /// Verifies a transmit-complete handler cannot overwrite the holding byte waiting for the shifter.
     /// </summary>
     [Test]
-    public void RaisePendingEvents_ConcurrentHandlers_StaySerializedAndOrdered()
+    public void CompleteTransmit_HandlerWrite_DoesNotOverwriteHoldingByte()
     {
         var acia = EnabledAcia();
-        using var entered = new ManualResetEventSlim(false);
-        using var release = new ManualResetEventSlim(false);
+        acia.SetLineInputs(cts: true, dsr: true, dcd: true);
+        var transmitted = new List<byte>();
+        acia.ByteTransmitted += value =>
+        {
+            transmitted.Add(value);
+            if (value == 0x41)
+            {
+                acia.WriteData(0x43, sideEffectFree: false);
+            }
+        };
+
+        acia.WriteData(0x41, sideEffectFree: false);
+        acia.WriteData(0x42, sideEffectFree: false);
+        acia.CompleteTransmit();
+        acia.CompleteTransmit();
+        acia.CompleteTransmit();
+
+        Assert.That(transmitted, Is.EqualTo(new byte[] { 0x41, 0x42, 0x43 }));
+    }
+
+    /// <summary>
+    /// Verifies echo notification observes the updated receive holding and overrun state.
+    /// </summary>
+    [Test]
+    public void ReceiveByte_EchoHandler_SeesUpdatedHoldingAndOverrun()
+    {
+        var acia = new Acia6551();
+        acia.WriteCommand(0x11, sideEffectFree: false);
+        byte? seen = null;
+        bool overrunSeen = false;
+        acia.EchoRequested += value =>
+        {
+            seen = acia.ReadData(sideEffectFree: true);
+            overrunSeen = (acia.PeekStatus() & Acia6551.StatusOvrn) != 0;
+        };
+
+        Assert.That(acia.ReceiveByte(0x55), Is.True);
+        Assert.That(seen, Is.EqualTo(0x55));
+        Assert.That(overrunSeen, Is.False);
+
+        Assert.That(acia.ReceiveByte(0x66), Is.True);
+        Assert.That(seen, Is.EqualTo(0x55));
+        Assert.That(overrunSeen, Is.True);
+    }
+
+    /// <summary>
+    /// Verifies ACIA IRQ events fire in receive-then-status order.
+    /// </summary>
+    [Test]
+    public void IrqStateChanged_ReceiveThenStatusRead_RaisesInOrder()
+    {
+        var acia = EnabledAcia();
         var order = new List<bool>();
-        int inHandler = 0;
-        int overlap = 0;
-        acia.IrqStateChanged += pending =>
-        {
-            if (Interlocked.Increment(ref inHandler) != 1)
-            {
-                Interlocked.Increment(ref overlap);
-            }
+        acia.IrqStateChanged += order.Add;
 
-            lock (order)
-            {
-                order.Add(pending);
-            }
-
-            if (pending)
-            {
-                entered.Set();
-                Assert.That(release.Wait(TimeSpan.FromSeconds(2)), Is.True);
-            }
-
-            Interlocked.Decrement(ref inHandler);
-        };
-
-        Exception? firstError = null;
-        var first = new Thread(() =>
-        {
-            try
-            {
-                Assert.That(acia.ReceiveByte(0x41), Is.True);
-            }
-            catch (Exception ex)
-            {
-                firstError = ex;
-            }
-        })
-        {
-            IsBackground = true,
-        };
-
-        first.Start();
-        Assert.That(entered.Wait(TimeSpan.FromSeconds(2)), Is.True);
-
-        Exception? secondError = null;
-        using var secondDone = new ManualResetEventSlim(false);
-        var second = new Thread(() =>
-        {
-            try
-            {
-                acia.ReadStatus(sideEffectFree: false);
-            }
-            catch (Exception ex)
-            {
-                secondError = ex;
-            }
-            finally
-            {
-                secondDone.Set();
-            }
-        })
-        {
-            IsBackground = true,
-        };
-
-        second.Start();
-        Assert.That(secondDone.Wait(TimeSpan.FromSeconds(2)), Is.True, "The second ACIA caller blocked while a handler was open.");
-        Assert.That(second.Join(TimeSpan.FromSeconds(2)), Is.True);
-        Assert.That(secondError, Is.Null);
-        lock (order)
-        {
-            Assert.That(order, Is.EqualTo(new[] { true }));
-        }
-
-        release.Set();
-        Assert.That(first.Join(TimeSpan.FromSeconds(2)), Is.True);
-        Assert.That(firstError, Is.Null);
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-        while (DateTime.UtcNow < deadline)
-        {
-            lock (order)
-            {
-                if (order.Count == 2)
-                {
-                    break;
-                }
-            }
-
-            Thread.Sleep(10);
-        }
+        Assert.That(acia.ReceiveByte(0x41), Is.True);
+        acia.ReadStatus(sideEffectFree: false);
 
         Assert.Multiple(() =>
         {
-            Assert.That(overlap, Is.EqualTo(0));
             Assert.That(order, Is.EqualTo(new[] { true, false }));
             Assert.That(acia.IrqPending, Is.False);
         });

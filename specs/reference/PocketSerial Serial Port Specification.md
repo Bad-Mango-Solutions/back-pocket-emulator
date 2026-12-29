@@ -611,7 +611,7 @@ public interface ISerialTransportHost
 }
 ```
 
-`ISerialTransportHost.PostReceive` returns `true` when the byte was queued and `false` when the receive FIFO is full. A transport that sees `false` must keep the byte and retry after `ReceiveBackpressureChanged` reports that the card can accept again. `PostReceive` and `PostLines` are thread-safe. They enqueue and `IMachineDispatcher.Post` a drain. The drain schedules `ScheduledEventKind.DeferredWork` that applies the queue on the machine thread, then the ACIA receive timer clocks bytes at baud rate. Transport I/O never touches the scheduler, the signal bus, or ACIA registers from a host thread.
+`ISerialTransportHost.PostReceive` returns `true` when the byte was queued and `false` when the receive FIFO is full. A transport that sees `false` must keep the byte and retry after `ReceiveBackpressureChanged` reports that the card can accept again. After `Initialize`, `PostReceive` and `PostLines` are thread-safe. They enqueue into the card mailbox and `IMachineDispatcher.Post` a drain. The drain schedules `ScheduledEventKind.DeferredWork` that applies the queue on the machine thread, then the ACIA receive timer clocks bytes at baud rate. Transport I/O never touches the scheduler, the signal bus, or ACIA registers from a host thread.
 
 `Start` receives the host. `Stop` runs on machine teardown and drops listeners, sockets, and threads. `IDisposable` is idempotent.
 
@@ -619,13 +619,18 @@ public interface ISerialTransportHost
 
 ### 9.2 Threading
 
-1. A host thread reads a socket, PTY, or test script.
-2. It calls `PostReceive` / `PostLines`.
-3. The machine dispatcher runs the drain at an instruction boundary.
-4. Deferred work appends to the card FIFO and updates modem-side line pins. The cable and jumper then update the card DB-25 and 6551 pins.
-5. The ACIA timer, baud pacing, IRQ, and register side effects run on the machine thread.
+PocketSerial uses a single-owner model. Card and ACIA state mutate only on the machine thread. Host threads reach that state through one ingress mailbox.
 
-`IScheduler.FlushPending` keeps `DeferredWork` by default, so a RESET does not drop already-posted host bytes. Power-off flushes them. The card's reset handler clears ACIA state and asks the transport to re-apply idle lines.
+1. Construction builds configuration, DIP, jumper, cable, firmware, and the ACIA, and creates the transport without starting it. The card is then a synchronous register and configuration object with no transport threads.
+2. `Initialize` requires a context that implements `IMachineDispatcher`. It attaches the scheduler, dispatcher, signals, firmware, and line policy, replaces the unstarted transport when the machine supplies its own factory, and starts the transport once.
+3. After `Initialize`, a host thread reads a socket, PTY, or test script and calls `PostReceive` / `PostLines` / the other host posts. Those methods take `mailboxGate` only long enough to enqueue work, update the O(1) receive occupancy count, and coalesce one drain post. They never invoke callbacks, ACIA methods, transport methods, or scheduler methods while holding that lock.
+4. The posted drain callback schedules `ScheduledEventKind.DeferredWork`. At the next instruction boundary the machine thread swaps the mailbox queue, appends received bytes to the card FIFO, updates modem-side line pins, clocks receive and transmit frames, updates the line policy, and raises `ReceiveBackpressureChanged` when `ReceiveCanAccept` flips.
+5. The ACIA is single-threaded, matching every other peripheral register block. Register reads and writes, IRQ, echo, and shifter events run on the machine thread and raise events directly after the matching state update.
+6. Public card and ACIA members other than the `ISerialTransportHost` methods are machine-thread only. Debug commands marshal through the machine dispatcher.
+
+Before `Initialize`, host posts apply immediately on the calling thread, and `ScheduleEmulatedDelay` throws. After `Initialize`, `ScheduleEmulatedDelay` marshals timer arming through `IMachineDispatcher.Post` when the caller is off the machine thread, and ignores calls after disposal.
+
+`IScheduler.FlushPending` keeps `DeferredWork` by default, so a RESET does not drop already-posted host bytes. Power-off flushes them. The card's reset handler clears ACIA state and asks the transport to re-apply idle lines. Disposal stops background transport threads. Late `ScheduleEmulatedDelay` calls are ignored. Late `PostReceive` calls throw `ObjectDisposedException`; transports catch that exception so disposal does not surface it as an unhandled failure.
 
 ### 9.3 Line-state policy
 

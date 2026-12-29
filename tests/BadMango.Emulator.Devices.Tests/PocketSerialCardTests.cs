@@ -11,6 +11,7 @@ using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Devices.Interfaces;
 
 using Moq;
 
@@ -330,62 +331,88 @@ public sealed class PocketSerialCardTests
     /// Verifies card IRQ state matches the ACIA after concurrent receive and status reads.
     /// </summary>
     [Test]
-    public void ConcurrentIrqTraffic_LeavesCardIrqPendingMatchedToAcia()
+    public void SequentialIrqTraffic_LeavesCardIrqPendingMatchedToAcia()
     {
         using var card = new PocketSerialCard();
         card.Acia.WriteCommand(0x09, sideEffectFree: false);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        Exception? error = null;
-        var receiver = new Thread(() =>
-        {
-            try
-            {
-                while (!stop.IsCancellationRequested)
-                {
-                    card.Acia.ReceiveByte(0x41);
-                    card.Acia.ReadData(sideEffectFree: false);
-                }
-            }
-            catch (Exception ex)
-            {
-                error = ex;
-            }
-        })
-        {
-            IsBackground = true,
-        };
-        var reader = new Thread(() =>
-        {
-            try
-            {
-                while (!stop.IsCancellationRequested)
-                {
-                    card.Acia.ReadStatus(sideEffectFree: false);
-                    card.SetLineInputs(cts: true, dsr: true, dcd: true);
-                }
-            }
-            catch (Exception ex)
-            {
-                error = ex;
-            }
-        })
-        {
-            IsBackground = true,
-        };
-
-        receiver.Start();
-        reader.Start();
-        Assert.That(receiver.Join(TimeSpan.FromSeconds(3)), Is.True);
-        Assert.That(reader.Join(TimeSpan.FromSeconds(3)), Is.True);
-        Assert.That(error, Is.Null);
-
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-        while (DateTime.UtcNow < deadline && card.IrqPending != card.Acia.IrqPending)
-        {
-            Thread.Sleep(10);
-        }
-
+        card.Acia.ReceiveByte(0x41);
         Assert.That(card.IrqPending, Is.EqualTo(card.Acia.IrqPending));
+        card.Acia.ReadStatus(sideEffectFree: false);
+        card.SetLineInputs(cts: true, dsr: true, dcd: true);
+        card.Acia.ReadData(sideEffectFree: false);
+        Assert.That(card.IrqPending, Is.EqualTo(card.Acia.IrqPending));
+    }
+
+    /// <summary>
+    /// Verifies queued echoes on a scheduler-less card are transmitted once and in order.
+    /// </summary>
+    [Test]
+    public void EchoQueue_WithoutScheduler_TransmitsEachEchoOnceInOrder()
+    {
+        var factory = new HoldTransmitFactory();
+        using var card = new PocketSerialCard(new PocketSerialConfig(), logger: null, factory)
+        {
+            CaptureTransmittedBytes = true,
+        };
+        card.SetLineInputs(cts: true, dsr: true, dcd: true);
+        card.Acia.WriteCommand(0x11, sideEffectFree: false);
+        Assert.That(card.InjectReceivedByte(0x40), Is.True);
+        card.Acia.ReadData(sideEffectFree: false);
+        Assert.That(card.InjectReceivedByte(0x41), Is.True);
+        card.Acia.ReadData(sideEffectFree: false);
+        Assert.That(card.InjectReceivedByte(0x42), Is.True);
+
+        factory.Accept = true;
+        Assert.That(card.Acia.CompleteTransmit(), Is.True);
+        card.SetLineInputs(cts: true, dsr: true, dcd: true);
+
+        Assert.That(card.TransmittedBytes, Is.EqualTo(new byte[] { 0x40, 0x41, 0x42 }));
+    }
+
+    /// <summary>
+    /// Verifies Initialize rejects a context that has no machine dispatcher.
+    /// </summary>
+    [Test]
+    public void Initialize_WithoutDispatcher_ThrowsArgumentException()
+    {
+        using var card = new PocketSerialCard();
+        var context = new Mock<IEventContext>();
+        ArgumentException? ex = Assert.Throws<ArgumentException>(() => card.Initialize(context.Object));
+        Assert.That(ex!.ParamName, Is.EqualTo("context"));
+    }
+
+    /// <summary>
+    /// Verifies construction leaves a TCP listener unbound until Initialize starts the transport.
+    /// </summary>
+    [Test]
+    public void Constructor_DoesNotStartTransport()
+    {
+        PocketSerialConfig config = new()
+        {
+            Transport = new PocketSerialConfig.PocketSerialTransportConfig
+            {
+                Kind = "tcp-listener",
+                Bind = "127.0.0.1",
+                Port = 0,
+                Mode = "raw",
+            },
+        };
+        using var card = new PocketSerialCard(config);
+        Assert.That(((TcpListenerSerialTransport)card.Transport).BoundPort, Is.EqualTo(0));
+
+        var context = new PocketSerialTestContext();
+        context.Attach(card);
+        Assert.That(((TcpListenerSerialTransport)card.Transport).BoundPort, Is.GreaterThan(0));
+    }
+
+    /// <summary>
+    /// Verifies emulated delays throw before Initialize.
+    /// </summary>
+    [Test]
+    public void ScheduleEmulatedDelay_BeforeInitialize_ThrowsInvalidOperationException()
+    {
+        using var card = new PocketSerialCard();
+        Assert.Throws<InvalidOperationException>(() => card.ScheduleEmulatedDelay(1, () => { }));
     }
 
     private static BusAccess DataRead(Addr address)
@@ -479,5 +506,49 @@ public sealed class PocketSerialCardTests
     private sealed class ListSink(List<LogEvent> events) : ILogEventSink
     {
         public void Emit(LogEvent logEvent) => events.Add(logEvent);
+    }
+
+    private sealed class HoldTransmitFactory : ISerialTransportFactory
+    {
+        public bool Accept { get; set; }
+
+        public bool CanCreate(string kind) => true;
+
+        public ISerialTransport Create(PocketSerialConfig config) => new HoldTransmitTransport(this);
+    }
+
+    private sealed class HoldTransmitTransport(HoldTransmitFactory factory) : ISerialTransport
+    {
+        public string Kind => "local-ready";
+
+        public void Start(ISerialTransportHost host)
+        {
+        }
+
+        public void Stop()
+        {
+        }
+
+        public void ApplyIdleLines()
+        {
+        }
+
+        public bool TryEnqueueTransmit(byte value) => factory.Accept;
+
+        public void SetDtr(bool asserted)
+        {
+        }
+
+        public void SetRts(bool asserted)
+        {
+        }
+
+        public void SetBreak(bool asserted)
+        {
+        }
+
+        public void Dispose()
+        {
+        }
     }
 }

@@ -36,6 +36,13 @@ using Serilog;
 /// then drive the 6551. Each instance owns its ACIA, configuration, line policy, firmware,
 /// receive FIFO, and transport.
 /// </para>
+/// <para>
+/// Construction leaves the transport stopped. <see cref="Initialize"/> requires an
+/// <see cref="IMachineDispatcher"/>, starts the transport once, and thereafter every
+/// transport callback reaches card state only through the ingress mailbox and
+/// <see cref="IMachineDispatcher.Post"/>. Public members other than the
+/// <see cref="ISerialTransportHost"/> methods are machine-thread only.
+/// </para>
 /// </remarks>
 [DeviceType("pocketserial")]
 public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetReceiver, IPowerOnReset, IDisposable
@@ -54,10 +61,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private const string TransmitTimerTag = "pocketserial-tx";
     private const string ReceiveTimerTag = "pocketserial-rx";
 
-    private readonly Lock gate = new();
-    private readonly Lock backpressureGate = new();
-    private readonly Lock receiveClockGate = new();
-    private readonly Queue<byte> pendingEchoes = new();
+    private readonly Lock mailboxGate = new();
+    private readonly LinkedList<byte> pendingEchoes = new();
     private readonly SlotIOHandlers handlers = new();
     private readonly PocketSerialConfig config;
     private readonly Acia6551 acia;
@@ -97,21 +102,13 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private bool irqPending;
     private bool drainPosted;
     private bool transmitRetryPosted;
-    private bool applyingPostedWork;
-    private bool drainAgain;
-    private bool transmitWorkActive;
-    private int transmitWorkThreadId;
-    private int transmitWorkDepth;
-    private bool transmitWorkPending;
-    private bool clockingReceive;
-    private bool receiveClockPending;
     private bool receiveShifterBusy;
     private bool deliveringTransmit;
     private bool receiveBackpressure;
-    private bool notifyingBackpressure;
-    private bool backpressureNotifyPending;
-    private bool inlineDrainEnabled;
+    private bool receiveSenderWaiting;
+    private bool draining;
     private bool transportStarted;
+    private int receiveOccupancy;
     private bool commandModeProtection;
     private bool applyingPolicyLines;
     private bool disposed;
@@ -218,9 +215,6 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         ApplyMappedLines();
         RegisterHandlers();
         transport = CreateTransport();
-        StartTransport();
-        inlineDrainEnabled = true;
-        ApplyPostedWork();
         ApplyPolicyLines();
         RestorePostedHostSerialLines();
     }
@@ -391,13 +385,14 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <summary>
     /// Gets the number of received bytes waiting in the card FIFO.
     /// </summary>
+    /// <remarks>Machine-thread only. The count includes receive posts still awaiting drain.</remarks>
     public int ReceiveFifoCount
     {
         get
         {
-            lock (gate)
+            lock (mailboxGate)
             {
-                return receiveFifo.Count + PendingReceiveCount();
+                return receiveOccupancy;
             }
         }
     }
@@ -407,9 +402,15 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     {
         get
         {
-            lock (gate)
+            lock (mailboxGate)
             {
-                return OccupiedReceiveBytes() < config.ReceiveBufferBytes;
+                bool canAccept = receiveOccupancy < config.ReceiveBufferBytes;
+                if (!canAccept)
+                {
+                    receiveSenderWaiting = true;
+                }
+
+                return canAccept;
             }
         }
     }
@@ -417,7 +418,16 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <summary>
     /// Gets a value indicating whether the receive FIFO is at <c>config.receiveBufferBytes</c>.
     /// </summary>
-    public bool ReceiveFifoFull => !ReceiveCanAccept;
+    public bool ReceiveFifoFull
+    {
+        get
+        {
+            lock (mailboxGate)
+            {
+                return receiveOccupancy >= config.ReceiveBufferBytes;
+            }
+        }
+    }
 
     /// <summary>
     /// Gets a value indicating whether the transmit shifter currently holds a byte.
@@ -521,16 +531,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <summary>
     /// Gets the bytes retained while <see cref="CaptureTransmittedBytes"/> is enabled.
     /// </summary>
-    public IReadOnlyList<byte> TransmittedBytes
-    {
-        get
-        {
-            lock (gate)
-            {
-                return [.. transmittedBytes];
-            }
-        }
-    }
+    /// <remarks>Machine-thread only.</remarks>
+    public IReadOnlyList<byte> TransmittedBytes => [.. transmittedBytes];
 
     /// <summary>
     /// Creates a PocketSerial card from a profile card <c>config</c> object.
@@ -658,6 +660,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             FarEndRts: farEndRts ?? modemLines.FarEndRts);
         DiscardFifoOnCarrierLoss(previousDcd, modemLines.Dcd);
         ApplyMappedLines();
+        PublishBackpressureIfChanged();
     }
 
     /// <summary>
@@ -684,19 +687,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public bool PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        bool accepted;
-        lock (gate)
-        {
-            accepted = OccupiedReceiveBytes() < config.ReceiveBufferBytes;
-            if (accepted)
-            {
-                pendingHostWork.Enqueue(new PocketSerialHostWork(
-                    PocketSerialHostWorkKind.Receive,
-                    Received: new SerialReceivedByte(value, parityError, framingError, breakCondition)));
-            }
-        }
-
-        UpdateReceiveBackpressure();
+        bool accepted = TryAcceptReceive(new SerialReceivedByte(value, parityError, framingError, breakCondition));
         if (accepted)
         {
             RequestDrain();
@@ -709,7 +700,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public void PostLines(SerialLineState lines)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        lock (gate)
+        lock (mailboxGate)
         {
             pendingHostWork.Enqueue(new PocketSerialHostWork(PocketSerialHostWorkKind.Lines, Lines: lines));
         }
@@ -721,7 +712,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public void PostFarEndLines(bool farEndDtr, bool farEndRts)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        lock (gate)
+        lock (mailboxGate)
         {
             pendingHostWork.Enqueue(new PocketSerialHostWork(
                 PocketSerialHostWorkKind.FarEnd,
@@ -748,7 +739,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public void SetCommandModeProtection(bool enabled)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        lock (gate)
+        lock (mailboxGate)
         {
             pendingHostWork.Enqueue(new PocketSerialHostWork(
                 PocketSerialHostWorkKind.CommandModeProtection,
@@ -761,24 +752,19 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <inheritdoc />
     public void ScheduleEmulatedDelay(int milliseconds, Action callback)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        ArgumentNullException.ThrowIfNull(callback);
-        int delay = milliseconds < 1 ? 1 : milliseconds;
-        if (scheduler is null)
+        if (disposed)
         {
-            ThreadPool.UnsafeQueueUserWorkItem(
-                _ =>
-                {
-                    Thread.Sleep(delay);
-                    if (!disposed)
-                    {
-                        callback();
-                    }
-                },
-                null);
             return;
         }
 
+        ArgumentNullException.ThrowIfNull(callback);
+        if (scheduler is null || dispatcher is null)
+        {
+            throw new InvalidOperationException(
+                "PocketSerial emulated delays require Initialize with a machine dispatcher.");
+        }
+
+        int delay = milliseconds < 1 ? 1 : milliseconds;
         ulong cycles = (ulong)Math.Max(
             1,
             Math.Round(cpuClockHz * delay / 1000.0, MidpointRounding.AwayFromZero));
@@ -797,7 +783,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
                 "pocketserial-transport-delay");
         }
 
-        if (dispatcher is null || dispatcher.IsOnMachineThread)
+        if (dispatcher.IsOnMachineThread)
         {
             Arm();
             return;
@@ -867,24 +853,12 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public bool EnqueueReceivedByte(byte value, bool parityError = false, bool framingError = false)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        bool accepted;
-        lock (gate)
-        {
-            accepted = OccupiedReceiveBytes() < config.ReceiveBufferBytes;
-            if (accepted)
-            {
-                pendingHostWork.Enqueue(new PocketSerialHostWork(
-                    PocketSerialHostWorkKind.Receive,
-                    Received: new SerialReceivedByte(value, parityError, framingError)));
-            }
-        }
-
-        UpdateReceiveBackpressure();
+        bool accepted = TryAcceptReceive(new SerialReceivedByte(value, parityError, framingError));
         if (accepted)
         {
             if (dispatcher is null || dispatcher.IsOnMachineThread)
             {
-                ApplyPostedWork();
+                DrainOnMachineThread();
             }
             else
             {
@@ -901,12 +875,21 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <returns>
     /// FIFO bytes followed by receive posts still awaiting drain, in arrival order.
     /// </returns>
+    /// <remarks>Machine-thread only.</remarks>
     public byte[] SnapshotReceiveFifo()
     {
-        lock (gate)
+        lock (mailboxGate)
         {
-            int pending = PendingReceiveCount();
-            byte[] snapshot = new byte[receiveFifo.Count + pending];
+            int pendingReceives = 0;
+            foreach (PocketSerialHostWork work in pendingHostWork)
+            {
+                if (work.Kind == PocketSerialHostWorkKind.Receive)
+                {
+                    pendingReceives++;
+                }
+            }
+
+            byte[] snapshot = new byte[receiveFifo.Count + pendingReceives];
             int index = 0;
             foreach (SerialReceivedByte item in receiveFifo)
             {
@@ -1037,29 +1020,46 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <summary>
     /// Clears the disconnected-path transmit capture list.
     /// </summary>
+    /// <remarks>Machine-thread only.</remarks>
     public void ClearTransmittedBytes()
-    {
-        lock (gate)
-        {
-            transmittedBytes.Clear();
-        }
-    }
+        => transmittedBytes.Clear();
 
     /// <inheritdoc />
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="context"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown when <paramref name="context"/> does not implement <see cref="IMachineDispatcher"/>.
+    /// </exception>
+    /// <remarks>Machine-thread only.</remarks>
     public void Initialize(IEventContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (context is not IMachineDispatcher machineDispatcher)
+        {
+            throw new ArgumentException(
+                "PocketSerial Initialize requires a context that implements IMachineDispatcher.",
+                nameof(context));
+        }
+
         firmware.Attach(context);
         scheduler = context.Scheduler;
-        dispatcher = context as IMachineDispatcher;
+        dispatcher = machineDispatcher;
         eventContext = context;
         machine = context as IMachine;
         signals = context.Signals;
         linePolicy.Attach(scheduler, cpuClockHz);
-        inlineDrainEnabled = false;
-        if (injectedFactory is null && context.GetComponent<ISerialTransportFactory>() is { } machineFactory)
+        if (!transportStarted
+            && injectedFactory is null
+            && context.GetComponent<ISerialTransportFactory>() is { } machineFactory
+            && !ReferenceEquals(transportFactory, machineFactory))
         {
-            RebindTransport(machineFactory);
+            transport.Dispose();
+            transportFactory = machineFactory;
+            transport = CreateTransport();
+        }
+
+        if (!transportStarted)
+        {
+            StartTransport();
         }
 
         RearmDrain();
@@ -1084,29 +1084,27 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     }
 
     /// <inheritdoc />
+    /// <remarks>Machine-thread only.</remarks>
     public void PowerOnReset()
     {
-        lock (gate)
+        lock (mailboxGate)
         {
             pendingHostWork.Clear();
-            receiveFifo.Clear();
-            pendingTransmit.Clear();
+            receiveOccupancy = 0;
             drainPosted = false;
-            transmitRetryPosted = false;
         }
 
+        receiveFifo.Clear();
+        pendingTransmit.Clear();
+        transmitRetryPosted = false;
         CancelPacingTimers();
         linePolicy.ResetToIdle(clearOverrides: true);
         receiveShifterBusy = false;
-        lock (gate)
-        {
-            pendingEchoes.Clear();
-        }
-
+        pendingEchoes.Clear();
         overrunCount = 0;
         commandModeProtection = false;
         postedTransportLines = null;
-        UpdateReceiveBackpressure();
+        PublishBackpressureIfChanged();
     }
 
     /// <inheritdoc />
@@ -1480,8 +1478,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         }
 
         double previousFrameBits = acia.FrameBits;
-        acia.WriteCommand(value, sideEffectFree: false);
         RecordGuestAccess(in context, offset, "write", value);
+        acia.WriteCommand(value, sideEffectFree: false);
         if (acia.FrameBits != previousFrameBits)
         {
             RescheduleUnfinishedTransfers();
@@ -1509,8 +1507,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         double previousFrameBits = acia.FrameBits;
         double previousTxBaud = acia.TransmitBaud;
         double previousRxBaud = acia.ReceiveBaud;
-        acia.WriteControl(value, sideEffectFree: false);
         RecordGuestAccess(in context, offset, "write", value);
+        acia.WriteControl(value, sideEffectFree: false);
         if (acia.Control != previous
             && (acia.FrameBits != previousFrameBits
                 || acia.TransmitBaud != previousTxBaud
@@ -1525,12 +1523,9 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void HardwareReset()
     {
+        pendingEchoes.Clear();
         acia.HardwareReset();
-        lock (gate)
-        {
-            transmittedBytes.Clear();
-            pendingEchoes.Clear();
-        }
+        transmittedBytes.Clear();
 
         ReleaseBusIrqSource();
         CancelPacingTimers();
@@ -1563,8 +1558,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         dsrAsserted = aciaLines.Dsr;
         dcdAsserted = aciaLines.Dcd;
         riAsserted = modemLines.Ri;
-        acia.SetLineInputs(ctsAsserted, dsrAsserted, dcdAsserted);
         RecordLineTransitions();
+        acia.SetLineInputs(ctsAsserted, dsrAsserted, dcdAsserted);
         TryStartReceiveFrame();
         TryScheduleTransmit();
     }
@@ -1737,10 +1732,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             return;
         }
 
-        lock (gate)
-        {
-            transmittedBytes.Add(value);
-        }
+        transmittedBytes.Add(value);
     }
 
     private void OnAciaOutputsChanged()
@@ -1777,8 +1769,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void StartTransport()
     {
-        transport.Start(this);
         transportStarted = true;
+        transport.Start(this);
         NotifyGuestFraming();
         OnAciaOutputsChanged();
     }
@@ -1794,33 +1786,15 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         transport.Stop();
     }
 
-    private void RebindTransport(ISerialTransportFactory factory)
-    {
-        if (ReferenceEquals(transportFactory, factory))
-        {
-            return;
-        }
-
-        StopTransport();
-        transport.Dispose();
-        transportFactory = factory;
-        transport = CreateTransport();
-        StartTransport();
-    }
-
     private void RequestDrain()
     {
-        if (scheduler is null)
+        if (dispatcher is null)
         {
-            if (inlineDrainEnabled)
-            {
-                ApplyPostedWork();
-            }
-
+            DrainOnMachineThread();
             return;
         }
 
-        lock (gate)
+        lock (mailboxGate)
         {
             if (drainPosted)
             {
@@ -1830,30 +1804,23 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             drainPosted = true;
         }
 
-        if (dispatcher is null)
-        {
-            Drain();
-            return;
-        }
-
         dispatcher.Post(Drain);
     }
 
     private void Drain()
     {
-        if (scheduler is null)
+        if (disposed || scheduler is null)
         {
-            ApplyPostedWork();
             return;
         }
 
-        scheduler.ScheduleAfter(0, ScheduledEventKind.DeferredWork, 0, _ => ApplyPostedWork(), DeferredWorkTag);
+        scheduler.ScheduleAfter(0, ScheduledEventKind.DeferredWork, 0, _ => DrainOnMachineThread(), DeferredWorkTag);
     }
 
     private void RearmDrain()
     {
         bool pending;
-        lock (gate)
+        lock (mailboxGate)
         {
             drainPosted = false;
             pending = pendingHostWork.Count > 0;
@@ -1867,58 +1834,53 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         TryScheduleTransmit();
     }
 
-    private void ApplyPostedWork()
+    private void DrainOnMachineThread()
     {
-        lock (gate)
+        if (disposed || draining)
         {
-            if (applyingPostedWork)
-            {
-                drainAgain = true;
-                return;
-            }
-
-            applyingPostedWork = true;
+            return;
         }
 
+        draining = true;
         try
         {
-            while (true)
+            List<PocketSerialHostWork> work;
+            lock (mailboxGate)
             {
-                List<PocketSerialHostWork> work;
-                lock (gate)
-                {
-                    drainPosted = false;
-                    drainAgain = false;
-                    work = [.. pendingHostWork];
-                    pendingHostWork.Clear();
-                }
-
-                foreach (PocketSerialHostWork item in work)
-                {
-                    ApplyHostWork(item);
-                }
-
-                TryStartReceiveFrame();
-                UpdateReceiveBackpressure();
-
-                lock (gate)
-                {
-                    if (!drainAgain && pendingHostWork.Count == 0)
-                    {
-                        applyingPostedWork = false;
-                        return;
-                    }
-                }
+                drainPosted = false;
+                work = [.. pendingHostWork];
+                pendingHostWork.Clear();
             }
+
+            foreach (PocketSerialHostWork item in work)
+            {
+                ApplyHostWork(item);
+            }
+
+            PublishBackpressureIfChanged();
+            TryStartReceiveFrame();
+            TryScheduleTransmit();
+            PublishBackpressureIfChanged();
         }
-        catch
+        finally
         {
-            lock (gate)
-            {
-                applyingPostedWork = false;
-            }
+            draining = false;
+        }
 
-            throw;
+        if (disposed)
+        {
+            return;
+        }
+
+        bool more;
+        lock (mailboxGate)
+        {
+            more = pendingHostWork.Count > 0;
+        }
+
+        if (more)
+        {
+            RequestDrain();
         }
     }
 
@@ -1932,82 +1894,23 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void OnEchoRequested(byte value)
     {
-        if (!TryEnterTransmitWork())
+        if (!acia.TryStartEchoTransmit(value))
         {
-            lock (gate)
-            {
-                pendingEchoes.Enqueue(value);
-                transmitWorkPending = true;
-            }
-
-            return;
-        }
-
-        try
-        {
-            if (!acia.TryStartEchoTransmit(value))
-            {
-                lock (gate)
-                {
-                    pendingEchoes.Enqueue(value);
-                }
-            }
-        }
-        finally
-        {
-            ExitTransmitWork();
+            pendingEchoes.AddLast(value);
         }
     }
 
     private void TryScheduleTransmit()
     {
-        if (!TryEnterTransmitWork())
-        {
-            return;
-        }
-
-        try
-        {
-            do
-            {
-                lock (gate)
-                {
-                    transmitWorkPending = false;
-                }
-
-                TryScheduleTransmitOwned();
-            }
-            while (HasPendingTransmitWork());
-        }
-        finally
-        {
-            ExitTransmitWork();
-        }
-    }
-
-    private void TryScheduleTransmitOwned()
-    {
         if (!acia.TransmitShifterBusy)
         {
-            byte echo = 0;
-            bool hasEcho;
-            lock (gate)
+            if (pendingEchoes.Count > 0)
             {
-                hasEcho = pendingEchoes.Count > 0;
-                if (hasEcho)
+                byte echo = pendingEchoes.First!.Value;
+                pendingEchoes.RemoveFirst();
+                if (!acia.TryStartEchoTransmit(echo))
                 {
-                    echo = pendingEchoes.Peek();
-                }
-            }
-
-            if (hasEcho && acia.TryStartEchoTransmit(echo))
-            {
-                lock (gate)
-                {
-                    if (pendingEchoes.Count > 0)
-                    {
-                        pendingEchoes.Dequeue();
-                    }
+                    pendingEchoes.AddFirst(echo);
                 }
             }
 
@@ -2019,7 +1922,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
         if (scheduler is null)
         {
-            DeliverTransmitFrameOwned();
+            DeliverTransmitFrame();
             return;
         }
 
@@ -2044,23 +1947,6 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void DeliverTransmitFrame()
     {
-        if (!TryEnterTransmitWork())
-        {
-            return;
-        }
-
-        try
-        {
-            DeliverTransmitFrameOwned();
-        }
-        finally
-        {
-            ExitTransmitWork();
-        }
-    }
-
-    private void DeliverTransmitFrameOwned()
-    {
         if (deliveringTransmit || !acia.TransmitShifterBusy)
         {
             return;
@@ -2083,62 +1969,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             deliveringTransmit = false;
         }
 
-        TryScheduleTransmitOwned();
-    }
-
-    private bool TryEnterTransmitWork()
-    {
-        int threadId = Environment.CurrentManagedThreadId;
-        lock (gate)
-        {
-            if (transmitWorkActive && transmitWorkThreadId != threadId)
-            {
-                transmitWorkPending = true;
-                return false;
-            }
-
-            transmitWorkActive = true;
-            transmitWorkThreadId = threadId;
-            transmitWorkDepth++;
-            return true;
-        }
-    }
-
-    private void ExitTransmitWork()
-    {
-        bool rerun = false;
-        lock (gate)
-        {
-            transmitWorkDepth--;
-            if (transmitWorkDepth > 0)
-            {
-                return;
-            }
-
-            if (transmitWorkPending)
-            {
-                transmitWorkPending = false;
-                rerun = true;
-            }
-            else
-            {
-                transmitWorkActive = false;
-                transmitWorkThreadId = 0;
-            }
-        }
-
-        if (rerun)
-        {
-            TryScheduleTransmit();
-        }
-    }
-
-    private bool HasPendingTransmitWork()
-    {
-        lock (gate)
-        {
-            return transmitWorkPending;
-        }
+        TryScheduleTransmit();
     }
 
     private void ScheduleTransmitRetry()
@@ -2177,6 +2008,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             FarEndRts: lines.FarEndRts);
         DiscardFifoOnCarrierLoss(previousDcd, modemLines.Dcd);
         ApplyMappedLines();
+        PublishBackpressureIfChanged();
     }
 
     private void NotifyGuestFraming()
@@ -2233,6 +2065,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             DiscardFifoOnCarrierLoss(previousDcd, modemLines.Dcd);
             ApplyMappedLines();
             RestorePostedHostSerialLines();
+            PublishBackpressureIfChanged();
         }
         finally
         {
@@ -2245,12 +2078,13 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         switch (work.Kind)
         {
             case PocketSerialHostWorkKind.Receive:
-                lock (gate)
+                if (receiveFifo.Count < config.ReceiveBufferBytes)
                 {
-                    if (receiveFifo.Count < config.ReceiveBufferBytes)
-                    {
-                        receiveFifo.Enqueue(work.Received);
-                    }
+                    receiveFifo.Enqueue(work.Received);
+                }
+                else
+                {
+                    ReleaseReceiveOccupancy(1);
                 }
 
                 break;
@@ -2281,18 +2115,15 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             return;
         }
 
-        lock (gate)
-        {
-            receiveFifo.Clear();
-        }
-
-        UpdateReceiveBackpressure();
+        int removed = receiveFifo.Count;
+        receiveFifo.Clear();
+        ReleaseReceiveOccupancy(removed);
     }
 
     private void QueueSessionEvent(PocketSerialSessionEvent sessionEvent)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        lock (gate)
+        lock (mailboxGate)
         {
             pendingHostWork.Enqueue(new PocketSerialHostWork(
                 PocketSerialHostWorkKind.Session,
@@ -2320,71 +2151,35 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void TryStartReceiveFrame()
     {
-        lock (receiveClockGate)
-        {
-            if (clockingReceive)
-            {
-                receiveClockPending = true;
-                return;
-            }
-
-            clockingReceive = true;
-        }
-
-        try
-        {
-            TryStartReceiveFrameUnlocked();
-        }
-        finally
-        {
-            bool again;
-            lock (receiveClockGate)
-            {
-                clockingReceive = false;
-                again = receiveClockPending;
-                receiveClockPending = false;
-            }
-
-            if (again)
-            {
-                TryStartReceiveFrame();
-            }
-        }
-    }
-
-    private void TryStartReceiveFrameUnlocked()
-    {
         if (!CanStartReceiveFrame())
         {
             return;
         }
 
-        SerialReceivedByte next;
-        lock (gate)
+        if (receiveFifo.Count == 0)
         {
-            if (receiveFifo.Count == 0)
-            {
-                return;
-            }
-
-            next = receiveFifo.Dequeue();
+            return;
         }
 
-        UpdateReceiveBackpressure();
+        SerialReceivedByte next = receiveFifo.Dequeue();
+        ReleaseReceiveOccupancy(1);
         receiveShifterByte = next;
         receiveShifterBusy = true;
         if (scheduler is null)
         {
             CompleteReceiveFrame();
-            return;
+        }
+        else
+        {
+            receiveTimer = scheduler.ScheduleAfter(
+                (ulong)ReceiveCyclesPerFrame,
+                ScheduledEventKind.DeviceTimer,
+                0,
+                _ => OnReceiveTimer(),
+                ReceiveTimerTag);
         }
 
-        receiveTimer = scheduler.ScheduleAfter(
-            (ulong)ReceiveCyclesPerFrame,
-            ScheduledEventKind.DeviceTimer,
-            0,
-            _ => OnReceiveTimer(),
-            ReceiveTimerTag);
+        PublishBackpressureIfChanged();
     }
 
     private bool CanStartReceiveFrame()
@@ -2406,10 +2201,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             return false;
         }
 
-        lock (gate)
-        {
-            return receiveFifo.Count > 0;
-        }
+        return receiveFifo.Count > 0;
     }
 
     private void OnReceiveTimer()
@@ -2449,18 +2241,20 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void RequeueReceiveFront(SerialReceivedByte value)
     {
-        lock (gate)
+        SerialReceivedByte[] rest = receiveFifo.ToArray();
+        receiveFifo.Clear();
+        receiveFifo.Enqueue(value);
+        foreach (SerialReceivedByte item in rest)
         {
-            SerialReceivedByte[] rest = receiveFifo.ToArray();
-            receiveFifo.Clear();
-            receiveFifo.Enqueue(value);
-            foreach (SerialReceivedByte item in rest)
-            {
-                receiveFifo.Enqueue(item);
-            }
+            receiveFifo.Enqueue(item);
         }
 
-        UpdateReceiveBackpressure();
+        lock (mailboxGate)
+        {
+            receiveOccupancy++;
+        }
+
+        PublishBackpressureIfChanged();
     }
 
     private void RescheduleUnfinishedTransfers()
@@ -2508,68 +2302,65 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         handle = null;
     }
 
-    private int OccupiedReceiveBytes()
-        => receiveFifo.Count + PendingReceiveCount();
-
-    private int PendingReceiveCount()
-        => pendingHostWork.Count(work => work.Kind == PocketSerialHostWorkKind.Receive);
-
-    private void UpdateReceiveBackpressure()
+    private bool TryAcceptReceive(SerialReceivedByte received)
     {
-        lock (backpressureGate)
+        lock (mailboxGate)
         {
-            if (notifyingBackpressure)
+            if (receiveOccupancy >= config.ReceiveBufferBytes)
             {
-                backpressureNotifyPending = true;
-                return;
+                receiveSenderWaiting = true;
+                return false;
             }
 
-            notifyingBackpressure = true;
+            pendingHostWork.Enqueue(new PocketSerialHostWork(
+                PocketSerialHostWorkKind.Receive,
+                Received: received));
+            receiveOccupancy++;
+            return true;
+        }
+    }
+
+    private void ReleaseReceiveOccupancy(int count)
+    {
+        if (count <= 0)
+        {
+            return;
         }
 
-        try
+        lock (mailboxGate)
         {
-            while (true)
-            {
-                PublishBackpressureIfChanged();
-                lock (backpressureGate)
-                {
-                    if (!backpressureNotifyPending)
-                    {
-                        notifyingBackpressure = false;
-                        return;
-                    }
-
-                    backpressureNotifyPending = false;
-                }
-            }
-        }
-        catch
-        {
-            lock (backpressureGate)
-            {
-                notifyingBackpressure = false;
-            }
-
-            throw;
+            receiveOccupancy = Math.Max(0, receiveOccupancy - count);
         }
     }
 
     private void PublishBackpressureIfChanged()
     {
-        bool canAccept;
-        lock (gate)
+        bool raiseFalse = false;
+        bool raiseTrue = false;
+        lock (mailboxGate)
         {
-            canAccept = OccupiedReceiveBytes() < config.ReceiveBufferBytes;
+            bool full = receiveOccupancy >= config.ReceiveBufferBytes;
+            if (full && !receiveBackpressure)
+            {
+                receiveBackpressure = true;
+                raiseFalse = true;
+            }
+            else if (!full && (receiveBackpressure || receiveSenderWaiting))
+            {
+                receiveBackpressure = false;
+                receiveSenderWaiting = false;
+                raiseTrue = true;
+            }
         }
 
-        bool full = !canAccept;
-        if (receiveBackpressure == full)
+        if (raiseFalse)
         {
-            return;
+            ReceiveBackpressureChanged?.Invoke(false);
         }
 
-        receiveBackpressure = full;
-        ReceiveBackpressureChanged?.Invoke(canAccept);
+        if (raiseTrue)
+        {
+            ReceiveBackpressureChanged?.Invoke(true);
+        }
     }
 }

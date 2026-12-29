@@ -15,6 +15,8 @@ using BadMango.Emulator.Core.Configuration;
 [Explicit("Requires a usable POSIX PTY.")]
 public sealed class PocketSerialHostSerialPtyTests
 {
+    private PocketSerialLiveCard? live;
+
     /// <summary>
     /// Verifies a guest exchanges bytes through a PTY created with <c>auto</c>.
     /// </summary>
@@ -22,7 +24,8 @@ public sealed class PocketSerialHostSerialPtyTests
     public void AutoPty_BidirectionalExchange_PassesBytes()
     {
         AssumePtyAvailable();
-        using PocketSerialCard card = new(HostConfig("auto"));
+        using PocketSerialLiveCard session = StartLive(HostConfig("auto"));
+        PocketSerialCard card = session.Card;
         var transport = (HostSerialSerialTransport)card.Transport;
         if (!transport.HostConnected || string.IsNullOrWhiteSpace(transport.HostPath))
         {
@@ -59,7 +62,8 @@ public sealed class PocketSerialHostSerialPtyTests
 
         try
         {
-            using PocketSerialCard card = new(HostConfig(slavePath));
+            using PocketSerialLiveCard session = StartLive(HostConfig(slavePath));
+            PocketSerialCard card = session.Card;
             var transport = (HostSerialSerialTransport)card.Transport;
             if (!transport.HostConnected)
             {
@@ -155,7 +159,8 @@ public sealed class PocketSerialHostSerialPtyTests
     public void AutoPty_SlaveCloseAndReopen_KeepsPairAlive()
     {
         AssumePtyAvailable();
-        using PocketSerialCard card = new(HostConfig("auto"));
+        using PocketSerialLiveCard session = StartLive(HostConfig("auto"));
+        PocketSerialCard card = session.Card;
         var transport = (HostSerialSerialTransport)card.Transport;
         if (!transport.HostConnected || string.IsNullOrWhiteSpace(transport.HostPath))
         {
@@ -179,126 +184,6 @@ public sealed class PocketSerialHostSerialPtyTests
         {
             Close(second);
         }
-    }
-
-    private static void AssumePtyAvailable()
-    {
-        Assume.That(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Is.True, "POSIX PTY platforms only.");
-        Assume.That(File.Exists("/dev/ptmx") || Directory.Exists("/dev/pts"), Is.True, "No PTY device node is present.");
-    }
-
-    private static PocketSerialConfig HostConfig(string path)
-        => new()
-        {
-            Transport = new PocketSerialConfig.PocketSerialTransportConfig
-            {
-                Kind = "host-serial",
-                Path = path,
-            },
-        };
-
-    private static void EnablePort(PocketSerialCard card)
-    {
-        card.Acia.WriteControl(0x1E, sideEffectFree: false);
-        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-    }
-
-    private static byte[] ReadGuestBytes(PocketSerialCard card, int count)
-    {
-        byte[] buffer = new byte[count];
-        for (int i = 0; i < count; i++)
-        {
-            WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0);
-            buffer[i] = card.Acia.ReadData(sideEffectFree: false);
-            card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-        }
-
-        return buffer;
-    }
-
-    private static void WriteGuestByte(PocketSerialCard card, byte value)
-    {
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
-        card.Acia.WriteData(value, sideEffectFree: false);
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
-    }
-
-    private static void WaitUntil(Func<bool> condition)
-    {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (condition())
-            {
-                return;
-            }
-
-            Thread.Sleep(10);
-        }
-
-        Assert.Fail("Timed out waiting for the PTY condition.");
-    }
-
-    private static bool TryCreatePair(out int master, out string slavePath)
-    {
-        master = PosixOpenpt(2 | 0x100);
-        slavePath = string.Empty;
-        if (master < 0 || Grantpt(master) != 0 || Unlockpt(master) != 0)
-        {
-            return false;
-        }
-
-        nint name = Ptsname(master);
-        string? path = name == 0 ? null : Marshal.PtrToStringAnsi(name);
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return false;
-        }
-
-        slavePath = path;
-        return true;
-    }
-
-    private static int OpenSlave(string path)
-    {
-        int fd = Open(path, 2 | 0x100);
-        if (fd < 0)
-        {
-            Assert.Inconclusive($"Could not open PTY slave '{path}'.");
-        }
-
-        return fd;
-    }
-
-    private static void WriteSlave(int fd, byte[] bytes) => WriteFd(fd, bytes);
-
-    private static byte[] ReadSlave(int fd, int count) => ReadFd(fd, count);
-
-    private static void WriteFd(int fd, byte[] bytes)
-    {
-        int written = Write(fd, bytes, bytes.Length);
-        Assert.That(written, Is.EqualTo(bytes.Length));
-    }
-
-    private static byte[] ReadFd(int fd, int count)
-    {
-        byte[] buffer = new byte[count];
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        int offset = 0;
-        while (offset < count && DateTime.UtcNow < deadline)
-        {
-            int read = Read(fd, buffer, count - offset);
-            if (read > 0)
-            {
-                offset += read;
-                continue;
-            }
-
-            Thread.Sleep(10);
-        }
-
-        Assert.That(offset, Is.EqualTo(count));
-        return buffer;
     }
 
     [DllImport("libc", EntryPoint = "posix_openpt", SetLastError = true)]
@@ -325,5 +210,124 @@ public sealed class PocketSerialHostSerialPtyTests
     [DllImport("libc", EntryPoint = "write", SetLastError = true)]
     private static extern int Write(int fd, byte[] buf, int count);
 
-    private static void Close(int fd) => CloseFd(fd);
+    private void AssumePtyAvailable()
+    {
+        Assume.That(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Is.True, "POSIX PTY platforms only.");
+        Assume.That(File.Exists("/dev/ptmx") || Directory.Exists("/dev/pts"), Is.True, "No PTY device node is present.");
+    }
+
+    private PocketSerialConfig HostConfig(string path)
+        => new()
+        {
+            Transport = new PocketSerialConfig.PocketSerialTransportConfig
+            {
+                Kind = "host-serial",
+                Path = path,
+            },
+        };
+
+    private void EnablePort(PocketSerialCard card)
+    {
+        card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+    }
+
+    private byte[] ReadGuestBytes(PocketSerialCard card, int count)
+    {
+        byte[] buffer = new byte[count];
+        for (int i = 0; i < count; i++)
+        {
+            WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0);
+            buffer[i] = card.Acia.ReadData(sideEffectFree: false);
+            card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        }
+
+        return buffer;
+    }
+
+    private void WriteGuestByte(PocketSerialCard card, byte value)
+    {
+        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        card.Acia.WriteData(value, sideEffectFree: false);
+        live?.Context.Pump();
+        live?.Context.AdvanceTransmit(card);
+        live?.Context.Pump();
+        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+    }
+
+    private PocketSerialLiveCard StartLive(PocketSerialConfig config)
+    {
+        live = PocketSerialLiveCard.Start(config);
+        return live;
+    }
+
+    private void WaitUntil(Func<bool> condition)
+    {
+        Assert.That(live, Is.Not.Null);
+        live!.WaitUntil(condition);
+    }
+
+    private bool TryCreatePair(out int master, out string slavePath)
+    {
+        master = PosixOpenpt(2 | 0x100);
+        slavePath = string.Empty;
+        if (master < 0 || Grantpt(master) != 0 || Unlockpt(master) != 0)
+        {
+            return false;
+        }
+
+        nint name = Ptsname(master);
+        string? path = name == 0 ? null : Marshal.PtrToStringAnsi(name);
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        slavePath = path;
+        return true;
+    }
+
+    private int OpenSlave(string path)
+    {
+        int fd = Open(path, 2 | 0x100);
+        if (fd < 0)
+        {
+            Assert.Inconclusive($"Could not open PTY slave '{path}'.");
+        }
+
+        return fd;
+    }
+
+    private void WriteSlave(int fd, byte[] bytes) => WriteFd(fd, bytes);
+
+    private byte[] ReadSlave(int fd, int count) => ReadFd(fd, count);
+
+    private void WriteFd(int fd, byte[] bytes)
+    {
+        int written = Write(fd, bytes, bytes.Length);
+        Assert.That(written, Is.EqualTo(bytes.Length));
+    }
+
+    private byte[] ReadFd(int fd, int count)
+    {
+        byte[] buffer = new byte[count];
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        int offset = 0;
+        while (offset < count && DateTime.UtcNow < deadline)
+        {
+            int read = Read(fd, buffer, count - offset);
+            if (read > 0)
+            {
+                offset += read;
+                continue;
+            }
+
+            Thread.Sleep(10);
+        }
+
+        Assert.That(offset, Is.EqualTo(count));
+        return buffer;
+    }
+
+    private void Close(int fd) => CloseFd(fd);
 }
