@@ -11,6 +11,7 @@ using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
+using BadMango.Emulator.Devices.Interfaces;
 
 using Moq;
 
@@ -343,6 +344,32 @@ public sealed class PocketSerialCardTests
     }
 
     /// <summary>
+    /// Verifies queued echoes on a scheduler-less card are transmitted once and in order.
+    /// </summary>
+    [Test]
+    public void EchoQueue_WithoutScheduler_TransmitsEachEchoOnceInOrder()
+    {
+        var factory = new HoldTransmitFactory();
+        using var card = new PocketSerialCard(new PocketSerialConfig(), logger: null, factory)
+        {
+            CaptureTransmittedBytes = true,
+        };
+        card.SetLineInputs(cts: true, dsr: true, dcd: true);
+        card.Acia.WriteCommand(0x11, sideEffectFree: false);
+        Assert.That(card.InjectReceivedByte(0x40), Is.True);
+        card.Acia.ReadData(sideEffectFree: false);
+        Assert.That(card.InjectReceivedByte(0x41), Is.True);
+        card.Acia.ReadData(sideEffectFree: false);
+        Assert.That(card.InjectReceivedByte(0x42), Is.True);
+
+        factory.Accept = true;
+        Assert.That(card.Acia.CompleteTransmit(), Is.True);
+        card.SetLineInputs(cts: true, dsr: true, dcd: true);
+
+        Assert.That(card.TransmittedBytes, Is.EqualTo(new byte[] { 0x40, 0x41, 0x42 }));
+    }
+
+    /// <summary>
     /// Verifies Initialize rejects a context that has no machine dispatcher.
     /// </summary>
     [Test]
@@ -479,5 +506,49 @@ public sealed class PocketSerialCardTests
     private sealed class ListSink(List<LogEvent> events) : ILogEventSink
     {
         public void Emit(LogEvent logEvent) => events.Add(logEvent);
+    }
+
+    private sealed class HoldTransmitFactory : ISerialTransportFactory
+    {
+        public bool Accept { get; set; }
+
+        public bool CanCreate(string kind) => true;
+
+        public ISerialTransport Create(PocketSerialConfig config) => new HoldTransmitTransport(this);
+    }
+
+    private sealed class HoldTransmitTransport(HoldTransmitFactory factory) : ISerialTransport
+    {
+        public string Kind => "local-ready";
+
+        public void Start(ISerialTransportHost host)
+        {
+        }
+
+        public void Stop()
+        {
+        }
+
+        public void ApplyIdleLines()
+        {
+        }
+
+        public bool TryEnqueueTransmit(byte value) => factory.Accept;
+
+        public void SetDtr(bool asserted)
+        {
+        }
+
+        public void SetRts(bool asserted)
+        {
+        }
+
+        public void SetBreak(bool asserted)
+        {
+        }
+
+        public void Dispose()
+        {
+        }
     }
 }

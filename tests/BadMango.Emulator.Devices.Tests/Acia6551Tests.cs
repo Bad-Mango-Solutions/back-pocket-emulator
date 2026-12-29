@@ -504,6 +504,58 @@ public sealed class Acia6551Tests
     }
 
     /// <summary>
+    /// Verifies a transmit-complete handler cannot overwrite the holding byte waiting for the shifter.
+    /// </summary>
+    [Test]
+    public void CompleteTransmit_HandlerWrite_DoesNotOverwriteHoldingByte()
+    {
+        var acia = EnabledAcia();
+        acia.SetLineInputs(cts: true, dsr: true, dcd: true);
+        var transmitted = new List<byte>();
+        acia.ByteTransmitted += value =>
+        {
+            transmitted.Add(value);
+            if (value == 0x41)
+            {
+                acia.WriteData(0x43, sideEffectFree: false);
+            }
+        };
+
+        acia.WriteData(0x41, sideEffectFree: false);
+        acia.WriteData(0x42, sideEffectFree: false);
+        acia.CompleteTransmit();
+        acia.CompleteTransmit();
+        acia.CompleteTransmit();
+
+        Assert.That(transmitted, Is.EqualTo(new byte[] { 0x41, 0x42, 0x43 }));
+    }
+
+    /// <summary>
+    /// Verifies echo notification observes the updated receive holding and overrun state.
+    /// </summary>
+    [Test]
+    public void ReceiveByte_EchoHandler_SeesUpdatedHoldingAndOverrun()
+    {
+        var acia = new Acia6551();
+        acia.WriteCommand(0x11, sideEffectFree: false);
+        byte? seen = null;
+        bool overrunSeen = false;
+        acia.EchoRequested += value =>
+        {
+            seen = acia.ReadData(sideEffectFree: true);
+            overrunSeen = (acia.PeekStatus() & Acia6551.StatusOvrn) != 0;
+        };
+
+        Assert.That(acia.ReceiveByte(0x55), Is.True);
+        Assert.That(seen, Is.EqualTo(0x55));
+        Assert.That(overrunSeen, Is.False);
+
+        Assert.That(acia.ReceiveByte(0x66), Is.True);
+        Assert.That(seen, Is.EqualTo(0x55));
+        Assert.That(overrunSeen, Is.True);
+    }
+
+    /// <summary>
     /// Verifies ACIA IRQ events fire in receive-then-status order.
     /// </summary>
     [Test]

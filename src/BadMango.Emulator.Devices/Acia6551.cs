@@ -582,41 +582,42 @@ public sealed class Acia6551
 
         bool pe = parityErrorOnByte;
 
+        if (receiveFull)
+        {
+            overrun = true;
+            errorsAwaitDataRead = false;
+        }
+        else
+        {
+            if (errorsAwaitDataRead && !pe && !fe)
+            {
+                parityError = false;
+                framingError = false;
+                overrun = false;
+            }
+
+            errorsAwaitDataRead = false;
+            if (pe)
+            {
+                parityError = true;
+            }
+
+            if (fe)
+            {
+                framingError = true;
+            }
+
+            receiveHolding = value;
+            lastReceived = value;
+            hasReceived = true;
+            receiveFull = true;
+        }
+
         if (EchoEnabled && ctsAsserted)
         {
             EchoRequested?.Invoke(value);
         }
 
-        if (receiveFull)
-        {
-            overrun = true;
-            errorsAwaitDataRead = false;
-            EvaluateIrq(raiseIfCondition: true);
-            return true;
-        }
-
-        if (errorsAwaitDataRead && !pe && !fe)
-        {
-            parityError = false;
-            framingError = false;
-            overrun = false;
-        }
-
-        errorsAwaitDataRead = false;
-        if (pe)
-        {
-            parityError = true;
-        }
-
-        if (fe)
-        {
-            framingError = true;
-        }
-
-        receiveHolding = value;
-        lastReceived = value;
-        hasReceived = true;
-        receiveFull = true;
         EvaluateIrq(raiseIfCondition: true);
         return true;
     }
@@ -638,16 +639,12 @@ public sealed class Acia6551
     /// <remarks>Machine-thread only.</remarks>
     public bool TryStartTransmit()
     {
-        if (transmitShifterFull || !transmitHoldingFull || !TransmitterEnabled || !ctsAsserted)
+        if (!TryMoveHoldingToShifter())
         {
             return false;
         }
 
-        transmitShifter = transmitHolding;
-        transmitShifterFull = true;
-        transmitHoldingFull = false;
-        TransmitShifterStarted?.Invoke();
-        EvaluateIrq(raiseIfCondition: true);
+        NotifyTransmitStarted();
         return true;
     }
 
@@ -690,8 +687,13 @@ public sealed class Acia6551
 
         byte value = transmitShifter;
         transmitShifterFull = false;
+        bool started = TryMoveHoldingToShifter();
         ByteTransmitted?.Invoke(value);
-        TryStartTransmit();
+        if (started)
+        {
+            NotifyTransmitStarted();
+        }
+
         return true;
     }
 
@@ -701,6 +703,25 @@ public sealed class Acia6551
     /// <returns>The status register value.</returns>
     /// <remarks>Machine-thread only.</remarks>
     public byte PeekStatus() => ComposeStatus();
+
+    private bool TryMoveHoldingToShifter()
+    {
+        if (transmitShifterFull || !transmitHoldingFull || !TransmitterEnabled || !ctsAsserted)
+        {
+            return false;
+        }
+
+        transmitShifter = transmitHolding;
+        transmitShifterFull = true;
+        transmitHoldingFull = false;
+        return true;
+    }
+
+    private void NotifyTransmitStarted()
+    {
+        TransmitShifterStarted?.Invoke();
+        EvaluateIrq(raiseIfCondition: true);
+    }
 
     private byte ComposeStatus()
     {

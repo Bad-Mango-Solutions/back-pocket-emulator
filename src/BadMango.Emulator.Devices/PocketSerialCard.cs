@@ -62,7 +62,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private const string ReceiveTimerTag = "pocketserial-rx";
 
     private readonly Lock mailboxGate = new();
-    private readonly Queue<byte> pendingEchoes = new();
+    private readonly LinkedList<byte> pendingEchoes = new();
     private readonly SlotIOHandlers handlers = new();
     private readonly PocketSerialConfig config;
     private readonly Acia6551 acia;
@@ -1478,8 +1478,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         }
 
         double previousFrameBits = acia.FrameBits;
-        acia.WriteCommand(value, sideEffectFree: false);
         RecordGuestAccess(in context, offset, "write", value);
+        acia.WriteCommand(value, sideEffectFree: false);
         if (acia.FrameBits != previousFrameBits)
         {
             RescheduleUnfinishedTransfers();
@@ -1507,8 +1507,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         double previousFrameBits = acia.FrameBits;
         double previousTxBaud = acia.TransmitBaud;
         double previousRxBaud = acia.ReceiveBaud;
-        acia.WriteControl(value, sideEffectFree: false);
         RecordGuestAccess(in context, offset, "write", value);
+        acia.WriteControl(value, sideEffectFree: false);
         if (acia.Control != previous
             && (acia.FrameBits != previousFrameBits
                 || acia.TransmitBaud != previousTxBaud
@@ -1523,9 +1523,9 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void HardwareReset()
     {
+        pendingEchoes.Clear();
         acia.HardwareReset();
         transmittedBytes.Clear();
-        pendingEchoes.Clear();
 
         ReleaseBusIrqSource();
         CancelPacingTimers();
@@ -1558,8 +1558,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         dsrAsserted = aciaLines.Dsr;
         dcdAsserted = aciaLines.Dcd;
         riAsserted = modemLines.Ri;
-        acia.SetLineInputs(ctsAsserted, dsrAsserted, dcdAsserted);
         RecordLineTransitions();
+        acia.SetLineInputs(ctsAsserted, dsrAsserted, dcdAsserted);
         TryStartReceiveFrame();
         TryScheduleTransmit();
     }
@@ -1769,8 +1769,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void StartTransport()
     {
-        transport.Start(this);
         transportStarted = true;
+        transport.Start(this);
         NotifyGuestFraming();
         OnAciaOutputsChanged();
     }
@@ -1896,7 +1896,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     {
         if (!acia.TryStartEchoTransmit(value))
         {
-            pendingEchoes.Enqueue(value);
+            pendingEchoes.AddLast(value);
         }
     }
 
@@ -1904,9 +1904,14 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     {
         if (!acia.TransmitShifterBusy)
         {
-            if (pendingEchoes.Count > 0 && acia.TryStartEchoTransmit(pendingEchoes.Peek()))
+            if (pendingEchoes.Count > 0)
             {
-                pendingEchoes.Dequeue();
+                byte echo = pendingEchoes.First!.Value;
+                pendingEchoes.RemoveFirst();
+                if (!acia.TryStartEchoTransmit(echo))
+                {
+                    pendingEchoes.AddFirst(echo);
+                }
             }
 
             if (!acia.TransmitShifterBusy)
