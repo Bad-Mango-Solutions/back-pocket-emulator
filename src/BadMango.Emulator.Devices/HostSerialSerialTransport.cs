@@ -25,6 +25,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     private const string HostSerialJoinWarning = "PocketSerial host-serial thread {Name} did not exit promptly.";
 
     private readonly Lock gate = new();
+    private readonly SerialReceiveBackpressure receiveBackpressure;
     private readonly ILogger logger;
     private readonly IHostSerialBackend backend;
     private readonly string configuredPath;
@@ -32,13 +33,11 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     private readonly bool honorRts;
     private readonly Queue<byte> transmitQueue = new();
     private readonly Queue<PendingReceive> pendingReceive = new();
-    private readonly ManualResetEventSlim resumeEvent = new(false);
     private ISerialTransportHost? host;
     private IHostSerialConnection? connection;
     private Thread? readThread;
     private Thread? writeThread;
     private CancellationTokenSource? lifetime;
-    private Action<bool>? backpressureHandler;
     private PocketSerialGuestFraming guestFraming = new(9600, 8, AciaParityMode.Disabled, 1);
     private HostSerialFraming lastAcceptedFraming;
     private bool hasAcceptedFraming;
@@ -48,8 +47,6 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     private bool started;
     private bool disposed;
     private bool hardwareLines;
-    private bool flushingReceive;
-    private bool flushReceiveAgain;
     private HostSerialModemLines lastHardwareLines;
 
     /// <summary>
@@ -67,6 +64,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     {
         ArgumentNullException.ThrowIfNull(config);
         this.logger = (logger ?? Logger.None).ForContext<HostSerialSerialTransport>();
+        receiveBackpressure = new SerialReceiveBackpressure(gate);
         this.backend = backend ?? SystemHostSerialBackend.Shared;
         PocketSerialConfig.PocketSerialTransportConfig transport = config.Transport
             ?? new PocketSerialConfig.PocketSerialTransportConfig();
@@ -132,8 +130,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             started = true;
         }
 
-        backpressureHandler = OnReceiveBackpressureChanged;
-        host.ReceiveBackpressureChanged += backpressureHandler;
+        receiveBackpressure.Attach(host, receiveBackpressure.Signal);
         lifetime = new CancellationTokenSource();
         OpenConnection();
         ApplyIdleLines();
@@ -142,8 +139,6 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     /// <inheritdoc />
     public void Stop()
     {
-        ISerialTransportHost? currentHost;
-        Action<bool>? handler;
         lock (gate)
         {
             if (!started && connection is null)
@@ -153,16 +148,10 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             }
 
             started = false;
-            currentHost = host;
-            handler = backpressureHandler;
-            backpressureHandler = null;
             host = null;
         }
 
-        if (currentHost is not null && handler is not null)
-        {
-            currentHost.ReceiveBackpressureChanged -= handler;
-        }
+        receiveBackpressure.Detach();
 
         CloseConnection(logDisconnect: false);
         lifetime?.Dispose();
@@ -226,7 +215,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             transmitQueue.Enqueue(value);
         }
 
-        SignalResume();
+        receiveBackpressure.Signal();
         return true;
     }
 
@@ -254,7 +243,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         }
 
         TryDrive(() => current?.SetRts(asserted), "RTS");
-        SignalResume();
+        receiveBackpressure.Signal();
     }
 
     /// <inheritdoc />
@@ -291,7 +280,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
         disposed = true;
         Stop();
-        resumeEvent.Dispose();
+        receiveBackpressure.Dispose();
     }
 
     private static int ResolveBaud(double baudRate)
@@ -420,13 +409,13 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
             if (!FlushPendingReceive(token) || HasPendingReceive())
             {
-                WaitForSignal(token);
+                receiveBackpressure.Wait(token);
                 continue;
             }
 
             if (!CanRead())
             {
-                WaitForSignal(token);
+                receiveBackpressure.Wait(token);
                 continue;
             }
 
@@ -499,7 +488,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
             if (count == 0)
             {
-                WaitForSignal(token);
+                receiveBackpressure.Wait(token);
                 continue;
             }
 
@@ -556,42 +545,10 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             return false;
         }
 
-        lock (gate)
-        {
-            if (flushingReceive)
-            {
-                flushReceiveAgain = true;
-                return true;
-            }
-
-            flushingReceive = true;
-        }
-
-        try
-        {
-            do
-            {
-                lock (gate)
-                {
-                    flushReceiveAgain = false;
-                }
-
-                while (!token.IsCancellationRequested && TryPostNextReceive(currentHost))
-                {
-                    // TryPostNextReceive posts one accepted byte per iteration.
-                }
-            }
-            while (!token.IsCancellationRequested && ShouldRetryReceiveFlush(currentHost));
-        }
-        finally
-        {
-            lock (gate)
-            {
-                flushingReceive = false;
-            }
-        }
-
-        return !token.IsCancellationRequested;
+        return receiveBackpressure.Flush(
+            () => TryPostNextReceive(currentHost),
+            () => ShouldRetryReceiveFlush(currentHost),
+            token);
     }
 
     private bool TryPostNextReceive(ISerialTransportHost currentHost)
@@ -641,7 +598,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     {
         lock (gate)
         {
-            return flushReceiveAgain && pendingReceive.Count > 0 && CanReadUnlocked(currentHost);
+            return pendingReceive.Count > 0 && CanReadUnlocked(currentHost);
         }
     }
 
@@ -866,7 +823,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             // Stop raced with connection disposal.
         }
 
-        SignalResume();
+        receiveBackpressure.Signal();
         TcpSerialSessionHelpers.JoinThread(read, logger, HostSerialJoinWarning);
         TcpSerialSessionHelpers.JoinThread(write, logger, HostSerialJoinWarning);
         try
@@ -901,43 +858,6 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         catch (InvalidOperationException ex)
         {
             logger.Warning(ex, "PocketSerial host-serial failed to drive {Line}.", line);
-        }
-    }
-
-    private void OnReceiveBackpressureChanged(bool canAccept)
-    {
-        if (canAccept)
-        {
-            SignalResume();
-        }
-    }
-
-    private void WaitForSignal(CancellationToken token)
-    {
-        try
-        {
-            resumeEvent.Wait(TimeSpan.FromMilliseconds(50), token);
-            resumeEvent.Reset();
-        }
-        catch (OperationCanceledException)
-        {
-            // Stop unblocks the wait.
-        }
-        catch (ObjectDisposedException)
-        {
-            // Stop unblocks the wait.
-        }
-    }
-
-    private void SignalResume()
-    {
-        try
-        {
-            resumeEvent.Set();
-        }
-        catch (ObjectDisposedException)
-        {
-            // Dispose raced with a late signal.
         }
     }
 

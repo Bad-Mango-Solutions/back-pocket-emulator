@@ -319,8 +319,7 @@ internal sealed class TcpSerialSession
     {
         lock (manager.Gate)
         {
-            return manager.FlushGuestAgain
-                && manager.IsCurrentSessionUnlocked(this)
+            return manager.IsCurrentSessionUnlocked(this)
                 && PendingGuestBytes.Count > 0
                 && currentHost.ReceiveCanAccept;
         }

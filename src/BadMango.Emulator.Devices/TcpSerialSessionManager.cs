@@ -30,13 +30,11 @@ internal sealed class TcpSerialSessionManager
     private readonly bool stripLfAfterCr;
     private readonly string readThreadName;
     private readonly string writeThreadName;
-    private readonly ManualResetEventSlim resumeEvent = new(false);
+    private readonly SerialReceiveBackpressure receiveBackpressure;
     private readonly ManualResetEventSlim sessionAnnounceDone = new(true);
     private TcpSerialSession? session;
     private bool sessionUpPosted;
     private bool deferredSessionDisconnect;
-    private bool flushingGuest;
-    private bool flushGuestAgain;
     private Thread? retiredReadThread;
     private Thread? retiredWriteThread;
     private TcpSerialSession? retiredSession;
@@ -74,6 +72,7 @@ internal sealed class TcpSerialSessionManager
         this.gate = gate;
         this.owner = owner;
         this.logger = logger;
+        receiveBackpressure = new SerialReceiveBackpressure(gate);
         TelnetMode = telnetMode;
         HonorRts = honorRts;
         this.observeIncomingBreak = observeIncomingBreak;
@@ -120,9 +119,16 @@ internal sealed class TcpSerialSessionManager
     public TcpSerialSession? Session => session;
 
     /// <summary>
-    /// Gets a value indicating whether a concurrent guest flush requested another pass.
+    /// Subscribes to card receive backpressure and wakes session workers when space opens.
     /// </summary>
-    public bool FlushGuestAgain => flushGuestAgain;
+    /// <param name="host">The card host.</param>
+    public void Attach(ISerialTransportHost host)
+        => receiveBackpressure.Attach(host, SignalResume);
+
+    /// <summary>
+    /// Unsubscribes from card receive backpressure.
+    /// </summary>
+    public void Detach() => receiveBackpressure.Detach();
 
     /// <summary>
     /// Starts a session on <paramref name="accepted"/> using the current announce sequence.
@@ -375,96 +381,28 @@ internal sealed class TcpSerialSessionManager
             return;
         }
 
-        lock (gate)
-        {
-            if (flushingGuest)
-            {
-                flushGuestAgain = true;
-                return;
-            }
-
-            flushingGuest = true;
-        }
-
-        try
-        {
-            do
-            {
-                lock (gate)
-                {
-                    flushGuestAgain = false;
-                }
-
-                while (current.TryPostNextGuestByte(currentHost))
-                {
-                    // TryPostNextGuestByte posts one accepted byte per iteration.
-                }
-            }
-            while (current.ShouldRetryGuestFlush(currentHost));
-        }
-        finally
-        {
-            lock (gate)
-            {
-                flushingGuest = false;
-            }
-        }
+        receiveBackpressure.Flush(
+            () => current.TryPostNextGuestByte(currentHost),
+            () => current.ShouldRetryGuestFlush(currentHost));
     }
 
     /// <summary>
     /// Wakes workers waiting for socket, queue, or backpressure progress.
     /// </summary>
-    public void SignalResume()
-    {
-        try
-        {
-            resumeEvent.Set();
-        }
-        catch (ObjectDisposedException)
-        {
-            // Dispose raced with a late signal.
-        }
-    }
+    public void SignalResume() => receiveBackpressure.Signal();
 
     /// <summary>
     /// Waits up to 50 ms for a resume signal.
     /// </summary>
     /// <param name="token">The wait cancellation token.</param>
-    public void WaitForSignal(CancellationToken token)
-    {
-        try
-        {
-            resumeEvent.Wait(TimeSpan.FromMilliseconds(50), token);
-            resumeEvent.Reset();
-        }
-        catch (OperationCanceledException)
-        {
-            // Stop unblocks the wait.
-        }
-        catch (ObjectDisposedException)
-        {
-            // Stop unblocks the wait.
-        }
-    }
-
-    /// <summary>
-    /// Wakes workers when the card can accept another received byte.
-    /// </summary>
-    /// <param name="canAccept">Whether the card can accept a byte.</param>
-    public void OnReceiveBackpressureChanged(bool canAccept)
-    {
-        if (canAccept)
-        {
-            SignalResume();
-        }
-    }
+    public void WaitForSignal(CancellationToken token) => receiveBackpressure.Wait(token);
 
     /// <summary>
     /// Disposes the resume and announce wait handles.
     /// </summary>
     public void Dispose()
     {
-        resumeEvent.Dispose();
+        receiveBackpressure.Dispose();
         sessionAnnounceDone.Dispose();
     }
 

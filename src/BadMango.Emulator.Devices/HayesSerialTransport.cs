@@ -33,6 +33,7 @@ public sealed class HayesSerialTransport : ISerialTransport
     private const int CommandLimit = 80;
 
     private readonly Lock gate = new();
+    private readonly SerialReceiveBackpressure receiveBackpressure;
     private readonly ILogger logger;
     private readonly IPAddress bindAddress;
     private readonly int listenPort;
@@ -42,10 +43,7 @@ public sealed class HayesSerialTransport : ISerialTransport
     private readonly PipeHost pipeHost;
     private readonly StringBuilder command = new();
     private readonly Queue<byte> pendingGuestBytes = new();
-    private bool flushingGuest;
-    private bool flushGuestAgain;
     private ISerialTransportHost? host;
-    private Action<bool>? backpressureHandler;
     private TcpListener? listener;
     private Thread? acceptThread;
     private CancellationTokenSource? lifetime;
@@ -73,6 +71,7 @@ public sealed class HayesSerialTransport : ISerialTransport
     {
         ArgumentNullException.ThrowIfNull(config);
         this.logger = (logger ?? Logger.None).ForContext<HayesSerialTransport>();
+        receiveBackpressure = new SerialReceiveBackpressure(gate);
         PocketSerialConfig owned = config.Clone();
         PocketSerialConfig.PocketSerialTransportConfig transport = owned.Transport
             ?? new PocketSerialConfig.PocketSerialTransportConfig();
@@ -134,8 +133,7 @@ public sealed class HayesSerialTransport : ISerialTransport
         }
 
         lifetime = new CancellationTokenSource();
-        backpressureHandler = OnReceiveBackpressureChanged;
-        host.ReceiveBackpressureChanged += backpressureHandler;
+        receiveBackpressure.Attach(host, FlushGuestBytes);
         pipe.Start(pipeHost);
         try
         {
@@ -175,22 +173,14 @@ public sealed class HayesSerialTransport : ISerialTransport
     /// <inheritdoc />
     public void Stop()
     {
-        ISerialTransportHost? currentHost;
-        Action<bool>? handler;
         lock (gate)
         {
             started = false;
-            currentHost = host;
-            handler = backpressureHandler;
-            backpressureHandler = null;
             host = null;
             pendingGuestBytes.Clear();
         }
 
-        if (currentHost is not null && handler is not null)
-        {
-            currentHost.ReceiveBackpressureChanged -= handler;
-        }
+        receiveBackpressure.Detach();
 
         lifetime?.Cancel();
         CloseListener();
@@ -276,6 +266,7 @@ public sealed class HayesSerialTransport : ISerialTransport
         pipe.ConnectFailed -= OnPipeConnectFailed;
         Stop();
         pipe.Dispose();
+        receiveBackpressure.Dispose();
     }
 
     private static bool PeerClosed(TcpClient client)
@@ -873,40 +864,9 @@ public sealed class HayesSerialTransport : ISerialTransport
             return;
         }
 
-        lock (gate)
-        {
-            if (flushingGuest)
-            {
-                flushGuestAgain = true;
-                return;
-            }
-
-            flushingGuest = true;
-        }
-
-        try
-        {
-            do
-            {
-                lock (gate)
-                {
-                    flushGuestAgain = false;
-                }
-
-                while (TryPostNextGuestByte(currentHost))
-                {
-                    // TryPostNextGuestByte posts one accepted byte per iteration.
-                }
-            }
-            while (ShouldRetryGuestFlush(currentHost));
-        }
-        finally
-        {
-            lock (gate)
-            {
-                flushingGuest = false;
-            }
-        }
+        receiveBackpressure.Flush(
+            () => TryPostNextGuestByte(currentHost),
+            () => ShouldRetryGuestFlush(currentHost));
     }
 
     private bool TryPostNextGuestByte(ISerialTransportHost currentHost)
@@ -952,15 +912,7 @@ public sealed class HayesSerialTransport : ISerialTransport
     {
         lock (gate)
         {
-            return flushGuestAgain && pendingGuestBytes.Count > 0 && currentHost.ReceiveCanAccept;
-        }
-    }
-
-    private void OnReceiveBackpressureChanged(bool canAccept)
-    {
-        if (canAccept)
-        {
-            FlushGuestBytes();
+            return pendingGuestBytes.Count > 0 && currentHost.ReceiveCanAccept;
         }
     }
 

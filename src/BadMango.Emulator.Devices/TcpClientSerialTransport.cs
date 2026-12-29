@@ -40,7 +40,6 @@ public sealed class TcpClientSerialTransport : ISerialTransport, ITcpSerialSessi
     private ISerialTransportHost? host;
     private Thread? connectThread;
     private CancellationTokenSource? lifetime;
-    private Action<bool>? backpressureHandler;
     private bool dtrAsserted;
     private bool started;
     private bool disposed;
@@ -142,8 +141,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport, ITcpSerialSessi
             started = true;
         }
 
-        backpressureHandler = sessions.OnReceiveBackpressureChanged;
-        host.ReceiveBackpressureChanged += backpressureHandler;
+        sessions.Attach(host);
         lifetime = new CancellationTokenSource();
         sessions.Lifetime = lifetime;
         sessions.SignalResume();
@@ -156,8 +154,6 @@ public sealed class TcpClientSerialTransport : ISerialTransport, ITcpSerialSessi
     /// <inheritdoc />
     public void Stop()
     {
-        ISerialTransportHost? currentHost;
-        Action<bool>? handler;
         TcpSerialSession? currentSession;
         lock (gate)
         {
@@ -171,18 +167,12 @@ public sealed class TcpClientSerialTransport : ISerialTransport, ITcpSerialSessi
             started = false;
             connectRequested = false;
             connectGeneration++;
-            currentHost = host;
-            handler = backpressureHandler;
-            backpressureHandler = null;
             host = null;
             sessions.Host = null;
             currentSession = sessions.Session;
         }
 
-        if (currentHost is not null && handler is not null)
-        {
-            currentHost.ReceiveBackpressureChanged -= handler;
-        }
+        sessions.Detach();
 
         lifetime?.Cancel();
         CancelConnectAttempt();
