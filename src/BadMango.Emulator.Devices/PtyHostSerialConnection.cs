@@ -12,10 +12,12 @@ using BadMango.Emulator.Devices.Interfaces;
 internal sealed class PtyHostSerialConnection : IHostSerialConnection
 {
     private const int Eintr = 4;
-    private const int Eagain = 11;
+    private const int LinuxEagain = 11;
+    private const int MacEagain = 35;
     private const int Eio = 5;
 
     private readonly int masterFd;
+    private readonly int slaveFd;
     private bool disposed;
 
     /// <summary>
@@ -23,13 +25,12 @@ internal sealed class PtyHostSerialConnection : IHostSerialConnection
     /// </summary>
     public PtyHostSerialConnection()
     {
-        if (!UnixSerialNative.TryCreatePty(out masterFd, out string slavePath))
+        if (!UnixSerialNative.TryCreatePty(out masterFd, out slaveFd, out string slavePath))
         {
             throw new IOException("The host could not create a PTY pair.");
         }
 
         Path = slavePath;
-        UnixSerialNative.SetNonBlocking(masterFd);
     }
 
     /// <inheritdoc />
@@ -66,14 +67,15 @@ internal sealed class PtyHostSerialConnection : IHostSerialConnection
             return IsOpen ? 0 : -1;
         }
 
-        int read = UnixSerialNative.ReadFd(masterFd, buffer);
+        nint read = UnixSerialNative.ReadFd(masterFd, buffer);
         if (read > 0)
         {
-            return read;
+            return (int)read;
         }
 
         int error = UnixSerialNative.LastError();
-        if (read == 0 || error is Eintr or Eagain or Eio)
+        int eagain = OperatingSystem.IsMacOS() ? MacEagain : LinuxEagain;
+        if (read == 0 || error is Eintr or Eio || error == eagain)
         {
             return 0;
         }
@@ -141,6 +143,7 @@ internal sealed class PtyHostSerialConnection : IHostSerialConnection
         }
 
         disposed = true;
+        UnixSerialNative.CloseFd(slaveFd);
         UnixSerialNative.CloseFd(masterFd);
     }
 }

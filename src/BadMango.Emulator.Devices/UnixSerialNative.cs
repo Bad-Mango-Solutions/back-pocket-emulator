@@ -31,19 +31,16 @@ internal static class UnixSerialNative
     /// </summary>
     public const int TiocmDsr = 0x100;
 
-    private const uint LinuxTiocmget = 0x5415;
-    private const uint MacTiocmget = 0x4004746A;
+    private const nuint LinuxTiocmget = 0x5415;
+    private const nuint MacTiocmget = 0x4004746A;
     private const int LinuxORdwr = 2;
     private const int LinuxONoctty = 0x100;
     private const int LinuxONonblock = 0x800;
+    private const int LinuxOCloexec = 0x80000;
     private const int MacORdwr = 2;
     private const int MacONoctty = 0x20000;
     private const int MacONonblock = 0x0004;
-    private const int FGetFd = 1;
-    private const int FSetFd = 2;
-    private const int FGetFl = 3;
-    private const int FSetFl = 4;
-    private const int FdCloexec = 1;
+    private const int MacOCloexec = 0x1000000;
     private const int TcsaNow = 0;
     private const short PollIn = 0x0001;
     private const short PollHup = 0x0010;
@@ -53,14 +50,16 @@ internal static class UnixSerialNative
     private const int Eio = 5;
 
     /// <summary>
-    /// Creates a PTY master, unlocks the slave, and returns the master descriptor plus the slave path.
+    /// Creates a PTY pair and keeps both the master and a held slave descriptor.
     /// </summary>
     /// <param name="masterFd">The master descriptor.</param>
+    /// <param name="slaveFd">A held slave descriptor that keeps raw settings alive.</param>
     /// <param name="slavePath">The slave path, such as <c>/dev/pts/5</c>.</param>
     /// <returns><see langword="true"/> when the pair was created.</returns>
-    public static bool TryCreatePty(out int masterFd, out string slavePath)
+    public static bool TryCreatePty(out int masterFd, out int slaveFd, out string slavePath)
     {
         masterFd = -1;
+        slaveFd = -1;
         slavePath = string.Empty;
         int flags = OpenFlags();
         int fd = PosixOpenpt(flags);
@@ -69,20 +68,13 @@ internal static class UnixSerialNative
             return false;
         }
 
-        SetCloseOnExec(fd);
         if (Grantpt(fd) != 0 || Unlockpt(fd) != 0)
         {
             Close(fd);
             return false;
         }
 
-        if (!TryGetPtsName(fd, out string path))
-        {
-            Close(fd);
-            return false;
-        }
-
-        if (string.IsNullOrWhiteSpace(path))
+        if (!TryGetPtsName(fd, out string path) || string.IsNullOrWhiteSpace(path))
         {
             Close(fd);
             return false;
@@ -95,28 +87,64 @@ internal static class UnixSerialNative
         }
 
         int slave = Open(path, flags);
-        if (slave >= 0)
+        if (slave < 0)
         {
-            TrySetRaw(slave);
+            Close(fd);
+            return false;
+        }
+
+        if (!TrySetRaw(slave))
+        {
             Close(slave);
+            Close(fd);
+            return false;
         }
 
         masterFd = fd;
+        slaveFd = slave;
         slavePath = path;
         return true;
     }
 
     /// <summary>
-    /// Sets a descriptor non-blocking after a successful PTY create.
+    /// Finds a descriptor this process already holds for <paramref name="path"/>.
     /// </summary>
-    /// <param name="fd">The descriptor.</param>
-    public static void SetNonBlocking(int fd)
+    /// <param name="path">The device path.</param>
+    /// <returns>The descriptor, or <c>-1</c>.</returns>
+    /// <remarks>
+    /// <c>SerialPort</c> opens Unix devices exclusively, so a second open fails. The
+    /// already-open descriptor can still be used for <c>TIOCMGET</c>.
+    /// </remarks>
+    public static int TryFindOpenDescriptor(string path)
     {
-        int flags = Fcntl(fd, FGetFl, 0);
-        if (flags >= 0)
+        string directory = OperatingSystem.IsMacOS() ? "/dev/fd" : "/proc/self/fd";
+        if (!Directory.Exists(directory))
         {
-            _ = Fcntl(fd, FSetFl, flags | NonblockFlag());
+            return -1;
         }
+
+        string fullPath = Path.GetFullPath(path);
+        foreach (string entry in Directory.GetFiles(directory))
+        {
+            if (!int.TryParse(Path.GetFileName(entry), out int fd) || fd < 3)
+            {
+                continue;
+            }
+
+            string? target = TryReadLink(entry);
+            if (target is null)
+            {
+                continue;
+            }
+
+            if (string.Equals(target, path, StringComparison.Ordinal)
+                || string.Equals(target, fullPath, StringComparison.Ordinal))
+            {
+                return fd;
+            }
+        }
+
+        return -1;
     }
 
     /// <summary>
@@ -129,7 +157,7 @@ internal static class UnixSerialNative
     {
         lines = default;
         int bits = 0;
-        uint request = OperatingSystem.IsMacOS() ? MacTiocmget : LinuxTiocmget;
+        nuint request = OperatingSystem.IsMacOS() ? MacTiocmget : LinuxTiocmget;
         if (Ioctl(fd, request, ref bits) != 0)
         {
             return false;
@@ -145,22 +173,6 @@ internal static class UnixSerialNative
     }
 
     /// <summary>
-    /// Opens <paramref name="path"/> for modem ioctl without taking over the data path.
-    /// </summary>
-    /// <param name="path">The device path.</param>
-    /// <returns>The descriptor, or <c>-1</c>.</returns>
-    public static int TryOpenForIoctl(string path)
-    {
-        int fd = Open(path, OpenFlags() | NonblockFlag());
-        if (fd >= 0)
-        {
-            SetCloseOnExec(fd);
-        }
-
-        return fd;
-    }
-
-    /// <summary>
     /// Closes a native descriptor.
     /// </summary>
     /// <param name="fd">The descriptor.</param>
@@ -173,11 +185,11 @@ internal static class UnixSerialNative
     }
 
     /// <summary>
-    /// Waits until <paramref name="fd"/> is readable or the timeout elapses.
+    /// Waits until <paramref name="fd"/> is readable, hung up, or the timeout elapses.
     /// </summary>
     /// <param name="fd">The descriptor.</param>
     /// <param name="timeoutMs">The wait in milliseconds.</param>
-    /// <returns><see langword="true"/> when the descriptor is readable.</returns>
+    /// <returns>The poll outcome.</returns>
     public static UnixPollResult PollReadable(int fd, int timeoutMs)
     {
         PollFd pollFd = new() { Fd = fd, Events = PollIn };
@@ -201,8 +213,8 @@ internal static class UnixSerialNative
     /// <param name="fd">The descriptor.</param>
     /// <param name="buffer">The destination.</param>
     /// <returns>The native read result.</returns>
-    public static int ReadFd(int fd, byte[] buffer)
-        => Read(fd, buffer, buffer.Length);
+    public static nint ReadFd(int fd, byte[] buffer)
+        => Read(fd, buffer, (nuint)buffer.Length);
 
     /// <summary>
     /// Writes bytes to a native descriptor.
@@ -223,10 +235,10 @@ internal static class UnixSerialNative
             }
 
             byte[] slice = copy.AsSpan(offset).ToArray();
-            int written = Write(fd, slice, slice.Length);
+            nint written = Write(fd, slice, (nuint)slice.Length);
             if (written > 0)
             {
-                offset += written;
+                offset += (int)written;
                 continue;
             }
 
@@ -255,41 +267,29 @@ internal static class UnixSerialNative
 
     private static int OpenFlags()
         => OperatingSystem.IsMacOS()
-            ? MacORdwr | MacONoctty
-            : LinuxORdwr | LinuxONoctty;
-
-    private static int NonblockFlag()
-        => OperatingSystem.IsMacOS() ? MacONonblock : LinuxONonblock;
-
-    private static void SetCloseOnExec(int fd)
-    {
-        int flags = Fcntl(fd, FGetFd, 0);
-        if (flags >= 0)
-        {
-            _ = Fcntl(fd, FSetFd, flags | FdCloexec);
-        }
-    }
+            ? MacORdwr | MacONoctty | MacONonblock | MacOCloexec
+            : LinuxORdwr | LinuxONoctty | LinuxONonblock | LinuxOCloexec;
 
     private static bool TryGetPtsName(int fd, out string path)
     {
         path = string.Empty;
         byte[] buffer = new byte[128];
-        if (PtsnameR(fd, buffer, buffer.Length) != 0)
+        if (PtsnameR(fd, buffer, (nuint)buffer.Length) == 0)
         {
-            nint name = Ptsname(fd);
-            string? fallback = name == 0 ? null : Marshal.PtrToStringAnsi(name);
-            if (string.IsNullOrWhiteSpace(fallback))
-            {
-                return false;
-            }
-
-            path = fallback;
-            return true;
+            int length = Array.IndexOf(buffer, (byte)0);
+            path = System.Text.Encoding.ASCII.GetString(buffer, 0, length < 0 ? buffer.Length : length);
+            return !string.IsNullOrWhiteSpace(path);
         }
 
-        int length = Array.IndexOf(buffer, (byte)0);
-        path = System.Text.Encoding.ASCII.GetString(buffer, 0, length < 0 ? buffer.Length : length);
-        return !string.IsNullOrWhiteSpace(path);
+        nint name = Ptsname(fd);
+        string? fallback = name == 0 ? null : Marshal.PtrToStringAnsi(name);
+        if (string.IsNullOrWhiteSpace(fallback))
+        {
+            return false;
+        }
+
+        path = fallback;
+        return true;
     }
 
     private static bool TrySetRaw(int fd)
@@ -318,6 +318,32 @@ internal static class UnixSerialNative
         return TcsetattrLinux(fd, TcsaNow, ref linux) == 0;
     }
 
+    private static int Ioctl(int fd, nuint request, ref int argp)
+    {
+        if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+        {
+            return IoctlMacArm64(fd, request, 0, 0, 0, 0, 0, 0, ref argp);
+        }
+
+        return IoctlNative(fd, request, ref argp);
+    }
+
+    private static string? TryReadLink(string entry)
+    {
+        try
+        {
+            return new FileInfo(entry).LinkTarget;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     [DllImport("libc", EntryPoint = "posix_openpt", SetLastError = true)]
     private static extern int PosixOpenpt(int flags);
 
@@ -331,7 +357,7 @@ internal static class UnixSerialNative
     private static extern nint Ptsname(int fd);
 
     [DllImport("libc", EntryPoint = "ptsname_r", SetLastError = true)]
-    private static extern int PtsnameR(int fd, byte[] buffer, int buflen);
+    private static extern int PtsnameR(int fd, byte[] buffer, nuint buflen);
 
     [DllImport("libc", EntryPoint = "open", SetLastError = true)]
     private static extern int Open(string pathname, int flags);
@@ -339,20 +365,29 @@ internal static class UnixSerialNative
     [DllImport("libc", EntryPoint = "close", SetLastError = true)]
     private static extern int Close(int fd);
 
-    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
-    private static extern int Fcntl(int fd, int cmd, int arg);
+    [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
+    private static extern int IoctlNative(int fd, nuint request, ref int argp);
 
     [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
-    private static extern int Ioctl(int fd, uint request, ref int argp);
+    private static extern int IoctlMacArm64(
+        int fd,
+        nuint request,
+        nint unused2,
+        nint unused3,
+        nint unused4,
+        nint unused5,
+        nint unused6,
+        nint unused7,
+        ref int argp);
 
     [DllImport("libc", EntryPoint = "poll", SetLastError = true)]
-    private static extern int Poll(ref PollFd fds, uint nfds, int timeout);
+    private static extern int Poll(ref PollFd fds, nuint nfds, int timeout);
 
     [DllImport("libc", EntryPoint = "read", SetLastError = true)]
-    private static extern int Read(int fd, byte[] buf, int count);
+    private static extern nint Read(int fd, byte[] buf, nuint count);
 
     [DllImport("libc", EntryPoint = "write", SetLastError = true)]
-    private static extern int Write(int fd, byte[] buf, int count);
+    private static extern nint Write(int fd, byte[] buf, nuint count);
 
     [DllImport("libc", EntryPoint = "tcgetattr", SetLastError = true)]
     private static extern int TcgetattrLinux(int fd, ref LinuxTermios termios);

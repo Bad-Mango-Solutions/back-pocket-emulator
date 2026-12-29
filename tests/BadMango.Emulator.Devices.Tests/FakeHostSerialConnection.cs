@@ -52,6 +52,11 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     public HostSerialFraming? AppliedFraming { get; private set; }
 
     /// <summary>
+    /// Gets how many times framing was applied.
+    /// </summary>
+    public int FramingApplyCount { get; private set; }
+
+    /// <summary>
     /// Gets the framing requests that were rejected.
     /// </summary>
     public List<HostSerialFraming> RejectedFraming { get; } = [];
@@ -232,6 +237,7 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
         }
 
         AppliedFraming = framing;
+        FramingApplyCount++;
         error = null;
         return true;
     }

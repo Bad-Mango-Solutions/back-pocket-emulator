@@ -42,7 +42,7 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
         port.Open();
         ReportsModemLines = ProbeModemLines();
         ioctlFd = OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
-            ? UnixSerialNative.TryOpenForIoctl(path)
+            ? UnixSerialNative.TryFindOpenDescriptor(path)
             : -1;
         windowsModemHandle = OperatingSystem.IsWindows()
             ? WindowsSerialNative.TryOpen(path)
@@ -258,7 +258,6 @@ internal sealed class SerialPortHostSerialConnection : IHostSerialConnection
         }
 
         port.Dispose();
-        UnixSerialNative.CloseFd(ioctlFd);
         WindowsSerialNative.Close(windowsModemHandle);
     }
 

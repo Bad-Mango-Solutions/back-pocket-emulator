@@ -696,6 +696,14 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             framing.DataBits,
             framing.Parity,
             framing.StopBits);
+        lock (gate)
+        {
+            if (hasAcceptedFraming && lastAcceptedFraming == requested)
+            {
+                return;
+            }
+        }
+
         if (current.TryApplyFraming(requested, out string? error))
         {
             lock (gate)
@@ -797,6 +805,8 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         }
 
         SignalResume();
+        JoinThread(read);
+        JoinThread(write);
         try
         {
             current?.Dispose();
@@ -810,8 +820,6 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             logger.Warning(ex, "PocketSerial host-serial close failed for {Path}.", current?.Path);
         }
 
-        JoinThread(read);
-        JoinThread(write);
         if (logDisconnect && current is not null)
         {
             logger.Information("PocketSerial host-serial closed {Path}.", current.Path);

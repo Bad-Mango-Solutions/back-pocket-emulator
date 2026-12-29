@@ -350,6 +350,17 @@ internal sealed class PocketSerialLinePolicy
     /// <param name="line">The modem-side line to pulse.</param>
     /// <param name="milliseconds">Pulse length. Non-positive values use <see cref="RingPulseMs"/>.</param>
     public void PulseLine(PocketSerialModemLine line, int milliseconds)
+        => PulseLine(line, milliseconds, currentAsserted: null);
+
+    /// <summary>
+    /// Pulses one modem-side line from an explicit current state.
+    /// </summary>
+    /// <param name="line">The modem-side line to pulse.</param>
+    /// <param name="milliseconds">Pulse length. Non-positive values use <see cref="RingPulseMs"/>.</param>
+    /// <param name="currentAsserted">
+    /// Current line state to invert. <see langword="null"/> uses the policy effective state.
+    /// </param>
+    public void PulseLine(PocketSerialModemLine line, int milliseconds, bool? currentAsserted)
     {
         int durationMs = milliseconds < 1 ? ringPulseMs : milliseconds;
         if (debugPulseLine is { } previous)
@@ -360,7 +371,8 @@ internal sealed class PocketSerialLinePolicy
 
         debugPulsePreviousOverride = GetOverride(line);
         debugPulseLine = line;
-        SetOverride(line, !LineAsserted(EffectiveLines, line));
+        bool asserted = currentAsserted ?? LineAsserted(EffectiveLines, line);
+        SetOverride(line, !asserted);
         linesChanged();
         ScheduleDebugPulse(line, durationMs);
     }

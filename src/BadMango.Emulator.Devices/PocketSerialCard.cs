@@ -810,7 +810,20 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public void PulseModemLine(PocketSerialModemLine line, int milliseconds = 0)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        linePolicy.PulseLine(line, milliseconds);
+        bool? hardwareAsserted = null;
+        if (string.Equals(transport.Kind, "host-serial", StringComparison.OrdinalIgnoreCase)
+            && postedTransportLines is { } lines)
+        {
+            hardwareAsserted = line switch
+            {
+                PocketSerialModemLine.Dsr => lines.Dsr,
+                PocketSerialModemLine.Dcd => lines.Dcd,
+                PocketSerialModemLine.Cts => lines.Cts,
+                _ => lines.Ri,
+            };
+        }
+
+        linePolicy.PulseLine(line, milliseconds, hardwareAsserted);
     }
 
     /// <summary>

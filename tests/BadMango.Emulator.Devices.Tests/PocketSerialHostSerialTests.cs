@@ -4,7 +4,11 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Core.Interfaces.Signaling;
+using BadMango.Emulator.Core.Signaling;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
@@ -351,6 +355,39 @@ public sealed class PocketSerialHostSerialTests
     }
 
     /// <summary>
+    /// Verifies a hardware DCD pulse drops carrier even when the idle policy has DCD down.
+    /// </summary>
+    [Test]
+    public void HardwarePulse_DropsFromHardwareState()
+    {
+        var backend = new FakeHostSerialBackend();
+        FakeHostSerialConnection port = backend.AddExisting("/dev/fake-pulse", reportsModemLines: true);
+        port.SetLines(dsr: true, dcd: true, cts: true);
+        using PocketSerialCard card = StartCard(HostConfig("/dev/fake-pulse"), backend);
+        WaitUntil(() => card.ModemDcdAsserted);
+        var scheduler = new PulseScheduler();
+        card.Initialize(new PulseContext(scheduler));
+        card.PulseModemLine(PocketSerialModemLine.Dcd, 20);
+        Assert.That(card.ModemDcdAsserted, Is.False);
+    }
+
+    /// <summary>
+    /// Verifies unchanged guest framing is not reapplied to the host port.
+    /// </summary>
+    [Test]
+    public void Framing_UnchangedGuestSettings_AreNotReapplied()
+    {
+        var backend = new FakeHostSerialBackend();
+        FakeHostSerialConnection port = backend.AddExisting("/dev/fake-reframe", reportsModemLines: true);
+        using PocketSerialCard card = StartCard(HostConfig("/dev/fake-reframe"), backend);
+        EnablePort(card);
+        int applied = port.FramingApplyCount;
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        Assert.That(port.FramingApplyCount, Is.EqualTo(applied));
+    }
+
+    /// <summary>
     /// Verifies dispose releases the connection and is idempotent.
     /// </summary>
     [Test]
@@ -513,6 +550,79 @@ public sealed class PocketSerialHostSerialTests
         }
 
         public void ScheduleEmulatedDelay(int milliseconds, Action callback)
+        {
+        }
+    }
+
+    private sealed class PulseScheduler : IScheduler
+    {
+        private Action<IEventContext>? pending;
+
+        public Cycle Now => 0;
+
+        public int PendingEventCount => pending is null ? 0 : 1;
+
+        public EventHandle ScheduleAt(Cycle due, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
+        {
+            pending = callback;
+            return new EventHandle(1);
+        }
+
+        public EventHandle ScheduleAfter(Cycle delta, ScheduledEventKind kind, int priority, Action<IEventContext> callback, object? tag = null)
+            => ScheduleAt(delta, kind, priority, callback, tag);
+
+        public bool Cancel(EventHandle handle)
+        {
+            pending = null;
+            return true;
+        }
+
+        public void Advance(Cycle delta)
+        {
+        }
+
+        public void DispatchDue()
+        {
+        }
+
+        public Cycle? PeekNextDue() => pending is null ? null : 0;
+
+        public bool JumpToNextEventAndDispatch() => false;
+
+        public void FlushPending(bool keepDeferredWork = true) => pending = null;
+
+        public void Reset() => pending = null;
+    }
+
+    private sealed class PulseContext : IEventContext
+    {
+        public PulseContext(IScheduler scheduler)
+        {
+            Scheduler = scheduler;
+        }
+
+        public Cycle Now => Scheduler.Now;
+
+        public IScheduler Scheduler { get; }
+
+        public ISignalBus Signals { get; } = new SignalBus();
+
+        public IMemoryBus Bus => throw new NotSupportedException();
+
+        public T? GetComponent<T>()
+            where T : class
+            => null;
+
+        public IEnumerable<T> GetComponents<T>()
+            where T : class
+            => [];
+
+        public bool HasComponent<T>()
+            where T : class
+            => false;
+
+        public void AddComponent<T>(T component)
+            where T : class
         {
         }
     }
