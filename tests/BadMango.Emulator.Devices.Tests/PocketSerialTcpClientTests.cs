@@ -71,11 +71,11 @@ public sealed class PocketSerialTcpClientTests
         using PocketSerialLiveCard session = StartCard(ClientConfig(port, "raw"));
         PocketSerialCard card = session.Card;
         using TcpClient peer = Accept(server);
-        WaitUntil(() => card.ModemDcdAsserted);
+        PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, live!);
         Assert.That(card.ModemCtsAsserted, Is.True);
 
         peer.Close();
-        WaitUntil(() => !card.ModemDcdAsserted);
+        PocketSerialLiveCard.WaitUntil(() => !card.ModemDcdAsserted, live!);
         Assert.That(((TcpClientSerialTransport)card.Transport).IsConnected, Is.False);
     }
 
@@ -134,7 +134,7 @@ public sealed class PocketSerialTcpClientTests
         NetworkStream stream = peer.GetStream();
 
         WriteAll(stream, [0x0D]);
-        WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 1);
+        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 1, live!);
         WriteAll(stream, [0x00, 0x41, 0x00]);
         Assert.That(ReadGuestBytes(card, 3), Is.EqualTo(new byte[] { 0x0D, 0x41, 0x00 }));
     }
@@ -164,7 +164,7 @@ public sealed class PocketSerialTcpClientTests
         PocketSerialCard card = session.Card;
         using TcpClient peer = Accept(server);
         card.Acia.WriteCommand(0x00, sideEffectFree: false);
-        WaitUntil(() => !((TcpClientSerialTransport)card.Transport).IsConnected);
+        PocketSerialLiveCard.WaitUntil(() => !((TcpClientSerialTransport)card.Transport).IsConnected, live!);
         AssertPeerClosed(peer);
         Assert.That(((TcpClientSerialTransport)card.Transport).IsConnected, Is.False);
         Assert.That(card.ModemDcdAsserted, Is.False);
@@ -182,7 +182,7 @@ public sealed class PocketSerialTcpClientTests
         using TcpClient peer = Accept(server);
         card.Acia.WriteCommand(0x01, sideEffectFree: false);
         WriteAll(peer.GetStream(), [0x55, 0x56]);
-        Thread.Sleep(150);
+        PocketSerialLiveCard.WaitForProcessedInput(session);
 
         Assert.Multiple(() =>
         {
@@ -209,7 +209,7 @@ public sealed class PocketSerialTcpClientTests
         PocketSerialCard card = session.Card;
         using TcpClient peer = Accept(server);
         WriteAll(peer.GetStream(), [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
-        WaitUntil(() => card.ReceiveFifoFull || card.ReceiveFifoCount + HoldingCount(card) >= 4);
+        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoFull || card.ReceiveFifoCount + HoldingCount(card) >= 4, live!);
         Assert.That(card.ReceiveFifoCount, Is.LessThanOrEqualTo(4));
         Assert.That(
             ReadGuestBytes(card, 8),
@@ -228,7 +228,7 @@ public sealed class PocketSerialTcpClientTests
         using PocketSerialLiveCard session = StartCard(config);
         PocketSerialCard card = session.Card;
         using TcpClient peer = Accept(server);
-        WaitUntil(() => card.ModemDcdAsserted);
+        PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, live!);
 
         byte[] expected = new byte[64];
         for (int i = 0; i < expected.Length; i++)
@@ -259,18 +259,21 @@ public sealed class PocketSerialTcpClientTests
     private TcpClient Accept(TcpListener listener)
     {
         TcpClient? accepted = null;
-        WaitUntil(() =>
-        {
-            if (!listener.Pending())
+        PocketSerialLiveCard.WaitUntil(
+            () =>
             {
-                return false;
-            }
+                if (!listener.Pending())
+                {
+                    return false;
+                }
 
-            accepted = listener.AcceptTcpClient();
-            accepted.NoDelay = true;
-            accepted.ReceiveTimeout = 5000;
-            return true;
-        });
+                accepted = listener.AcceptTcpClient();
+                accepted.NoDelay = true;
+                accepted.ReceiveTimeout = 5000;
+                return true;
+            },
+            live!,
+            sockets: listener.Server);
         return accepted!;
     }
 
@@ -284,15 +287,18 @@ public sealed class PocketSerialTcpClientTests
     {
         byte[] buffer = new byte[count];
         int offset = 0;
-        WaitUntil(() =>
-        {
-            if (stream.DataAvailable)
+        PocketSerialLiveCard.WaitUntil(
+            () =>
             {
-                offset += stream.Read(buffer, offset, count - offset);
-            }
+                if (stream.DataAvailable)
+                {
+                    offset += stream.Read(buffer, offset, count - offset);
+                }
 
-            return offset >= count;
-        });
+                return offset >= count;
+            },
+            live!,
+            sockets: stream.Socket);
         return buffer;
     }
 
@@ -301,7 +307,7 @@ public sealed class PocketSerialTcpClientTests
         byte[] buffer = new byte[count];
         for (int i = 0; i < count; i++)
         {
-            WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0);
+            PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0, live!);
             buffer[i] = card.Acia.ReadData(sideEffectFree: false);
             card.Acia.WriteCommand(card.RtsAsserted ? (byte)0x0B : (byte)0x01, sideEffectFree: false);
         }
@@ -311,12 +317,12 @@ public sealed class PocketSerialTcpClientTests
 
     private void WriteGuestByte(PocketSerialCard card, byte value)
     {
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live!);
         card.Acia.WriteData(value, sideEffectFree: false);
         live?.Context.Pump();
         live?.Context.AdvanceTransmit(card);
         live?.Context.Pump();
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live!);
     }
 
     private int HoldingCount(PocketSerialCard card)
@@ -341,12 +347,6 @@ public sealed class PocketSerialTcpClientTests
         {
             Assert.That(ex.InnerException, Is.InstanceOf<SocketException>());
         }
-    }
-
-    private void WaitUntil(Func<bool> condition)
-    {
-        Assert.That(live, Is.Not.Null);
-        live!.WaitUntil(condition);
     }
 
     private PocketSerialConfig ClientConfig(

@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Net.Sockets;
+
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Devices.Interfaces;
 
@@ -50,27 +52,243 @@ internal sealed class PocketSerialLiveCard : IDisposable
     }
 
     /// <summary>
-    /// Waits until <paramref name="condition"/> is true while pumping live transport work.
+    /// Waits until <paramref name="condition"/> is true while pumping one live card.
     /// </summary>
     /// <param name="condition">The condition to observe on the machine thread.</param>
+    /// <param name="live">The live card to pump.</param>
     /// <param name="timeout">Optional timeout. Defaults to five seconds.</param>
-    public void WaitUntil(Func<bool> condition, TimeSpan? timeout = null)
+    /// <param name="signals">Optional test-double wait handles that wake the wait.</param>
+    /// <param name="sockets">Optional sockets that wake the wait when readable.</param>
+    public static void WaitUntil(
+        Func<bool> condition,
+        PocketSerialLiveCard live,
+        TimeSpan? timeout = null,
+        WaitHandle[]? signals = null,
+        params Socket[] sockets)
     {
+        ArgumentNullException.ThrowIfNull(live);
+        WaitUntil(condition, [live], timeout, signals, sockets);
+    }
+
+    /// <summary>
+    /// Waits until <paramref name="condition"/> is true while pumping each live card.
+    /// </summary>
+    /// <param name="condition">The condition to observe on the machine thread.</param>
+    /// <param name="cards">The live cards to pump.</param>
+    /// <param name="timeout">Optional timeout. Defaults to five seconds.</param>
+    /// <param name="signals">Optional test-double wait handles that wake the wait.</param>
+    /// <param name="sockets">Optional sockets that wake the wait when readable.</param>
+    public static void WaitUntil(
+        Func<bool> condition,
+        IReadOnlyList<PocketSerialLiveCard> cards,
+        TimeSpan? timeout = null,
+        WaitHandle[]? signals = null,
+        params Socket[] sockets)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        ArgumentNullException.ThrowIfNull(cards);
+        WaitUntilCore(
+            condition,
+            () =>
+            {
+                foreach (PocketSerialLiveCard card in cards)
+                {
+                    card.Context.PumpLive(card.Card);
+                }
+            },
+            [.. cards.Select(card => card.Context)],
+            timeout,
+            signals,
+            sockets);
+    }
+
+    /// <summary>
+    /// Waits until <paramref name="condition"/> is true while pumping posted work only.
+    /// </summary>
+    /// <param name="condition">The condition to observe on the machine thread.</param>
+    /// <param name="context">The test context whose posted work is pumped.</param>
+    /// <param name="timeout">Optional timeout. Defaults to five seconds.</param>
+    /// <param name="signals">Optional test-double wait handles that wake the wait.</param>
+    /// <param name="sockets">Optional sockets that wake the wait when readable.</param>
+    public static void WaitUntil(
+        Func<bool> condition,
+        PocketSerialTestContext context,
+        TimeSpan? timeout = null,
+        WaitHandle[]? signals = null,
+        params Socket[] sockets)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        WaitUntilCore(condition, context.Pump, [context], timeout, signals, sockets);
+    }
+
+    /// <summary>
+    /// Waits until preceding input has been processed, then pumps posted work without advancing receive time.
+    /// </summary>
+    /// <param name="live">The live card.</param>
+    /// <param name="processed">Optional test-double signal that the input was observed.</param>
+    /// <param name="timeout">Optional timeout. Defaults to five seconds.</param>
+    /// <param name="signals">Optional test-double wait handles that wake the wait.</param>
+    /// <param name="sockets">Optional sockets that wake the wait when readable.</param>
+    public static void WaitForProcessedInput(
+        PocketSerialLiveCard live,
+        Func<bool>? processed = null,
+        TimeSpan? timeout = null,
+        WaitHandle[]? signals = null,
+        params Socket[] sockets)
+    {
+        ArgumentNullException.ThrowIfNull(live);
+        TimeSpan ceiling = timeout ?? TimeSpan.FromSeconds(5);
+        DateTime deadline = DateTime.UtcNow + ceiling;
+        WaitHandle[] handles = CollectHandles([live.Context], signals);
+        if (processed is not null)
+        {
+            while (DateTime.UtcNow < deadline)
+            {
+                live.Context.Pump();
+                if (processed())
+                {
+                    live.Context.Pump();
+                    return;
+                }
+
+                TimeSpan remaining = deadline - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    break;
+                }
+
+                WaitForWake(handles, sockets, remaining);
+            }
+
+            live.Context.Pump();
+            return;
+        }
+
+        live.Context.Pump();
+        if (sockets.Length > 0 && AnySocketReadable(sockets))
+        {
+            live.Context.Pump();
+            return;
+        }
+
+        TimeSpan leftover = deadline - DateTime.UtcNow;
+        if (leftover > TimeSpan.Zero)
+        {
+            WaitForWake(handles, sockets, leftover);
+        }
+
+        live.Context.Pump();
+    }
+
+    /// <inheritdoc />
+    public void Dispose() => Card.Dispose();
+
+    private static void WaitUntilCore(
+        Func<bool> condition,
+        Action pump,
+        IReadOnlyList<PocketSerialTestContext> contexts,
+        TimeSpan? timeout,
+        WaitHandle[]? signals,
+        Socket[] sockets)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
         DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
+        WaitHandle[] handles = CollectHandles(contexts, signals);
         while (DateTime.UtcNow < deadline)
         {
-            Context.PumpLive(Card);
+            pump();
             if (condition())
             {
                 return;
             }
 
-            Thread.Sleep(10);
+            TimeSpan remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                break;
+            }
+
+            WaitForWake(handles, sockets, remaining);
         }
 
-        Assert.Fail("Timed out waiting for the PocketSerial live-card condition.");
+        Assert.Fail("Timed out waiting for the PocketSerial condition.");
     }
 
-    /// <inheritdoc />
-    public void Dispose() => Card.Dispose();
+    private static WaitHandle[] CollectHandles(
+        IReadOnlyList<PocketSerialTestContext> contexts,
+        WaitHandle[]? signals)
+    {
+        IEnumerable<WaitHandle> handles = contexts.Select(context => context.PostedWorkWaitHandle);
+        return signals is { Length: > 0 } ? [.. handles, .. signals] : [.. handles];
+    }
+
+    private static void WaitForWake(
+        WaitHandle[] handles,
+        Socket[] sockets,
+        TimeSpan remaining)
+    {
+        if (sockets.Length == 0)
+        {
+            WaitHandle.WaitAny(handles, remaining);
+            return;
+        }
+
+        if (AnySocketReadable(sockets))
+        {
+            return;
+        }
+
+        using var socketReady = new ManualResetEventSlim(false);
+        var poller = new Thread(() =>
+        {
+            try
+            {
+                var readable = new List<Socket>(sockets);
+                int microseconds = (int)Math.Clamp(remaining.TotalMilliseconds * 1000.0, 0, int.MaxValue);
+                Socket.Select(readable, null, null, microseconds);
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                socketReady.Set();
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "pocketserial-test-socket-wait",
+        };
+        poller.Start();
+        WaitHandle.WaitAny([.. handles, socketReady.WaitHandle], remaining);
+        socketReady.Set();
+        _ = poller.Join(TimeSpan.FromSeconds(1));
+    }
+
+    private static bool AnySocketReadable(Socket[] sockets)
+    {
+        foreach (Socket socket in sockets)
+        {
+            try
+            {
+                if (socket.Poll(0, SelectMode.SelectRead))
+                {
+                    return true;
+                }
+            }
+            catch (SocketException)
+            {
+                return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

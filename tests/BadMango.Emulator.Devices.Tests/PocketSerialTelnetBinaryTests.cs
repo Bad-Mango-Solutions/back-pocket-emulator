@@ -75,9 +75,9 @@ public sealed class PocketSerialTelnetBinaryTests
         Assert.That(ReadBytes(stream, 6), Is.EqualTo(BinaryOffer));
 
         WriteAll(stream, [0x0D]);
-        WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 1);
+        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 1, live!);
         WriteAll(stream, [TelnetIac, TelnetWill, 0x00, 0x00, 0x0D]);
-        WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 2);
+        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 2, live!);
         WriteAll(stream, [0x0A, 0x0D, 0x00]);
         Assert.That(ReadGuestBytes(card, 6), Is.EqualTo(new byte[] { 0x0D, 0x00, 0x0D, 0x0A, 0x0D, 0x00 }));
         Assert.That(stream.DataAvailable, Is.False);
@@ -135,7 +135,7 @@ public sealed class PocketSerialTelnetBinaryTests
             Assert.That(ReadGuestBytes(card, 2), Is.EqualTo(new byte[] { 0x0D, 0x00 }));
         }
 
-        WaitUntil(() => !((TcpListenerSerialTransport)card.Transport).HasClient);
+        PocketSerialLiveCard.WaitUntil(() => !((TcpListenerSerialTransport)card.Transport).HasClient, live!);
         using TcpClient second = ConnectListener(card);
         NetworkStream next = second.GetStream();
         Assert.That(ReadBytes(next, 6), Is.EqualTo(BinaryOffer));
@@ -175,7 +175,7 @@ public sealed class PocketSerialTelnetBinaryTests
             }
         }
 
-        WaitUntil(() => !((TcpListenerSerialTransport)card.Transport).HasClient);
+        PocketSerialLiveCard.WaitUntil(() => !((TcpListenerSerialTransport)card.Transport).HasClient, live!);
         DrainUntilClosed(client);
     }
 
@@ -242,7 +242,7 @@ public sealed class PocketSerialTelnetBinaryTests
         caller.Connect("127.0.0.1", BoundHayesPort(card));
         NetworkStream stream = caller.GetStream();
         Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
-        Thread.Sleep(50);
+        PocketSerialLiveCard.WaitForProcessedInput(session, sockets: stream.Socket);
         Assert.That(stream.DataAvailable, Is.False);
 
         SendAt(card, "ATA");
@@ -259,7 +259,7 @@ public sealed class PocketSerialTelnetBinaryTests
         using var next = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
         next.Connect("127.0.0.1", BoundHayesPort(card));
         Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
-        Thread.Sleep(50);
+        PocketSerialLiveCard.WaitForProcessedInput(session, sockets: next.GetStream().Socket);
         Assert.That(next.GetStream().DataAvailable, Is.False);
         SendAt(card, "ATA");
         Assert.That(ReadGuestText(card, "CONNECT"), Does.Contain("CONNECT"));
@@ -323,19 +323,21 @@ public sealed class PocketSerialTelnetBinaryTests
         }
 
         int port = ((TcpListenerSerialTransport)card.Transport).BoundPort;
-        WaitUntil(() =>
-        {
-            try
+        PocketSerialLiveCard.WaitUntil(
+            () =>
             {
-                client.Connect("127.0.0.1", port);
-                return true;
-            }
-            catch (SocketException)
-            {
-                return false;
-            }
-        });
-        WaitUntil(() => ((TcpListenerSerialTransport)card.Transport).HasClient);
+                try
+                {
+                    client.Connect("127.0.0.1", port);
+                    return true;
+                }
+                catch (SocketException)
+                {
+                    return false;
+                }
+            },
+            live!);
+        PocketSerialLiveCard.WaitUntil(() => ((TcpListenerSerialTransport)card.Transport).HasClient, live!);
         return client;
     }
 
@@ -350,18 +352,21 @@ public sealed class PocketSerialTelnetBinaryTests
     private TcpClient Accept(TcpListener listener)
     {
         TcpClient? accepted = null;
-        WaitUntil(() =>
-        {
-            if (!listener.Pending())
+        PocketSerialLiveCard.WaitUntil(
+            () =>
             {
-                return false;
-            }
+                if (!listener.Pending())
+                {
+                    return false;
+                }
 
-            accepted = listener.AcceptTcpClient();
-            accepted.NoDelay = true;
-            accepted.ReceiveTimeout = 5000;
-            return true;
-        });
+                accepted = listener.AcceptTcpClient();
+                accepted.NoDelay = true;
+                accepted.ReceiveTimeout = 5000;
+                return true;
+            },
+            live!,
+            sockets: listener.Server);
         return accepted!;
     }
 
@@ -387,26 +392,19 @@ public sealed class PocketSerialTelnetBinaryTests
     private string ReadGuestText(PocketSerialCard card, string token)
     {
         var builder = new StringBuilder();
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            live?.Context.PumpLive(card);
-            while ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
+        PocketSerialLiveCard.WaitUntil(
+            () =>
             {
-                builder.Append((char)card.Acia.ReadData(sideEffectFree: false));
-                card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-                live?.Context.PumpLive(card);
-            }
+                while ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
+                {
+                    builder.Append((char)card.Acia.ReadData(sideEffectFree: false));
+                    card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+                    live?.Context.PumpLive(card);
+                }
 
-            if (builder.ToString().Contains(token, StringComparison.Ordinal))
-            {
-                return builder.ToString();
-            }
-
-            Thread.Sleep(10);
-        }
-
-        Assert.Fail($"Timed out waiting for '{token}'.");
+                return builder.ToString().Contains(token, StringComparison.Ordinal);
+            },
+            live!);
         return builder.ToString();
     }
 
@@ -420,15 +418,18 @@ public sealed class PocketSerialTelnetBinaryTests
     {
         byte[] buffer = new byte[count];
         int offset = 0;
-        WaitUntil(() =>
-        {
-            if (stream.DataAvailable)
+        PocketSerialLiveCard.WaitUntil(
+            () =>
             {
-                offset += stream.Read(buffer, offset, count - offset);
-            }
+                if (stream.DataAvailable)
+                {
+                    offset += stream.Read(buffer, offset, count - offset);
+                }
 
-            return offset >= count;
-        });
+                return offset >= count;
+            },
+            live!,
+            sockets: stream.Socket);
         return buffer;
     }
 
@@ -437,7 +438,7 @@ public sealed class PocketSerialTelnetBinaryTests
         byte[] buffer = new byte[count];
         for (int i = 0; i < count; i++)
         {
-            WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0);
+            PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0, live!);
             buffer[i] = card.Acia.ReadData(sideEffectFree: false);
             card.Acia.WriteCommand(card.RtsAsserted ? (byte)0x0B : (byte)0x01, sideEffectFree: false);
         }
@@ -447,12 +448,12 @@ public sealed class PocketSerialTelnetBinaryTests
 
     private void WriteGuestByte(PocketSerialCard card, byte value)
     {
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live!);
         card.Acia.WriteData(value, sideEffectFree: false);
         live?.Context.Pump();
         live?.Context.AdvanceTransmit(card);
         live?.Context.Pump();
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live!);
     }
 
     private int HoldingCount(PocketSerialCard card)
@@ -480,12 +481,6 @@ public sealed class PocketSerialTelnetBinaryTests
         {
             Assert.That(ex.InnerException, Is.InstanceOf<SocketException>());
         }
-    }
-
-    private void WaitUntil(Func<bool> condition)
-    {
-        Assert.That(live, Is.Not.Null);
-        live!.WaitUntil(condition);
     }
 
     private PocketSerialConfig ListenerConfig(

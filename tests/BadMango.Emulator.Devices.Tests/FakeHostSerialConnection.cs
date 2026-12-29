@@ -16,10 +16,13 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
 {
     private readonly ConcurrentQueue<byte> inbound = new();
     private readonly ConcurrentQueue<byte> outbound = new();
+    private readonly ManualResetEventSlim changed = new(false);
     private readonly Lock gate = new();
     private HostSerialReceiveError pendingError;
     private HostSerialModemLines lines = new(true, true, true, false, true);
     private bool open = true;
+    private bool blockWrites;
+    private int readAttempts;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FakeHostSerialConnection"/> class.
@@ -89,12 +92,37 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     /// <summary>
     /// Gets or sets a value indicating whether writes block so the transmit queue can fill.
     /// </summary>
-    public bool BlockWrites { get; set; }
+    public bool BlockWrites
+    {
+        get => blockWrites;
+        set
+        {
+            blockWrites = value;
+            if (!value)
+            {
+                changed.Set();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether a read has observed queued inbound bytes.
+    /// </summary>
+    public bool HasReadAttempt => Volatile.Read(ref readAttempts) > 0;
+
+    /// <summary>
+    /// Gets the wait handle signaled when inbound bytes, outbound bytes, or connection state change.
+    /// </summary>
+    public WaitHandle ChangedWaitHandle => changed.WaitHandle;
 
     /// <summary>
     /// Marks the connection open again after a synthetic reuse.
     /// </summary>
-    public void Reopen() => open = true;
+    public void Reopen()
+    {
+        open = true;
+        changed.Set();
+    }
 
     /// <summary>
     /// Queues bytes that the guest will receive.
@@ -106,6 +134,8 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
         {
             inbound.Enqueue(value);
         }
+
+        changed.Set();
     }
 
     /// <summary>
@@ -148,7 +178,11 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     /// <summary>
     /// Marks the device removed.
     /// </summary>
-    public void Remove() => open = false;
+    public void Remove()
+    {
+        open = false;
+        changed.Set();
+    }
 
     /// <inheritdoc />
     public int Read(byte[] buffer, int timeoutMs)
@@ -167,6 +201,11 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
                 return count > 0 ? count : -1;
             }
 
+            if (!inbound.IsEmpty)
+            {
+                Interlocked.Increment(ref readAttempts);
+            }
+
             if (inbound.TryDequeue(out byte value))
             {
                 buffer[count++] = value;
@@ -178,7 +217,19 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
                 return count;
             }
 
-            Thread.Sleep(5);
+            TimeSpan remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                break;
+            }
+
+            changed.Reset();
+            if (!inbound.IsEmpty || !IsOpen)
+            {
+                continue;
+            }
+
+            changed.Wait(remaining);
         }
 
         return 0;
@@ -194,13 +245,21 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
 
         while (BlockWrites && IsOpen)
         {
-            Thread.Sleep(5);
+            changed.Reset();
+            if (!BlockWrites || !IsOpen)
+            {
+                break;
+            }
+
+            changed.Wait();
         }
 
         foreach (byte value in buffer)
         {
             outbound.Enqueue(value);
         }
+
+        changed.Set();
     }
 
     /// <inheritdoc />
@@ -256,8 +315,14 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     /// <inheritdoc />
     public void RequestStop()
     {
+        changed.Set();
     }
 
     /// <inheritdoc />
-    public void Dispose() => open = false;
+    public void Dispose()
+    {
+        open = false;
+        changed.Set();
+        changed.Dispose();
+    }
 }

@@ -36,6 +36,7 @@ public sealed class PocketSerialTcpListenerTests
     ];
 
     private PocketSerialLiveCard? live;
+    private PocketSerialTestContext? activeContext;
 
     /// <summary>
     /// Verifies the built-in factory creates a <c>tcp-listener</c> transport.
@@ -165,7 +166,7 @@ public sealed class PocketSerialTcpListenerTests
         NetworkStream stream = client.GetStream();
 
         WriteAll(stream, [0x0D]);
-        WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 1);
+        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 1, live!);
         WriteAll(stream, [0x00, 0x41, 0x00]);
         Assert.That(ReadGuestBytes(card, 3), Is.EqualTo(new byte[] { 0x0D, 0x41, 0x00 }));
     }
@@ -195,7 +196,7 @@ public sealed class PocketSerialTcpListenerTests
         NetworkStream stream = client.GetStream();
 
         WriteAll(stream, [0x0D]);
-        WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 1);
+        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 1, live!);
         WriteAll(stream, [0x0A, 0x42, 0x0A]);
         Assert.That(ReadGuestBytes(card, 3), Is.EqualTo(new byte[] { 0x0D, 0x42, 0x0A }));
     }
@@ -210,26 +211,19 @@ public sealed class PocketSerialTcpListenerTests
         config.Cable = "proline-ssc";
         config.RingPulseMs = 10;
         using TcpHarness harness = TcpHarness.Create(config);
+        activeContext = harness.Context;
         harness.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         Assert.That(harness.Card.CardDsrAsserted, Is.True, "Idle keeps card DSR asserted");
 
         using TcpClient client = Connect(harness.Card);
-        WaitUntil(() =>
-        {
-            harness.Pump();
-            return !harness.Card.CardDsrAsserted;
-        });
+        PocketSerialLiveCard.WaitUntil(() => !harness.Card.CardDsrAsserted, harness.Context);
         Assert.That(harness.Card.RiAsserted, Is.True);
 
         harness.AdvancePulse();
         Assert.That(harness.Card.CardDsrAsserted, Is.True, "Session restores card DSR");
 
         client.Close();
-        WaitUntil(() =>
-        {
-            harness.Pump();
-            return !harness.Card.CardDsrAsserted;
-        });
+        PocketSerialLiveCard.WaitUntil(() => !harness.Card.CardDsrAsserted, harness.Context);
 
         harness.AdvancePulse();
         Assert.That(harness.Card.CardDsrAsserted, Is.True, "Idle restore brings card DSR back");
@@ -263,7 +257,7 @@ public sealed class PocketSerialTcpListenerTests
             Assert.That(ReadGuestBytes(card, 1), Is.EqualTo(new byte[] { 0x31 }));
         }
 
-        WaitUntil(() => !((TcpListenerSerialTransport)card.Transport).HasClient);
+        PocketSerialLiveCard.WaitUntil(() => !((TcpListenerSerialTransport)card.Transport).HasClient, live!);
 
         using TcpClient second = Connect(card);
         WriteAll(second.GetStream(), [0x32]);
@@ -284,7 +278,7 @@ public sealed class PocketSerialTcpListenerTests
         card.Acia.WriteCommand(0x01, sideEffectFree: false);
         using TcpClient client = Connect(card);
         WriteAll(client.GetStream(), [0x55, 0x56]);
-        Thread.Sleep(150);
+        PocketSerialLiveCard.WaitForProcessedInput(session);
 
         Assert.Multiple(() =>
         {
@@ -309,23 +303,20 @@ public sealed class PocketSerialTcpListenerTests
         config.Cable = "proline-ssc";
         config.RingPulseMs = 10;
         using TcpHarness harness = TcpHarness.Create(config);
+        activeContext = harness.Context;
         harness.Card.Acia.WriteCommand(0x01, sideEffectFree: false);
 
         using (TcpClient first = Connect(harness.Card))
         {
-            WaitUntil(() =>
-            {
-                harness.Pump();
-                return harness.Card.CardDsrAsserted || harness.Card.RiAsserted;
-            });
+            PocketSerialLiveCard.WaitUntil(
+                () => harness.Card.CardDsrAsserted || harness.Card.RiAsserted,
+                harness.Context);
             first.Close();
         }
 
-        WaitUntil(() =>
-        {
-            harness.Pump();
-            return !((TcpListenerSerialTransport)harness.Card.Transport).HasClient;
-        });
+        PocketSerialLiveCard.WaitUntil(
+            () => !((TcpListenerSerialTransport)harness.Card.Transport).HasClient,
+            harness.Context);
         harness.AdvancePulse();
         Assert.That(((TcpListenerSerialTransport)harness.Card.Transport).HasClient, Is.False);
 
@@ -370,7 +361,7 @@ public sealed class PocketSerialTcpListenerTests
         PocketSerialCard card = session.Card;
         using TcpClient client = Connect(card);
         WriteAll(client.GetStream(), [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
-        WaitUntil(() => card.ReceiveFifoFull || card.ReceiveFifoCount >= 4);
+        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoFull || card.ReceiveFifoCount >= 4, live!);
         Assert.That(card.ReceiveFifoCount, Is.LessThanOrEqualTo(4));
 
         byte[] first = ReadGuestBytes(card, 4);
@@ -399,6 +390,7 @@ public sealed class PocketSerialTcpListenerTests
     private PocketSerialLiveCard StartCard(PocketSerialConfig config)
     {
         live = PocketSerialLiveCard.Start(config);
+        activeContext = live.Context;
         live.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         live.Context.Pump();
         Assert.That(BoundPort(live.Card), Is.GreaterThan(0));
@@ -412,19 +404,17 @@ public sealed class PocketSerialTcpListenerTests
             ReceiveTimeout = 5000,
             NoDelay = true,
         };
-        WaitUntil(() =>
+        if (live is not null)
         {
-            try
-            {
-                client.Connect("127.0.0.1", BoundPort(card));
-                return true;
-            }
-            catch (SocketException)
-            {
-                return false;
-            }
-        });
-        WaitUntil(() => ((TcpListenerSerialTransport)card.Transport).HasClient);
+            PocketSerialLiveCard.WaitUntil(() => TryConnect(client, card), live);
+            PocketSerialLiveCard.WaitUntil(() => ((TcpListenerSerialTransport)card.Transport).HasClient, live);
+        }
+        else
+        {
+            PocketSerialLiveCard.WaitUntil(() => TryConnect(client, card), activeContext!);
+            PocketSerialLiveCard.WaitUntil(() => ((TcpListenerSerialTransport)card.Transport).HasClient, activeContext!);
+        }
+
         return client;
     }
 
@@ -441,15 +431,37 @@ public sealed class PocketSerialTcpListenerTests
     {
         byte[] buffer = new byte[count];
         int offset = 0;
-        WaitUntil(() =>
+        if (live is not null)
         {
-            if (stream.DataAvailable)
-            {
-                offset += stream.Read(buffer, offset, count - offset);
-            }
+            PocketSerialLiveCard.WaitUntil(
+                () =>
+                {
+                    if (stream.DataAvailable)
+                    {
+                        offset += stream.Read(buffer, offset, count - offset);
+                    }
 
-            return offset >= count;
-        });
+                    return offset >= count;
+                },
+                live,
+                sockets: stream.Socket);
+        }
+        else
+        {
+            PocketSerialLiveCard.WaitUntil(
+                () =>
+                {
+                    if (stream.DataAvailable)
+                    {
+                        offset += stream.Read(buffer, offset, count - offset);
+                    }
+
+                    return offset >= count;
+                },
+                activeContext!,
+                sockets: stream.Socket);
+        }
+
         return buffer;
     }
 
@@ -458,11 +470,27 @@ public sealed class PocketSerialTcpListenerTests
         byte[] buffer = new byte[count];
         for (int i = 0; i < count; i++)
         {
-            WaitUntil(() =>
+            if (live is not null)
             {
-                pump?.Invoke();
-                return (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0;
-            });
+                PocketSerialLiveCard.WaitUntil(
+                    () =>
+                    {
+                        pump?.Invoke();
+                        return (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0;
+                    },
+                    live);
+            }
+            else
+            {
+                PocketSerialLiveCard.WaitUntil(
+                    () =>
+                    {
+                        pump?.Invoke();
+                        return (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0;
+                    },
+                    activeContext!);
+            }
+
             buffer[i] = card.Acia.ReadData(sideEffectFree: false);
 
             // Direct ACIA reads skip the card bus handler that starts the next receive frame.
@@ -475,12 +503,27 @@ public sealed class PocketSerialTcpListenerTests
 
     private void WriteGuestByte(PocketSerialCard card, byte value)
     {
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        if (live is not null)
+        {
+            PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live);
+        }
+        else
+        {
+            PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, activeContext!);
+        }
+
         card.Acia.WriteData(value, sideEffectFree: false);
-        live?.Context.Pump();
-        live?.Context.AdvanceTransmit(card);
-        live?.Context.Pump();
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        activeContext?.Pump();
+        activeContext?.AdvanceTransmit(card);
+        activeContext?.Pump();
+        if (live is not null)
+        {
+            PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live);
+        }
+        else
+        {
+            PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, activeContext!);
+        }
     }
 
     private int HoldingCount(PocketSerialCard card)
@@ -544,25 +587,17 @@ public sealed class PocketSerialTcpListenerTests
             or SocketError.NetworkReset;
     }
 
-    private void WaitUntil(Func<bool> condition)
+    private bool TryConnect(TcpClient client, PocketSerialCard card)
     {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline)
+        try
         {
-            if (live is not null)
-            {
-                live.Context.PumpLive(live.Card);
-            }
-
-            if (condition())
-            {
-                return;
-            }
-
-            Thread.Sleep(10);
+            client.Connect("127.0.0.1", BoundPort(card));
+            return true;
         }
-
-        Assert.Fail("Timed out waiting for the TCP listener condition.");
+        catch (SocketException)
+        {
+            return false;
+        }
     }
 
     private PocketSerialConfig ListenerConfig(

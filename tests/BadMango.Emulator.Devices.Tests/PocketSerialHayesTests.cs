@@ -95,7 +95,7 @@ public sealed class PocketSerialHayesTests
         using PocketSerialLiveCard session = StartCard(HayesConfig(cable: "straight-modem"));
         PocketSerialCard card = session.Card;
         SendAt(card, "ATE0", drainEcho: false);
-        Thread.Sleep(150);
+        PocketSerialLiveCard.WaitForProcessedInput(session, () => card.ReceiveFifoCount > 0);
         Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
         Assert.That(card.ReceiveFifoCount, Is.GreaterThan(0));
         Assert.That(card.ModemDcdAsserted, Is.False);
@@ -138,7 +138,7 @@ public sealed class PocketSerialHayesTests
 
         SendAt(card, "ATQ1");
         SendAt(card, "AT");
-        Thread.Sleep(100);
+        PocketSerialLiveCard.WaitForProcessedInput(session);
         Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
 
         SendAt(card, "ATQ0");
@@ -182,7 +182,7 @@ public sealed class PocketSerialHayesTests
         SendAt(card, $"ATDT127.0.0.1:{port}");
         using TcpClient peer = Accept(server);
         Assert.That(ReadGuestText(card, "CONNECT"), Does.Contain("CONNECT"));
-        WaitUntil(() => card.ModemDcdAsserted);
+        PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, live!);
 
         WriteAll(peer.GetStream(), [0x41]);
         Assert.That(ReadGuestBytes(card, 1), Is.EqualTo(new byte[] { 0x41 }));
@@ -225,14 +225,14 @@ public sealed class PocketSerialHayesTests
 
         SendAt(card, "ATA");
         Assert.That(ReadGuestText(card, "CONNECT"), Does.Contain("CONNECT"));
-        WaitUntil(() => card.ModemDcdAsserted);
+        PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, live!);
 
         WriteAll(caller.GetStream(), [0x51]);
         Assert.That(ReadGuestBytes(card, 1), Is.EqualTo(new byte[] { 0x51 }));
 
         caller.Close();
         Assert.That(ReadGuestText(card, "NO CARRIER"), Does.Contain("NO CARRIER"));
-        WaitUntil(() => !card.ModemDcdAsserted);
+        PocketSerialLiveCard.WaitUntil(() => !card.ModemDcdAsserted, live!);
         Assert.That(card.ModemCtsAsserted, Is.True);
     }
 
@@ -252,7 +252,7 @@ public sealed class PocketSerialHayesTests
         {
             caller.Connect("127.0.0.1", BoundPort(card));
             Assert.That(ReadGuestText(card, "CONNECT"), Does.Contain("CONNECT"));
-            WaitUntil(() => card.ModemDcdAsserted);
+            PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, live!);
         }
 
         Assert.That(ReadGuestText(card, "NO CARRIER"), Does.Contain("NO CARRIER"));
@@ -262,7 +262,7 @@ public sealed class PocketSerialHayesTests
         using var second = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
         second.Connect("127.0.0.1", BoundPort(card));
         Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
-        Thread.Sleep(100);
+        PocketSerialLiveCard.WaitForProcessedInput(session);
         Assert.That(((HayesSerialTransport)card.Transport).IsOnline, Is.False);
         SendAt(card, "ATH");
         Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
@@ -294,7 +294,7 @@ public sealed class PocketSerialHayesTests
         SendAt(card, "ATE0V1");
         string text = ReadGuestText(card, "OK");
         Assert.That(text.Split("OK", StringSplitOptions.None), Has.Length.EqualTo(2));
-        Thread.Sleep(50);
+        PocketSerialLiveCard.WaitForProcessedInput(session);
         Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
     }
 
@@ -310,7 +310,7 @@ public sealed class PocketSerialHayesTests
         SendAt(card, "ATDT192.0.2.1:6502");
         SendAt(card, "ATH");
         Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
-        Thread.Sleep(200);
+        PocketSerialLiveCard.WaitForProcessedInput(session);
         Assert.That(((HayesSerialTransport)card.Transport).IsOnline, Is.False);
     }
 
@@ -330,7 +330,7 @@ public sealed class PocketSerialHayesTests
             first.Close();
         }
 
-        WaitUntil(() => !card.RiAsserted);
+        PocketSerialLiveCard.WaitUntil(() => !card.RiAsserted, live!);
         using var second = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
         second.Connect("127.0.0.1", BoundPort(card));
         Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
@@ -453,7 +453,6 @@ public sealed class PocketSerialHayesTests
         caller.Connect("127.0.0.1", BoundPort(card));
         Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
         Assert.DoesNotThrow(session.Dispose);
-        Thread.Sleep(100);
     }
 
     /// <summary>
@@ -547,7 +546,7 @@ public sealed class PocketSerialHayesTests
                     session.Context.PumpLive(card);
                     if ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) == 0)
                     {
-                        Thread.Sleep(1);
+                        session.Context.WaitForPostedWork(TimeSpan.FromMilliseconds(50));
                         continue;
                     }
 
@@ -621,21 +620,12 @@ public sealed class PocketSerialHayesTests
 
     private void DrainOneEcho(PocketSerialCard card)
     {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(250);
-        while (DateTime.UtcNow < deadline)
-        {
-            live?.Context.PumpLive(card);
-            if ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
-            {
-                pendingGuest.Append((char)card.Acia.ReadData(sideEffectFree: false));
-                card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-                return;
-            }
-
-            Thread.Sleep(5);
-        }
-
-        Assert.Fail("Timed out waiting for the Hayes echo byte.");
+        PocketSerialLiveCard.WaitUntil(
+            () => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0,
+            live!,
+            TimeSpan.FromMilliseconds(250));
+        pendingGuest.Append((char)card.Acia.ReadData(sideEffectFree: false));
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
     }
 
     private string ReadGuestText(PocketSerialCard card, string token)
@@ -647,20 +637,13 @@ public sealed class PocketSerialHayesTests
             return builder.ToString();
         }
 
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            live?.Context.PumpLive(card);
-            DrainGuest(card, builder);
-            if (builder.ToString().Contains(token, StringComparison.Ordinal))
+        PocketSerialLiveCard.WaitUntil(
+            () =>
             {
-                return builder.ToString();
-            }
-
-            Thread.Sleep(10);
-        }
-
-        Assert.Fail($"Timed out waiting for '{token}'. got='{builder.ToString().Replace("\r", "\\r").Replace("\n", "\\n")}' fifo={card.ReceiveFifoCount} rdrf={(card.Acia.PeekStatus() & 8) != 0} pending='{pendingGuest}'");
+                DrainGuest(card, builder);
+                return builder.ToString().Contains(token, StringComparison.Ordinal);
+            },
+            live!);
         return builder.ToString();
     }
 
@@ -668,22 +651,15 @@ public sealed class PocketSerialHayesTests
     {
         var builder = new StringBuilder(pendingGuest.ToString());
         pendingGuest.Clear();
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            live?.Context.PumpLive(card);
-            DrainGuest(card, builder);
-            if (builder.ToString().Contains("OK", StringComparison.Ordinal)
-                || builder.ToString().Contains('0'))
+        PocketSerialLiveCard.WaitUntil(
+            () =>
             {
                 DrainGuest(card, builder);
-                return builder.ToString();
-            }
-
-            Thread.Sleep(10);
-        }
-
-        Assert.Fail("Timed out waiting for the Hayes condition.");
+                return builder.ToString().Contains("OK", StringComparison.Ordinal)
+                    || builder.ToString().Contains('0');
+            },
+            live!);
+        DrainGuest(card, builder);
         return builder.ToString();
     }
 
@@ -714,18 +690,21 @@ public sealed class PocketSerialHayesTests
     private TcpClient Accept(TcpListener listener)
     {
         TcpClient? accepted = null;
-        WaitUntil(() =>
-        {
-            if (!listener.Pending())
+        PocketSerialLiveCard.WaitUntil(
+            () =>
             {
-                return false;
-            }
+                if (!listener.Pending())
+                {
+                    return false;
+                }
 
-            accepted = listener.AcceptTcpClient();
-            accepted.NoDelay = true;
-            accepted.ReceiveTimeout = 5000;
-            return true;
-        });
+                accepted = listener.AcceptTcpClient();
+                accepted.NoDelay = true;
+                accepted.ReceiveTimeout = 5000;
+                return true;
+            },
+            live!,
+            sockets: listener.Server);
         return accepted!;
     }
 
@@ -739,15 +718,18 @@ public sealed class PocketSerialHayesTests
     {
         byte[] buffer = new byte[count];
         int offset = 0;
-        WaitUntil(() =>
-        {
-            if (stream.DataAvailable)
+        PocketSerialLiveCard.WaitUntil(
+            () =>
             {
-                offset += stream.Read(buffer, offset, count - offset);
-            }
+                if (stream.DataAvailable)
+                {
+                    offset += stream.Read(buffer, offset, count - offset);
+                }
 
-            return offset >= count;
-        });
+                return offset >= count;
+            },
+            live!,
+            sockets: stream.Socket);
         return buffer;
     }
 
@@ -756,7 +738,7 @@ public sealed class PocketSerialHayesTests
         byte[] buffer = new byte[count];
         for (int i = 0; i < count; i++)
         {
-            WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0);
+            PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0, live!);
             buffer[i] = card.Acia.ReadData(sideEffectFree: false);
             card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         }
@@ -766,14 +748,13 @@ public sealed class PocketSerialHayesTests
 
     private void WriteGuestByte(PocketSerialCard card, byte value)
     {
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live!);
         card.Acia.WriteData(value, sideEffectFree: false);
         live?.Context.Pump();
         live?.Context.AdvanceTransmit(card);
         live?.Context.Pump();
-        Thread.Sleep(20);
         live?.Context.PumpLive(card);
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live!);
     }
 
     private void AssertPeerClosed(TcpClient client)
@@ -794,12 +775,6 @@ public sealed class PocketSerialHayesTests
         {
             Assert.That(ex.InnerException, Is.InstanceOf<SocketException>());
         }
-    }
-
-    private void WaitUntil(Func<bool> condition)
-    {
-        Assert.That(live, Is.Not.Null);
-        live!.WaitUntil(condition);
     }
 
     private PocketSerialConfig HayesConfig(

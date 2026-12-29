@@ -110,7 +110,7 @@ public sealed class PocketSerialHostSerialPtyTests
         };
         writer.Start();
         Assert.That(started.Wait(TimeSpan.FromSeconds(2)), Is.True);
-        Thread.Sleep(50);
+        Assert.That(writer.Join(TimeSpan.FromMilliseconds(50)), Is.False);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         connection.RequestStop();
         Assert.That(writer.Join(TimeSpan.FromSeconds(1)), Is.True);
@@ -176,6 +176,16 @@ public sealed class PocketSerialHostSerialPtyTests
     [DllImport("libc", EntryPoint = "write", SetLastError = true)]
     private static extern int Write(int fd, byte[] buf, int count);
 
+    [DllImport("libc", EntryPoint = "poll", SetLastError = true)]
+    private static extern int Poll(ref PollFd fds, nuint nfds, int timeout);
+
+    private static void WaitForDescriptor(int fd, TimeSpan timeout)
+    {
+        int milliseconds = (int)Math.Clamp(timeout.TotalMilliseconds, 0, int.MaxValue);
+        PollFd pollFd = new() { Fd = fd, Events = 0x0001 };
+        _ = Poll(ref pollFd, 1, milliseconds);
+    }
+
     private void AssumePtyAvailable()
     {
         Assume.That(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Is.True, "POSIX PTY platforms only.");
@@ -203,7 +213,7 @@ public sealed class PocketSerialHostSerialPtyTests
         byte[] buffer = new byte[count];
         for (int i = 0; i < count; i++)
         {
-            WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0);
+            PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0, live!);
             buffer[i] = card.Acia.ReadData(sideEffectFree: false);
             card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         }
@@ -213,24 +223,18 @@ public sealed class PocketSerialHostSerialPtyTests
 
     private void WriteGuestByte(PocketSerialCard card, byte value)
     {
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live!);
         card.Acia.WriteData(value, sideEffectFree: false);
         live?.Context.Pump();
         live?.Context.AdvanceTransmit(card);
         live?.Context.Pump();
-        WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0);
+        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live!);
     }
 
     private PocketSerialLiveCard StartLive(PocketSerialConfig config)
     {
         live = PocketSerialLiveCard.Start(config);
         return live;
-    }
-
-    private void WaitUntil(Func<bool> condition)
-    {
-        Assert.That(live, Is.Not.Null);
-        live!.WaitUntil(condition);
     }
 
     private bool TryCreatePair(out int master, out string slavePath)
@@ -288,7 +292,7 @@ public sealed class PocketSerialHostSerialPtyTests
                 continue;
             }
 
-            Thread.Sleep(10);
+            WaitForDescriptor(fd, deadline - DateTime.UtcNow);
         }
 
         Assert.That(offset, Is.EqualTo(count));
@@ -296,4 +300,12 @@ public sealed class PocketSerialHostSerialPtyTests
     }
 
     private void Close(int fd) => CloseFd(fd);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollFd
+    {
+        public int Fd;
+        public short Events;
+        public short Revents;
+    }
 }
