@@ -41,6 +41,8 @@ public class MachineProfileSchemaPocketSerialTests
     [TestCase("""{ "transport": { "kind": "tcp-client", "host": "127.0.0.1", "port": 6502 } }""")]
     [TestCase("""{ "transport": { "kind": "hayes", "listenPort": 6502, "dialTargets": { "lab": "127.0.0.1:6502" } } }""")]
     [TestCase("""{ "transport": { "kind": "host-serial", "path": "/tmp/pocketserial" } }""")]
+    [TestCase("""{ "transport": { "kind": "host-serial", "path": "auto" } }""")]
+    [TestCase("""{ "transport": { "kind": "host-serial", "path": "COM3", "hostBaud": 9600 } }""")]
     [TestCase("""{ "transport": { "kind": "printer-sink" } }""")]
     [TestCase("""{ "firmware": "user-rom", "rom": "user-slot", "expansionRom": "user-exp" }""")]
     [TestCase("""{ "firmware": "traps", "jumper": "terminal", "cable": "null-modem", "linePolicy": "hold-carrier", "ringPulseMs": 250 }""")]
@@ -81,6 +83,7 @@ public class MachineProfileSchemaPocketSerialTests
         AssertInvalid(Card("""{ "transport": { "kind": "tcp-client", "host": "127.0.0.1" } }"""), "$.devices.slots.cards[0].config.transport.port");
         AssertInvalid(Card("""{ "transport": { "kind": "hayes", "mode": "telnet" } }"""), "$.devices.slots.cards[0].config.transport.listenPort");
         AssertInvalid(Card("""{ "transport": { "kind": "host-serial" } }"""), "$.devices.slots.cards[0].config.transport.path");
+        AssertInvalid(Card("""{ "transport": { "kind": "host-serial", "path": "auto", "hostBaud": 0 } }"""), "$.devices.slots.cards[0].config.transport.hostBaud");
         AssertInvalid(Card("""{ "transport": { "kind": "local-ready", "baud": 9600 } }"""), "$.devices.slots.cards[0].config.transport.baud");
         AssertInvalid(Card("""{ "transport": { "kind": "tcp-listener", "port": 6502, "mode": "binary" } }"""), "$.devices.slots.cards[0].config.transport.mode");
         AssertInvalid(

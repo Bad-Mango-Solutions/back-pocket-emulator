@@ -54,6 +54,7 @@ public sealed class PocketSerialTransportTests
             Assert.That(factory.CanCreate("tcp-listener"), Is.True);
             Assert.That(factory.CanCreate("tcp-client"), Is.True);
             Assert.That(factory.CanCreate("hayes"), Is.True);
+            Assert.That(factory.CanCreate("host-serial"), Is.True);
             Assert.That(nullTransport.Kind, Is.EqualTo("null"));
             Assert.That(localReady.Kind, Is.EqualTo("local-ready"));
             Assert.That(loopback.Kind, Is.EqualTo("loopback"));

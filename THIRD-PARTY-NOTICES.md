@@ -65,6 +65,7 @@ and is in addition to the upstream source link above.
 | CommunityToolkit.Mvvm | 8.4.2 | MIT | <https://github.com/CommunityToolkit/dotnet> |
 | Microsoft.Extensions.Hosting, Configuration, and Logging.Abstractions packages | 10.0.7 | MIT | <https://dot.net/> |
 | ModelContextProtocol | 2.4.0 | Apache-2.0 | <https://github.com/modelcontextprotocol/csharp-sdk> |
+| System.IO.Ports | 11.0.1 | MIT | <https://dot.net/> |
 
 This table lists the packages referenced directly by the shipped projects. Their transitive
 dependencies (for example SkiaSharp and HarfBuzzSharp, pulled in by Avalonia) are distributed under

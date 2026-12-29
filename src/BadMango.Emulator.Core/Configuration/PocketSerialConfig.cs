@@ -179,6 +179,7 @@ public sealed class PocketSerialConfig
                     ? null
                     : new Dictionary<string, string>(transport.DialTargets, StringComparer.Ordinal),
                 Path = transport.Path,
+                HostBaud = transport.HostBaud,
             },
             Loopback = new PocketSerialLoopbackConfig
             {
@@ -355,8 +356,21 @@ public sealed class PocketSerialConfig
         /// <summary>
         /// Gets or sets the host serial device or PTY path.
         /// </summary>
+        /// <remarks>
+        /// Required for <c>host-serial</c>. The value <c>auto</c> creates a PTY on Linux and macOS.
+        /// </remarks>
         [JsonPropertyName("path")]
         public string? Path { get; set; }
+
+        /// <summary>
+        /// Gets or sets an optional host baud rate that pins the host serial device.
+        /// </summary>
+        /// <remarks>
+        /// When omitted, an existing serial device follows the guest ACIA baud rate.
+        /// Other framing still follows the guest. A created PTY ignores this key.
+        /// </remarks>
+        [JsonPropertyName("hostBaud")]
+        public int? HostBaud { get; set; }
     }
 
     /// <summary>

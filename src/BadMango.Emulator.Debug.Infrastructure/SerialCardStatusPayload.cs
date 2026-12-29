@@ -26,6 +26,8 @@ namespace BadMango.Emulator.Debug.Abstractions;
 /// <param name="FirmwareMode">The resolved firmware mode.</param>
 /// <param name="TransportKind">The live transport kind.</param>
 /// <param name="LinePolicy">The resolved modem-side line policy.</param>
+/// <param name="HostPath">The host serial path or created PTY slave path.</param>
+/// <param name="HostConnected"><see langword="true"/> when the host port or PTY is open.</param>
 public sealed record SerialCardStatusPayload(
     int Slot,
     byte Data,
@@ -45,4 +47,6 @@ public sealed record SerialCardStatusPayload(
     string Cable,
     string FirmwareMode,
     string TransportKind,
-    string LinePolicy);
+    string LinePolicy,
+    string? HostPath = null,
+    bool? HostConnected = null);

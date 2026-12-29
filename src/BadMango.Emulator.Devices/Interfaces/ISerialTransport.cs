@@ -22,7 +22,7 @@ namespace BadMango.Emulator.Devices.Interfaces;
 public interface ISerialTransport : IDisposable
 {
     /// <summary>
-    /// Gets the transport kind, such as <c>null</c>, <c>local-ready</c>, <c>loopback</c>, <c>tcp-listener</c>, <c>tcp-client</c>, or <c>hayes</c>.
+    /// Gets the transport kind, such as <c>null</c>, <c>local-ready</c>, <c>loopback</c>, <c>tcp-listener</c>, <c>tcp-client</c>, <c>hayes</c>, or <c>host-serial</c>.
     /// </summary>
     string Kind { get; }
 
@@ -69,4 +69,16 @@ public interface ISerialTransport : IDisposable
     /// </summary>
     /// <param name="asserted">Whether break is asserted.</param>
     void SetBreak(bool asserted);
+
+    /// <summary>
+    /// Reports the guest ACIA baud and framing.
+    /// </summary>
+    /// <param name="framing">The current guest baud, data bits, parity, and stop bits.</param>
+    /// <remarks>
+    /// The default implementation ignores the notification. <c>host-serial</c> applies
+    /// the settings to an existing serial device.
+    /// </remarks>
+    void SetGuestFraming(PocketSerialGuestFraming framing)
+    {
+    }
 }

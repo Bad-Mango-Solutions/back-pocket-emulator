@@ -845,7 +845,13 @@
                 "path": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Host serial device or PTY path."
+                    "description": "Host serial device or PTY path. The value auto creates a PTY on Linux and macOS."
+                },
+                "hostBaud": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Optional host baud rate that pins an existing serial device instead of following the guest ACIA."
                 }
             },
             "if": {

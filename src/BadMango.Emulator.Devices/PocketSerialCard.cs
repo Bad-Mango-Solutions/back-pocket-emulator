@@ -28,7 +28,7 @@ using Serilog;
 /// When SW2-6 is ON and status bit 7 is set, the card asserts <see cref="SignalLine.IRQ"/>
 /// with its machine device-registry id (§6.2, §7.1). This card binds
 /// <see cref="ISerialTransport"/> for the built-in <c>null</c>, <c>local-ready</c>,
-/// <c>loopback</c>, <c>tcp-listener</c>, <c>tcp-client</c>, and <c>hayes</c> kinds.
+/// <c>loopback</c>, <c>tcp-listener</c>, <c>tcp-client</c>, <c>hayes</c>, and <c>host-serial</c> kinds.
 /// </para>
 /// <para>
 /// Modem-side lines enter through the line-state policy, <see cref="SetModemLines"/>, or
@@ -112,6 +112,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private bool traceEnabled;
     private int traceCount;
     private int traceStart;
+    private SerialLineState? postedTransportLines;
     private bool lineTracePrimed;
     private bool tracedModemDsr;
     private bool tracedModemDcd;
@@ -215,6 +216,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         inlineDrainEnabled = true;
         ApplyPostedWork();
         ApplyPolicyLines();
+        RestorePostedHostSerialLines();
     }
 
     /// <summary>
@@ -818,6 +820,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         linePolicy.ReleaseOverrides();
+        RestorePostedHostSerialLines();
     }
 
     /// <summary>
@@ -1067,6 +1070,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         pendingEchoes.Clear();
         overrunCount = 0;
         commandModeProtection = false;
+        postedTransportLines = null;
         UpdateReceiveBackpressure();
     }
 
@@ -1214,6 +1218,12 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             source.Dip.Sw2.LineWidth = 80;
         }
 
+        if (source.Transport.HostBaud is int hostBaud && hostBaud < 1)
+        {
+            WarnFallback(logger, "transport.hostBaud", hostBaud, 0);
+            source.Transport.HostBaud = null;
+        }
+
         if (string.IsNullOrWhiteSpace(source.Transport.Kind))
         {
             source.Transport.Kind = "local-ready";
@@ -1282,6 +1292,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         if (listener || client || hayes)
         {
             transport.DtrHangup ??= true;
+            transport.HonorRts ??= true;
+        }
+
+        if (string.Equals(transport.Kind, "host-serial", StringComparison.OrdinalIgnoreCase))
+        {
             transport.HonorRts ??= true;
         }
 
@@ -1437,6 +1452,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             RescheduleUnfinishedTransfers();
         }
 
+        NotifyGuestFraming();
         TryStartReceiveFrame();
     }
 
@@ -1468,6 +1484,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         {
             RescheduleUnfinishedTransfers();
         }
+
+        NotifyGuestFraming();
     }
 
     private void HardwareReset()
@@ -1481,6 +1499,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         ApplyMappedLines();
         transport.ApplyIdleLines();
         linePolicy.ResetToIdle(clearOverrides: false);
+        RestorePostedHostSerialLines();
+        NotifyGuestFraming();
         TryStartReceiveFrame();
     }
 
@@ -1680,6 +1700,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         transport.SetDtr(acia.DtrAsserted);
         transport.SetRts(acia.RtsAsserted);
         transport.SetBreak(acia.BreakAsserted);
+        NotifyGuestFraming();
         TryScheduleTransmit();
         TryStartReceiveFrame();
     }
@@ -1705,6 +1726,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     {
         transport.Start(this);
         transportStarted = true;
+        NotifyGuestFraming();
         OnAciaOutputsChanged();
     }
 
@@ -1837,7 +1859,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void OnTransmitShifterStarted() => TryScheduleTransmit();
 
-    private void OnAciaTimingChanged() => RescheduleUnfinishedTransfers();
+    private void OnAciaTimingChanged()
+    {
+        RescheduleUnfinishedTransfers();
+        NotifyGuestFraming();
+    }
 
     private void OnEchoRequested(byte value)
     {
@@ -1958,6 +1984,31 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         ApplyMappedLines();
     }
 
+    private void NotifyGuestFraming()
+    {
+        if (!transportStarted)
+        {
+            return;
+        }
+
+        transport.SetGuestFraming(new PocketSerialGuestFraming(
+            acia.TransmitBaud,
+            acia.DataBits,
+            acia.ParityMode,
+            acia.StopBits));
+    }
+
+    private void RestorePostedHostSerialLines()
+    {
+        if (!string.Equals(transport.Kind, "host-serial", StringComparison.OrdinalIgnoreCase)
+            || postedTransportLines is not { } lines)
+        {
+            return;
+        }
+
+        ApplyModemSideLines(lines);
+    }
+
     private void ApplyPolicyLines()
     {
         if (disposed || applyingPolicyLines)
@@ -1979,6 +2030,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             };
             DiscardFifoOnCarrierLoss(previousDcd, modemLines.Dcd);
             ApplyMappedLines();
+            RestorePostedHostSerialLines();
         }
         finally
         {
@@ -2001,6 +2053,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
                 break;
             case PocketSerialHostWorkKind.Lines:
+                postedTransportLines = work.Lines;
                 ApplyModemSideLines(work.Lines);
                 break;
             case PocketSerialHostWorkKind.FarEnd:
