@@ -56,6 +56,13 @@ public sealed class Acia6551
     /// </summary>
     public const byte StatusPe = 0x01;
 
+    private const byte PendingIrq = 0;
+    private const byte PendingTransmitStarted = 1;
+    private const byte PendingByteTransmitted = 2;
+    private const byte PendingEcho = 3;
+    private const byte PendingTiming = 4;
+    private const byte PendingOutputs = 5;
+
     private static readonly double[] SelectedBaudRates =
     [
         0,
@@ -77,6 +84,7 @@ public sealed class Acia6551
     ];
 
     private readonly Lock sync = new();
+    private readonly Queue<(byte Kind, bool IrqPending, byte Value)> pendingEvents = new();
     private readonly int externalBaud;
     private byte command;
     private byte control;
@@ -352,6 +360,8 @@ public sealed class Acia6551
         {
             HardwareResetUnlocked();
         }
+
+        RaisePendingEvents();
     }
 
     /// <summary>
@@ -366,6 +376,8 @@ public sealed class Acia6551
         {
             SetLineInputsUnlocked(cts, dsr, dcd);
         }
+
+        RaisePendingEvents();
     }
 
     /// <summary>
@@ -401,8 +413,10 @@ public sealed class Acia6551
         {
             transmitHolding = value;
             transmitHoldingFull = true;
-            TryStartTransmit();
+            TryStartTransmitUnlocked();
         }
+
+        RaisePendingEvents();
     }
 
     /// <summary>
@@ -414,6 +428,7 @@ public sealed class Acia6551
     /// <returns>The composed status byte.</returns>
     public byte ReadStatus(bool sideEffectFree)
     {
+        byte statusResult;
         lock (sync)
         {
             byte status = ComposeStatus();
@@ -423,8 +438,11 @@ public sealed class Acia6551
                 SetIrq(false);
             }
 
-            return status;
+            statusResult = status;
         }
+
+        RaisePendingEvents();
+        return statusResult;
     }
 
     /// <summary>
@@ -446,8 +464,10 @@ public sealed class Acia6551
             overrun = false;
             dsrDcdTransition = false;
             SetIrq(false);
-            OutputsChanged?.Invoke();
+            QueueEvent(PendingOutputs);
         }
+
+        RaisePendingEvents();
     }
 
     /// <summary>
@@ -464,21 +484,20 @@ public sealed class Acia6551
             return;
         }
 
-        bool timingChanged;
         lock (sync)
         {
             double previousFrameBits = FrameBits;
             command = value;
             TryStartTransmitUnlocked();
             EvaluateIrq(raiseIfCondition: true);
-            timingChanged = FrameBits != previousFrameBits;
+            QueueEvent(PendingOutputs);
+            if (FrameBits != previousFrameBits)
+            {
+                QueueEvent(PendingTiming);
+            }
         }
 
-        OutputsChanged?.Invoke();
-        if (timingChanged)
-        {
-            TimingChanged?.Invoke();
-        }
+        RaisePendingEvents();
     }
 
     /// <summary>
@@ -508,9 +527,11 @@ public sealed class Acia6551
                     || ReceiveBaud != previousRxBaud
                     || ((previous ^ control) & 0x1F) != 0))
             {
-                TimingChanged?.Invoke();
+                QueueEvent(PendingTiming);
             }
         }
+
+        RaisePendingEvents();
     }
 
     /// <summary>
@@ -525,10 +546,14 @@ public sealed class Acia6551
     /// </returns>
     public bool ReceiveByte(byte value, bool parityErrorOnByte = false, bool framingErrorOnByte = false)
     {
+        bool accepted;
         lock (sync)
         {
-            return ReceiveByteUnlocked(value, parityErrorOnByte, framingErrorOnByte);
+            accepted = ReceiveByteUnlocked(value, parityErrorOnByte, framingErrorOnByte);
         }
+
+        RaisePendingEvents();
+        return accepted;
     }
 
     /// <summary>
@@ -551,10 +576,14 @@ public sealed class Acia6551
     /// </returns>
     public bool TryStartTransmit()
     {
+        bool started;
         lock (sync)
         {
-            return TryStartTransmitUnlocked();
+            started = TryStartTransmitUnlocked();
         }
+
+        RaisePendingEvents();
+        return started;
     }
 
     /// <summary>
@@ -567,10 +596,14 @@ public sealed class Acia6551
     /// </returns>
     public bool TryStartEchoTransmit(byte value)
     {
+        bool started;
         lock (sync)
         {
-            return TryStartEchoTransmitUnlocked(value);
+            started = TryStartEchoTransmitUnlocked(value);
         }
+
+        RaisePendingEvents();
+        return started;
     }
 
     /// <summary>
@@ -582,10 +615,14 @@ public sealed class Acia6551
     /// </returns>
     public bool CompleteTransmit()
     {
+        bool completed;
         lock (sync)
         {
-            return CompleteTransmitUnlocked();
+            completed = CompleteTransmitUnlocked();
         }
+
+        RaisePendingEvents();
+        return completed;
     }
 
     /// <summary>
@@ -679,7 +716,7 @@ public sealed class Acia6551
         }
 
         irq = pending;
-        IrqStateChanged?.Invoke(pending);
+        QueueEvent(PendingIrq, irqPending: pending);
     }
 
     private double ResolveBaud(int sbr)
@@ -704,7 +741,7 @@ public sealed class Acia6551
         dsrDcdTransition = false;
         pendingIncomingBreak = false;
         SetIrq(false);
-        OutputsChanged?.Invoke();
+        QueueEvent(PendingOutputs);
     }
 
     private void SetLineInputsUnlocked(bool cts, bool dsr, bool dcd)
@@ -756,7 +793,7 @@ public sealed class Acia6551
 
         if (EchoEnabled && ctsAsserted)
         {
-            EchoRequested?.Invoke(value);
+            QueueEvent(PendingEcho, value: value);
         }
 
         if (receiveFull)
@@ -803,7 +840,7 @@ public sealed class Acia6551
         transmitShifter = transmitHolding;
         transmitShifterFull = true;
         transmitHoldingFull = false;
-        TransmitShifterStarted?.Invoke();
+        QueueEvent(PendingTransmitStarted);
         EvaluateIrq(raiseIfCondition: true);
         return true;
     }
@@ -817,7 +854,7 @@ public sealed class Acia6551
 
         transmitShifter = value;
         transmitShifterFull = true;
-        TransmitShifterStarted?.Invoke();
+        QueueEvent(PendingTransmitStarted);
         return true;
     }
 
@@ -830,8 +867,54 @@ public sealed class Acia6551
 
         byte value = transmitShifter;
         transmitShifterFull = false;
-        ByteTransmitted?.Invoke(value);
+        QueueEvent(PendingByteTransmitted, value: value);
         TryStartTransmitUnlocked();
         return true;
+    }
+
+    private void QueueEvent(byte kind, bool irqPending = false, byte value = 0)
+        => pendingEvents.Enqueue((kind, irqPending, value));
+
+    private void RaisePendingEvents()
+    {
+        while (true)
+        {
+            (byte Kind, bool IrqPending, byte Value)[] batch;
+            lock (sync)
+            {
+                if (pendingEvents.Count == 0)
+                {
+                    return;
+                }
+
+                batch = [.. pendingEvents];
+                pendingEvents.Clear();
+            }
+
+            foreach ((byte kind, bool irqPending, byte value) in batch)
+            {
+                switch (kind)
+                {
+                    case PendingIrq:
+                        IrqStateChanged?.Invoke(irqPending);
+                        break;
+                    case PendingTransmitStarted:
+                        TransmitShifterStarted?.Invoke();
+                        break;
+                    case PendingByteTransmitted:
+                        ByteTransmitted?.Invoke(value);
+                        break;
+                    case PendingEcho:
+                        EchoRequested?.Invoke(value);
+                        break;
+                    case PendingTiming:
+                        TimingChanged?.Invoke();
+                        break;
+                    default:
+                        OutputsChanged?.Invoke();
+                        break;
+                }
+            }
+        }
     }
 }

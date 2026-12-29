@@ -57,7 +57,6 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private readonly Lock gate = new();
     private readonly Lock backpressureGate = new();
     private readonly Lock receiveClockGate = new();
-    private readonly Lock drainGate = new();
     private readonly Queue<byte> pendingEchoes = new();
     private readonly SlotIOHandlers handlers = new();
     private readonly PocketSerialConfig config;
@@ -1838,7 +1837,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void ApplyPostedWork()
     {
-        lock (drainGate)
+        lock (gate)
         {
             if (applyingPostedWork)
             {
@@ -1847,41 +1846,47 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             }
 
             applyingPostedWork = true;
-            try
+        }
+
+        try
+        {
+            while (true)
             {
-                do
+                List<PocketSerialHostWork> work;
+                lock (gate)
                 {
+                    drainPosted = false;
                     drainAgain = false;
-                    List<PocketSerialHostWork> work;
-                    lock (gate)
-                    {
-                        drainPosted = false;
-                        work = [.. pendingHostWork];
-                        pendingHostWork.Clear();
-                    }
-
-                    foreach (PocketSerialHostWork item in work)
-                    {
-                        ApplyHostWork(item);
-                    }
-
-                    TryStartReceiveFrame();
-                    UpdateReceiveBackpressure();
+                    work = [.. pendingHostWork];
+                    pendingHostWork.Clear();
                 }
-                while (drainAgain || HasPendingHostWork());
+
+                foreach (PocketSerialHostWork item in work)
+                {
+                    ApplyHostWork(item);
+                }
+
+                TryStartReceiveFrame();
+                UpdateReceiveBackpressure();
+
+                lock (gate)
+                {
+                    if (!drainAgain && pendingHostWork.Count == 0)
+                    {
+                        applyingPostedWork = false;
+                        return;
+                    }
+                }
             }
-            finally
+        }
+        catch
+        {
+            lock (gate)
             {
                 applyingPostedWork = false;
             }
-        }
-    }
 
-    private bool HasPendingHostWork()
-    {
-        lock (gate)
-        {
-            return pendingHostWork.Count > 0;
+            throw;
         }
     }
 
@@ -2358,19 +2363,33 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             }
 
             notifyingBackpressure = true;
-            try
+        }
+
+        try
+        {
+            while (true)
             {
-                do
+                PublishBackpressureIfChanged();
+                lock (backpressureGate)
                 {
+                    if (!backpressureNotifyPending)
+                    {
+                        notifyingBackpressure = false;
+                        return;
+                    }
+
                     backpressureNotifyPending = false;
-                    PublishBackpressureIfChanged();
                 }
-                while (backpressureNotifyPending);
             }
-            finally
+        }
+        catch
+        {
+            lock (backpressureGate)
             {
                 notifyingBackpressure = false;
             }
+
+            throw;
         }
     }
 
