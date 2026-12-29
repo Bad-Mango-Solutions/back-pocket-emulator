@@ -634,6 +634,193 @@ public class LanguageCardDeviceTests
         Assert.That(device.IsRamReadEnabled, Is.EqualTo(expectedRamRead));
     }
 
+    /// <summary>
+    /// Verifies that $C011 and $C012 return $00 on construction.
+    /// </summary>
+    [Test]
+    public void StatusReads_OnConstruction_ReturnZero()
+    {
+        var (_, dispatcher) = CreateRegisteredCard();
+
+        var context = CreateTestContext();
+        Assert.Multiple(() =>
+        {
+            Assert.That(dispatcher.Read(0x11, in context), Is.EqualTo(0x00), "$C011 should report Bank 1");
+            Assert.That(dispatcher.Read(0x12, in context), Is.EqualTo(0x00), "$C012 should report ROM reads");
+        });
+    }
+
+    /// <summary>
+    /// Verifies that a single Language Card switch read sets $C011 and $C012.
+    /// </summary>
+    /// <param name="switchOffset">The Language Card switch offset from $C000.</param>
+    /// <param name="expectedBank2">The expected $C011 status byte.</param>
+    /// <param name="expectedRam">The expected $C012 status byte.</param>
+    [TestCase(0x80, 0x80, 0x80)]
+    [TestCase(0x81, 0x80, 0x00)]
+    [TestCase(0x88, 0x00, 0x80)]
+    [TestCase(0x89, 0x00, 0x00)]
+    public void StatusReads_AfterSingleSwitchRead_ReturnBankAndRamState(
+        byte switchOffset,
+        byte expectedBank2,
+        byte expectedRam)
+    {
+        var (_, dispatcher) = CreateRegisteredCard();
+        var context = CreateTestContext();
+        dispatcher.Read(switchOffset, in context);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(dispatcher.Read(0x11, in context), Is.EqualTo(expectedBank2));
+            Assert.That(dispatcher.Read(0x12, in context), Is.EqualTo(expectedRam));
+        });
+    }
+
+    /// <summary>
+    /// Verifies that Reset restores $C011 and $C012 to $00 and leaves the handlers registered.
+    /// </summary>
+    [Test]
+    public void StatusReads_AfterReset_ReturnZero()
+    {
+        var (device, dispatcher) = CreateRegisteredCard();
+        var context = CreateTestContext();
+        dispatcher.Read(0x80, in context);
+
+        device.Reset();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(dispatcher.Read(0x11, in context), Is.EqualTo(0x00), "$C011 should report Bank 1 after Reset");
+            Assert.That(dispatcher.Read(0x12, in context), Is.EqualTo(0x00), "$C012 should report ROM reads after Reset");
+        });
+    }
+
+    /// <summary>
+    /// Verifies that OnResetReleased restores $C011 and $C012 to $00 and leaves the handlers registered.
+    /// </summary>
+    [Test]
+    public void StatusReads_AfterOnResetReleased_ReturnZero()
+    {
+        var (device, dispatcher) = CreateRegisteredCard();
+        var context = CreateTestContext();
+        dispatcher.Read(0x80, in context);
+
+        device.OnResetReleased(0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(dispatcher.Read(0x11, in context), Is.EqualTo(0x00), "$C011 should report Bank 1 after OnResetReleased");
+            Assert.That(dispatcher.Read(0x12, in context), Is.EqualTo(0x00), "$C012 should report ROM reads after OnResetReleased");
+        });
+    }
+
+    /// <summary>
+    /// Verifies that status reads do not change Language Card write-enable, bank, or read source.
+    /// </summary>
+    /// <param name="oddSwitch">The odd Language Card switch offset from $C000.</param>
+    /// <param name="statusSideEffectFree">Whether status reads use a side-effect-free context.</param>
+    [TestCase(0x81, false)]
+    [TestCase(0x81, true)]
+    [TestCase(0x83, false)]
+    [TestCase(0x83, true)]
+    public void StatusReads_HaveNoSideEffects(byte oddSwitch, bool statusSideEffectFree)
+    {
+        var (device, dispatcher) = CreateRegisteredCard();
+        var context = CreateTestContext();
+        var statusContext = CreateTestContext(isSideEffectFree: statusSideEffectFree);
+
+        dispatcher.Read(0x82, in context);
+
+        ReadStatus(dispatcher, in statusContext);
+        Assert.That(device.IsRamWriteEnabled, Is.False, "status reads must not enable writes");
+
+        dispatcher.Read(oddSwitch, in context);
+        Assert.That(device.IsRamWriteEnabled, Is.False, "the first odd read only arms pre-write");
+
+        int bankAfterArm = device.SelectedBank;
+        bool ramReadAfterArm = device.IsRamReadEnabled;
+        ReadStatus(dispatcher, in statusContext);
+        Assert.Multiple(() =>
+        {
+            Assert.That(device.IsRamWriteEnabled, Is.False, "status reads must not complete pre-write");
+            Assert.That(device.SelectedBank, Is.EqualTo(bankAfterArm), "status reads must not change the selected bank");
+            Assert.That(device.IsRamReadEnabled, Is.EqualTo(ramReadAfterArm), "status reads must not change the read source");
+        });
+
+        dispatcher.Read(oddSwitch, in context);
+        Assert.That(device.IsRamWriteEnabled, Is.True, "the second odd read enables writes");
+
+        int bankAfterEnable = device.SelectedBank;
+        bool ramReadAfterEnable = device.IsRamReadEnabled;
+        ReadStatus(dispatcher, in statusContext);
+        Assert.Multiple(() =>
+        {
+            Assert.That(device.IsRamWriteEnabled, Is.True, "status reads must not write-protect RAM");
+            Assert.That(device.SelectedBank, Is.EqualTo(bankAfterEnable), "status reads must not change the selected bank");
+            Assert.That(device.IsRamReadEnabled, Is.EqualTo(ramReadAfterEnable), "status reads must not change the read source");
+        });
+    }
+
+    /// <summary>
+    /// Verifies that Language Card status reads and keyboard strobe writes coexist in either registration order.
+    /// </summary>
+    /// <param name="keyboardFirst">Whether the keyboard registers before the Language Card.</param>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void StatusReads_PreserveKeyboardStrobeWrites(bool keyboardFirst)
+    {
+        var device = new LanguageCardDevice();
+        var keyboard = new AppleIIeKeyboard();
+        var dispatcher = new IOPageDispatcher();
+
+        if (keyboardFirst)
+        {
+            keyboard.RegisterHandlers(dispatcher);
+            device.RegisterHandlers(dispatcher);
+        }
+        else
+        {
+            device.RegisterHandlers(dispatcher);
+            keyboard.RegisterHandlers(dispatcher);
+        }
+
+        var context = CreateTestContext();
+        dispatcher.Read(0x80, in context);
+
+        for (byte offset = 0x11; offset <= 0x1F; offset++)
+        {
+            keyboard.KeyDown(0x41);
+            Assert.Multiple(() =>
+            {
+                Assert.That(dispatcher.Read(0x11, in context), Is.EqualTo(0x80), $"$C011 should stay $80 while reading status at ${offset:X2}");
+                Assert.That(dispatcher.Read(0x12, in context), Is.EqualTo(0x80), $"$C012 should stay $80 while reading status at ${offset:X2}");
+                Assert.That(keyboard.KeyData, Is.EqualTo(0xC1), $"status reads must not clear the strobe before write ${offset:X2}");
+            });
+
+            dispatcher.Write(offset, 0x00, in context);
+            Assert.Multiple(() =>
+            {
+                Assert.That(keyboard.KeyData, Is.EqualTo(0x41), $"write to ${offset:X2} should clear the strobe");
+                Assert.That(dispatcher.Read(0x11, in context), Is.EqualTo(0x80), $"$C011 should stay $80 after write ${offset:X2}");
+                Assert.That(dispatcher.Read(0x12, in context), Is.EqualTo(0x80), $"$C012 should stay $80 after write ${offset:X2}");
+            });
+        }
+    }
+
+    private static (LanguageCardDevice Device, IOPageDispatcher Dispatcher) CreateRegisteredCard()
+    {
+        var device = new LanguageCardDevice();
+        var dispatcher = new IOPageDispatcher();
+        device.RegisterHandlers(dispatcher);
+        return (device, dispatcher);
+    }
+
+    private static void ReadStatus(IOPageDispatcher dispatcher, in BusAccess context)
+    {
+        _ = dispatcher.Read(0x11, in context);
+        _ = dispatcher.Read(0x12, in context);
+    }
+
     private static BusAccess CreateTestContext(bool isSideEffectFree = false)
     {
         var flags = isSideEffectFree ? AccessFlags.NoSideEffects : AccessFlags.None;
