@@ -788,16 +788,30 @@ public sealed class TcpClientSerialTransport : ISerialTransport
                     return;
                 }
 
-                value = current.PendingGuestBytes.Dequeue();
+                value = current.PendingGuestBytes.Peek();
             }
 
+            bool accepted;
             try
             {
-                currentHost.PostReceive(value);
+                accepted = currentHost.PostReceive(value);
             }
             catch (ObjectDisposedException)
             {
                 return;
+            }
+
+            if (!accepted)
+            {
+                return;
+            }
+
+            lock (gate)
+            {
+                if (ReferenceEquals(session, current) && current.PendingGuestBytes.Count > 0)
+                {
+                    current.PendingGuestBytes.Dequeue();
+                }
             }
         }
     }

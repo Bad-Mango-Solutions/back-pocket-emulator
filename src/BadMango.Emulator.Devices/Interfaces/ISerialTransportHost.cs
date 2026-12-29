@@ -44,7 +44,11 @@ public interface ISerialTransportHost
     /// Queues one received byte for delivery on the machine thread.
     /// </summary>
     /// <param name="value">The received data byte.</param>
-    void PostReceive(byte value);
+    /// <returns>
+    /// <see langword="true"/> when the byte was queued;
+    /// <see langword="false"/> when the receive FIFO is full and the caller must retry later.
+    /// </returns>
+    bool PostReceive(byte value);
 
     /// <summary>
     /// Queues one received byte with optional parity, framing, and break flags.
@@ -53,7 +57,11 @@ public interface ISerialTransportHost
     /// <param name="parityError">Whether to report a parity error on this byte.</param>
     /// <param name="framingError">Whether to report a framing error on this byte.</param>
     /// <param name="breakCondition">Whether this post reports an incoming break.</param>
-    void PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false);
+    /// <returns>
+    /// <see langword="true"/> when the byte was queued;
+    /// <see langword="false"/> when the receive FIFO is full and the caller must retry later.
+    /// </returns>
+    bool PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false);
 
     /// <summary>
     /// Queues a modem-side line-state change for application on the machine thread.

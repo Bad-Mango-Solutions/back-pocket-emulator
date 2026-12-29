@@ -517,13 +517,9 @@ public sealed class PocketSerialHostSerialTests
 
         public bool ReceiveCanAccept => true;
 
-        public void PostReceive(byte value)
-        {
-        }
+        public bool PostReceive(byte value) => true;
 
-        public void PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false)
-        {
-        }
+        public bool PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false) => true;
 
         public void PostLines(SerialLineState lines)
         {

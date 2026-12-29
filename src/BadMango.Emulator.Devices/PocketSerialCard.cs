@@ -56,6 +56,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private readonly Lock gate = new();
     private readonly Lock backpressureGate = new();
+    private readonly Lock receiveClockGate = new();
     private readonly Queue<byte> pendingEchoes = new();
     private readonly SlotIOHandlers handlers = new();
     private readonly PocketSerialConfig config;
@@ -663,10 +664,10 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     }
 
     /// <inheritdoc />
-    public void PostReceive(byte value) => PostReceive(value, parityError: false, framingError: false);
+    public bool PostReceive(byte value) => PostReceive(value, parityError: false, framingError: false);
 
     /// <inheritdoc />
-    public void PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false)
+    public bool PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         bool accepted;
@@ -686,6 +687,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         {
             RequestDrain();
         }
+
+        return accepted;
     }
 
     /// <inheritdoc />
@@ -2147,56 +2150,71 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void TryStartReceiveFrame()
     {
-        if (clockingReceive)
+        lock (receiveClockGate)
         {
-            receiveClockPending = true;
-            return;
+            if (clockingReceive)
+            {
+                receiveClockPending = true;
+                return;
+            }
+
+            clockingReceive = true;
         }
 
-        clockingReceive = true;
         try
         {
-            if (!CanStartReceiveFrame())
-            {
-                return;
-            }
-
-            SerialReceivedByte next;
-            lock (gate)
-            {
-                if (receiveFifo.Count == 0)
-                {
-                    return;
-                }
-
-                next = receiveFifo.Dequeue();
-            }
-
-            UpdateReceiveBackpressure();
-            receiveShifterByte = next;
-            receiveShifterBusy = true;
-            if (scheduler is null)
-            {
-                CompleteReceiveFrame();
-                return;
-            }
-
-            receiveTimer = scheduler.ScheduleAfter(
-                (ulong)ReceiveCyclesPerFrame,
-                ScheduledEventKind.DeviceTimer,
-                0,
-                _ => OnReceiveTimer(),
-                ReceiveTimerTag);
+            TryStartReceiveFrameUnlocked();
         }
         finally
         {
-            clockingReceive = false;
-            if (receiveClockPending)
+            bool again;
+            lock (receiveClockGate)
             {
+                clockingReceive = false;
+                again = receiveClockPending;
                 receiveClockPending = false;
+            }
+
+            if (again)
+            {
                 TryStartReceiveFrame();
             }
         }
+    }
+
+    private void TryStartReceiveFrameUnlocked()
+    {
+        if (!CanStartReceiveFrame())
+        {
+            return;
+        }
+
+        SerialReceivedByte next;
+        lock (gate)
+        {
+            if (receiveFifo.Count == 0)
+            {
+                return;
+            }
+
+            next = receiveFifo.Dequeue();
+        }
+
+        UpdateReceiveBackpressure();
+        receiveShifterByte = next;
+        receiveShifterBusy = true;
+        if (scheduler is null)
+        {
+            CompleteReceiveFrame();
+            return;
+        }
+
+        receiveTimer = scheduler.ScheduleAfter(
+            (ulong)ReceiveCyclesPerFrame,
+            ScheduledEventKind.DeviceTimer,
+            0,
+            _ => OnReceiveTimer(),
+            ReceiveTimerTag);
     }
 
     private bool CanStartReceiveFrame()
@@ -2245,12 +2263,34 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         }
 
         bool holdingWasFull = acia.ReceiveHoldingFull;
-        if (acia.ReceiveByte(next.Value, next.ParityError, next.FramingError) && holdingWasFull)
+        if (!acia.ReceiveByte(next.Value, next.ParityError, next.FramingError))
+        {
+            RequeueReceiveFront(next);
+            return;
+        }
+
+        if (holdingWasFull)
         {
             overrunCount++;
         }
 
         TryStartReceiveFrame();
+    }
+
+    private void RequeueReceiveFront(SerialReceivedByte value)
+    {
+        lock (gate)
+        {
+            SerialReceivedByte[] rest = receiveFifo.ToArray();
+            receiveFifo.Clear();
+            receiveFifo.Enqueue(value);
+            foreach (SerialReceivedByte item in rest)
+            {
+                receiveFifo.Enqueue(item);
+            }
+        }
+
+        UpdateReceiveBackpressure();
     }
 
     private void RescheduleUnfinishedTransfers()

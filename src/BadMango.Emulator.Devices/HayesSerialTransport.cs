@@ -870,16 +870,30 @@ public sealed class HayesSerialTransport : ISerialTransport
                     return;
                 }
 
-                value = pendingGuestBytes.Dequeue();
+                value = pendingGuestBytes.Peek();
             }
 
+            bool accepted;
             try
             {
-                currentHost.PostReceive(value);
+                accepted = currentHost.PostReceive(value);
             }
             catch (ObjectDisposedException)
             {
                 return;
+            }
+
+            if (!accepted)
+            {
+                return;
+            }
+
+            lock (gate)
+            {
+                if (pendingGuestBytes.Count > 0)
+                {
+                    pendingGuestBytes.Dequeue();
+                }
             }
         }
     }
@@ -1002,20 +1016,24 @@ public sealed class HayesSerialTransport : ISerialTransport
 
         public bool ReceiveCanAccept => owner.host?.ReceiveCanAccept ?? false;
 
-        public void PostReceive(byte value)
+        public bool PostReceive(byte value)
         {
-            if (owner.IsOnline)
+            if (!owner.IsOnline)
             {
-                owner.host?.PostReceive(value);
+                return true;
             }
+
+            return owner.host?.PostReceive(value) ?? false;
         }
 
-        public void PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false)
+        public bool PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false)
         {
-            if (owner.IsOnline)
+            if (!owner.IsOnline)
             {
-                owner.host?.PostReceive(value, parityError, framingError, breakCondition);
+                return true;
             }
+
+            return owner.host?.PostReceive(value, parityError, framingError, breakCondition) ?? false;
         }
 
         public void PostLines(SerialLineState lines)

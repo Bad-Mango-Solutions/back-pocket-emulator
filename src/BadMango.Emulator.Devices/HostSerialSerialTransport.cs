@@ -567,9 +567,10 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
                 next = pendingReceive.Peek();
             }
 
+            bool accepted;
             try
             {
-                currentHost.PostReceive(
+                accepted = currentHost.PostReceive(
                     next.Value,
                     next.Error.ParityError,
                     next.Error.FramingError,
@@ -578,6 +579,11 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             catch (ObjectDisposedException)
             {
                 return false;
+            }
+
+            if (!accepted)
+            {
+                return true;
             }
 
             lock (gate)

@@ -76,6 +76,7 @@ public sealed class Acia6551
         19200,
     ];
 
+    private readonly object sync = new();
     private readonly int externalBaud;
     private byte command;
     private byte control;
@@ -262,7 +263,16 @@ public sealed class Acia6551
     /// <summary>
     /// Gets a value indicating whether the receive holding register is occupied.
     /// </summary>
-    public bool ReceiveHoldingFull => receiveFull;
+    public bool ReceiveHoldingFull
+    {
+        get
+        {
+            lock (sync)
+            {
+                return receiveFull;
+            }
+        }
+    }
 
     /// <summary>
     /// Gets the parity mode selected by command bits 5–7.
@@ -338,24 +348,10 @@ public sealed class Acia6551
     /// </summary>
     public void HardwareReset()
     {
-        command = 0;
-        control = 0;
-        receiveHolding = 0;
-        lastReceived = 0;
-        transmitHolding = 0;
-        transmitShifter = 0;
-        hasReceived = false;
-        receiveFull = false;
-        transmitHoldingFull = false;
-        transmitShifterFull = false;
-        overrun = false;
-        framingError = false;
-        parityError = false;
-        errorsAwaitDataRead = false;
-        dsrDcdTransition = false;
-        pendingIncomingBreak = false;
-        SetIrq(false);
-        OutputsChanged?.Invoke();
+        lock (sync)
+        {
+            HardwareResetUnlocked();
+        }
     }
 
     /// <summary>
@@ -366,18 +362,10 @@ public sealed class Acia6551
     /// <param name="dcd">Whether <c>/DCD</c> is asserted.</param>
     public void SetLineInputs(bool cts, bool dsr, bool dcd)
     {
-        bool dsrChanged = dsrAsserted != dsr;
-        bool dcdChanged = dcdAsserted != dcd;
-        ctsAsserted = cts;
-        dsrAsserted = dsr;
-        dcdAsserted = dcd;
-        if (dsrChanged || dcdChanged)
+        lock (sync)
         {
-            dsrDcdTransition = true;
-            EvaluateIrq(raiseIfCondition: true);
+            SetLineInputsUnlocked(cts, dsr, dcd);
         }
-
-        TryStartTransmit();
     }
 
     /// <summary>
@@ -389,17 +377,10 @@ public sealed class Acia6551
     /// <returns>The receive holding register, the last received byte, or <c>$00</c>.</returns>
     public byte ReadData(bool sideEffectFree)
     {
-        byte value = receiveFull
-            ? receiveHolding
-            : (hasReceived ? lastReceived : (byte)0x00);
-        if (sideEffectFree)
+        lock (sync)
         {
-            return value;
+            return ReadDataUnlocked(sideEffectFree);
         }
-
-        receiveFull = false;
-        errorsAwaitDataRead = true;
-        return value;
     }
 
     /// <summary>
@@ -416,9 +397,12 @@ public sealed class Acia6551
             return;
         }
 
-        transmitHolding = value;
-        transmitHoldingFull = true;
-        TryStartTransmit();
+        lock (sync)
+        {
+            transmitHolding = value;
+            transmitHoldingFull = true;
+            TryStartTransmit();
+        }
     }
 
     /// <summary>
@@ -430,14 +414,17 @@ public sealed class Acia6551
     /// <returns>The composed status byte.</returns>
     public byte ReadStatus(bool sideEffectFree)
     {
-        byte status = ComposeStatus();
-        if (!sideEffectFree)
+        lock (sync)
         {
-            dsrDcdTransition = false;
-            SetIrq(false);
-        }
+            byte status = ComposeStatus();
+            if (!sideEffectFree)
+            {
+                dsrDcdTransition = false;
+                SetIrq(false);
+            }
 
-        return status;
+            return status;
+        }
     }
 
     /// <summary>
@@ -453,11 +440,14 @@ public sealed class Acia6551
             return;
         }
 
-        command = (byte)(command & 0xE0);
-        overrun = false;
-        dsrDcdTransition = false;
-        SetIrq(false);
-        OutputsChanged?.Invoke();
+        lock (sync)
+        {
+            command = (byte)(command & 0xE0);
+            overrun = false;
+            dsrDcdTransition = false;
+            SetIrq(false);
+            OutputsChanged?.Invoke();
+        }
     }
 
     /// <summary>
@@ -474,14 +464,17 @@ public sealed class Acia6551
             return;
         }
 
-        double previousFrameBits = FrameBits;
-        command = value;
-        OutputsChanged?.Invoke();
-        TryStartTransmit();
-        EvaluateIrq(raiseIfCondition: true);
-        if (FrameBits != previousFrameBits)
+        lock (sync)
         {
-            TimingChanged?.Invoke();
+            double previousFrameBits = FrameBits;
+            command = value;
+            OutputsChanged?.Invoke();
+            TryStartTransmit();
+            EvaluateIrq(raiseIfCondition: true);
+            if (FrameBits != previousFrameBits)
+            {
+                TimingChanged?.Invoke();
+            }
         }
     }
 
@@ -499,18 +492,21 @@ public sealed class Acia6551
             return;
         }
 
-        byte previous = control;
-        double previousFrameBits = FrameBits;
-        double previousTxBaud = TransmitBaud;
-        double previousRxBaud = ReceiveBaud;
-        control = value;
-        if (control != previous
-            && (FrameBits != previousFrameBits
-                || TransmitBaud != previousTxBaud
-                || ReceiveBaud != previousRxBaud
-                || ((previous ^ control) & 0x1F) != 0))
+        lock (sync)
         {
-            TimingChanged?.Invoke();
+            byte previous = control;
+            double previousFrameBits = FrameBits;
+            double previousTxBaud = TransmitBaud;
+            double previousRxBaud = ReceiveBaud;
+            control = value;
+            if (control != previous
+                && (FrameBits != previousFrameBits
+                    || TransmitBaud != previousTxBaud
+                    || ReceiveBaud != previousRxBaud
+                    || ((previous ^ control) & 0x1F) != 0))
+            {
+                TimingChanged?.Invoke();
+            }
         }
     }
 
@@ -526,57 +522,10 @@ public sealed class Acia6551
     /// </returns>
     public bool ReceiveByte(byte value, bool parityErrorOnByte = false, bool framingErrorOnByte = false)
     {
-        if (!ReceiverEnabled)
+        lock (sync)
         {
-            return false;
+            return ReceiveByteUnlocked(value, parityErrorOnByte, framingErrorOnByte);
         }
-
-        bool fe = framingErrorOnByte;
-        if (pendingIncomingBreak && value == 0x00)
-        {
-            fe = true;
-            pendingIncomingBreak = false;
-        }
-
-        bool pe = parityErrorOnByte;
-
-        if (EchoEnabled && ctsAsserted)
-        {
-            EchoRequested?.Invoke(value);
-        }
-
-        if (receiveFull)
-        {
-            overrun = true;
-            errorsAwaitDataRead = false;
-            EvaluateIrq(raiseIfCondition: true);
-            return true;
-        }
-
-        if (errorsAwaitDataRead && !pe && !fe)
-        {
-            parityError = false;
-            framingError = false;
-            overrun = false;
-        }
-
-        errorsAwaitDataRead = false;
-        if (pe)
-        {
-            parityError = true;
-        }
-
-        if (fe)
-        {
-            framingError = true;
-        }
-
-        receiveHolding = value;
-        lastReceived = value;
-        hasReceived = true;
-        receiveFull = true;
-        EvaluateIrq(raiseIfCondition: true);
-        return true;
     }
 
     /// <summary>
@@ -584,7 +533,10 @@ public sealed class Acia6551
     /// </summary>
     public void ReportIncomingBreak()
     {
-        pendingIncomingBreak = true;
+        lock (sync)
+        {
+            pendingIncomingBreak = true;
+        }
     }
 
     /// <summary>
@@ -596,17 +548,10 @@ public sealed class Acia6551
     /// </returns>
     public bool TryStartTransmit()
     {
-        if (transmitShifterFull || !transmitHoldingFull || !TransmitterEnabled || !ctsAsserted)
+        lock (sync)
         {
-            return false;
+            return TryStartTransmitUnlocked();
         }
-
-        transmitShifter = transmitHolding;
-        transmitShifterFull = true;
-        transmitHoldingFull = false;
-        TransmitShifterStarted?.Invoke();
-        EvaluateIrq(raiseIfCondition: true);
-        return true;
     }
 
     /// <summary>
@@ -619,15 +564,10 @@ public sealed class Acia6551
     /// </returns>
     public bool TryStartEchoTransmit(byte value)
     {
-        if (transmitShifterFull || !EchoEnabled || !ctsAsserted)
+        lock (sync)
         {
-            return false;
+            return TryStartEchoTransmitUnlocked(value);
         }
-
-        transmitShifter = value;
-        transmitShifterFull = true;
-        TransmitShifterStarted?.Invoke();
-        return true;
     }
 
     /// <summary>
@@ -639,23 +579,23 @@ public sealed class Acia6551
     /// </returns>
     public bool CompleteTransmit()
     {
-        if (!transmitShifterFull)
+        lock (sync)
         {
-            return false;
+            return CompleteTransmitUnlocked();
         }
-
-        byte value = transmitShifter;
-        transmitShifterFull = false;
-        ByteTransmitted?.Invoke(value);
-        TryStartTransmit();
-        return true;
     }
 
     /// <summary>
     /// Composes the current status byte without side effects.
     /// </summary>
     /// <returns>The status register value.</returns>
-    public byte PeekStatus() => ComposeStatus();
+    public byte PeekStatus()
+    {
+        lock (sync)
+        {
+            return ComposeStatus();
+        }
+    }
 
     private byte ComposeStatus()
     {
@@ -741,4 +681,154 @@ public sealed class Acia6551
 
     private double ResolveBaud(int sbr)
         => sbr == 0 ? externalBaud : SelectedBaudRates[sbr];
+
+    private void HardwareResetUnlocked()
+    {
+        command = 0;
+        control = 0;
+        receiveHolding = 0;
+        lastReceived = 0;
+        transmitHolding = 0;
+        transmitShifter = 0;
+        hasReceived = false;
+        receiveFull = false;
+        transmitHoldingFull = false;
+        transmitShifterFull = false;
+        overrun = false;
+        framingError = false;
+        parityError = false;
+        errorsAwaitDataRead = false;
+        dsrDcdTransition = false;
+        pendingIncomingBreak = false;
+        SetIrq(false);
+        OutputsChanged?.Invoke();
+    }
+
+    private void SetLineInputsUnlocked(bool cts, bool dsr, bool dcd)
+    {
+        bool dsrChanged = dsrAsserted != dsr;
+        bool dcdChanged = dcdAsserted != dcd;
+        ctsAsserted = cts;
+        dsrAsserted = dsr;
+        dcdAsserted = dcd;
+        if (dsrChanged || dcdChanged)
+        {
+            dsrDcdTransition = true;
+            EvaluateIrq(raiseIfCondition: true);
+        }
+
+        TryStartTransmitUnlocked();
+    }
+
+    private byte ReadDataUnlocked(bool sideEffectFree)
+    {
+        byte value = receiveFull
+            ? receiveHolding
+            : (hasReceived ? lastReceived : (byte)0x00);
+        if (sideEffectFree)
+        {
+            return value;
+        }
+
+        receiveFull = false;
+        errorsAwaitDataRead = true;
+        return value;
+    }
+
+    private bool ReceiveByteUnlocked(byte value, bool parityErrorOnByte, bool framingErrorOnByte)
+    {
+        if (!ReceiverEnabled)
+        {
+            return false;
+        }
+
+        bool fe = framingErrorOnByte;
+        if (pendingIncomingBreak && value == 0x00)
+        {
+            fe = true;
+            pendingIncomingBreak = false;
+        }
+
+        bool pe = parityErrorOnByte;
+
+        if (EchoEnabled && ctsAsserted)
+        {
+            EchoRequested?.Invoke(value);
+        }
+
+        if (receiveFull)
+        {
+            overrun = true;
+            errorsAwaitDataRead = false;
+            EvaluateIrq(raiseIfCondition: true);
+            return true;
+        }
+
+        if (errorsAwaitDataRead && !pe && !fe)
+        {
+            parityError = false;
+            framingError = false;
+            overrun = false;
+        }
+
+        errorsAwaitDataRead = false;
+        if (pe)
+        {
+            parityError = true;
+        }
+
+        if (fe)
+        {
+            framingError = true;
+        }
+
+        receiveHolding = value;
+        lastReceived = value;
+        hasReceived = true;
+        receiveFull = true;
+        EvaluateIrq(raiseIfCondition: true);
+        return true;
+    }
+
+    private bool TryStartTransmitUnlocked()
+    {
+        if (transmitShifterFull || !transmitHoldingFull || !TransmitterEnabled || !ctsAsserted)
+        {
+            return false;
+        }
+
+        transmitShifter = transmitHolding;
+        transmitShifterFull = true;
+        transmitHoldingFull = false;
+        TransmitShifterStarted?.Invoke();
+        EvaluateIrq(raiseIfCondition: true);
+        return true;
+    }
+
+    private bool TryStartEchoTransmitUnlocked(byte value)
+    {
+        if (transmitShifterFull || !EchoEnabled || !ctsAsserted)
+        {
+            return false;
+        }
+
+        transmitShifter = value;
+        transmitShifterFull = true;
+        TransmitShifterStarted?.Invoke();
+        return true;
+    }
+
+    private bool CompleteTransmitUnlocked()
+    {
+        if (!transmitShifterFull)
+        {
+            return false;
+        }
+
+        byte value = transmitShifter;
+        transmitShifterFull = false;
+        ByteTransmitted?.Invoke(value);
+        TryStartTransmitUnlocked();
+        return true;
+    }
 }
