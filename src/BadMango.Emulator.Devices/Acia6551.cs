@@ -76,7 +76,7 @@ public sealed class Acia6551
         19200,
     ];
 
-    private readonly object sync = new();
+    private readonly Lock sync = new();
     private readonly int externalBaud;
     private byte command;
     private byte control;
