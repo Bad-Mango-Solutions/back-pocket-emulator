@@ -105,6 +105,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private bool receiveShifterBusy;
     private bool deliveringTransmit;
     private bool receiveBackpressure;
+    private bool receiveSenderWaiting;
     private bool draining;
     private bool transportStarted;
     private int receiveOccupancy;
@@ -406,7 +407,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
                 bool canAccept = receiveOccupancy < config.ReceiveBufferBytes;
                 if (!canAccept)
                 {
-                    receiveBackpressure = true;
+                    receiveSenderWaiting = true;
                 }
 
                 return canAccept;
@@ -1860,21 +1861,26 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             TryStartReceiveFrame();
             TryScheduleTransmit();
             PublishBackpressureIfChanged();
-
-            bool more;
-            lock (mailboxGate)
-            {
-                more = pendingHostWork.Count > 0;
-            }
-
-            if (more)
-            {
-                RequestDrain();
-            }
         }
         finally
         {
             draining = false;
+        }
+
+        if (disposed)
+        {
+            return;
+        }
+
+        bool more;
+        lock (mailboxGate)
+        {
+            more = pendingHostWork.Count > 0;
+        }
+
+        if (more)
+        {
+            RequestDrain();
         }
     }
 
@@ -2297,7 +2303,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         {
             if (receiveOccupancy >= config.ReceiveBufferBytes)
             {
-                receiveBackpressure = true;
+                receiveSenderWaiting = true;
                 return false;
             }
 
@@ -2334,9 +2340,10 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
                 receiveBackpressure = true;
                 raiseFalse = true;
             }
-            else if (!full && receiveBackpressure)
+            else if (!full && (receiveBackpressure || receiveSenderWaiting))
             {
                 receiveBackpressure = false;
+                receiveSenderWaiting = false;
                 raiseTrue = true;
             }
         }

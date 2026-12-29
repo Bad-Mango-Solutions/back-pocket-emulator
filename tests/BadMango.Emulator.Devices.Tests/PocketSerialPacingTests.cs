@@ -368,6 +368,56 @@ public sealed class PocketSerialPacingTests
     }
 
     /// <summary>
+    /// Verifies a refused post before drain still publishes false, then true once space opens.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_RefusedPostBeforeDrain_RaisesFalseThenTrue()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        var changes = new List<bool>();
+        harness.Card.ReceiveBackpressureChanged += changes.Add;
+
+        Assert.That(harness.Card.PostReceive(0x41), Is.True);
+        Assert.That(harness.Card.PostReceive(0x42), Is.False);
+        harness.Pump();
+        Assert.That(changes, Is.EqualTo(new[] { false }));
+
+        harness.EnablePort();
+        harness.Pump();
+        harness.AdvanceReceive();
+        Assert.That(changes, Is.EqualTo(new[] { false, true }));
+    }
+
+    /// <summary>
+    /// Verifies a pre-Initialize availability handler post is applied without a later unrelated post.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_BeforeInitialize_HandlerPostIsApplied()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var card = new PocketSerialCard(config);
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        bool posted = false;
+        card.ReceiveBackpressureChanged += canAccept =>
+        {
+            if (canAccept && !posted)
+            {
+                posted = true;
+                card.PostReceive(0x42);
+            }
+        };
+
+        Assert.That(card.PostReceive(0x41), Is.True);
+        Assert.That(posted, Is.True);
+        Assert.That(card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x41));
+        card.SetLineInputs(cts: true, dsr: true, dcd: true);
+        Assert.That(card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x42));
+    }
+
+    /// <summary>
     /// Verifies one pending receive occupies a single buffer slot before and after drain.
     /// </summary>
     [Test]
