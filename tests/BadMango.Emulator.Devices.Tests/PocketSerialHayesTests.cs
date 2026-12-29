@@ -381,6 +381,21 @@ public sealed class PocketSerialHayesTests
     }
 
     /// <summary>
+    /// Verifies disposing a ringing modem does not crash the accept thread.
+    /// </summary>
+    [Test]
+    public void Dispose_WhileRinging_DoesNotThrowOnTheAcceptThread()
+    {
+        PocketSerialCard card = StartCard(HayesConfig(mode: "raw"));
+        DisableEcho(card);
+        using var caller = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
+        caller.Connect("127.0.0.1", BoundPort(card));
+        Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
+        Assert.DoesNotThrow(card.Dispose);
+        Thread.Sleep(100);
+    }
+
+    /// <summary>
     /// Verifies emulated delay scheduling waits for the cycle boundary.
     /// </summary>
     [Test]

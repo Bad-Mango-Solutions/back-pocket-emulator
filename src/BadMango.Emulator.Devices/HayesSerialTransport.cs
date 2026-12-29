@@ -410,9 +410,8 @@ public sealed class HayesSerialTransport : ISerialTransport
             return;
         }
 
-        ISerialTransportHost? currentHost = host;
-        currentHost?.ScheduleEmulatedDelay(RingCadenceMs, () => OnRingCadence(generation));
-        currentHost?.ScheduleEmulatedDelay(50, () => OnRingWatch(generation));
+        ScheduleRingDelay(RingCadenceMs, () => OnRingCadence(generation));
+        ScheduleRingDelay(50, () => OnRingWatch(generation));
     }
 
     private void OnRingCadence(int generation)
@@ -448,7 +447,19 @@ public sealed class HayesSerialTransport : ISerialTransport
             }
         }
 
-        host?.ScheduleEmulatedDelay(50, () => OnRingWatch(generation));
+        ScheduleRingDelay(50, () => OnRingWatch(generation));
+    }
+
+    private void ScheduleRingDelay(int milliseconds, Action callback)
+    {
+        try
+        {
+            host?.ScheduleEmulatedDelay(milliseconds, callback);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Teardown raced with ring cadence scheduling.
+        }
     }
 
     private bool RetireRingingCallerIfClosed()
