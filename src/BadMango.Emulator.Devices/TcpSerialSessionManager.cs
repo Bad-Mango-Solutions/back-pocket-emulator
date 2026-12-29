@@ -1,0 +1,487 @@
+// <copyright file="TcpSerialSessionManager.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Devices;
+
+using System.Net.Sockets;
+
+using BadMango.Emulator.Devices.Interfaces;
+
+using Serilog;
+
+/// <summary>
+/// Owns the current TCP session, retired workers, and shared session lifecycle for one transport.
+/// </summary>
+internal sealed class TcpSerialSessionManager
+{
+    /// <summary>
+    /// Maximum encoded bytes queued toward the peer.
+    /// </summary>
+    public const int TransmitQueueLimit = 4096;
+
+    private const string TcpJoinWarning = "PocketSerial TCP thread {Name} did not exit promptly.";
+
+    private readonly Lock gate;
+    private readonly ITcpSerialSessionOwner owner;
+    private readonly ILogger logger;
+    private readonly bool observeIncomingBreak;
+    private readonly bool stripNullAfterCr;
+    private readonly bool stripLfAfterCr;
+    private readonly string readThreadName;
+    private readonly string writeThreadName;
+    private readonly ManualResetEventSlim resumeEvent = new(false);
+    private readonly ManualResetEventSlim sessionAnnounceDone = new(true);
+    private TcpSerialSession? session;
+    private bool sessionUpPosted;
+    private bool deferredSessionDisconnect;
+    private bool flushingGuest;
+    private bool flushGuestAgain;
+    private Thread? retiredReadThread;
+    private Thread? retiredWriteThread;
+    private TcpSerialSession? retiredSession;
+    private bool rtsAsserted;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TcpSerialSessionManager"/> class.
+    /// </summary>
+    /// <param name="gate">The transport session lock.</param>
+    /// <param name="owner">The transport that admits sessions and announces them.</param>
+    /// <param name="logger">Logger for session diagnostics.</param>
+    /// <param name="telnetMode">Whether the transport encodes telnet.</param>
+    /// <param name="honorRts">Whether socket reads wait for guest RTS.</param>
+    /// <param name="observeIncomingBreak">Whether IAC BRK posts an incoming break.</param>
+    /// <param name="stripNullAfterCr">Whether a NUL after CR is stripped.</param>
+    /// <param name="stripLfAfterCr">Whether an LF after CR is stripped.</param>
+    /// <param name="readThreadName">The read worker name.</param>
+    /// <param name="writeThreadName">The write worker name.</param>
+    /// <param name="sessionInitiatedNotifyDisconnect">
+    /// The <c>notifyDisconnect</c> value used by session-initiated closes.
+    /// </param>
+    public TcpSerialSessionManager(
+        Lock gate,
+        ITcpSerialSessionOwner owner,
+        ILogger logger,
+        bool telnetMode,
+        bool honorRts,
+        bool observeIncomingBreak,
+        bool stripNullAfterCr,
+        bool stripLfAfterCr,
+        string readThreadName,
+        string writeThreadName,
+        bool sessionInitiatedNotifyDisconnect)
+    {
+        this.gate = gate;
+        this.owner = owner;
+        this.logger = logger;
+        TelnetMode = telnetMode;
+        HonorRts = honorRts;
+        this.observeIncomingBreak = observeIncomingBreak;
+        this.stripNullAfterCr = stripNullAfterCr;
+        this.stripLfAfterCr = stripLfAfterCr;
+        this.readThreadName = readThreadName;
+        this.writeThreadName = writeThreadName;
+        SessionInitiatedNotifyDisconnect = sessionInitiatedNotifyDisconnect;
+    }
+
+    /// <summary>
+    /// Gets the transport session lock.
+    /// </summary>
+    public Lock Gate => gate;
+
+    /// <summary>
+    /// Gets a value indicating whether the transport encodes telnet.
+    /// </summary>
+    public bool TelnetMode { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether socket reads wait for guest RTS.
+    /// </summary>
+    public bool HonorRts { get; }
+
+    /// <summary>
+    /// Gets the <c>notifyDisconnect</c> value used by session-initiated closes.
+    /// </summary>
+    public bool SessionInitiatedNotifyDisconnect { get; }
+
+    /// <summary>
+    /// Gets or sets the card host. The transport sets this on start and clears it on stop.
+    /// </summary>
+    public ISerialTransportHost? Host { get; set; }
+
+    /// <summary>
+    /// Gets or sets the transport lifetime cancellation source.
+    /// </summary>
+    public CancellationTokenSource? Lifetime { get; set; }
+
+    /// <summary>
+    /// Gets the current session. Callers that need a stable snapshot take <see cref="Gate"/>.
+    /// </summary>
+    public TcpSerialSession? Session => session;
+
+    /// <summary>
+    /// Gets a value indicating whether a concurrent guest flush requested another pass.
+    /// </summary>
+    public bool FlushGuestAgain => flushGuestAgain;
+
+    /// <summary>
+    /// Starts a session on <paramref name="accepted"/> using the current announce sequence.
+    /// </summary>
+    /// <param name="accepted">The connected TCP client.</param>
+    public void BeginSession(TcpClient accepted)
+    {
+        RetireSessionWorkers();
+
+        TcpSerialSession created;
+        lock (gate)
+        {
+            owner.OnSessionBeginning();
+            if (!owner.CanBeginSession() || session is not null)
+            {
+                TcpSerialSessionHelpers.CloseSocket(accepted);
+                return;
+            }
+
+            CancellationTokenSource cancellation = Lifetime is null
+                ? new CancellationTokenSource()
+                : CancellationTokenSource.CreateLinkedTokenSource(Lifetime.Token);
+            created = new TcpSerialSession(
+                this,
+                accepted,
+                cancellation,
+                observeIncomingBreak,
+                stripNullAfterCr,
+                stripLfAfterCr);
+            session = created;
+            sessionUpPosted = false;
+            deferredSessionDisconnect = false;
+            owner.OnSessionBegan();
+            sessionAnnounceDone.Reset();
+        }
+
+        try
+        {
+            owner.AnnounceSessionUp();
+            bool closedBeforeAnnounce;
+            lock (gate)
+            {
+                sessionUpPosted = true;
+                closedBeforeAnnounce = deferredSessionDisconnect;
+                deferredSessionDisconnect = false;
+            }
+
+            if (closedBeforeAnnounce)
+            {
+                owner.AnnounceDisconnect();
+            }
+        }
+        finally
+        {
+            sessionAnnounceDone.Set();
+        }
+
+        logger.Information("PocketSerial TCP client connected.");
+        created.OfferTelnetBinary();
+
+        created.ReadThread = new Thread(created.ReadLoop)
+        {
+            IsBackground = true,
+            Name = readThreadName,
+        };
+        created.WriteThread = new Thread(created.WriteLoop)
+        {
+            IsBackground = true,
+            Name = writeThreadName,
+        };
+        created.ReadThread.Start();
+        created.WriteThread.Start();
+        SignalResume();
+    }
+
+    /// <summary>
+    /// Closes <paramref name="current"/> when it is still the live session.
+    /// </summary>
+    /// <param name="current">The session to close.</param>
+    /// <param name="notifyDisconnect">Whether the close requested a disconnect announcement.</param>
+    /// <param name="reason">The close reason logged for diagnostics.</param>
+    public void CloseSession(TcpSerialSession current, bool notifyDisconnect, string reason)
+    {
+        bool closed;
+        bool announceDisconnect;
+        bool waitForAnnounce;
+        lock (gate)
+        {
+            closed = ReferenceEquals(session, current);
+            bool shouldAnnounce = owner.ShouldAnnounceDisconnect(notifyDisconnect);
+            announceDisconnect = closed && sessionUpPosted && shouldAnnounce;
+            waitForAnnounce = closed && !sessionUpPosted && shouldAnnounce;
+            if (closed)
+            {
+                session = null;
+                if (waitForAnnounce)
+                {
+                    deferredSessionDisconnect = true;
+                }
+
+                owner.OnSessionClosed();
+                retiredReadThread = current.ReadThread;
+                retiredWriteThread = current.WriteThread;
+                retiredSession = current;
+            }
+        }
+
+        if (!closed)
+        {
+            return;
+        }
+
+        try
+        {
+            current.Cancellation.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Session cancellation raced with dispose.
+        }
+
+        TcpSerialSessionHelpers.CloseSocket(current.Client);
+        SignalResume();
+        logger.Information("PocketSerial TCP client closed ({Reason}).", reason);
+        if (announceDisconnect)
+        {
+            owner.AnnounceDisconnect();
+        }
+        else if (waitForAnnounce)
+        {
+            sessionAnnounceDone.Wait();
+        }
+    }
+
+    /// <summary>
+    /// Joins retired workers and disposes their cancellation sources.
+    /// </summary>
+    public void RetireSessionWorkers()
+    {
+        TcpSerialSessionHelpers.JoinThread(ref retiredReadThread, logger, TcpJoinWarning);
+        TcpSerialSessionHelpers.JoinThread(ref retiredWriteThread, logger, TcpJoinWarning);
+        TcpSerialSession? retired;
+        TcpSerialSession? current;
+        lock (gate)
+        {
+            retired = retiredSession;
+            retiredSession = null;
+            current = session;
+        }
+
+        DisposeSessionCancellation(retired);
+        if (current is null)
+        {
+            return;
+        }
+
+        Thread? read = current.ReadThread;
+        Thread? write = current.WriteThread;
+        TcpSerialSessionHelpers.JoinThread(ref read, logger, TcpJoinWarning);
+        TcpSerialSessionHelpers.JoinThread(ref write, logger, TcpJoinWarning);
+        DisposeSessionCancellation(current);
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="current"/> is still the live session.
+    /// </summary>
+    /// <param name="current">The session to test.</param>
+    /// <returns><see langword="true"/> when <paramref name="current"/> is current.</returns>
+    public bool IsCurrentSession(TcpSerialSession current)
+    {
+        lock (gate)
+        {
+            return IsCurrentSessionUnlocked(current);
+        }
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="current"/> is still the live session. Callers hold <see cref="Gate"/>.
+    /// </summary>
+    /// <param name="current">The session to test.</param>
+    /// <returns><see langword="true"/> when <paramref name="current"/> is current.</returns>
+    public bool IsCurrentSessionUnlocked(TcpSerialSession current)
+        => ReferenceEquals(session, current);
+
+    /// <summary>
+    /// Enqueues one guest transmit byte on the current session.
+    /// </summary>
+    /// <param name="value">The guest byte.</param>
+    /// <returns>
+    /// <see langword="false"/> when the transmit queue cannot accept the encoded bytes;
+    /// otherwise <see langword="true"/>.
+    /// </returns>
+    public bool TryEnqueueTransmit(byte value)
+    {
+        lock (gate)
+        {
+            if (session is not { } current)
+            {
+                return true;
+            }
+
+            int needed = PocketSerialTelnetCodec.EncodedTransmitLength(value, TelnetMode);
+            if (current.TransmitQueue.Count + needed > TransmitQueueLimit)
+            {
+                return false;
+            }
+
+            PocketSerialTelnetCodec.EnqueueTransmit(current.TransmitQueue, value, TelnetMode);
+        }
+
+        SignalResume();
+        return true;
+    }
+
+    /// <summary>
+    /// Records guest RTS and wakes workers that wait on it.
+    /// </summary>
+    /// <param name="asserted">Whether RTS is asserted.</param>
+    public void SetRts(bool asserted)
+    {
+        lock (gate)
+        {
+            rtsAsserted = asserted;
+        }
+
+        SignalResume();
+    }
+
+    /// <summary>
+    /// Returns whether guest RTS is asserted.
+    /// </summary>
+    /// <returns><see langword="true"/> when RTS is asserted.</returns>
+    public bool IsRtsAsserted()
+    {
+        lock (gate)
+        {
+            return rtsAsserted;
+        }
+    }
+
+    /// <summary>
+    /// Flushes queued guest bytes while the card accepts them.
+    /// </summary>
+    /// <param name="current">The session whose pending bytes are posted.</param>
+    public void FlushPendingGuestBytes(TcpSerialSession current)
+    {
+        ISerialTransportHost? currentHost = Host;
+        if (currentHost is null)
+        {
+            return;
+        }
+
+        lock (gate)
+        {
+            if (flushingGuest)
+            {
+                flushGuestAgain = true;
+                return;
+            }
+
+            flushingGuest = true;
+        }
+
+        try
+        {
+            do
+            {
+                lock (gate)
+                {
+                    flushGuestAgain = false;
+                }
+
+                while (current.TryPostNextGuestByte(currentHost))
+                {
+                    // TryPostNextGuestByte posts one accepted byte per iteration.
+                }
+            }
+            while (current.ShouldRetryGuestFlush(currentHost));
+        }
+        finally
+        {
+            lock (gate)
+            {
+                flushingGuest = false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Wakes workers waiting for socket, queue, or backpressure progress.
+    /// </summary>
+    public void SignalResume()
+    {
+        try
+        {
+            resumeEvent.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Dispose raced with a late signal.
+        }
+    }
+
+    /// <summary>
+    /// Waits up to 50 ms for a resume signal.
+    /// </summary>
+    /// <param name="token">The wait cancellation token.</param>
+    public void WaitForSignal(CancellationToken token)
+    {
+        try
+        {
+            resumeEvent.Wait(TimeSpan.FromMilliseconds(50), token);
+            resumeEvent.Reset();
+        }
+        catch (OperationCanceledException)
+        {
+            // Stop unblocks the wait.
+        }
+        catch (ObjectDisposedException)
+        {
+            // Stop unblocks the wait.
+        }
+    }
+
+    /// <summary>
+    /// Wakes workers when the card can accept another received byte.
+    /// </summary>
+    /// <param name="canAccept">Whether the card can accept a byte.</param>
+    public void OnReceiveBackpressureChanged(bool canAccept)
+    {
+        if (canAccept)
+        {
+            SignalResume();
+        }
+    }
+
+    /// <summary>
+    /// Disposes the resume and announce wait handles.
+    /// </summary>
+    public void Dispose()
+    {
+        resumeEvent.Dispose();
+        sessionAnnounceDone.Dispose();
+    }
+
+    private static void DisposeSessionCancellation(TcpSerialSession? current)
+    {
+        if (current is null)
+        {
+            return;
+        }
+
+        try
+        {
+            current.Cancellation.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Workers already observed cancellation.
+        }
+    }
+}

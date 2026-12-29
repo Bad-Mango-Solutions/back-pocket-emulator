@@ -22,6 +22,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     private const int TransmitQueueLimit = 4096;
     private const int ReadBufferBytes = 512;
     private const int ReadTimeoutMs = 50;
+    private const string HostSerialJoinWarning = "PocketSerial host-serial thread {Name} did not exit promptly.";
 
     private readonly Lock gate = new();
     private readonly ILogger logger;
@@ -866,8 +867,8 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         }
 
         SignalResume();
-        JoinThread(read);
-        JoinThread(write);
+        TcpSerialSessionHelpers.JoinThread(read, logger, HostSerialJoinWarning);
+        TcpSerialSessionHelpers.JoinThread(write, logger, HostSerialJoinWarning);
         try
         {
             current?.Dispose();
@@ -937,19 +938,6 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         catch (ObjectDisposedException)
         {
             // Dispose raced with a late signal.
-        }
-    }
-
-    private void JoinThread(Thread? thread)
-    {
-        if (thread is null || thread == Thread.CurrentThread)
-        {
-            return;
-        }
-
-        if (!thread.Join(TimeSpan.FromSeconds(2)))
-        {
-            logger.Warning("PocketSerial host-serial thread {Name} did not exit promptly.", thread.Name);
         }
     }
 
