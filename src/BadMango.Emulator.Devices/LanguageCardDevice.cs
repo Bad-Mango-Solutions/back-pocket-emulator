@@ -382,6 +382,10 @@ public sealed class LanguageCardDevice : IMotherboardDevice, ISoftSwitchProvider
 
         // Language Card soft switches are at slot 0's I/O space ($C080-$C08F)
         dispatcher.InstallSlotHandlers(0, handlers);
+
+        // Status reads report bank and RAM-read state. They do not change card state.
+        dispatcher.RegisterRead(0x11, ReadLcBank2Status);   // $C011: RDLCBNK2
+        dispatcher.RegisterRead(0x12, ReadLcRamStatus);     // $C012: RDLCRAM
     }
 
     // ??? IScheduledDevice ???????????????????????????????????????????????????????
@@ -607,6 +611,16 @@ public sealed class LanguageCardDevice : IMotherboardDevice, ISoftSwitchProvider
                 (o, in ctx) => HandleRead(offset, in ctx),
                 (o, v, in ctx) => HandleWrite(offset, v, in ctx));
         }
+    }
+
+    private byte ReadLcBank2Status(byte offset, in BusAccess context)
+    {
+        return bank2Selected ? (byte)0x80 : (byte)0x00;
+    }
+
+    private byte ReadLcRamStatus(byte offset, in BusAccess context)
+    {
+        return readRam ? (byte)0x80 : (byte)0x00;
     }
 
     private byte HandleRead(byte offset, in BusAccess context)

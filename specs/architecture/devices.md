@@ -273,8 +273,8 @@ appendix. Status names below match the audit.
 ### A.3 / Keyboard ($C000-$C01F) — Partly implemented
 
 $C000 owns keyboard data and $C010 clears the keyboard strobe in
-`AppleIIeKeyboard`. Apple IIe status reads $C013-$C01F are split across
-auxiliary-memory, video, and character devices.
+`AppleIIeKeyboard`. Apple IIe status reads $C011-$C01F are split across
+the Language Card, auxiliary-memory, video, and character devices.
 
 ### A.3 / Cassette ($C020-$C02F) — Aspirational
 
@@ -329,14 +329,12 @@ ALTZP, SLOTC3ROM, and 80COL. `CharacterDevice` owns $C00E/$C00F for alternate
 character-set switching. `AuxiliaryMemoryController` owns the main/auxiliary
 bank routing.
 
-### A.3 / Apple IIe status reads ($C011-$C01F) — Partly implemented
+### A.3 / Apple IIe status reads ($C011-$C01F) — Implemented
 
-$C013-$C018 are implemented on `Extended80ColumnDevice`; $C019-$C01D and
-$C01F are implemented on `VideoDevice`; $C01E is implemented on
-`CharacterDevice`.
-
-**$C011 and $C012 remain incomplete**: `StatusFlag.RDLCBNK2` and
-`RDLCRAM` are declared, but no dispatcher registration implements them.
+`LanguageCardDevice` implements `$C011` (`RDLCBNK2`) and `$C012`
+(`RDLCRAM`). $C013-$C018 are implemented on `Extended80ColumnDevice`;
+$C019-$C01D and $C01F are implemented on `VideoDevice`; $C01E is
+implemented on `CharacterDevice`.
 
 ## DrivePort floppy525 access modes
 
