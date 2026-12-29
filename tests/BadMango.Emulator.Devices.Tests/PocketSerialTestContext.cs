@@ -47,6 +47,16 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
     /// </summary>
     public WaitHandle PostedWorkWaitHandle => postedSignal.WaitHandle;
 
+    /// <summary>
+    /// Gets a value indicating whether dispatcher work is queued.
+    /// </summary>
+    public bool HasPostedWork => !posted.IsEmpty;
+
+    /// <summary>
+    /// Gets a value indicating whether the manual scheduler has a pending event.
+    /// </summary>
+    public bool HasPendingEvent => scheduler.PeekNextDue() is not null;
+
     /// <inheritdoc />
     public IMemoryBus Bus => throw new NotSupportedException();
 

@@ -99,7 +99,8 @@ internal sealed class PocketSerialLiveCard : IDisposable
             [.. cards.Select(card => card.Context)],
             timeout,
             signals,
-            sockets);
+            sockets,
+            cards);
     }
 
     /// <summary>
@@ -130,7 +131,8 @@ internal sealed class PocketSerialLiveCard : IDisposable
         IReadOnlyList<PocketSerialTestContext> contexts,
         TimeSpan? timeout,
         ManualResetEventSlim[]? signals,
-        Socket[] sockets)
+        Socket[] sockets,
+        IReadOnlyList<PocketSerialLiveCard>? liveCards = null)
     {
         ArgumentNullException.ThrowIfNull(condition);
         DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
@@ -149,6 +151,11 @@ internal sealed class PocketSerialLiveCard : IDisposable
                 if (condition())
                 {
                     return;
+                }
+
+                if (TryAdvanceLiveTime(liveCards, contexts))
+                {
+                    continue;
                 }
 
                 TimeSpan remaining = deadline - DateTime.UtcNow;
@@ -204,6 +211,51 @@ internal sealed class PocketSerialLiveCard : IDisposable
             rearmSockets?.Dispose();
             cancelSockets?.Dispose();
         }
+    }
+
+    private static bool TryAdvanceLiveTime(
+        IReadOnlyList<PocketSerialLiveCard>? liveCards,
+        IReadOnlyList<PocketSerialTestContext> contexts)
+    {
+        if (liveCards is null)
+        {
+            return false;
+        }
+
+        foreach (PocketSerialTestContext context in contexts)
+        {
+            if (context.HasPostedWork)
+            {
+                return false;
+            }
+        }
+
+        bool advanced = false;
+        foreach (PocketSerialLiveCard live in liveCards)
+        {
+            if (!live.Context.HasPendingEvent)
+            {
+                continue;
+            }
+
+            if ((live.Card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
+            {
+                continue;
+            }
+
+            if (live.Card.ReceiveFifoCount == 0 && !live.Card.ReceiveShifterBusy)
+            {
+                live.Context.JumpToNextEventAndDispatch();
+            }
+            else
+            {
+                live.Context.PumpLive(live.Card);
+            }
+
+            advanced = true;
+        }
+
+        return advanced;
     }
 
     private static WaitHandle[] CollectHandles(

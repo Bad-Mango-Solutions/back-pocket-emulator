@@ -7,8 +7,6 @@ namespace BadMango.Emulator.Devices.Tests;
 using System.Net;
 using System.Net.Sockets;
 
-using BadMango.Emulator.Core.Configuration;
-
 /// <summary>
 /// Coverage for the shared PocketSerial socket wait.
 /// </summary>
@@ -21,7 +19,7 @@ public sealed class PocketSerialSocketWaitTests
     [Test]
     public void ReadPeerBytes_SplitPayload_ReturnsBothParts()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         using var writer = new TcpClient();
@@ -29,26 +27,26 @@ public sealed class PocketSerialSocketWaitTests
         using TcpClient readerClient = listener.AcceptTcpClient();
         listener.Stop();
 
-        using PocketSerialLiveCard live = PocketSerialLiveCard.Start(new PocketSerialConfig());
+        var context = new PocketSerialTestContext();
         NetworkStream reader = readerClient.GetStream();
         NetworkStream writerStream = writer.GetStream();
-        writerStream.WriteByte(0x31);
-        writerStream.Flush();
-
+        using var waitingAgain = new ManualResetEventSlim(false);
         byte[]? received = null;
-        var readerThread = new Thread(() => received = PocketSerialTestHelpers.ReadPeerBytes(live, reader, 2))
+        var readerThread = new Thread(() =>
+        {
+            byte[] first = PocketSerialTestHelpers.ReadPeerBytes(context, reader, 1);
+            waitingAgain.Set();
+            byte[] second = PocketSerialTestHelpers.ReadPeerBytes(context, reader, 1);
+            received = [first[0], second[0]];
+        })
         {
             IsBackground = true,
             Name = "pocketserial-split-read",
         };
         readerThread.Start();
-        DateTime consumedDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (reader.DataAvailable && DateTime.UtcNow < consumedDeadline)
-        {
-            // Wait until the helper has consumed the first part.
-        }
-
-        Assert.That(reader.DataAvailable, Is.False);
+        writerStream.WriteByte(0x31);
+        writerStream.Flush();
+        Assert.That(waitingAgain.Wait(TimeSpan.FromSeconds(5)), Is.True);
 
         writerStream.WriteByte(0x32);
         writerStream.Flush();

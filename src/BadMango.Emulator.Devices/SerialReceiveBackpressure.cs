@@ -149,6 +149,7 @@ internal sealed class SerialReceiveBackpressure : IDisposable
             flushing = true;
         }
 
+        bool released = false;
         try
         {
             while (true)
@@ -181,6 +182,7 @@ internal sealed class SerialReceiveBackpressure : IDisposable
                     if (!retry)
                     {
                         flushing = false;
+                        released = true;
                         break;
                     }
                 }
@@ -188,9 +190,12 @@ internal sealed class SerialReceiveBackpressure : IDisposable
         }
         finally
         {
-            lock (gate)
+            if (!released)
             {
-                flushing = false;
+                lock (gate)
+                {
+                    flushing = false;
+                }
             }
         }
 

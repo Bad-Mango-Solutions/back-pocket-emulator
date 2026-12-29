@@ -32,12 +32,11 @@ internal sealed class TcpSerialSessionManager
     private readonly string writeThreadName;
     private readonly SerialReceiveBackpressure receiveBackpressure;
     private readonly ManualResetEventSlim sessionAnnounceDone = new(true);
+    private readonly List<TcpSerialSession> retiredSessions = [];
     private TcpSerialSession? session;
     private bool sessionUpPosted;
     private bool deferredSessionDisconnect;
-    private Thread? retiredReadThread;
-    private Thread? retiredWriteThread;
-    private TcpSerialSession? retiredSession;
+    private int announceThreadId;
     private bool rtsAsserted;
 
     /// <summary>
@@ -173,6 +172,7 @@ internal sealed class TcpSerialSessionManager
             deferredSessionDisconnect = false;
             owner.OnSessionBegan();
             sessionAnnounceDone.Reset();
+            announceThreadId = Environment.CurrentManagedThreadId;
         }
 
         try
@@ -193,6 +193,11 @@ internal sealed class TcpSerialSessionManager
         }
         finally
         {
+            lock (gate)
+            {
+                announceThreadId = 0;
+            }
+
             sessionAnnounceDone.Set();
         }
 
@@ -236,12 +241,14 @@ internal sealed class TcpSerialSessionManager
         bool closed;
         bool announceDisconnect;
         bool waitForAnnounce;
+        bool announceOnThisThread;
         lock (gate)
         {
             closed = ReferenceEquals(session, current);
             bool shouldAnnounce = owner.ShouldAnnounceDisconnect(notifyDisconnect);
             announceDisconnect = closed && sessionUpPosted && shouldAnnounce;
             waitForAnnounce = closed && !sessionUpPosted && shouldAnnounce;
+            announceOnThisThread = announceThreadId == Environment.CurrentManagedThreadId;
             if (closed)
             {
                 session = null;
@@ -251,9 +258,7 @@ internal sealed class TcpSerialSessionManager
                 }
 
                 owner.OnSessionClosed();
-                retiredReadThread = current.ReadThread;
-                retiredWriteThread = current.WriteThread;
-                retiredSession = current;
+                retiredSessions.Add(current);
             }
         }
 
@@ -278,7 +283,7 @@ internal sealed class TcpSerialSessionManager
         {
             owner.AnnounceDisconnect();
         }
-        else if (waitForAnnounce)
+        else if (waitForAnnounce && !announceOnThisThread)
         {
             sessionAnnounceDone.Wait();
         }
@@ -289,24 +294,22 @@ internal sealed class TcpSerialSessionManager
     /// </summary>
     public void RetireSessionWorkers()
     {
-        Thread? retiredRead;
-        Thread? retiredWrite;
-        TcpSerialSession? retired;
+        List<TcpSerialSession> retired;
         TcpSerialSession? current;
         lock (gate)
         {
-            retiredRead = retiredReadThread;
-            retiredWrite = retiredWriteThread;
-            retired = retiredSession;
-            retiredReadThread = null;
-            retiredWriteThread = null;
-            retiredSession = null;
+            retired = [.. retiredSessions];
+            retiredSessions.Clear();
             current = session;
         }
 
-        TcpSerialSessionHelpers.JoinThread(retiredRead, logger, TcpJoinWarning);
-        TcpSerialSessionHelpers.JoinThread(retiredWrite, logger, TcpJoinWarning);
-        DisposeSessionCancellation(retired);
+        foreach (TcpSerialSession item in retired)
+        {
+            TcpSerialSessionHelpers.JoinThread(item.ReadThread, logger, TcpJoinWarning);
+            TcpSerialSessionHelpers.JoinThread(item.WriteThread, logger, TcpJoinWarning);
+            DisposeSessionCancellation(item);
+        }
+
         if (current is null)
         {
             return;
@@ -402,6 +405,7 @@ internal sealed class TcpSerialSessionManager
     /// <param name="current">The session whose pending bytes are posted.</param>
     public void FlushPendingGuestBytes(TcpSerialSession current)
     {
+        ArgumentNullException.ThrowIfNull(current);
         ISerialTransportHost? currentHost = Host;
         if (currentHost is null)
         {
@@ -409,8 +413,8 @@ internal sealed class TcpSerialSessionManager
         }
 
         receiveBackpressure.Flush(
-            () => current.TryPostNextGuestByte(currentHost),
-            () => current.ShouldRetryGuestFlush(currentHost));
+            () => CurrentSession() is { } active && active.TryPostNextGuestByte(currentHost),
+            () => CurrentSession() is { } active && active.ShouldRetryGuestFlush(currentHost));
     }
 
     /// <summary>
@@ -452,6 +456,14 @@ internal sealed class TcpSerialSessionManager
         catch (ObjectDisposedException)
         {
             // Workers already observed cancellation.
+        }
+    }
+
+    private TcpSerialSession? CurrentSession()
+    {
+        lock (gate)
+        {
+            return session;
         }
     }
 }

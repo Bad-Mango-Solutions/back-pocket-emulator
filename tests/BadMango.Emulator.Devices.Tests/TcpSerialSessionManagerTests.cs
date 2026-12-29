@@ -18,10 +18,12 @@ public sealed class TcpSerialSessionManagerTests
     /// <summary>
     /// Verifies a close during session-up announce does not start workers.
     /// </summary>
-    [Test]
-    public void BeginSession_CloseDuringAnnounce_DoesNotStartWorkers()
+    /// <param name="notifyDisconnect">Whether the close requests a disconnect announcement.</param>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void BeginSession_CloseDuringAnnounce_DoesNotStartWorkers(bool notifyDisconnect)
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         using var client = new TcpClient();
@@ -30,7 +32,7 @@ public sealed class TcpSerialSessionManagerTests
         listener.Stop();
 
         var gate = new Lock();
-        var owner = new ClosingOwner();
+        var owner = new ClosingOwner(notifyDisconnect);
         using var lifetime = new CancellationTokenSource();
         var manager = new TcpSerialSessionManager(
             gate,
@@ -52,14 +54,28 @@ public sealed class TcpSerialSessionManagerTests
         Assert.That(owner.ClosedSession, Is.Not.Null);
         Assert.That(owner.ClosedSession!.ReadThread, Is.Null);
         Assert.That(owner.ClosedSession.WriteThread, Is.Null);
+        if (notifyDisconnect)
+        {
+            Assert.That(owner.Announcements, Is.EqualTo(new[] { "up", "disconnect" }));
+        }
+
         manager.Dispose();
     }
 
     private sealed class ClosingOwner : ITcpSerialSessionOwner
     {
+        private readonly bool notifyDisconnect;
+
+        public ClosingOwner(bool notifyDisconnect)
+        {
+            this.notifyDisconnect = notifyDisconnect;
+        }
+
         public TcpSerialSessionManager? Manager { get; set; }
 
         public TcpSerialSession? ClosedSession { get; private set; }
+
+        public List<string> Announcements { get; } = [];
 
         public bool CanBeginSession() => true;
 
@@ -77,13 +93,12 @@ public sealed class TcpSerialSessionManagerTests
 
         public void AnnounceSessionUp()
         {
+            Announcements.Add("up");
             ClosedSession = Manager!.Session;
-            Manager.CloseSession(ClosedSession!, notifyDisconnect: false, reason: "announce-close");
+            Manager.CloseSession(ClosedSession!, notifyDisconnect, reason: "announce-close");
         }
 
-        public void AnnounceDisconnect()
-        {
-        }
+        public void AnnounceDisconnect() => Announcements.Add("disconnect");
 
         public bool ShouldAnnounceDisconnect(bool notifyDisconnect) => notifyDisconnect;
     }
