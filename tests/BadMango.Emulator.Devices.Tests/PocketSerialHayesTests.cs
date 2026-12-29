@@ -95,6 +95,22 @@ public sealed class PocketSerialHayesTests
     }
 
     /// <summary>
+    /// Verifies a one-byte receive buffer echoes each command character once and in order.
+    /// </summary>
+    [Test]
+    public void Echo_OneByteReceiveBuffer_DeliversEachByteOnce()
+    {
+        PocketSerialConfig config = HayesConfig();
+        config.ReceiveBufferBytes = 1;
+        using PocketSerialCard card = StartCard(config);
+        SendAt(card, "ATI0");
+        string text = ReadGuestText(card, "ERROR");
+        Assert.That(text, Does.StartWith("ATI0"));
+        Assert.That(text, Does.Not.Contain("AATT"));
+        Assert.That(text, Does.Not.Contain("II"));
+    }
+
+    /// <summary>
     /// Verifies echo, verbal/numeric, and quiet settings are honored.
     /// </summary>
     [Test]

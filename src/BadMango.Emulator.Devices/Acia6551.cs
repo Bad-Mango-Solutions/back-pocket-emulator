@@ -464,17 +464,20 @@ public sealed class Acia6551
             return;
         }
 
+        bool timingChanged;
         lock (sync)
         {
             double previousFrameBits = FrameBits;
             command = value;
-            OutputsChanged?.Invoke();
-            TryStartTransmit();
+            TryStartTransmitUnlocked();
             EvaluateIrq(raiseIfCondition: true);
-            if (FrameBits != previousFrameBits)
-            {
-                TimingChanged?.Invoke();
-            }
+            timingChanged = FrameBits != previousFrameBits;
+        }
+
+        OutputsChanged?.Invoke();
+        if (timingChanged)
+        {
+            TimingChanged?.Invoke();
         }
     }
 

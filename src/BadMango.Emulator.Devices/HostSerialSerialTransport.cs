@@ -47,6 +47,8 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     private bool started;
     private bool disposed;
     private bool hardwareLines;
+    private bool flushingReceive;
+    private bool flushReceiveAgain;
     private HostSerialModemLines lastHardwareLines;
 
     /// <summary>
@@ -449,7 +451,11 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
             if (read < 0)
             {
-                LoseDevice(reason: "device-removed");
+                if (!token.IsCancellationRequested)
+                {
+                    LoseDevice(reason: "device-removed");
+                }
+
                 return;
             }
 
@@ -549,53 +555,92 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             return false;
         }
 
-        while (!token.IsCancellationRequested)
+        lock (gate)
         {
-            PendingReceive next;
+            if (flushingReceive)
+            {
+                flushReceiveAgain = true;
+                return true;
+            }
+
+            flushingReceive = true;
+        }
+
+        try
+        {
+            do
+            {
+                lock (gate)
+                {
+                    flushReceiveAgain = false;
+                }
+
+                while (!token.IsCancellationRequested && TryPostNextReceive(currentHost))
+                {
+                }
+            }
+            while (!token.IsCancellationRequested && ShouldRetryReceiveFlush(currentHost));
+        }
+        finally
+        {
             lock (gate)
             {
-                if (pendingReceive.Count == 0)
-                {
-                    return true;
-                }
-
-                if (!CanReadUnlocked(currentHost))
-                {
-                    return true;
-                }
-
-                next = pendingReceive.Peek();
+                flushingReceive = false;
             }
+        }
 
-            bool accepted;
-            try
-            {
-                accepted = currentHost.PostReceive(
-                    next.Value,
-                    next.Error.ParityError,
-                    next.Error.FramingError,
-                    next.Error.BreakCondition);
-            }
-            catch (ObjectDisposedException)
+        return !token.IsCancellationRequested;
+    }
+
+    private bool TryPostNextReceive(ISerialTransportHost currentHost)
+    {
+        PendingReceive next;
+        lock (gate)
+        {
+            if (pendingReceive.Count == 0 || !CanReadUnlocked(currentHost))
             {
                 return false;
             }
 
-            if (!accepted)
-            {
-                return true;
-            }
+            next = pendingReceive.Peek();
+        }
 
-            lock (gate)
+        bool accepted;
+        try
+        {
+            accepted = currentHost.PostReceive(
+                next.Value,
+                next.Error.ParityError,
+                next.Error.FramingError,
+                next.Error.BreakCondition);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+
+        if (!accepted)
+        {
+            return false;
+        }
+
+        lock (gate)
+        {
+            if (pendingReceive.Count > 0)
             {
-                if (pendingReceive.Count > 0)
-                {
-                    pendingReceive.Dequeue();
-                }
+                pendingReceive.Dequeue();
             }
         }
 
-        return false;
+        return true;
+    }
+
+    private bool ShouldRetryReceiveFlush(ISerialTransportHost currentHost)
+    {
+        lock (gate)
+        {
+            return flushReceiveAgain && pendingReceive.Count > 0 && CanReadUnlocked(currentHost);
+        }
     }
 
     private void PostPendingBreak(IHostSerialConnection current)
@@ -803,20 +848,20 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
         try
         {
-            current?.RequestStop();
-        }
-        catch (ObjectDisposedException)
-        {
-            // Stop raced with connection disposal.
-        }
-
-        try
-        {
             lifetime?.Cancel();
         }
         catch (ObjectDisposedException)
         {
             // Stop raced with lifetime disposal.
+        }
+
+        try
+        {
+            current?.RequestStop();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Stop raced with connection disposal.
         }
 
         SignalResume();

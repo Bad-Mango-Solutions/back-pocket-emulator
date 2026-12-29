@@ -353,6 +353,23 @@ internal sealed class PocketSerialLinePolicy
         => PulseLine(line, milliseconds, currentAsserted: null);
 
     /// <summary>
+    /// Restores an in-progress debug pulse so a new pulse starts from the restored line state.
+    /// </summary>
+    public void RestoreActiveDebugPulse()
+    {
+        if (debugPulseLine is not { } previous)
+        {
+            return;
+        }
+
+        CancelTimer(ref debugPulseTimer);
+        RestoreOverride(previous, debugPulsePreviousOverride);
+        debugPulseLine = null;
+        debugPulsePreviousOverride = null;
+        linesChanged();
+    }
+
+    /// <summary>
     /// Pulses one modem-side line from an explicit current state.
     /// </summary>
     /// <param name="line">The modem-side line to pulse.</param>

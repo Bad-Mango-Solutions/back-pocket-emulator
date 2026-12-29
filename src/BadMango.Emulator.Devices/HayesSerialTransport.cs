@@ -42,6 +42,8 @@ public sealed class HayesSerialTransport : ISerialTransport
     private readonly PipeHost pipeHost;
     private readonly StringBuilder command = new();
     private readonly Queue<byte> pendingGuestBytes = new();
+    private bool flushingGuest;
+    private bool flushGuestAgain;
     private ISerialTransportHost? host;
     private Action<bool>? backpressureHandler;
     private TcpListener? listener;
@@ -860,41 +862,85 @@ public sealed class HayesSerialTransport : ISerialTransport
             return;
         }
 
-        while (true)
+        lock (gate)
         {
-            byte value;
-            lock (gate)
+            if (flushingGuest)
             {
-                if (pendingGuestBytes.Count == 0 || !currentHost.ReceiveCanAccept)
-                {
-                    return;
-                }
-
-                value = pendingGuestBytes.Peek();
-            }
-
-            bool accepted;
-            try
-            {
-                accepted = currentHost.PostReceive(value);
-            }
-            catch (ObjectDisposedException)
-            {
+                flushGuestAgain = true;
                 return;
             }
 
-            if (!accepted)
-            {
-                return;
-            }
+            flushingGuest = true;
+        }
 
-            lock (gate)
+        try
+        {
+            do
             {
-                if (pendingGuestBytes.Count > 0)
+                lock (gate)
                 {
-                    pendingGuestBytes.Dequeue();
+                    flushGuestAgain = false;
+                }
+
+                while (TryPostNextGuestByte(currentHost))
+                {
                 }
             }
+            while (ShouldRetryGuestFlush(currentHost));
+        }
+        finally
+        {
+            lock (gate)
+            {
+                flushingGuest = false;
+            }
+        }
+    }
+
+    private bool TryPostNextGuestByte(ISerialTransportHost currentHost)
+    {
+        byte value;
+        lock (gate)
+        {
+            if (pendingGuestBytes.Count == 0 || !currentHost.ReceiveCanAccept)
+            {
+                return false;
+            }
+
+            value = pendingGuestBytes.Peek();
+        }
+
+        bool accepted;
+        try
+        {
+            accepted = currentHost.PostReceive(value);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+
+        if (!accepted)
+        {
+            return false;
+        }
+
+        lock (gate)
+        {
+            if (pendingGuestBytes.Count > 0)
+            {
+                pendingGuestBytes.Dequeue();
+            }
+        }
+
+        return true;
+    }
+
+    private bool ShouldRetryGuestFlush(ISerialTransportHost currentHost)
+    {
+        lock (gate)
+        {
+            return flushGuestAgain && pendingGuestBytes.Count > 0 && currentHost.ReceiveCanAccept;
         }
     }
 

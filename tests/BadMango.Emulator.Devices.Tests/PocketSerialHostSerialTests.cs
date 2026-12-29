@@ -391,6 +391,25 @@ public sealed class PocketSerialHostSerialTests
     }
 
     /// <summary>
+    /// Verifies a second pulse restores the in-progress pulse before choosing its direction.
+    /// </summary>
+    [Test]
+    public void HardwarePulse_SecondPulse_RestoresBeforeInverting()
+    {
+        var backend = new FakeHostSerialBackend();
+        FakeHostSerialConnection port = backend.AddExisting("/dev/fake-pulse-twice", reportsModemLines: true);
+        port.SetLines(dsr: true, dcd: true, cts: true);
+        using PocketSerialCard card = StartCard(HostConfig("/dev/fake-pulse-twice"), backend);
+        WaitUntil(() => card.ModemDcdAsserted);
+        var scheduler = new PulseScheduler();
+        card.Initialize(new PulseContext(scheduler));
+        card.PulseModemLine(PocketSerialModemLine.Dcd, 20);
+        Assert.That(card.ModemDcdAsserted, Is.False);
+        card.PulseModemLine(PocketSerialModemLine.Dcd, 20);
+        Assert.That(card.ModemDcdAsserted, Is.False);
+    }
+
+    /// <summary>
     /// Verifies unchanged guest framing is not reapplied to the host port.
     /// </summary>
     [Test]

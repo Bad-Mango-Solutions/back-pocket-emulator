@@ -57,6 +57,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private readonly Lock gate = new();
     private readonly Lock backpressureGate = new();
     private readonly Lock receiveClockGate = new();
+    private readonly Lock drainGate = new();
     private readonly Queue<byte> pendingEchoes = new();
     private readonly SlotIOHandlers handlers = new();
     private readonly PocketSerialConfig config;
@@ -98,6 +99,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private bool drainPosted;
     private bool transmitRetryPosted;
     private bool applyingPostedWork;
+    private bool drainAgain;
     private bool clockingReceive;
     private bool receiveClockPending;
     private bool receiveShifterBusy;
@@ -813,6 +815,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public void PulseModemLine(PocketSerialModemLine line, int milliseconds = 0)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        linePolicy.RestoreActiveDebugPulse();
         bool asserted = line switch
         {
             PocketSerialModemLine.Dsr => modemLines.Dsr,
@@ -1835,44 +1838,50 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void ApplyPostedWork()
     {
-        if (applyingPostedWork)
+        lock (drainGate)
         {
-            return;
-        }
-
-        applyingPostedWork = true;
-        try
-        {
-            List<PocketSerialHostWork> work;
-            lock (gate)
+            if (applyingPostedWork)
             {
-                drainPosted = false;
-                work = [.. pendingHostWork];
-                pendingHostWork.Clear();
+                drainAgain = true;
+                return;
             }
 
-            foreach (PocketSerialHostWork item in work)
+            applyingPostedWork = true;
+            try
             {
-                ApplyHostWork(item);
+                do
+                {
+                    drainAgain = false;
+                    List<PocketSerialHostWork> work;
+                    lock (gate)
+                    {
+                        drainPosted = false;
+                        work = [.. pendingHostWork];
+                        pendingHostWork.Clear();
+                    }
+
+                    foreach (PocketSerialHostWork item in work)
+                    {
+                        ApplyHostWork(item);
+                    }
+
+                    TryStartReceiveFrame();
+                    UpdateReceiveBackpressure();
+                }
+                while (drainAgain || HasPendingHostWork());
             }
-
-            TryStartReceiveFrame();
-            UpdateReceiveBackpressure();
+            finally
+            {
+                applyingPostedWork = false;
+            }
         }
-        finally
-        {
-            applyingPostedWork = false;
-        }
+    }
 
-        bool more;
+    private bool HasPendingHostWork()
+    {
         lock (gate)
         {
-            more = pendingHostWork.Count > 0;
-        }
-
-        if (more)
-        {
-            RequestDrain();
+            return pendingHostWork.Count > 0;
         }
     }
 

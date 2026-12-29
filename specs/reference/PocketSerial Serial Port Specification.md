@@ -605,13 +605,13 @@ public interface ISerialTransport : IDisposable
 
 public interface ISerialTransportHost
 {
-    void PostReceive(byte value);
+    bool PostReceive(byte value);
 
     void PostLines(SerialLineState lines);
 }
 ```
 
-`ISerialTransportHost.PostReceive` and `PostLines` are thread-safe. They enqueue and `IMachineDispatcher.Post` a drain. The drain schedules `ScheduledEventKind.DeferredWork` that applies the queue on the machine thread, then the ACIA receive timer clocks bytes at baud rate. Transport I/O never touches the scheduler, the signal bus, or ACIA registers from a host thread.
+`ISerialTransportHost.PostReceive` returns `true` when the byte was queued and `false` when the receive FIFO is full. A transport that sees `false` must keep the byte and retry after `ReceiveBackpressureChanged` reports that the card can accept again. `PostReceive` and `PostLines` are thread-safe. They enqueue and `IMachineDispatcher.Post` a drain. The drain schedules `ScheduledEventKind.DeferredWork` that applies the queue on the machine thread, then the ACIA receive timer clocks bytes at baud rate. Transport I/O never touches the scheduler, the signal bus, or ACIA registers from a host thread.
 
 `Start` receives the host. `Stop` runs on machine teardown and drops listeners, sockets, and threads. `IDisposable` is idempotent.
 
