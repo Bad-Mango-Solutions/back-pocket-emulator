@@ -94,9 +94,10 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
             action();
         }
 
-        if (posted.IsEmpty)
+        postedSignal.Reset();
+        if (!posted.IsEmpty)
         {
-            postedSignal.Reset();
+            postedSignal.Set();
         }
     }
 

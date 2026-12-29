@@ -119,6 +119,21 @@ internal sealed class TcpSerialSessionManager
     public TcpSerialSession? Session => session;
 
     /// <summary>
+    /// Gets how many times the receive worker has entered its backpressure wait.
+    /// </summary>
+    public int ReceiveWaitCount => receiveBackpressure.WaitCount;
+
+    /// <summary>
+    /// Gets the handle signaled when the receive worker enters its backpressure wait.
+    /// </summary>
+    public ManualResetEventSlim ReceiveWaitSignal => receiveBackpressure.WaitEntered;
+
+    /// <summary>
+    /// Clears the receive-wait signal before a test re-checks <see cref="ReceiveWaitCount"/>.
+    /// </summary>
+    public void ResetReceiveWaitSignal() => receiveBackpressure.ResetWaitEntered();
+
+    /// <summary>
     /// Subscribes to card receive backpressure and wakes session workers when space opens.
     /// </summary>
     /// <param name="host">The card host.</param>
@@ -268,8 +283,10 @@ internal sealed class TcpSerialSessionManager
     /// </summary>
     public void RetireSessionWorkers()
     {
-        TcpSerialSessionHelpers.JoinThread(ref retiredReadThread, logger, TcpJoinWarning);
-        TcpSerialSessionHelpers.JoinThread(ref retiredWriteThread, logger, TcpJoinWarning);
+        TcpSerialSessionHelpers.JoinThread(retiredReadThread, logger, TcpJoinWarning);
+        retiredReadThread = null;
+        TcpSerialSessionHelpers.JoinThread(retiredWriteThread, logger, TcpJoinWarning);
+        retiredWriteThread = null;
         TcpSerialSession? retired;
         TcpSerialSession? current;
         lock (gate)
@@ -287,8 +304,8 @@ internal sealed class TcpSerialSessionManager
 
         Thread? read = current.ReadThread;
         Thread? write = current.WriteThread;
-        TcpSerialSessionHelpers.JoinThread(ref read, logger, TcpJoinWarning);
-        TcpSerialSessionHelpers.JoinThread(ref write, logger, TcpJoinWarning);
+        TcpSerialSessionHelpers.JoinThread(read, logger, TcpJoinWarning);
+        TcpSerialSessionHelpers.JoinThread(write, logger, TcpJoinWarning);
         DisposeSessionCancellation(current);
     }
 

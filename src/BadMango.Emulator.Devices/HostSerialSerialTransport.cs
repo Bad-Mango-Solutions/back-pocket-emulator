@@ -283,6 +283,18 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         receiveBackpressure.Dispose();
     }
 
+    /// <summary>
+    /// Gets how many times the receive worker has entered its backpressure wait.
+    /// </summary>
+    /// <returns>The wait-entry count.</returns>
+    internal int GetReceiveWaitCount() => receiveBackpressure.WaitCount;
+
+    /// <summary>
+    /// Gets the signal raised when the receive worker enters its backpressure wait.
+    /// </summary>
+    /// <returns>The wait-entered signal.</returns>
+    internal ManualResetEventSlim GetReceiveWaitSignal() => receiveBackpressure.WaitEntered;
+
     private static int ResolveBaud(double baudRate)
         => (int)Math.Max(1, Math.Round(baudRate, MidpointRounding.AwayFromZero));
 

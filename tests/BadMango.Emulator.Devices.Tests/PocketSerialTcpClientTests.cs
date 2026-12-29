@@ -67,10 +67,10 @@ public sealed class PocketSerialTcpClientTests
     [Test]
     public void FollowSession_ConnectAndClose_AssertsThenDropsModemDcd()
     {
-        using var server = StartServer(out int port);
+        using var server = PocketSerialTestHelpers.StartServer(out int port);
         using PocketSerialLiveCard session = StartCard(ClientConfig(port, "raw"));
         PocketSerialCard card = session.Card;
-        using TcpClient peer = Accept(server);
+        using TcpClient peer = PocketSerialTestHelpers.Accept(live!, server);
         PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, live!);
         Assert.That(card.ModemCtsAsserted, Is.True);
 
@@ -85,19 +85,19 @@ public sealed class PocketSerialTcpClientTests
     [Test]
     public void RawMode_BidirectionalExchange_PassesBytesUnchanged()
     {
-        using var server = StartServer(out int port);
+        using var server = PocketSerialTestHelpers.StartServer(out int port);
         using PocketSerialLiveCard session = StartCard(ClientConfig(port, "raw"));
         PocketSerialCard card = session.Card;
-        using TcpClient peer = Accept(server);
+        using TcpClient peer = PocketSerialTestHelpers.Accept(live!, server);
         NetworkStream stream = peer.GetStream();
 
-        WriteAll(stream, [0x41, 0xFF, 0x0D, 0x00]);
-        Assert.That(ReadGuestBytes(card, 4), Is.EqualTo(new byte[] { 0x41, 0xFF, 0x0D, 0x00 }));
+        PocketSerialTestHelpers.WriteAll(stream, [0x41, 0xFF, 0x0D, 0x00]);
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 4, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x41, 0xFF, 0x0D, 0x00 }));
 
-        WriteGuestByte(card, 0x42);
-        Assert.That(ReadPeerBytes(stream, 1), Is.EqualTo(new byte[] { 0x42 }));
-        WriteGuestByte(card, 0xFF);
-        Assert.That(ReadPeerBytes(stream, 1), Is.EqualTo(new byte[] { 0xFF }));
+        PocketSerialTestHelpers.WriteGuestByte(live!, 0x42);
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 1), Is.EqualTo(new byte[] { 0x42 }));
+        PocketSerialTestHelpers.WriteGuestByte(live!, 0xFF);
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 1), Is.EqualTo(new byte[] { 0xFF }));
     }
 
     /// <summary>
@@ -106,19 +106,19 @@ public sealed class PocketSerialTcpClientTests
     [Test]
     public void TelnetMode_IacNegotiationAndEscaping_DeliversDataAndSection101Replies()
     {
-        using var server = StartServer(out int port);
+        using var server = PocketSerialTestHelpers.StartServer(out int port);
         using PocketSerialLiveCard session = StartCard(ClientConfig(port, "telnet", stripNullAfterCr: false));
         PocketSerialCard card = session.Card;
-        using TcpClient peer = Accept(server);
+        using TcpClient peer = PocketSerialTestHelpers.Accept(live!, server);
         NetworkStream stream = peer.GetStream();
 
-        Assert.That(ReadPeerBytes(stream, 6), Is.EqualTo(BinaryOffer));
-        WriteAll(stream, [TelnetIac, TelnetDo, 0x01, 0x48, TelnetIac, TelnetIac, 0x49]);
-        Assert.That(ReadPeerBytes(stream, 3), Is.EqualTo(new byte[] { TelnetIac, TelnetWont, 0x01 }));
-        Assert.That(ReadGuestBytes(card, 3), Is.EqualTo(new byte[] { 0x48, 0xFF, 0x49 }));
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(BinaryOffer));
+        PocketSerialTestHelpers.WriteAll(stream, [TelnetIac, TelnetDo, 0x01, 0x48, TelnetIac, TelnetIac, 0x49]);
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 3), Is.EqualTo(new byte[] { TelnetIac, TelnetWont, 0x01 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 3, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x48, 0xFF, 0x49 }));
 
-        WriteGuestByte(card, 0xFF);
-        Assert.That(ReadPeerBytes(stream, 2), Is.EqualTo(new byte[] { TelnetIac, TelnetIac }));
+        PocketSerialTestHelpers.WriteGuestByte(live!, 0xFF);
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 2), Is.EqualTo(new byte[] { TelnetIac, TelnetIac }));
     }
 
     /// <summary>
@@ -127,16 +127,16 @@ public sealed class PocketSerialTcpClientTests
     [Test]
     public void StripNullAfterCr_DropsNulIncludingSplitReads()
     {
-        using var server = StartServer(out int port);
+        using var server = PocketSerialTestHelpers.StartServer(out int port);
         using PocketSerialLiveCard session = StartCard(ClientConfig(port, "raw", stripNullAfterCr: true));
         PocketSerialCard card = session.Card;
-        using TcpClient peer = Accept(server);
+        using TcpClient peer = PocketSerialTestHelpers.Accept(live!, server);
         NetworkStream stream = peer.GetStream();
 
-        WriteAll(stream, [0x0D]);
-        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoCount + HoldingCount(card) >= 1, live!);
-        WriteAll(stream, [0x00, 0x41, 0x00]);
-        Assert.That(ReadGuestBytes(card, 3), Is.EqualTo(new byte[] { 0x0D, 0x41, 0x00 }));
+        PocketSerialTestHelpers.WriteAll(stream, [0x0D]);
+        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoCount + PocketSerialTestHelpers.HoldingCount(card) >= 1, live!);
+        PocketSerialTestHelpers.WriteAll(stream, [0x00, 0x41, 0x00]);
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 3, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x41, 0x00 }));
     }
 
     /// <summary>
@@ -145,12 +145,12 @@ public sealed class PocketSerialTcpClientTests
     [Test]
     public void StripLfAfterCr_DropsLfAfterCr()
     {
-        using var server = StartServer(out int port);
+        using var server = PocketSerialTestHelpers.StartServer(out int port);
         using PocketSerialLiveCard session = StartCard(ClientConfig(port, "raw", stripLfAfterCr: true));
         PocketSerialCard card = session.Card;
-        using TcpClient peer = Accept(server);
-        WriteAll(peer.GetStream(), [0x0D, 0x0A, 0x42]);
-        Assert.That(ReadGuestBytes(card, 2), Is.EqualTo(new byte[] { 0x0D, 0x42 }));
+        using TcpClient peer = PocketSerialTestHelpers.Accept(live!, server);
+        PocketSerialTestHelpers.WriteAll(peer.GetStream(), [0x0D, 0x0A, 0x42]);
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x42 }));
     }
 
     /// <summary>
@@ -159,13 +159,13 @@ public sealed class PocketSerialTcpClientTests
     [Test]
     public void DtrHangup_GuestDtrDrop_ClosesSession()
     {
-        using var server = StartServer(out int port);
+        using var server = PocketSerialTestHelpers.StartServer(out int port);
         using PocketSerialLiveCard session = StartCard(ClientConfig(port, "raw", dtrHangup: true));
         PocketSerialCard card = session.Card;
-        using TcpClient peer = Accept(server);
+        using TcpClient peer = PocketSerialTestHelpers.Accept(live!, server);
         card.Acia.WriteCommand(0x00, sideEffectFree: false);
         PocketSerialLiveCard.WaitUntil(() => !((TcpClientSerialTransport)card.Transport).IsConnected, live!);
-        AssertPeerClosed(peer);
+        PocketSerialTestHelpers.AssertPeerClosed(peer);
         Assert.That(((TcpClientSerialTransport)card.Transport).IsConnected, Is.False);
         Assert.That(card.ModemDcdAsserted, Is.False);
     }
@@ -176,13 +176,16 @@ public sealed class PocketSerialTcpClientTests
     [Test]
     public void HonorRts_RtsDrop_PausesReadsWithoutDroppingCts()
     {
-        using var server = StartServer(out int port);
+        using var server = PocketSerialTestHelpers.StartServer(out int port);
         using PocketSerialLiveCard session = StartCard(ClientConfig(port, "raw", honorRts: true));
         PocketSerialCard card = session.Card;
-        using TcpClient peer = Accept(server);
+        using TcpClient peer = PocketSerialTestHelpers.Accept(live!, server);
         card.Acia.WriteCommand(0x01, sideEffectFree: false);
-        WriteAll(peer.GetStream(), [0x55, 0x56]);
-        PocketSerialLiveCard.WaitForProcessedInput(session);
+        var transport = (TcpClientSerialTransport)card.Transport;
+        int waits = transport.GetReceiveWaitCount();
+        PocketSerialTestHelpers.WriteAll(peer.GetStream(), [0x55, 0x56]);
+        PocketSerialLiveCard.WaitUntil(() => transport.GetReceiveWaitCount() > waits, session, signals: [transport.GetReceiveWaitSignal()]);
+        session.Context.Pump();
 
         Assert.Multiple(() =>
         {
@@ -192,7 +195,7 @@ public sealed class PocketSerialTcpClientTests
         });
 
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-        Assert.That(ReadGuestBytes(card, 2), Is.EqualTo(new byte[] { 0x55, 0x56 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x55, 0x56 }));
         Assert.That(card.ModemCtsAsserted, Is.True);
     }
 
@@ -202,17 +205,17 @@ public sealed class PocketSerialTcpClientTests
     [Test]
     public void ReceiveFifoFull_StopsPeerReadsUntilGuestDrains()
     {
-        using var server = StartServer(out int port);
+        using var server = PocketSerialTestHelpers.StartServer(out int port);
         PocketSerialConfig config = ClientConfig(port, "raw");
         config.ReceiveBufferBytes = 4;
         using PocketSerialLiveCard session = StartCard(config);
         PocketSerialCard card = session.Card;
-        using TcpClient peer = Accept(server);
-        WriteAll(peer.GetStream(), [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
-        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoFull || card.ReceiveFifoCount + HoldingCount(card) >= 4, live!);
+        using TcpClient peer = PocketSerialTestHelpers.Accept(live!, server);
+        PocketSerialTestHelpers.WriteAll(peer.GetStream(), [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+        PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoFull || card.ReceiveFifoCount + PocketSerialTestHelpers.HoldingCount(card) >= 4, live!);
         Assert.That(card.ReceiveFifoCount, Is.LessThanOrEqualTo(4));
         Assert.That(
-            ReadGuestBytes(card, 8),
+            PocketSerialTestHelpers.ReadGuestBytes(live!, 8, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01),
             Is.EqualTo(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 }));
     }
 
@@ -222,12 +225,12 @@ public sealed class PocketSerialTcpClientTests
     [Test]
     public void ConcurrentGuestReads_KeepEveryPostedByte()
     {
-        using var server = StartServer(out int port);
+        using var server = PocketSerialTestHelpers.StartServer(out int port);
         PocketSerialConfig config = ClientConfig(port, "raw");
         config.ReceiveBufferBytes = 8;
         using PocketSerialLiveCard session = StartCard(config);
         PocketSerialCard card = session.Card;
-        using TcpClient peer = Accept(server);
+        using TcpClient peer = PocketSerialTestHelpers.Accept(live!, server);
         PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, live!);
 
         byte[] expected = new byte[64];
@@ -236,16 +239,8 @@ public sealed class PocketSerialTcpClientTests
             expected[i] = (byte)(i + 1);
         }
 
-        WriteAll(peer.GetStream(), expected);
-        Assert.That(ReadGuestBytes(card, expected.Length), Is.EqualTo(expected));
-    }
-
-    private TcpListener StartServer(out int port)
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        return listener;
+        PocketSerialTestHelpers.WriteAll(peer.GetStream(), expected);
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, expected.Length, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(expected));
     }
 
     private PocketSerialLiveCard StartCard(PocketSerialConfig config)
@@ -254,99 +249,6 @@ public sealed class PocketSerialTcpClientTests
         live.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         live.Context.Pump();
         return live;
-    }
-
-    private TcpClient Accept(TcpListener listener)
-    {
-        TcpClient? accepted = null;
-        PocketSerialLiveCard.WaitUntil(
-            () =>
-            {
-                if (!listener.Pending())
-                {
-                    return false;
-                }
-
-                accepted = listener.AcceptTcpClient();
-                accepted.NoDelay = true;
-                accepted.ReceiveTimeout = 5000;
-                return true;
-            },
-            live!,
-            sockets: listener.Server);
-        return accepted!;
-    }
-
-    private void WriteAll(NetworkStream stream, byte[] bytes)
-    {
-        stream.Write(bytes, 0, bytes.Length);
-        stream.Flush();
-    }
-
-    private byte[] ReadPeerBytes(NetworkStream stream, int count)
-    {
-        byte[] buffer = new byte[count];
-        int offset = 0;
-        PocketSerialLiveCard.WaitUntil(
-            () =>
-            {
-                if (stream.DataAvailable)
-                {
-                    offset += stream.Read(buffer, offset, count - offset);
-                }
-
-                return offset >= count;
-            },
-            live!,
-            sockets: stream.Socket);
-        return buffer;
-    }
-
-    private byte[] ReadGuestBytes(PocketSerialCard card, int count)
-    {
-        byte[] buffer = new byte[count];
-        for (int i = 0; i < count; i++)
-        {
-            PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0, live!);
-            buffer[i] = card.Acia.ReadData(sideEffectFree: false);
-            card.Acia.WriteCommand(card.RtsAsserted ? (byte)0x0B : (byte)0x01, sideEffectFree: false);
-        }
-
-        return buffer;
-    }
-
-    private void WriteGuestByte(PocketSerialCard card, byte value)
-    {
-        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live!);
-        card.Acia.WriteData(value, sideEffectFree: false);
-        live?.Context.Pump();
-        live?.Context.AdvanceTransmit(card);
-        live?.Context.Pump();
-        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, live!);
-    }
-
-    private int HoldingCount(PocketSerialCard card)
-        => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0 ? 1 : 0;
-
-    private void AssertPeerClosed(TcpClient client)
-    {
-        client.ReceiveTimeout = 2000;
-        NetworkStream stream = client.GetStream();
-        try
-        {
-            int read = stream.ReadByte();
-            Assert.That(read, Is.EqualTo(-1), "A closed peer returns EOF.");
-        }
-        catch (IOException ex) when (ex.InnerException is SocketException socket
-            && socket.SocketErrorCode is SocketError.ConnectionReset
-                or SocketError.ConnectionAborted
-                or SocketError.Shutdown
-                or SocketError.Disconnecting
-                or SocketError.OperationAborted
-                or SocketError.NetworkReset)
-        {
-            Assert.That(ex.InnerException, Is.InstanceOf<SocketException>());
-        }
     }
 
     private PocketSerialConfig ClientConfig(

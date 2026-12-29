@@ -13,8 +13,10 @@ internal sealed class SerialReceiveBackpressure : IDisposable
 {
     private readonly Lock gate;
     private readonly ManualResetEventSlim resumeEvent = new(false);
+    private readonly ManualResetEventSlim waitEntered = new(false);
     private ISerialTransportHost? host;
     private Action<bool>? handler;
+    private int waitCount;
     private bool flushing;
     private bool flushAgain;
     private bool disposed;
@@ -27,6 +29,16 @@ internal sealed class SerialReceiveBackpressure : IDisposable
     {
         this.gate = gate;
     }
+
+    /// <summary>
+    /// Gets how many times <see cref="Wait"/> has been entered.
+    /// </summary>
+    public int WaitCount => Volatile.Read(ref waitCount);
+
+    /// <summary>
+    /// Gets the signal raised when <see cref="Wait"/> is entered.
+    /// </summary>
+    public ManualResetEventSlim WaitEntered => waitEntered;
 
     /// <summary>
     /// Subscribes to card receive backpressure and invokes <paramref name="onAvailable"/> when space opens.
@@ -79,11 +91,18 @@ internal sealed class SerialReceiveBackpressure : IDisposable
     }
 
     /// <summary>
+    /// Clears the wait-entered signal before a test re-checks <see cref="WaitCount"/>.
+    /// </summary>
+    public void ResetWaitEntered() => waitEntered.Reset();
+
+    /// <summary>
     /// Waits up to 50 ms for a resume signal, then resets the event.
     /// </summary>
     /// <param name="token">The wait cancellation token.</param>
     public void Wait(CancellationToken token)
     {
+        Interlocked.Increment(ref waitCount);
+        waitEntered.Set();
         try
         {
             resumeEvent.Wait(TimeSpan.FromMilliseconds(50), token);
@@ -159,6 +178,7 @@ internal sealed class SerialReceiveBackpressure : IDisposable
         disposed = true;
         Detach();
         resumeEvent.Dispose();
+        waitEntered.Dispose();
     }
 
     private bool ShouldRetry(Func<bool> canRetry)

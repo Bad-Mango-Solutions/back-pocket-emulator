@@ -5,7 +5,7 @@
 namespace BadMango.Emulator.Devices;
 
 using System.IO.Ports;
-using System.Runtime.CompilerServices;
+using System.Reflection;
 using System.Runtime.InteropServices;
 
 /// <summary>
@@ -16,6 +16,14 @@ using System.Runtime.InteropServices;
 /// </remarks>
 internal static class SerialPortNativeHandle
 {
+    private static readonly FieldInfo? StreamField = typeof(SerialPort).GetField(
+        "_internalSerialStream",
+        BindingFlags.Instance | BindingFlags.NonPublic);
+
+    private static readonly FieldInfo? HandleField = StreamField?.FieldType.GetField(
+        "_handle",
+        BindingFlags.Instance | BindingFlags.NonPublic);
+
     /// <summary>
     /// Reads the Unix descriptor or Windows handle owned by <paramref name="port"/>.
     /// </summary>
@@ -27,14 +35,8 @@ internal static class SerialPortNativeHandle
         handle = -1;
         try
         {
-            SerialStreamProxy? stream = GetInternalSerialStream(port);
-            if (stream is null)
-            {
-                return false;
-            }
-
-            SafeHandle? safe = GetHandle(stream);
-            if (safe is null || safe.IsInvalid || safe.IsClosed)
+            object? stream = StreamField?.GetValue(port);
+            if (HandleField?.GetValue(stream) is not SafeHandle safe || safe.IsInvalid || safe.IsClosed)
             {
                 return false;
             }
@@ -54,22 +56,10 @@ internal static class SerialPortNativeHandle
                 }
             }
         }
-        catch (Exception ex) when (ex is MissingFieldException or NotSupportedException)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or TargetException or MemberAccessException)
         {
             handle = -1;
             return false;
         }
-    }
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_internalSerialStream")]
-    [return: UnsafeAccessorType("System.IO.Ports.SerialStream, System.IO.Ports")]
-    private static extern ref SerialStreamProxy? GetInternalSerialStream(SerialPort port);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_handle")]
-    private static extern ref SafeHandle? GetHandle(
-        [UnsafeAccessorType("System.IO.Ports.SerialStream, System.IO.Ports")] SerialStreamProxy stream);
-
-    private sealed class SerialStreamProxy
-    {
     }
 }

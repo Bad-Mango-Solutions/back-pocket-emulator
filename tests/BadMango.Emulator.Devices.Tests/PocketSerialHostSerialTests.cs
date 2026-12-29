@@ -94,16 +94,16 @@ public sealed class PocketSerialHostSerialTests
         FakeHostSerialConnection port = backend.AddExisting("/dev/fake0", reportsModemLines: true);
         using PocketSerialLiveCard session = StartCard(HostConfig("/dev/fake0"), backend);
         PocketSerialCard card = session.Card;
-        EnablePort(card);
+        PocketSerialTestHelpers.EnablePort(card);
 
         port.EnqueueInbound(0x41, 0x0D, 0x00, 0xFF);
-        Assert.That(ReadGuestBytes(card, 4), Is.EqualTo(new byte[] { 0x41, 0x0D, 0x00, 0xFF }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(lives, card, 4, 0x0B), Is.EqualTo(new byte[] { 0x41, 0x0D, 0x00, 0xFF }));
 
-        WriteGuestByte(card, 0x42);
+        PocketSerialTestHelpers.WriteGuestByte(lives, card, 0x42);
         PocketSerialLiveCard.WaitUntil(
             () => port.DrainOutbound() is { Length: > 0 } sent && sent[0] == 0x42,
             lives,
-            signals: [port.ChangedWaitHandle]);
+            signals: [port.Changed]);
     }
 
     /// <summary>
@@ -136,7 +136,7 @@ public sealed class PocketSerialHostSerialTests
         PocketSerialConfig config = HostConfig("/dev/fake1");
         using PocketSerialLiveCard session = StartCard(config, backend);
         PocketSerialCard card = session.Card;
-        EnablePort(card);
+        PocketSerialTestHelpers.EnablePort(card);
         Assert.That(port.AppliedFraming, Is.Not.Null);
         Assert.That(port.AppliedFraming!.Value.BaudRate, Is.EqualTo(9600));
 
@@ -151,7 +151,7 @@ public sealed class PocketSerialHostSerialTests
         pinnedConfig.Transport.HostBaud = 4800;
         using PocketSerialLiveCard pinnedSession = StartCard(pinnedConfig, pinnedBackend);
         PocketSerialCard pinnedCard = pinnedSession.Card;
-        EnablePort(pinnedCard);
+        PocketSerialTestHelpers.EnablePort(pinnedCard);
         pinnedCard.Acia.WriteControl(0x1F, sideEffectFree: false);
         Assert.That(pinned.AppliedFraming!.Value.BaudRate, Is.EqualTo(4800));
         Assert.That(pinned.AppliedFraming!.Value.DataBits, Is.EqualTo(8));
@@ -167,7 +167,7 @@ public sealed class PocketSerialHostSerialTests
         FakeHostSerialConnection port = backend.AddExisting("/dev/fake3", reportsModemLines: true);
         using PocketSerialLiveCard session = StartCard(HostConfig("/dev/fake3"), backend);
         PocketSerialCard card = session.Card;
-        EnablePort(card);
+        PocketSerialTestHelpers.EnablePort(card);
         HostSerialFraming accepted = port.AppliedFraming!.Value;
         port.RejectNextFraming = true;
         card.Acia.WriteControl(0x1F, sideEffectFree: false);
@@ -237,7 +237,7 @@ public sealed class PocketSerialHostSerialTests
         FakeHostSerialConnection port = backend.AddExisting("/dev/fake6", reportsModemLines: true);
         using PocketSerialLiveCard session = StartCard(HostConfig("/dev/fake6"), backend);
         PocketSerialCard card = session.Card;
-        EnablePort(card);
+        PocketSerialTestHelpers.EnablePort(card);
         Assert.That(port.Dtr, Is.True);
         Assert.That(port.Rts, Is.True);
 
@@ -278,12 +278,15 @@ public sealed class PocketSerialHostSerialTests
         PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, lives);
         card.Acia.WriteControl(0x1E, sideEffectFree: false);
         card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        var transport = (HostSerialSerialTransport)card.Transport;
+        int waits = transport.GetReceiveWaitCount();
         port.EnqueueInbound(0x55);
-        PocketSerialLiveCard.WaitForProcessedInput(session);
+        PocketSerialLiveCard.WaitUntil(() => transport.GetReceiveWaitCount() > waits, session, signals: [transport.GetReceiveWaitSignal()]);
+        session.Context.Pump();
         Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
 
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-        Assert.That(ReadGuestBytes(card, 1), Is.EqualTo(new byte[] { 0x55 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(lives, card, 1, 0x0B), Is.EqualTo(new byte[] { 0x55 }));
     }
 
     /// <summary>
@@ -315,13 +318,13 @@ public sealed class PocketSerialHostSerialTests
         PocketSerialCard first = firstSession.Card;
         using PocketSerialLiveCard secondSession = StartCard(HostConfig("/dev/fake-b"), secondBackend);
         PocketSerialCard second = secondSession.Card;
-        EnablePort(first);
-        EnablePort(second);
+        PocketSerialTestHelpers.EnablePort(first);
+        PocketSerialTestHelpers.EnablePort(second);
 
         firstPort.EnqueueInbound(0x11);
         secondPort.EnqueueInbound(0x22);
-        Assert.That(ReadGuestBytes(first, 1), Is.EqualTo(new byte[] { 0x11 }));
-        Assert.That(ReadGuestBytes(second, 1), Is.EqualTo(new byte[] { 0x22 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(lives, first, 1, 0x0B), Is.EqualTo(new byte[] { 0x11 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(lives, second, 1, 0x0B), Is.EqualTo(new byte[] { 0x22 }));
     }
 
     /// <summary>
@@ -336,9 +339,9 @@ public sealed class PocketSerialHostSerialTests
         config.ReceiveBufferBytes = 4;
         using PocketSerialLiveCard session = StartCard(config, backend);
         PocketSerialCard card = session.Card;
-        EnablePort(card);
+        PocketSerialTestHelpers.EnablePort(card);
         port.EnqueueInbound(0x01, 0x02, 0x03, 0x04, 0x05, 0x06);
-        Assert.That(ReadGuestBytes(card, 6), Is.EqualTo(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(lives, card, 6, 0x0B), Is.EqualTo(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06 }));
     }
 
     /// <summary>
@@ -368,13 +371,13 @@ public sealed class PocketSerialHostSerialTests
         FakeHostSerialConnection port = backend.AddExisting("/dev/fake-fifo-dcd", reportsModemLines: true);
         using PocketSerialLiveCard session = StartCard(HostConfig("/dev/fake-fifo-dcd"), backend);
         PocketSerialCard card = session.Card;
-        EnablePort(card);
+        PocketSerialTestHelpers.EnablePort(card);
         port.EnqueueInbound(0x77);
         PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoCount == 1 || (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0, lives);
         card.OverrideModemLine(PocketSerialModemLine.Cts, asserted: false);
         card.ReleaseLineOverrides();
         Assert.That(card.ModemDcdAsserted, Is.True);
-        Assert.That(ReadGuestBytes(card, 1), Is.EqualTo(new byte[] { 0x77 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(lives, card, 1, 0x0B), Is.EqualTo(new byte[] { 0x77 }));
     }
 
     /// <summary>
@@ -439,7 +442,7 @@ public sealed class PocketSerialHostSerialTests
         FakeHostSerialConnection port = backend.AddExisting("/dev/fake-reframe", reportsModemLines: true);
         using PocketSerialLiveCard session = StartCard(HostConfig("/dev/fake-reframe"), backend);
         PocketSerialCard card = session.Card;
-        EnablePort(card);
+        PocketSerialTestHelpers.EnablePort(card);
         int applied = port.FramingApplyCount;
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         card.Acia.WriteControl(0x1E, sideEffectFree: false);
@@ -472,7 +475,7 @@ public sealed class PocketSerialHostSerialTests
         FakeHostSerialConnection port = backend.AddExisting("/dev/fake9", reportsModemLines: true);
         using PocketSerialLiveCard session = StartCard(HostConfig("/dev/fake9"), backend);
         PocketSerialCard card = session.Card;
-        EnablePort(card);
+        PocketSerialTestHelpers.EnablePort(card);
         port.SetReceiveError(new HostSerialReceiveError(true, true, false));
         port.EnqueueInbound(0x33);
         PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0, lives);
@@ -527,39 +530,6 @@ public sealed class PocketSerialHostSerialTests
                 Path = path,
             },
         };
-
-    private void EnablePort(PocketSerialCard card)
-    {
-        card.Acia.WriteControl(0x1E, sideEffectFree: false);
-        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-    }
-
-    private byte[] ReadGuestBytes(PocketSerialCard card, int count)
-    {
-        byte[] buffer = new byte[count];
-        for (int i = 0; i < count; i++)
-        {
-            PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0, lives);
-            buffer[i] = card.Acia.ReadData(sideEffectFree: false);
-            card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-        }
-
-        return buffer;
-    }
-
-    private void WriteGuestByte(PocketSerialCard card, byte value)
-    {
-        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, lives);
-        card.Acia.WriteData(value, sideEffectFree: false);
-        foreach (PocketSerialLiveCard session in lives)
-        {
-            session.Context.Pump();
-            session.Context.AdvanceTransmit(session.Card);
-            session.Context.Pump();
-        }
-
-        PocketSerialLiveCard.WaitUntil(() => (card.Acia.PeekStatus() & Acia6551.StatusTdre) != 0, lives);
-    }
 
     private sealed class AcceptingHost : ISerialTransportHost
     {

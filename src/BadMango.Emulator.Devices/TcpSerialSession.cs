@@ -325,23 +325,6 @@ internal sealed class TcpSerialSession
         }
     }
 
-    private static bool PeerClosed(TcpSerialSession current)
-    {
-        try
-        {
-            Socket socket = current.Client.Client;
-            return socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0;
-        }
-        catch (SocketException)
-        {
-            return true;
-        }
-        catch (ObjectDisposedException)
-        {
-            return true;
-        }
-    }
-
     private void ProcessInbound(ReadOnlySpan<byte> buffer)
     {
         if (!manager.IsCurrentSession(this))
@@ -406,7 +389,7 @@ internal sealed class TcpSerialSession
                 return false;
             }
 
-            if (PeerClosed(this))
+            if (TcpSerialSessionHelpers.PeerClosed(Client))
             {
                 manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "peer-closed");
                 return false;

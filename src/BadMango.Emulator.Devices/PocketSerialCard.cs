@@ -52,9 +52,6 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private readonly PocketSerialTraceLog traceLog = new();
     private readonly PocketSerialReceivePath receivePath;
     private readonly PocketSerialTransmitPath transmitPath;
-    private readonly PocketSerialIrqBinding irqBinding;
-    private readonly PocketSerialCardIo cardIo;
-    private readonly PocketSerialLineCoordinator lines;
     private readonly string jumper;
     private readonly string cable;
     private readonly PocketSerialLinePolicy linePolicy;
@@ -67,7 +64,18 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private IMachine? machine;
     private double cpuClockHz;
     private int slotNumber;
+    private PocketSerialModemLines modemLines = PocketSerialModemLines.Ready;
+    private PocketSerialCardLines cardLines;
+    private SerialLineState? postedTransportLines;
+    private int? irqDeviceId;
     private bool irqPending;
+    private bool irqSourceAsserted;
+    private bool ctsAsserted = true;
+    private bool dsrAsserted = true;
+    private bool dcdAsserted = true;
+    private bool riAsserted;
+    private bool commandModeProtection;
+    private bool applyingPolicyLines;
     private bool draining;
     private bool transportStarted;
     private bool disposed;
@@ -142,7 +150,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             this.config,
             acia,
             () => scheduler,
-            () => lines!.DcdAsserted,
+            () => dcdAsserted,
             () => ReceiveCyclesPerFrame);
         transmitPath = new PocketSerialTransmitPath(
             acia,
@@ -155,47 +163,17 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         acia.TransmitShifterStarted += OnTransmitShifterStarted;
         acia.EchoRequested += transmitPath.OnEchoRequested;
         acia.TimingChanged += OnAciaTimingChanged;
-        irqBinding = new PocketSerialIrqBinding(
-            () => disposed,
-            () => InterruptsEnabled,
-            () => acia.IrqPending,
-            () => machine,
-            () => slotNumber,
-            () => DeviceType,
-            () => signals,
-            CurrentCycle);
-        cardIo = new PocketSerialCardIo(
-            this,
-            dip,
-            acia,
-            receivePath,
-            handlers,
-            NotifyGuestFraming,
-            RescheduleUnfinishedTransfers,
-            RecordGuestAccess);
         linePolicy = new PocketSerialLinePolicy(
             this.config.LinePolicy,
             this.config.Transport.Kind,
             this.config.RingPulseMs,
             this.cpuClockHz,
-            () => lines!.ApplyPolicyLines());
-        lines = new PocketSerialLineCoordinator(
-            dip,
-            acia,
-            linePolicy,
-            traceLog,
-            receivePath,
-            transmitPath,
-            mailbox,
-            jumper,
-            cable,
-            () => transport!,
-            () => disposed,
-            CurrentCycle);
-        lines.ApplyMappedLines();
+            ApplyPolicyLines);
+        RegisterIoHandlers();
+        ApplyMappedLines();
         transport = CreateTransport();
-        lines.ApplyPolicyLines();
-        lines.RestorePostedHostSerialLines();
+        ApplyPolicyLines();
+        RestorePostedHostSerialLines();
     }
 
     /// <summary>
@@ -230,11 +208,11 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
                 return;
             }
 
-            irqBinding.ReleaseSource();
+            ReleaseIrqSource();
             slotNumber = value;
             firmware.SetSlot(value);
-            irqBinding.ClearDeviceId();
-            irqBinding.Sync();
+            irqDeviceId = null;
+            SyncIrqSource();
         }
     }
 
@@ -277,7 +255,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <summary>
     /// Gets a value indicating whether this card's <see cref="SignalLine.IRQ"/> source is asserted.
     /// </summary>
-    public bool IrqSourceAsserted => irqBinding.SourceAsserted;
+    public bool IrqSourceAsserted => irqSourceAsserted;
 
     /// <summary>
     /// Gets a value indicating whether SW2-6 connects ACIA IRQ to the bus.
@@ -313,7 +291,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// Gets a value indicating whether Hayes command-mode protection is keeping FIFO bytes
     /// while modem-side DCD is down.
     /// </summary>
-    public bool CommandModeProtection => lines.CommandModeProtection;
+    public bool CommandModeProtection => commandModeProtection;
 
     /// <summary>
     /// Gets the card DB-25 pin that currently carries 6551 transmit data.
@@ -343,22 +321,22 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <summary>
     /// Gets a value indicating whether 6551 CTS is asserted after the jumper mapping.
     /// </summary>
-    public bool CtsAsserted => lines.CtsAsserted;
+    public bool CtsAsserted => ctsAsserted;
 
     /// <summary>
     /// Gets a value indicating whether 6551 DSR is asserted after the jumper mapping.
     /// </summary>
-    public bool DsrAsserted => lines.DsrAsserted;
+    public bool DsrAsserted => dsrAsserted;
 
     /// <summary>
     /// Gets a value indicating whether 6551 <c>/DCD</c> is asserted after the jumper mapping.
     /// </summary>
-    public bool DcdAsserted => lines.DcdAsserted;
+    public bool DcdAsserted => dcdAsserted;
 
     /// <summary>
     /// Gets a value indicating whether modem-side RI is asserted.
     /// </summary>
-    public bool RiAsserted => lines.RiAsserted;
+    public bool RiAsserted => riAsserted;
 
     /// <summary>
     /// Gets the number of received bytes waiting in the card FIFO.
@@ -432,32 +410,32 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <summary>
     /// Gets a value indicating whether card DB-25 CTS is asserted after cable wiring.
     /// </summary>
-    public bool CardCtsAsserted => lines.CardLines.Cts;
+    public bool CardCtsAsserted => cardLines.Cts;
 
     /// <summary>
     /// Gets a value indicating whether card DB-25 DSR is asserted after cable wiring.
     /// </summary>
-    public bool CardDsrAsserted => lines.CardLines.Dsr;
+    public bool CardDsrAsserted => cardLines.Dsr;
 
     /// <summary>
     /// Gets a value indicating whether card DB-25 DCD is asserted after cable wiring.
     /// </summary>
-    public bool CardDcdAsserted => lines.CardLines.Dcd;
+    public bool CardDcdAsserted => cardLines.Dcd;
 
     /// <summary>
     /// Gets a value indicating whether modem-side DSR is asserted.
     /// </summary>
-    public bool ModemDsrAsserted => lines.ModemLines.Dsr;
+    public bool ModemDsrAsserted => modemLines.Dsr;
 
     /// <summary>
     /// Gets a value indicating whether modem-side DCD is asserted.
     /// </summary>
-    public bool ModemDcdAsserted => lines.ModemLines.Dcd;
+    public bool ModemDcdAsserted => modemLines.Dcd;
 
     /// <summary>
     /// Gets a value indicating whether modem-side CTS is asserted.
     /// </summary>
-    public bool ModemCtsAsserted => lines.ModemLines.Cts;
+    public bool ModemCtsAsserted => modemLines.Cts;
 
     /// <summary>
     /// Gets a value indicating whether this card records guest register accesses and line transitions.
@@ -547,7 +525,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         bool? farEndRts = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        lines.SetModemLines(dsr, dcd, cts, ri, scts, farEndDtr, farEndRts);
+        SetModemLinesCore(dsr, dcd, cts, ri, scts, farEndDtr, farEndRts);
     }
 
     /// <summary>
@@ -559,7 +537,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public void SetLineInputs(bool cts, bool dsr, bool dcd)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        lines.SetLineInputs(cts, dsr, dcd);
+        SetLineInputsCore(cts, dsr, dcd);
     }
 
     /// <inheritdoc />
@@ -686,10 +664,10 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         linePolicy.RestoreActiveDebugPulse();
         bool asserted = line switch
         {
-            PocketSerialModemLine.Dsr => lines.ModemLines.Dsr,
-            PocketSerialModemLine.Dcd => lines.ModemLines.Dcd,
-            PocketSerialModemLine.Cts => lines.ModemLines.Cts,
-            _ => lines.ModemLines.Ri,
+            PocketSerialModemLine.Dsr => modemLines.Dsr,
+            PocketSerialModemLine.Dcd => modemLines.Dcd,
+            PocketSerialModemLine.Cts => modemLines.Cts,
+            _ => modemLines.Ri,
         };
         linePolicy.PulseLine(line, milliseconds, asserted);
     }
@@ -701,7 +679,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         linePolicy.ReleaseOverrides();
-        lines.RestorePostedHostSerialLines();
+        RestorePostedHostSerialLines();
     }
 
     /// <summary>
@@ -775,7 +753,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public byte PeekSw2()
     {
         byte value = dip.EncodeSw2();
-        return lines.CtsAsserted ? (byte)(value & 0xFE) : (byte)(value | 0x01);
+        return ctsAsserted ? (byte)(value & 0xFE) : (byte)(value | 0x01);
     }
 
     /// <summary>
@@ -785,7 +763,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     public void SetTraceEnabled(bool enabled)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        traceLog.SetEnabled(enabled, lines.ModemLines, lines.CardLines);
+        traceLog.SetEnabled(enabled, modemLines, cardLines);
     }
 
     /// <summary>
@@ -894,7 +872,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         RearmDrain();
         receivePath.TryStartFrame();
         transmitPath.TrySchedule();
-        irqBinding.Sync();
+        SyncIrqSource();
     }
 
     /// <inheritdoc />
@@ -921,7 +899,8 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         CancelPacingTimers();
         linePolicy.ResetToIdle(clearOverrides: true);
         receivePath.Reset();
-        lines.PowerOnReset();
+        commandModeProtection = false;
+        postedTransportLines = null;
         mailbox.PublishIfChanged();
     }
 
@@ -963,11 +942,20 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         transmittedBytes.Clear();
         PowerOnReset();
         irqPending = false;
-        irqBinding.ReleaseSource();
-        irqBinding.Detach();
+        ReleaseIrqSource();
+        irqDeviceId = null;
         signals = null;
         machine = null;
         eventContext = null;
+    }
+
+    private static bool IsSideEffectFree(in BusAccess context)
+        => context.IsSideEffectFree || context.IsDebugAccess;
+
+    private static byte ReadUnused(byte offset, in BusAccess context) => 0x00;
+
+    private static void WriteIgnored(byte offset, byte value, in BusAccess context)
+    {
     }
 
     private void HardwareReset()
@@ -976,10 +964,10 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         acia.HardwareReset();
         transmittedBytes.Clear();
 
-        irqBinding.ReleaseSource();
+        ReleaseIrqSource();
         CancelPacingTimers();
         receivePath.ClearShifter();
-        lines.HardwareResetLines();
+        HardwareResetLines();
         NotifyGuestFraming();
         receivePath.TryStartFrame();
     }
@@ -987,7 +975,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private void OnAciaIrqStateChanged(bool pending)
     {
         irqPending = pending;
-        irqBinding.Sync();
+        SyncIrqSource();
         IrqStateChanged?.Invoke(pending);
     }
 
@@ -1035,7 +1023,21 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     }
 
     private ISerialTransport CreateTransport()
-        => PocketSerialTransportFactory.Create(transportFactory, config, logger);
+    {
+        if (transportFactory.CanCreate(config.Transport.Kind))
+        {
+            return transportFactory.Create(config);
+        }
+
+        logger?.Warning(
+            "PocketSerial transport kind {Kind} is unknown. Using the local-ready transport.",
+            config.Transport.Kind);
+        PocketSerialConfig fallback = config.Clone();
+        fallback.Transport.Kind = "local-ready";
+        return transportFactory.CanCreate("local-ready")
+            ? transportFactory.Create(fallback)
+            : SerialTransportFactory.BuiltIn.Create(fallback);
+    }
 
     private void StartTransport()
     {
@@ -1145,16 +1147,16 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
                 receivePath.ApplyReceivedByte(work.Received);
                 break;
             case PocketSerialHostWorkKind.Lines:
-                lines.ApplyModemSideLines(work.Lines);
+                ApplyModemSideLines(work.Lines);
                 break;
             case PocketSerialHostWorkKind.FarEnd:
-                lines.ApplyFarEnd(work.FarEndDtr, work.FarEndRts);
+                ApplyFarEnd(work.FarEndDtr, work.FarEndRts);
                 break;
             case PocketSerialHostWorkKind.Session:
-                lines.ApplySessionEvent(work.SessionEvent);
+                ApplySessionEvent(work.SessionEvent);
                 break;
             default:
-                lines.SetCommandModeProtection(work.ProtectionEnabled);
+                commandModeProtection = work.ProtectionEnabled;
                 break;
         }
     }
@@ -1184,5 +1186,372 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         transmitPath.CancelTimer();
         receivePath.CancelTimer();
         linePolicy.CancelTimers();
+    }
+
+    private void RegisterIoHandlers()
+    {
+        for (byte offset = 0; offset < 0x10; offset++)
+        {
+            handlers.Set(offset, ReadUnused, WriteIgnored);
+        }
+
+        handlers.Set(0x01, ReadDipSw1, WriteIgnored);
+        handlers.Set(0x02, ReadDipSw2, WriteIgnored);
+        handlers.Set(0x08, ReadData, WriteData);
+        handlers.Set(0x09, ReadStatus, WriteProgrammedReset);
+        handlers.Set(0x0A, ReadCommand, WriteCommand);
+        handlers.Set(0x0B, ReadControl, WriteControl);
+    }
+
+    private byte ReadDipSw1(byte offset, in BusAccess context)
+    {
+        byte value = dip.EncodeSw1();
+        RecordGuestAccess(context, offset, "read", value);
+        return value;
+    }
+
+    private byte ReadDipSw2(byte offset, in BusAccess context)
+    {
+        byte value = PeekSw2();
+        RecordGuestAccess(context, offset, "read", value);
+        return value;
+    }
+
+    private byte ReadData(byte offset, in BusAccess context)
+    {
+        bool sideEffectFree = IsSideEffectFree(in context);
+        byte value = acia.ReadData(sideEffectFree);
+        if (!sideEffectFree)
+        {
+            receivePath.TryStartFrame();
+        }
+
+        RecordGuestAccess(context, offset, "read", value);
+        return value;
+    }
+
+    private void WriteData(byte offset, byte value, in BusAccess context)
+    {
+        bool sideEffectFree = IsSideEffectFree(in context);
+        acia.WriteData(value, sideEffectFree);
+        if (!sideEffectFree)
+        {
+            RecordGuestAccess(context, offset, "write", value);
+        }
+    }
+
+    private byte ReadStatus(byte offset, in BusAccess context)
+    {
+        byte value = acia.ReadStatus(IsSideEffectFree(in context));
+        RecordGuestAccess(context, offset, "read", value);
+        return value;
+    }
+
+    private void WriteProgrammedReset(byte offset, byte value, in BusAccess context)
+    {
+        bool sideEffectFree = IsSideEffectFree(in context);
+        acia.ProgrammedReset(sideEffectFree);
+        if (!sideEffectFree)
+        {
+            RecordGuestAccess(context, offset, "write", value);
+        }
+    }
+
+    private byte ReadCommand(byte offset, in BusAccess context)
+    {
+        byte value = acia.Command;
+        RecordGuestAccess(context, offset, "read", value);
+        return value;
+    }
+
+    private void WriteCommand(byte offset, byte value, in BusAccess context)
+    {
+        if (IsSideEffectFree(in context))
+        {
+            return;
+        }
+
+        double previousFrameBits = acia.FrameBits;
+        RecordGuestAccess(context, offset, "write", value);
+        acia.WriteCommand(value, sideEffectFree: false);
+        if (acia.FrameBits != previousFrameBits)
+        {
+            RescheduleUnfinishedTransfers();
+        }
+
+        NotifyGuestFraming();
+        receivePath.TryStartFrame();
+    }
+
+    private byte ReadControl(byte offset, in BusAccess context)
+    {
+        byte value = acia.Control;
+        RecordGuestAccess(context, offset, "read", value);
+        return value;
+    }
+
+    private void WriteControl(byte offset, byte value, in BusAccess context)
+    {
+        if (IsSideEffectFree(in context))
+        {
+            return;
+        }
+
+        byte previous = acia.Control;
+        double previousFrameBits = acia.FrameBits;
+        double previousTxBaud = acia.TransmitBaud;
+        double previousRxBaud = acia.ReceiveBaud;
+        RecordGuestAccess(context, offset, "write", value);
+        acia.WriteControl(value, sideEffectFree: false);
+        if (acia.Control != previous
+            && (acia.FrameBits != previousFrameBits
+                || acia.TransmitBaud != previousTxBaud
+                || acia.ReceiveBaud != previousRxBaud
+                || ((previous ^ acia.Control) & 0x1F) != 0))
+        {
+            RescheduleUnfinishedTransfers();
+        }
+
+        NotifyGuestFraming();
+    }
+
+    private void SyncIrqSource()
+    {
+        bool shouldAssert = !disposed && InterruptsEnabled && acia.IrqPending;
+        if (shouldAssert)
+        {
+            AssertIrqSource();
+            return;
+        }
+
+        ReleaseIrqSource();
+    }
+
+    private void AssertIrqSource()
+    {
+        if (irqSourceAsserted || !TryResolveIrqDeviceId(out int deviceId) || signals is null)
+        {
+            return;
+        }
+
+        // Bookkeeping is updated before Assert so a synchronous SignalChanged
+        // subscriber that clears status bit 7 can deassert this source.
+        irqSourceAsserted = true;
+        signals.Assert(SignalLine.IRQ, deviceId, CurrentCycle());
+        SyncIrqSource();
+    }
+
+    private void ReleaseIrqSource()
+    {
+        if (!irqSourceAsserted || signals is null || irqDeviceId is not int deviceId)
+        {
+            irqSourceAsserted = false;
+            return;
+        }
+
+        // Bookkeeping is updated before Deassert so a nested interrupt raised
+        // during SignalChanged can assert this source again.
+        irqSourceAsserted = false;
+        signals.Deassert(SignalLine.IRQ, deviceId, CurrentCycle());
+        SyncIrqSource();
+    }
+
+    private bool TryResolveIrqDeviceId(out int deviceId)
+    {
+        if (irqDeviceId is int cached)
+        {
+            deviceId = cached;
+            return true;
+        }
+
+        IDeviceRegistry? registry = machine?.Devices;
+        if (registry is null || slotNumber is < 1 or > 7)
+        {
+            deviceId = 0;
+            return false;
+        }
+
+        string wiringPath = $"Slot/{slotNumber}/{DeviceType}";
+        foreach (DeviceInfo info in registry.GetAll())
+        {
+            if (string.Equals(info.WiringPath, wiringPath, StringComparison.Ordinal))
+            {
+                irqDeviceId = info.Id;
+                deviceId = info.Id;
+                return true;
+            }
+        }
+
+        deviceId = 0;
+        return false;
+    }
+
+    private void ApplyMappedLines()
+    {
+        cardLines = PocketSerialCable.MapToCard(cable, in modemLines);
+        PocketSerialAciaLines aciaLines = PocketSerialJumper.MapToAcia(
+            jumper,
+            in cardLines,
+            dip.UsesSecondaryCtsForDcd);
+        ctsAsserted = aciaLines.Cts;
+        dsrAsserted = aciaLines.Dsr;
+        dcdAsserted = aciaLines.Dcd;
+        riAsserted = modemLines.Ri;
+        traceLog.RecordLineTransitions(modemLines, cardLines, CurrentCycle());
+        acia.SetLineInputs(ctsAsserted, dsrAsserted, dcdAsserted);
+        receivePath.TryStartFrame();
+        transmitPath.TrySchedule();
+    }
+
+    private void SetModemLinesCore(
+        bool dsr,
+        bool dcd,
+        bool cts,
+        bool ri,
+        bool? scts,
+        bool? farEndDtr,
+        bool? farEndRts)
+    {
+        bool previousDcd = modemLines.Dcd;
+        modemLines = new PocketSerialModemLines(
+            Dsr: dsr,
+            Dcd: dcd,
+            Cts: cts,
+            Ri: ri,
+            Scts: scts ?? modemLines.Scts,
+            FarEndDtr: farEndDtr ?? modemLines.FarEndDtr,
+            FarEndRts: farEndRts ?? modemLines.FarEndRts);
+        DiscardFifoOnCarrierLoss(previousDcd, modemLines.Dcd);
+        ApplyMappedLines();
+        mailbox.PublishIfChanged();
+    }
+
+    private void SetLineInputsCore(bool cts, bool dsr, bool dcd)
+    {
+        ctsAsserted = cts;
+        dsrAsserted = dsr;
+        dcdAsserted = dcd;
+        acia.SetLineInputs(ctsAsserted, dsrAsserted, dcdAsserted);
+        receivePath.TryStartFrame();
+        transmitPath.TrySchedule();
+    }
+
+    private void ApplyModemSideLines(SerialLineState lines)
+    {
+        postedTransportLines = lines;
+        bool previousDcd = modemLines.Dcd;
+        PocketSerialPolicyLines merged = linePolicy.MergeOverrides(
+            new PocketSerialPolicyLines(lines.Dsr, lines.Dcd, lines.Cts, lines.Ri));
+        modemLines = new PocketSerialModemLines(
+            Dsr: merged.Dsr,
+            Dcd: merged.Dcd,
+            Cts: merged.Cts,
+            Ri: merged.Ri,
+            Scts: modemLines.Scts,
+            FarEndDtr: lines.FarEndDtr,
+            FarEndRts: lines.FarEndRts);
+        DiscardFifoOnCarrierLoss(previousDcd, modemLines.Dcd);
+        ApplyMappedLines();
+        mailbox.PublishIfChanged();
+    }
+
+    private void ApplyFarEnd(bool farEndDtr, bool farEndRts)
+    {
+        modemLines = modemLines with { FarEndDtr = farEndDtr, FarEndRts = farEndRts };
+        ApplyMappedLines();
+    }
+
+    private void ApplyPolicyLines()
+    {
+        if (disposed || applyingPolicyLines)
+        {
+            return;
+        }
+
+        applyingPolicyLines = true;
+        try
+        {
+            if (string.Equals(transport.Kind, "host-serial", StringComparison.OrdinalIgnoreCase)
+                && postedTransportLines is { } hardwareLines)
+            {
+                ApplyModemSideLines(hardwareLines);
+                return;
+            }
+
+            PocketSerialPolicyLines policyLines = linePolicy.EffectiveLines;
+            bool previousDcd = modemLines.Dcd;
+            modemLines = modemLines with
+            {
+                Dsr = policyLines.Dsr,
+                Dcd = policyLines.Dcd,
+                Cts = policyLines.Cts,
+                Ri = policyLines.Ri,
+            };
+            DiscardFifoOnCarrierLoss(previousDcd, modemLines.Dcd);
+            ApplyMappedLines();
+            RestorePostedHostSerialLines();
+            mailbox.PublishIfChanged();
+        }
+        finally
+        {
+            applyingPolicyLines = false;
+        }
+    }
+
+    private void RestorePostedHostSerialLines()
+    {
+        if (!string.Equals(transport.Kind, "host-serial", StringComparison.OrdinalIgnoreCase)
+            || postedTransportLines is not { } lines)
+        {
+            return;
+        }
+
+        ApplyModemSideLines(lines);
+    }
+
+    private void ApplySessionEvent(PocketSerialSessionEvent sessionEvent)
+    {
+        switch (sessionEvent)
+        {
+            case PocketSerialSessionEvent.Arrival:
+                linePolicy.NotifyInboundArrival();
+                break;
+            case PocketSerialSessionEvent.SessionUp:
+                linePolicy.NotifySessionUp();
+                break;
+            default:
+                linePolicy.NotifyRemoteDisconnect();
+                break;
+        }
+    }
+
+    private void HardwareResetLines()
+    {
+        ApplyMappedLines();
+        if (string.Equals(transport.Kind, "host-serial", StringComparison.OrdinalIgnoreCase))
+        {
+            linePolicy.ResetToIdle(clearOverrides: false);
+            transport.ApplyIdleLines();
+        }
+        else
+        {
+            transport.ApplyIdleLines();
+            linePolicy.ResetToIdle(clearOverrides: false);
+        }
+
+        RestorePostedHostSerialLines();
+    }
+
+    private void DiscardFifoOnCarrierLoss(bool previousDcd, bool currentDcd)
+    {
+        if (!previousDcd
+            || currentDcd
+            || commandModeProtection
+            || !linePolicy.DiscardsFifoOnCarrierLoss)
+        {
+            return;
+        }
+
+        receivePath.DiscardFifo();
     }
 }

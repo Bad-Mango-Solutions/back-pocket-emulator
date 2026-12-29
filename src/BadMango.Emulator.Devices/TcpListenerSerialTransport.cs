@@ -195,7 +195,8 @@ public sealed class TcpListenerSerialTransport : ISerialTransport, ITcpSerialSes
             sessions.CloseSession(currentSession, notifyDisconnect: false, reason: "stop");
         }
 
-        TcpSerialSessionHelpers.JoinThread(ref acceptThread, logger, TcpJoinWarning);
+        TcpSerialSessionHelpers.JoinThread(acceptThread, logger, TcpJoinWarning);
+        acceptThread = null;
         sessions.RetireSessionWorkers();
         lifetime?.Dispose();
         lifetime = null;
@@ -289,6 +290,18 @@ public sealed class TcpListenerSerialTransport : ISerialTransport, ITcpSerialSes
 
     /// <inheritdoc />
     bool ITcpSerialSessionOwner.ShouldAnnounceDisconnect(bool notifyDisconnect) => notifyDisconnect;
+
+    /// <summary>
+    /// Gets how many times the receive worker has entered its backpressure wait.
+    /// </summary>
+    /// <returns>The wait-entry count.</returns>
+    internal int GetReceiveWaitCount() => sessions.ReceiveWaitCount;
+
+    /// <summary>
+    /// Gets the signal raised when the receive worker enters its backpressure wait.
+    /// </summary>
+    /// <returns>The wait-entered signal.</returns>
+    internal ManualResetEventSlim GetReceiveWaitSignal() => sessions.ReceiveWaitSignal;
 
     private void AcceptLoop()
     {

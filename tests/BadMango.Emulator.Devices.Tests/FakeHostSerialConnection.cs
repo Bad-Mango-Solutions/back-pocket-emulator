@@ -17,12 +17,12 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     private readonly ConcurrentQueue<byte> inbound = new();
     private readonly ConcurrentQueue<byte> outbound = new();
     private readonly ManualResetEventSlim changed = new(false);
+    private readonly ManualResetEventSlim readerChanged = new(false);
     private readonly Lock gate = new();
     private HostSerialReceiveError pendingError;
     private HostSerialModemLines lines = new(true, true, true, false, true);
     private bool open = true;
     private bool blockWrites;
-    private int readAttempts;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FakeHostSerialConnection"/> class.
@@ -100,20 +100,15 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
             blockWrites = value;
             if (!value)
             {
-                changed.Set();
+                NotifyChanged();
             }
         }
     }
 
     /// <summary>
-    /// Gets a value indicating whether a read has observed queued inbound bytes.
+    /// Gets the signal raised when inbound bytes, outbound bytes, or connection state change.
     /// </summary>
-    public bool HasReadAttempt => Volatile.Read(ref readAttempts) > 0;
-
-    /// <summary>
-    /// Gets the wait handle signaled when inbound bytes, outbound bytes, or connection state change.
-    /// </summary>
-    public WaitHandle ChangedWaitHandle => changed.WaitHandle;
+    public ManualResetEventSlim Changed => changed;
 
     /// <summary>
     /// Marks the connection open again after a synthetic reuse.
@@ -121,7 +116,7 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     public void Reopen()
     {
         open = true;
-        changed.Set();
+        NotifyChanged();
     }
 
     /// <summary>
@@ -135,7 +130,7 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
             inbound.Enqueue(value);
         }
 
-        changed.Set();
+        NotifyChanged();
     }
 
     /// <summary>
@@ -181,7 +176,7 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     public void Remove()
     {
         open = false;
-        changed.Set();
+        NotifyChanged();
     }
 
     /// <inheritdoc />
@@ -201,11 +196,6 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
                 return count > 0 ? count : -1;
             }
 
-            if (!inbound.IsEmpty)
-            {
-                Interlocked.Increment(ref readAttempts);
-            }
-
             if (inbound.TryDequeue(out byte value))
             {
                 buffer[count++] = value;
@@ -223,13 +213,13 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
                 break;
             }
 
-            changed.Reset();
+            readerChanged.Reset();
             if (!inbound.IsEmpty || !IsOpen)
             {
                 continue;
             }
 
-            changed.Wait(remaining);
+            readerChanged.Wait(remaining);
         }
 
         return 0;
@@ -245,13 +235,13 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
 
         while (BlockWrites && IsOpen)
         {
-            changed.Reset();
+            readerChanged.Reset();
             if (!BlockWrites || !IsOpen)
             {
                 break;
             }
 
-            changed.Wait();
+            readerChanged.Wait();
         }
 
         foreach (byte value in buffer)
@@ -259,7 +249,7 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
             outbound.Enqueue(value);
         }
 
-        changed.Set();
+        NotifyChanged();
     }
 
     /// <inheritdoc />
@@ -315,14 +305,21 @@ internal sealed class FakeHostSerialConnection : IHostSerialConnection
     /// <inheritdoc />
     public void RequestStop()
     {
-        changed.Set();
+        NotifyChanged();
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
         open = false;
-        changed.Set();
+        NotifyChanged();
         changed.Dispose();
+        readerChanged.Dispose();
+    }
+
+    private void NotifyChanged()
+    {
+        changed.Set();
+        readerChanged.Set();
     }
 }

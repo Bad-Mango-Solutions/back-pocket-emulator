@@ -31,6 +31,7 @@ public sealed class HayesSerialTransport : ISerialTransport
     public const int RingCadenceMs = 2000;
 
     private const int CommandLimit = 80;
+    private const string HayesJoinWarning = "PocketSerial Hayes thread {Name} did not exit promptly.";
 
     private readonly Lock gate = new();
     private readonly SerialReceiveBackpressure receiveBackpressure;
@@ -186,7 +187,8 @@ public sealed class HayesSerialTransport : ISerialTransport
         CloseListener();
         CloseRingingClient();
         pipe.Stop();
-        JoinThread(ref acceptThread);
+        TcpSerialSessionHelpers.JoinThread(acceptThread, logger, HayesJoinWarning);
+        acceptThread = null;
         lifetime?.Dispose();
         lifetime = null;
         boundPort = 0;
@@ -269,47 +271,12 @@ public sealed class HayesSerialTransport : ISerialTransport
         receiveBackpressure.Dispose();
     }
 
-    private static bool PeerClosed(TcpClient client)
-    {
-        try
-        {
-            Socket socket = client.Client;
-            return socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0;
-        }
-        catch (SocketException)
-        {
-            return true;
-        }
-        catch (ObjectDisposedException)
-        {
-            return true;
-        }
-    }
-
-    private static void CloseSocket(TcpClient? tcpClient)
-    {
-        if (tcpClient is null)
-        {
-            return;
-        }
-
-        try
-        {
-            tcpClient.Close();
-        }
-        catch (SocketException)
-        {
-            // Teardown continues after a close failure.
-        }
-        catch (ObjectDisposedException)
-        {
-            // Teardown continues after a close failure.
-        }
-        catch (IOException)
-        {
-            // Teardown continues after a close failure.
-        }
-    }
+    /// <summary>
+    /// Joins the outbound connect thread for up to <paramref name="timeout"/>.
+    /// </summary>
+    /// <param name="timeout">The join ceiling.</param>
+    /// <returns><see langword="true"/> when the connect thread has ended.</returns>
+    internal bool JoinDialThread(TimeSpan timeout) => pipe.JoinConnectThread(timeout);
 
     private void AcceptLoop()
     {
@@ -363,7 +330,7 @@ public sealed class HayesSerialTransport : ISerialTransport
         if (reject)
         {
             logger.Information("PocketSerial Hayes modem closed an extra inbound connection.");
-            CloseSocket(accepted);
+            TcpSerialSessionHelpers.CloseSocket(accepted);
             return;
         }
 
@@ -461,7 +428,7 @@ public sealed class HayesSerialTransport : ISerialTransport
             current = ringingClient;
         }
 
-        if (current is null || !PeerClosed(current))
+        if (current is null || !TcpSerialSessionHelpers.PeerClosed(current))
         {
             return false;
         }
@@ -973,7 +940,7 @@ public sealed class HayesSerialTransport : ISerialTransport
             ringing = false;
         }
 
-        CloseSocket(current);
+        TcpSerialSessionHelpers.CloseSocket(current);
     }
 
     private void LogAcceptLoopEnded(Exception ex, CancellationToken token)
@@ -981,21 +948,6 @@ public sealed class HayesSerialTransport : ISerialTransport
         if (!token.IsCancellationRequested)
         {
             logger.Debug(ex, "PocketSerial Hayes accept loop ended.");
-        }
-    }
-
-    private void JoinThread(ref Thread? thread)
-    {
-        Thread? current = thread;
-        thread = null;
-        if (current is null || current == Thread.CurrentThread)
-        {
-            return;
-        }
-
-        if (!current.Join(TimeSpan.FromSeconds(2)))
-        {
-            logger.Warning("PocketSerial Hayes thread {Name} did not exit promptly.", current.Name);
         }
     }
 

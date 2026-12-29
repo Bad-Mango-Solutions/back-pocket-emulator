@@ -57,13 +57,13 @@ internal sealed class PocketSerialLiveCard : IDisposable
     /// <param name="condition">The condition to observe on the machine thread.</param>
     /// <param name="live">The live card to pump.</param>
     /// <param name="timeout">Optional timeout. Defaults to five seconds.</param>
-    /// <param name="signals">Optional test-double wait handles that wake the wait.</param>
+    /// <param name="signals">Optional test-double signals that wake the wait.</param>
     /// <param name="sockets">Optional sockets that wake the wait when readable.</param>
     public static void WaitUntil(
         Func<bool> condition,
         PocketSerialLiveCard live,
         TimeSpan? timeout = null,
-        WaitHandle[]? signals = null,
+        ManualResetEventSlim[]? signals = null,
         params Socket[] sockets)
     {
         ArgumentNullException.ThrowIfNull(live);
@@ -76,13 +76,13 @@ internal sealed class PocketSerialLiveCard : IDisposable
     /// <param name="condition">The condition to observe on the machine thread.</param>
     /// <param name="cards">The live cards to pump.</param>
     /// <param name="timeout">Optional timeout. Defaults to five seconds.</param>
-    /// <param name="signals">Optional test-double wait handles that wake the wait.</param>
+    /// <param name="signals">Optional test-double signals that wake the wait.</param>
     /// <param name="sockets">Optional sockets that wake the wait when readable.</param>
     public static void WaitUntil(
         Func<bool> condition,
         IReadOnlyList<PocketSerialLiveCard> cards,
         TimeSpan? timeout = null,
-        WaitHandle[]? signals = null,
+        ManualResetEventSlim[]? signals = null,
         params Socket[] sockets)
     {
         ArgumentNullException.ThrowIfNull(condition);
@@ -108,76 +108,17 @@ internal sealed class PocketSerialLiveCard : IDisposable
     /// <param name="condition">The condition to observe on the machine thread.</param>
     /// <param name="context">The test context whose posted work is pumped.</param>
     /// <param name="timeout">Optional timeout. Defaults to five seconds.</param>
-    /// <param name="signals">Optional test-double wait handles that wake the wait.</param>
+    /// <param name="signals">Optional test-double signals that wake the wait.</param>
     /// <param name="sockets">Optional sockets that wake the wait when readable.</param>
     public static void WaitUntil(
         Func<bool> condition,
         PocketSerialTestContext context,
         TimeSpan? timeout = null,
-        WaitHandle[]? signals = null,
+        ManualResetEventSlim[]? signals = null,
         params Socket[] sockets)
     {
         ArgumentNullException.ThrowIfNull(context);
         WaitUntilCore(condition, context.Pump, [context], timeout, signals, sockets);
-    }
-
-    /// <summary>
-    /// Waits until preceding input has been processed, then pumps posted work without advancing receive time.
-    /// </summary>
-    /// <param name="live">The live card.</param>
-    /// <param name="processed">Optional test-double signal that the input was observed.</param>
-    /// <param name="timeout">Optional timeout. Defaults to five seconds.</param>
-    /// <param name="signals">Optional test-double wait handles that wake the wait.</param>
-    /// <param name="sockets">Optional sockets that wake the wait when readable.</param>
-    public static void WaitForProcessedInput(
-        PocketSerialLiveCard live,
-        Func<bool>? processed = null,
-        TimeSpan? timeout = null,
-        WaitHandle[]? signals = null,
-        params Socket[] sockets)
-    {
-        ArgumentNullException.ThrowIfNull(live);
-        TimeSpan ceiling = timeout ?? TimeSpan.FromSeconds(5);
-        DateTime deadline = DateTime.UtcNow + ceiling;
-        WaitHandle[] handles = CollectHandles([live.Context], signals);
-        if (processed is not null)
-        {
-            while (DateTime.UtcNow < deadline)
-            {
-                live.Context.Pump();
-                if (processed())
-                {
-                    live.Context.Pump();
-                    return;
-                }
-
-                TimeSpan remaining = deadline - DateTime.UtcNow;
-                if (remaining <= TimeSpan.Zero)
-                {
-                    break;
-                }
-
-                WaitForWake(handles, sockets, remaining);
-            }
-
-            live.Context.Pump();
-            return;
-        }
-
-        live.Context.Pump();
-        if (sockets.Length > 0 && AnySocketReadable(sockets))
-        {
-            live.Context.Pump();
-            return;
-        }
-
-        TimeSpan leftover = deadline - DateTime.UtcNow;
-        if (leftover > TimeSpan.Zero)
-        {
-            WaitForWake(handles, sockets, leftover);
-        }
-
-        live.Context.Pump();
     }
 
     /// <inheritdoc />
@@ -188,84 +129,123 @@ internal sealed class PocketSerialLiveCard : IDisposable
         Action pump,
         IReadOnlyList<PocketSerialTestContext> contexts,
         TimeSpan? timeout,
-        WaitHandle[]? signals,
+        ManualResetEventSlim[]? signals,
         Socket[] sockets)
     {
         ArgumentNullException.ThrowIfNull(condition);
         DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
-        WaitHandle[] handles = CollectHandles(contexts, signals);
-        while (DateTime.UtcNow < deadline)
+        using var socketReady = new ManualResetEventSlim(false);
+        using var cancelSockets = new CancellationTokenSource();
+        Task? socketWait = sockets.Length == 0
+            ? null
+            : Task.Run(() => WaitForSockets(sockets, socketReady, deadline, cancelSockets.Token));
+        bool socketWakeConsumed = false;
+        try
         {
-            pump();
-            if (condition())
+            while (DateTime.UtcNow < deadline)
             {
-                return;
+                ResetSignals(signals);
+                pump();
+                if (condition())
+                {
+                    return;
+                }
+
+                TimeSpan remaining = deadline - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    break;
+                }
+
+                WaitHandle[] handles = CollectHandles(contexts, signals);
+                if (sockets.Length > 0 && !socketWakeConsumed)
+                {
+                    handles = [.. handles, socketReady.WaitHandle];
+                }
+
+                WaitHandle.WaitAny(handles, remaining);
+                if (sockets.Length > 0 && socketReady.IsSet)
+                {
+                    socketWakeConsumed = true;
+                    socketReady.Reset();
+                }
+                else
+                {
+                    socketWakeConsumed = false;
+                }
             }
 
-            TimeSpan remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero)
-            {
-                break;
-            }
-
-            WaitForWake(handles, sockets, remaining);
+            Assert.Fail("Timed out waiting for the PocketSerial condition.");
         }
-
-        Assert.Fail("Timed out waiting for the PocketSerial condition.");
+        finally
+        {
+            cancelSockets.Cancel();
+            socketReady.Set();
+            socketWait?.Wait(TimeSpan.FromSeconds(1));
+        }
     }
 
     private static WaitHandle[] CollectHandles(
         IReadOnlyList<PocketSerialTestContext> contexts,
-        WaitHandle[]? signals)
+        ManualResetEventSlim[]? signals)
     {
         IEnumerable<WaitHandle> handles = contexts.Select(context => context.PostedWorkWaitHandle);
-        return signals is { Length: > 0 } ? [.. handles, .. signals] : [.. handles];
+        return signals is { Length: > 0 }
+            ? [.. handles, .. signals.Select(signal => signal.WaitHandle)]
+            : [.. handles];
     }
 
-    private static void WaitForWake(
-        WaitHandle[] handles,
-        Socket[] sockets,
-        TimeSpan remaining)
+    private static void ResetSignals(ManualResetEventSlim[]? signals)
     {
-        if (sockets.Length == 0)
-        {
-            WaitHandle.WaitAny(handles, remaining);
-            return;
-        }
-
-        if (AnySocketReadable(sockets))
+        if (signals is null)
         {
             return;
         }
 
-        using var socketReady = new ManualResetEventSlim(false);
-        var poller = new Thread(() =>
+        foreach (ManualResetEventSlim signal in signals)
         {
-            try
+            signal.Reset();
+        }
+    }
+
+    private static void WaitForSockets(
+        Socket[] sockets,
+        ManualResetEventSlim socketReady,
+        DateTime deadline,
+        CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested && DateTime.UtcNow < deadline)
             {
+                if (AnySocketReadable(sockets))
+                {
+                    socketReady.Set();
+                    return;
+                }
+
+                TimeSpan remaining = deadline - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    return;
+                }
+
                 var readable = new List<Socket>(sockets);
                 int microseconds = (int)Math.Clamp(remaining.TotalMilliseconds * 1000.0, 0, int.MaxValue);
                 Socket.Select(readable, null, null, microseconds);
             }
-            catch (SocketException)
-            {
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-            finally
-            {
-                socketReady.Set();
-            }
-        })
+        }
+        catch (SocketException)
         {
-            IsBackground = true,
-            Name = "pocketserial-test-socket-wait",
-        };
-        poller.Start();
-        WaitHandle.WaitAny([.. handles, socketReady.WaitHandle], remaining);
-        socketReady.Set();
-        _ = poller.Join(TimeSpan.FromSeconds(1));
+            socketReady.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+            socketReady.Set();
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     private static bool AnySocketReadable(Socket[] sockets)

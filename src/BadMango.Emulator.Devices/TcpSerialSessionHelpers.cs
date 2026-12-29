@@ -43,16 +43,25 @@ internal static class TcpSerialSessionHelpers
     }
 
     /// <summary>
-    /// Joins <paramref name="thread"/> for up to two seconds and clears the reference.
+    /// Returns whether <paramref name="client"/> has closed the peer socket.
     /// </summary>
-    /// <param name="thread">The worker to join.</param>
-    /// <param name="logger">Logger for a worker that does not exit promptly.</param>
-    /// <param name="warning">The warning template. It receives the thread name.</param>
-    public static void JoinThread(ref Thread? thread, ILogger logger, string warning)
+    /// <param name="client">The connected client.</param>
+    /// <returns><see langword="true"/> when the peer is closed.</returns>
+    public static bool PeerClosed(TcpClient client)
     {
-        Thread? current = thread;
-        thread = null;
-        JoinThread(current, logger, warning);
+        try
+        {
+            Socket socket = client.Client;
+            return socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0;
+        }
+        catch (SocketException)
+        {
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
     }
 
     /// <summary>

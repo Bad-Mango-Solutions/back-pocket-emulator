@@ -181,7 +181,8 @@ public sealed class TcpClientSerialTransport : ISerialTransport, ITcpSerialSessi
             sessions.CloseSession(currentSession, notifyDisconnect: false, reason: "stop");
         }
 
-        TcpSerialSessionHelpers.JoinThread(ref connectThread, logger, TcpJoinWarning);
+        TcpSerialSessionHelpers.JoinThread(connectThread, logger, TcpJoinWarning);
+        connectThread = null;
         sessions.RetireSessionWorkers();
         lifetime?.Dispose();
         lifetime = null;
@@ -340,6 +341,29 @@ public sealed class TcpClientSerialTransport : ISerialTransport, ITcpSerialSessi
             sessions.CloseSession(current, notifyDisconnect: notifySession, reason: reason);
         }
     }
+
+    /// <summary>
+    /// Joins the connect thread for up to <paramref name="timeout"/>.
+    /// </summary>
+    /// <param name="timeout">The join ceiling.</param>
+    /// <returns><see langword="true"/> when the connect thread has ended.</returns>
+    internal bool JoinConnectThread(TimeSpan timeout)
+    {
+        Thread? current = connectThread;
+        return current is null || current.Join(timeout);
+    }
+
+    /// <summary>
+    /// Gets how many times the receive worker has entered its backpressure wait.
+    /// </summary>
+    /// <returns>The wait-entry count.</returns>
+    internal int GetReceiveWaitCount() => sessions.ReceiveWaitCount;
+
+    /// <summary>
+    /// Gets the signal raised when the receive worker enters its backpressure wait.
+    /// </summary>
+    /// <returns>The wait-entered signal.</returns>
+    internal ManualResetEventSlim GetReceiveWaitSignal() => sessions.ReceiveWaitSignal;
 
     private void RequestConnect()
     {
