@@ -39,6 +39,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport
     private readonly bool notifySession;
     private readonly bool autoConnect;
     private readonly ManualResetEventSlim resumeEvent = new(false);
+    private readonly ManualResetEventSlim sessionAnnounceDone = new(true);
     private string? dialHost;
     private int dialPort;
     private int connectGeneration;
@@ -46,6 +47,10 @@ public sealed class TcpClientSerialTransport : ISerialTransport
     private TcpClient? pendingConnectClient;
     private ISerialTransportHost? host;
     private ClientSession? session;
+    private bool sessionUpPosted;
+    private bool deferredSessionDisconnect;
+    private bool flushingGuest;
+    private bool flushGuestAgain;
     private Thread? connectThread;
     private Thread? retiredReadThread;
     private Thread? retiredWriteThread;
@@ -289,6 +294,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport
         disposed = true;
         Stop();
         resumeEvent.Dispose();
+        sessionAnnounceDone.Dispose();
     }
 
     /// <summary>
@@ -579,9 +585,32 @@ public sealed class TcpClientSerialTransport : ISerialTransport
                 stripNullAfterCr,
                 stripLfAfterCr);
             session = created;
+            sessionUpPosted = false;
+            deferredSessionDisconnect = false;
+            sessionAnnounceDone.Reset();
         }
 
-        NotifyHostSessionUp();
+        try
+        {
+            NotifyHostSessionUp();
+            bool closedBeforeAnnounce;
+            lock (gate)
+            {
+                sessionUpPosted = true;
+                closedBeforeAnnounce = deferredSessionDisconnect;
+                deferredSessionDisconnect = false;
+            }
+
+            if (closedBeforeAnnounce)
+            {
+                NotifyHostDisconnect();
+            }
+        }
+        finally
+        {
+            sessionAnnounceDone.Set();
+        }
+
         logger.Information("PocketSerial TCP client connected.");
         OfferTelnetBinary(created);
 
@@ -768,37 +797,99 @@ public sealed class TcpClientSerialTransport : ISerialTransport
             return;
         }
 
-        while (true)
+        lock (gate)
         {
-            if (honorRts && !IsRtsAsserted())
+            if (flushingGuest)
             {
+                flushGuestAgain = true;
                 return;
             }
 
-            byte value;
+            flushingGuest = true;
+        }
+
+        try
+        {
+            do
+            {
+                lock (gate)
+                {
+                    flushGuestAgain = false;
+                }
+
+                while (TryPostNextGuestByte(current, currentHost))
+                {
+                    // TryPostNextGuestByte posts one accepted byte per iteration.
+                }
+            }
+            while (ShouldRetryGuestFlush(current, currentHost));
+        }
+        finally
+        {
             lock (gate)
             {
-                if (!ReferenceEquals(session, current) || current.PendingGuestBytes.Count == 0)
-                {
-                    return;
-                }
-
-                if (!currentHost.ReceiveCanAccept)
-                {
-                    return;
-                }
-
-                value = current.PendingGuestBytes.Dequeue();
+                flushingGuest = false;
             }
+        }
+    }
 
-            try
+    private bool TryPostNextGuestByte(ClientSession current, ISerialTransportHost currentHost)
+    {
+        if (honorRts && !IsRtsAsserted())
+        {
+            return false;
+        }
+
+        byte value;
+        lock (gate)
+        {
+            if (!ReferenceEquals(session, current) || current.PendingGuestBytes.Count == 0)
             {
-                currentHost.PostReceive(value);
+                return false;
             }
-            catch (ObjectDisposedException)
+
+            if (!currentHost.ReceiveCanAccept)
             {
-                return;
+                return false;
             }
+
+            value = current.PendingGuestBytes.Peek();
+        }
+
+        bool accepted;
+        try
+        {
+            accepted = currentHost.PostReceive(value);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+
+        if (!accepted)
+        {
+            return false;
+        }
+
+        lock (gate)
+        {
+            if (ReferenceEquals(session, current) && current.PendingGuestBytes.Count > 0)
+            {
+                current.PendingGuestBytes.Dequeue();
+            }
+        }
+
+        return true;
+    }
+
+    private bool ShouldRetryGuestFlush(ClientSession current, ISerialTransportHost currentHost)
+    {
+        lock (gate)
+        {
+            return flushGuestAgain
+                && ReferenceEquals(session, current)
+                && current.PendingGuestBytes.Count > 0
+                && currentHost.ReceiveCanAccept;
         }
     }
 
@@ -937,12 +1028,21 @@ public sealed class TcpClientSerialTransport : ISerialTransport
     private void CloseSession(ClientSession current, bool notifyDisconnect, string reason)
     {
         bool closed;
+        bool announceDisconnect;
+        bool waitForAnnounce;
         lock (gate)
         {
             closed = ReferenceEquals(session, current);
+            announceDisconnect = closed && sessionUpPosted && (notifyDisconnect || !notifySession);
+            waitForAnnounce = closed && !sessionUpPosted && (notifyDisconnect || !notifySession);
             if (closed)
             {
                 session = null;
+                if (waitForAnnounce)
+                {
+                    deferredSessionDisconnect = true;
+                }
+
                 retiredReadThread = current.ReadThread;
                 retiredWriteThread = current.WriteThread;
                 retiredSession = current;
@@ -966,9 +1066,13 @@ public sealed class TcpClientSerialTransport : ISerialTransport
         CloseSocket(current.Client);
         SignalResume();
         logger.Information("PocketSerial TCP client closed ({Reason}).", reason);
-        if (notifyDisconnect || !notifySession)
+        if (announceDisconnect)
         {
             NotifyHostDisconnect();
+        }
+        else if (waitForAnnounce)
+        {
+            sessionAnnounceDone.Wait();
         }
     }
 

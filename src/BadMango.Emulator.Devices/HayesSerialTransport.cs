@@ -42,6 +42,8 @@ public sealed class HayesSerialTransport : ISerialTransport
     private readonly PipeHost pipeHost;
     private readonly StringBuilder command = new();
     private readonly Queue<byte> pendingGuestBytes = new();
+    private bool flushingGuest;
+    private bool flushGuestAgain;
     private ISerialTransportHost? host;
     private Action<bool>? backpressureHandler;
     private TcpListener? listener;
@@ -408,9 +410,8 @@ public sealed class HayesSerialTransport : ISerialTransport
             return;
         }
 
-        ISerialTransportHost? currentHost = host;
-        currentHost?.ScheduleEmulatedDelay(RingCadenceMs, () => OnRingCadence(generation));
-        currentHost?.ScheduleEmulatedDelay(50, () => OnRingWatch(generation));
+        ScheduleRingDelay(RingCadenceMs, () => OnRingCadence(generation));
+        ScheduleRingDelay(50, () => OnRingWatch(generation));
     }
 
     private void OnRingCadence(int generation)
@@ -446,7 +447,19 @@ public sealed class HayesSerialTransport : ISerialTransport
             }
         }
 
-        host?.ScheduleEmulatedDelay(50, () => OnRingWatch(generation));
+        ScheduleRingDelay(50, () => OnRingWatch(generation));
+    }
+
+    private void ScheduleRingDelay(int milliseconds, Action callback)
+    {
+        try
+        {
+            host?.ScheduleEmulatedDelay(milliseconds, callback);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Teardown raced with ring cadence scheduling.
+        }
     }
 
     private bool RetireRingingCallerIfClosed()
@@ -860,27 +873,86 @@ public sealed class HayesSerialTransport : ISerialTransport
             return;
         }
 
-        while (true)
+        lock (gate)
         {
-            byte value;
-            lock (gate)
+            if (flushingGuest)
             {
-                if (pendingGuestBytes.Count == 0 || !currentHost.ReceiveCanAccept)
-                {
-                    return;
-                }
-
-                value = pendingGuestBytes.Dequeue();
-            }
-
-            try
-            {
-                currentHost.PostReceive(value);
-            }
-            catch (ObjectDisposedException)
-            {
+                flushGuestAgain = true;
                 return;
             }
+
+            flushingGuest = true;
+        }
+
+        try
+        {
+            do
+            {
+                lock (gate)
+                {
+                    flushGuestAgain = false;
+                }
+
+                while (TryPostNextGuestByte(currentHost))
+                {
+                    // TryPostNextGuestByte posts one accepted byte per iteration.
+                }
+            }
+            while (ShouldRetryGuestFlush(currentHost));
+        }
+        finally
+        {
+            lock (gate)
+            {
+                flushingGuest = false;
+            }
+        }
+    }
+
+    private bool TryPostNextGuestByte(ISerialTransportHost currentHost)
+    {
+        byte value;
+        lock (gate)
+        {
+            if (pendingGuestBytes.Count == 0 || !currentHost.ReceiveCanAccept)
+            {
+                return false;
+            }
+
+            value = pendingGuestBytes.Peek();
+        }
+
+        bool accepted;
+        try
+        {
+            accepted = currentHost.PostReceive(value);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+
+        if (!accepted)
+        {
+            return false;
+        }
+
+        lock (gate)
+        {
+            if (pendingGuestBytes.Count > 0)
+            {
+                pendingGuestBytes.Dequeue();
+            }
+        }
+
+        return true;
+    }
+
+    private bool ShouldRetryGuestFlush(ISerialTransportHost currentHost)
+    {
+        lock (gate)
+        {
+            return flushGuestAgain && pendingGuestBytes.Count > 0 && currentHost.ReceiveCanAccept;
         }
     }
 
@@ -1002,20 +1074,24 @@ public sealed class HayesSerialTransport : ISerialTransport
 
         public bool ReceiveCanAccept => owner.host?.ReceiveCanAccept ?? false;
 
-        public void PostReceive(byte value)
+        public bool PostReceive(byte value)
         {
-            if (owner.IsOnline)
+            if (!owner.IsOnline)
             {
-                owner.host?.PostReceive(value);
+                return true;
             }
+
+            return owner.host?.PostReceive(value) ?? false;
         }
 
-        public void PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false)
+        public bool PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false)
         {
-            if (owner.IsOnline)
+            if (!owner.IsOnline)
             {
-                owner.host?.PostReceive(value, parityError, framingError, breakCondition);
+                return true;
             }
+
+            return owner.host?.PostReceive(value, parityError, framingError, breakCondition) ?? false;
         }
 
         public void PostLines(SerialLineState lines)

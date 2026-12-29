@@ -79,8 +79,7 @@ public sealed class LoopbackSerialTransport : ISerialTransport
             return false;
         }
 
-        host.PostReceive(value);
-        return true;
+        return host.PostReceive(value);
     }
 
     /// <inheritdoc />

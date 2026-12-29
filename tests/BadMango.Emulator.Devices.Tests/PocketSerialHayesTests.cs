@@ -95,6 +95,22 @@ public sealed class PocketSerialHayesTests
     }
 
     /// <summary>
+    /// Verifies a one-byte receive buffer echoes each command character once and in order.
+    /// </summary>
+    [Test]
+    public void Echo_OneByteReceiveBuffer_DeliversEachByteOnce()
+    {
+        PocketSerialConfig config = HayesConfig();
+        config.ReceiveBufferBytes = 1;
+        using PocketSerialCard card = StartCard(config);
+        SendAt(card, "ATI0");
+        string text = ReadGuestText(card, "ERROR");
+        Assert.That(text, Does.StartWith("ATI0"));
+        Assert.That(text, Does.Not.Contain("AATT"));
+        Assert.That(text, Does.Not.Contain("II"));
+    }
+
+    /// <summary>
     /// Verifies echo, verbal/numeric, and quiet settings are honored.
     /// </summary>
     [Test]
@@ -365,6 +381,59 @@ public sealed class PocketSerialHayesTests
     }
 
     /// <summary>
+    /// Verifies guest transmit and Hayes connect/disconnect keep making progress together.
+    /// </summary>
+    [Test]
+    public void ConcurrentGuestTransmitAndPeerReconnect_DoesNotDeadlock()
+    {
+        PocketSerialConfig config = HayesConfig(mode: "raw");
+        config.ReceiveBufferBytes = 4;
+        using PocketSerialCard card = StartCard(config);
+        AssertGuestTransmitKeepsProgress(card, TimeSpan.FromSeconds(5), pump: null);
+    }
+
+    /// <summary>
+    /// Verifies the same guest and peer traffic keeps moving when a scheduler owns pacing.
+    /// </summary>
+    [Test]
+    public void ConcurrentGuestTransmitAndPeerReconnect_WithScheduler_DoesNotDeadlock()
+    {
+        PocketSerialConfig config = HayesConfig(mode: "raw");
+        config.ReceiveBufferBytes = 4;
+        var scheduler = new ManualScheduler();
+        var dispatcher = new QueueDispatcher();
+        using var card = new PocketSerialCard(config);
+        card.Initialize(new DispatchingContext(new FakeEventContext(scheduler), dispatcher));
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        Assert.That(BoundPort(card), Is.GreaterThan(0));
+        AssertGuestTransmitKeepsProgress(
+            card,
+            TimeSpan.FromSeconds(5),
+            () =>
+            {
+                dispatcher.Run();
+                scheduler.Advance((ulong)Math.Max(card.TransmitCyclesPerFrame, card.ReceiveCyclesPerFrame) * 4);
+                dispatcher.Run();
+                scheduler.DispatchDue();
+            });
+    }
+
+    /// <summary>
+    /// Verifies disposing a ringing modem does not crash the accept thread.
+    /// </summary>
+    [Test]
+    public void Dispose_WhileRinging_DoesNotThrowOnTheAcceptThread()
+    {
+        PocketSerialCard card = StartCard(HayesConfig(mode: "raw"));
+        DisableEcho(card);
+        using var caller = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
+        caller.Connect("127.0.0.1", BoundPort(card));
+        Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
+        Assert.DoesNotThrow(card.Dispose);
+        Thread.Sleep(100);
+    }
+
+    /// <summary>
     /// Verifies emulated delay scheduling waits for the cycle boundary.
     /// </summary>
     [Test]
@@ -403,6 +472,105 @@ public sealed class PocketSerialHayesTests
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         Assert.That(BoundPort(card), Is.GreaterThan(0));
         return card;
+    }
+
+    private static void AssertGuestTransmitKeepsProgress(PocketSerialCard card, TimeSpan timeout, Action? pump)
+    {
+        int port = BoundPort(card);
+        using var stop = new CancellationTokenSource();
+        int iterations = 0;
+        int echoes = 0;
+        Exception? guestError = null;
+        var guest = new Thread(() =>
+        {
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    card.Acia.WriteData((byte)'A', sideEffectFree: false);
+                    pump?.Invoke();
+                    card.Acia.WriteData(0x0D, sideEffectFree: false);
+                    pump?.Invoke();
+                    DateTime drainUntil = DateTime.UtcNow + TimeSpan.FromMilliseconds(50);
+                    while (DateTime.UtcNow < drainUntil)
+                    {
+                        pump?.Invoke();
+                        if ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) == 0)
+                        {
+                            Thread.Sleep(1);
+                            continue;
+                        }
+
+                        card.Acia.ReadData(sideEffectFree: false);
+                        Interlocked.Increment(ref echoes);
+                    }
+
+                    Interlocked.Increment(ref iterations);
+                }
+            }
+            catch (Exception ex)
+            {
+                guestError = ex;
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "pocketserial-guest-tx",
+        };
+
+        var peer = new Thread(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    using var client = new TcpClient { NoDelay = true };
+                    using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                    connect.CancelAfter(TimeSpan.FromMilliseconds(250));
+                    client.ConnectAsync(IPAddress.Loopback, port, connect.Token).GetAwaiter().GetResult();
+                }
+                catch (Exception ex) when (ex is SocketException or OperationCanceledException or ObjectDisposedException)
+                {
+                    // The listener can refuse or delay a reconnect while the previous caller is tearing down.
+                }
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "pocketserial-hayes-peer",
+        };
+
+        guest.Start();
+        peer.Start();
+        DateTime deadline = DateTime.UtcNow + timeout;
+        int last = 0;
+        DateTime lastProgress = DateTime.UtcNow;
+        while (DateTime.UtcNow < deadline)
+        {
+            int current = Volatile.Read(ref iterations);
+            if (current > last)
+            {
+                last = current;
+                lastProgress = DateTime.UtcNow;
+            }
+            else if (DateTime.UtcNow - lastProgress > TimeSpan.FromSeconds(2) && last > 0)
+            {
+                break;
+            }
+
+            Thread.Sleep(20);
+        }
+
+        stop.Cancel();
+        Assert.That(guest.Join(TimeSpan.FromSeconds(2)), Is.True, "The guest transmit loop did not stop.");
+        Assert.That(peer.Join(TimeSpan.FromSeconds(2)), Is.True, "The Hayes peer loop did not stop.");
+        Assert.That(guestError, Is.Null);
+        Assert.That(last, Is.GreaterThan(10), "The guest transmit loop stopped making progress.");
+        Assert.That(Volatile.Read(ref echoes), Is.GreaterThan(10), "The guest stopped receiving Hayes echo bytes.");
+        Assert.That(
+            DateTime.UtcNow - lastProgress,
+            Is.LessThan(TimeSpan.FromSeconds(2)),
+            "The guest transmit loop stalled before the timeout.");
     }
 
     private static int BoundPort(PocketSerialCard card)

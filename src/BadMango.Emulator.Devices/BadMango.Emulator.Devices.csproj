@@ -18,6 +18,7 @@
     <PackageReference Include="OpenTK.Audio.OpenAL" />
     <PackageReference Include="Serilog" />
     <PackageReference Include="Silk.NET.OpenAL.Soft.Native" />
+    <PackageReference Include="System.IO.Ports" />
   </ItemGroup>
 
   <ItemGroup>

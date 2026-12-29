@@ -631,7 +631,8 @@ Omitted keys use those defaults: communications mode, interrupts on, RS-232C DCD
 | `transport.honorRts` | true | Guest RTS drop pauses inbound data |
 | `transport.listenPort` | 6502 | Hayes inbound listen port. Required for `hayes` |
 | `transport.dialTargets` | omitted | Named Hayes dial targets. Each value is a `host:port` string |
-| `transport.path` | omitted | Host serial device or PTY path. Required for `host-serial` |
+| `transport.path` | omitted | Host serial device or PTY path. Required for `host-serial`. `auto` creates a PTY on Linux and macOS; Windows opens existing paths only |
+| `transport.hostBaud` | omitted | Optional host baud that pins an existing serial device. Framing still follows the guest ACIA |
 
 `PocketSerialCard.FromProfileConfig` accepts every schema-valid config. A null, non-object, or unreadable config keeps the defaults. An invalid value logs a warning and falls back to the matching default.
 

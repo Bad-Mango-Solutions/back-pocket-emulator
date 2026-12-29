@@ -605,13 +605,13 @@ public interface ISerialTransport : IDisposable
 
 public interface ISerialTransportHost
 {
-    void PostReceive(byte value);
+    bool PostReceive(byte value);
 
     void PostLines(SerialLineState lines);
 }
 ```
 
-`ISerialTransportHost.PostReceive` and `PostLines` are thread-safe. They enqueue and `IMachineDispatcher.Post` a drain. The drain schedules `ScheduledEventKind.DeferredWork` that applies the queue on the machine thread, then the ACIA receive timer clocks bytes at baud rate. Transport I/O never touches the scheduler, the signal bus, or ACIA registers from a host thread.
+`ISerialTransportHost.PostReceive` returns `true` when the byte was queued and `false` when the receive FIFO is full. A transport that sees `false` must keep the byte and retry after `ReceiveBackpressureChanged` reports that the card can accept again. `PostReceive` and `PostLines` are thread-safe. They enqueue and `IMachineDispatcher.Post` a drain. The drain schedules `ScheduledEventKind.DeferredWork` that applies the queue on the machine thread, then the ACIA receive timer clocks bytes at baud rate. Transport I/O never touches the scheduler, the signal bus, or ACIA registers from a host thread.
 
 `Start` receives the host. `Stop` runs on machine teardown and drops listeners, sockets, and threads. `IDisposable` is idempotent.
 
@@ -720,7 +720,11 @@ ProLine 3.0 as observed has NoModem 3.1 installed, which does not send Hayes AT 
 
 #### Host serial port or PTY (`host-serial`)
 
-Optional. Specified here so a later story can implement it without changing the card. `config.transport.path` names a host serial device or PTY. Bytes and modem-side modem-control lines map 1:1 where the host API exposes them. If the host cannot report DSR/DCD/CTS/RI, the transport applies `follow-session` using "port open" as the session. Default cable `straight-modem`. Tests that need a real port or PTY are `[Explicit]`.
+Optional host bridge. `config.transport.path` names a host serial device or an existing PTY slave on every desktop platform, for example `/dev/ttyUSB0`, `/dev/cu.usbserial`, `COM3`, or one side of a pair created by another tool. On Linux and macOS, `path` `auto` creates a new raw PTY pair, keeps the master, and reports the slave path in the log and in `serial status`. The pair stays alive while no peer is attached and when a peer closes and reopens the slave. On Windows and any other platform without POSIX PTY support, `auto` is not offered: configuring it logs a clear error naming the platform and the card behaves as disconnected. `HostSerialSupport.Query` reports existing-path support everywhere the transport can run, and created-PTY support only on Linux and macOS, so a later port picker can offer both options on macOS and Linux and only existing paths on Windows.
+
+Bytes pass unchanged. The transport does not apply telnet framing or the TCP CR filters. An existing serial device follows the guest ACIA baud, data bits, parity, and stop bits when the port opens and whenever the guest changes them. Optional `config.transport.hostBaud` pins the host baud; other framing still follows the guest. If the device rejects a setting, the transport logs the failure and keeps the last accepted settings. A created PTY does not track baud or framing.
+
+Where the host reports DSR, DCD, CTS, and RI, those inputs map 1:1 through `PostLines`, and guest DTR and RTS drive the host. `null-modem` takes far-end DTR and RTS stand-ins from the reported DSR and CTS (§6.5). If RI alone cannot be read, RI stays deasserted and the other reported lines still map. Hardware-reported lines remain the source of truth after a card reset and after `serial release-lines`. When the host cannot report those lines, including every PTY, the transport applies `follow-session` with "port open" as the session. Guest DTR drop does not close the host port. In fallback mode, deasserted guest RTS pauses host reads when `honorRts` is on. The host uses no hardware or software flow control. Default cable `straight-modem`. Default line policy `follow-session`. If the path cannot be opened, the platform is unsupported, or the device is removed, the transport logs a clear error and leaves the card disconnected. Tests that need a real port or PTY are `[Explicit]`.
 
 #### Printer sink (`printer-sink`)
 
@@ -731,10 +735,10 @@ Serial printer path for epic #449. Bytes the guest transmits are appended to `IP
 | Guest action | Transport effect |
 | --- | --- |
 | DTR asserted | Session may start or continue. Hayes may accept commands |
-| DTR dropped | If `dtrHangup`, `tcp-listener`, `tcp-client`, and `hayes` close the session and apply the disconnect line change. `loopback` with `crossLines` deasserts DSR and DCD |
-| RTS asserted | Peer may send. Listener resumes socket reads |
-| RTS dropped | If `honorRts`, listener pauses socket reads and pauses new receive frames from the FIFO. Loopback with `null-modem` deasserts CTS. `proline-ssc` does not drop modem CTS for this pause |
-| Break | Transport `SetBreak`. TCP transports ignore break. Hayes may treat a long break as a modem break; that is optional |
+| DTR dropped | If `dtrHangup`, `tcp-listener`, `tcp-client`, and `hayes` close the session and apply the disconnect line change. `loopback` with `crossLines` deasserts DSR and DCD. `host-serial` drives host DTR low and keeps the port open |
+| RTS asserted | Peer may send. Listener resumes socket reads. `host-serial` drives host RTS |
+| RTS dropped | If `honorRts`, listener pauses socket reads and pauses new receive frames from the FIFO. Loopback with `null-modem` deasserts CTS. `proline-ssc` does not drop modem CTS for this pause. `host-serial` drives host RTS low; in fallback mode with `honorRts`, host reads pause |
+| Break | Transport `SetBreak`. TCP transports ignore break. Hayes may treat a long break as a modem break; that is optional. `host-serial` drives host break where the port supports it |
 
 ## 10. Telnet and CR filtering
 
@@ -848,6 +852,27 @@ Hayes example for slot 2:
 }
 ```
 
+Host serial example for slot 2, existing path:
+
+```json
+{
+  "slot": 2,
+  "type": "pocketserial",
+  "config": {
+    "jumper": "modem",
+    "cable": "straight-modem",
+    "transport": {
+      "kind": "host-serial",
+      "path": "/dev/ttyUSB0",
+      "hostBaud": 9600,
+      "honorRts": true
+    }
+  }
+}
+```
+
+On Linux and macOS, `"path": "auto"` creates a PTY and `serial status` reports the slave path. Windows opens existing paths only.
+
 No ProLine-specific profile is required. Checked-in Pocket2e profiles are not changed by this design. Slot 2 is empty on current Pocket2e profiles so a serial card can be added later. For `tcp-listener`, `tcp-client`, and `hayes`, an omitted `transport.mode` defaults to `telnet`.
 
 Schema work, owned by an implementation story:
@@ -868,7 +893,7 @@ Debug commands may inspect internals the guest path does not expose, as memory-b
 
 | Command | Result |
 | --- | --- |
-| `serial status [slot]` | Slot, ACIA data/status/command/control registers, baud and framing (transmit and receive rates, data bits, parity, stop bits), IRQ flag, IRQ source asserted or not, SW1/SW2, jumper, cable, firmware mode, transport kind, line policy, transmit rate, receive rate |
+| `serial status [slot]` | Slot, ACIA data/status/command/control registers, baud and framing (transmit and receive rates, data bits, parity, stop bits), IRQ flag, IRQ source asserted or not, SW1/SW2, jumper, cable, firmware mode, transport kind, line policy, transmit rate, receive rate. `host-serial` also reports the host path or created PTY slave path and whether the port is open |
 | `serial lines [slot]` | Modem-side DSR, DCD, CTS, RI; card DB-25 DSR, DCD, CTS; 6551 DSR, DCD, CTS; DTR, RTS, break; plus the active-low status bits the guest would read |
 | `serial buffers [slot]` | Receive FIFO count and a hex dump, transmit holding/shifter state, overrun count |
 | `serial inject [slot] <bytes>` | Push received bytes into the FIFO as the transport would |
@@ -992,3 +1017,4 @@ Suggested order: revised #969 with interrupt delivery, DIP/firmware, and pacing;
 | 1.1 | 2026-12-27 | Cable wiring layer, ProLine 3.0 cable, SY6551 parity and independent RX clock, SW2-6 IRQ output gate, receive-shifter overrun, RTS FIFO pause, Hayes command-mode receive on `proline-ssc` |
 | 1.2 | 2026-12-28 | Telnet `TRANSMIT-BINARY` offer and accept with RFC 1143 Q-method, CR-filter bypass while inbound binary is active, omitted `transport.mode` defaults to `telnet`, `stripNullAfterCr` default applies to `tcp-client` and `hayes` as well as `tcp-listener` |
 | 1.3 | 2026-12-28 | §12 `serial status` names the concrete ACIA register state (control, command, status, baud/framing, line state) in place of the undefined “programmed shadows” phrase |
+| 1.4 | 2026-12-29 | §9.4, §9.5, §11, and §12 describe the optional `host-serial` bridge: existing paths, `auto` PTY creation on Linux and macOS, `hostBaud`, line mapping, and status reporting |

@@ -205,6 +205,29 @@ public sealed class PocketSerialTcpClientTests
             Is.EqualTo(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 }));
     }
 
+    /// <summary>
+    /// Verifies concurrent guest reads and transport posts keep every received byte.
+    /// </summary>
+    [Test]
+    public void ConcurrentGuestReads_KeepEveryPostedByte()
+    {
+        using var server = StartServer(out int port);
+        PocketSerialConfig config = ClientConfig(port, "raw");
+        config.ReceiveBufferBytes = 8;
+        using PocketSerialCard card = StartCard(config);
+        using TcpClient peer = Accept(server);
+        WaitUntil(() => card.ModemDcdAsserted);
+
+        byte[] expected = new byte[64];
+        for (int i = 0; i < expected.Length; i++)
+        {
+            expected[i] = (byte)(i + 1);
+        }
+
+        WriteAll(peer.GetStream(), expected);
+        Assert.That(ReadGuestBytes(card, expected.Length), Is.EqualTo(expected));
+    }
+
     private static TcpListener StartServer(out int port)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

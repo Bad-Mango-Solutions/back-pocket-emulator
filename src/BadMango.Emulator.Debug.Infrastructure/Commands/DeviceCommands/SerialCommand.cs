@@ -12,6 +12,7 @@ using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Devices;
+using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
 /// Inspects and drives PocketSerial cards from the debugger.
@@ -357,7 +358,9 @@ public sealed class SerialCommand : CommandHandlerBase, ICommandHelp
             card.Cable,
             card.FirmwareMode,
             card.Transport.Kind,
-            card.ResolvedLinePolicy);
+            card.ResolvedLinePolicy,
+            card.Transport is ISerialHostStatus hostStatus ? hostStatus.HostPath : null,
+            card.Transport is ISerialHostStatus connectedStatus ? connectedStatus.HostConnected : null);
 
     private static SerialCardLinesPayload CaptureLines(int slot, PocketSerialCard card)
     {
@@ -451,6 +454,17 @@ public sealed class SerialCommand : CommandHandlerBase, ICommandHelp
             text.AppendLine();
             text.Append(CultureInfo.InvariantCulture, $"  Policy:   {card.LinePolicy}");
             text.AppendLine();
+            if (!string.IsNullOrWhiteSpace(card.HostPath))
+            {
+                text.Append(CultureInfo.InvariantCulture, $"  Host path: {card.HostPath}");
+                text.AppendLine();
+            }
+
+            if (card.HostConnected is bool connected)
+            {
+                text.Append(CultureInfo.InvariantCulture, $"  Host:     {(connected ? "open" : "disconnected")}");
+                text.AppendLine();
+            }
         }
 
         return text.ToString();

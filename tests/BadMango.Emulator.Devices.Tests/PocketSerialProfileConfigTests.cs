@@ -163,6 +163,9 @@ public sealed class PocketSerialProfileConfigTests
             Assert.That(client.Config.Transport.Port, Is.EqualTo(6502));
             Assert.That(client.Config.Cable, Is.EqualTo("proline-ssc"));
             Assert.That(serial.Config.Transport.Path, Is.EqualTo("/tmp/pocketserial"));
+            Assert.That(serial.Transport.Kind, Is.EqualTo("host-serial"));
+            Assert.That(serial.Cable, Is.EqualTo("straight-modem"));
+            Assert.That(serial.ResolvedLinePolicy, Is.EqualTo("follow-session"));
             Assert.That(printer.Config.Transport.Kind, Is.EqualTo("printer-sink"));
             Assert.That(rom.Config.Firmware, Is.EqualTo("user-rom"));
             Assert.That(rom.Config.Rom, Is.EqualTo("user-slot"));
