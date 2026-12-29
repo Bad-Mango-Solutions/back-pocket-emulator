@@ -182,9 +182,9 @@ public sealed class PocketSerialTcpClientTests
         using TcpClient peer = PocketSerialTestHelpers.Accept(live!, server);
         card.Acia.WriteCommand(0x01, sideEffectFree: false);
         var transport = (TcpClientSerialTransport)card.Transport;
-        int waits = transport.GetReceiveWaitCount();
         PocketSerialTestHelpers.WriteAll(peer.GetStream(), [0x55, 0x56]);
-        PocketSerialLiveCard.WaitUntil(() => transport.GetReceiveWaitCount() > waits, session, signals: [transport.GetReceiveWaitSignal()]);
+        int pauses = transport.GetReadPauseCount();
+        PocketSerialLiveCard.WaitUntil(() => transport.GetReadPauseCount() >= pauses + 2, session, signals: [transport.GetReadPauseSignal()]);
         session.Context.Pump();
 
         Assert.Multiple(() =>

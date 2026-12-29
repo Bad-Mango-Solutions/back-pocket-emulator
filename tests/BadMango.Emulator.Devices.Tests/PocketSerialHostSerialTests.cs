@@ -279,9 +279,9 @@ public sealed class PocketSerialHostSerialTests
         card.Acia.WriteControl(0x1E, sideEffectFree: false);
         card.Acia.WriteCommand(0x01, sideEffectFree: false);
         var transport = (HostSerialSerialTransport)card.Transport;
-        int waits = transport.GetReceiveWaitCount();
         port.EnqueueInbound(0x55);
-        PocketSerialLiveCard.WaitUntil(() => transport.GetReceiveWaitCount() > waits, session, signals: [transport.GetReceiveWaitSignal()]);
+        int pauses = transport.GetReadPauseCount();
+        PocketSerialLiveCard.WaitUntil(() => transport.GetReadPauseCount() >= pauses + 2, session, signals: [transport.GetReadPauseSignal()]);
         session.Context.Pump();
         Assert.That(card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
 

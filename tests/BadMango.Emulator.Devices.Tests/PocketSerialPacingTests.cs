@@ -121,7 +121,7 @@ public sealed class PocketSerialPacingTests
     public void Transmit_TdreSetsOnShifterLoad_ByteDeliveredAfterFrame()
     {
         using var harness = PacingHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.CaptureTransmittedBytes = true;
         harness.Card.Acia.WriteData(0x41, sideEffectFree: false);
 
@@ -151,7 +151,7 @@ public sealed class PocketSerialPacingTests
     public void Receive_RdrfSetsAfterFrameClock()
     {
         using var harness = PacingHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.PostReceive(0x5A);
         harness.Pump();
 
@@ -179,7 +179,7 @@ public sealed class PocketSerialPacingTests
     public void Receive_TwoQueuedBytesWithoutRead_SetsOverrun()
     {
         using var harness = PacingHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.PostReceive(0x11);
         harness.Card.PostReceive(0x22);
         harness.Pump();
@@ -208,7 +208,7 @@ public sealed class PocketSerialPacingTests
     public void HonorRts_DeassertPausesNewFrames_InFlightFinishes_ReassertResumes()
     {
         using var harness = PacingHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.PostReceive(0x31);
         harness.Card.PostReceive(0x32);
         harness.Pump();
@@ -271,7 +271,7 @@ public sealed class PocketSerialPacingTests
         harness.Card.PostReceive(0x03);
         Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(2));
 
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Pump();
         harness.AdvanceReceive();
         harness.Card.Acia.ReadData(sideEffectFree: false);
@@ -287,7 +287,7 @@ public sealed class PocketSerialPacingTests
         var config = LocalReadyConfig();
         config.ReceiveBufferBytes = 1;
         using var harness = PacingHarness.Create(config);
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         var changes = new List<bool>();
         harness.Card.ReceiveBackpressureChanged += changes.Add;
 
@@ -314,7 +314,7 @@ public sealed class PocketSerialPacingTests
         var config = LocalReadyConfig();
         config.ReceiveBufferBytes = 1;
         using var harness = PacingHarness.Create(config);
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         var received = new List<byte>();
         bool enqueued = false;
         harness.Card.ReceiveBackpressureChanged += canAccept =>
@@ -356,7 +356,7 @@ public sealed class PocketSerialPacingTests
         var config = LocalReadyConfig();
         config.ReceiveBufferBytes = 1;
         using var harness = PacingHarness.Create(config);
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         var changes = new List<bool>();
         harness.Card.ReceiveBackpressureChanged += changes.Add;
 
@@ -384,7 +384,7 @@ public sealed class PocketSerialPacingTests
         harness.Pump();
         Assert.That(changes, Is.EqualTo(new[] { false }));
 
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Pump();
         harness.AdvanceReceive();
         Assert.That(changes, Is.EqualTo(new[] { false, true }));
@@ -450,7 +450,7 @@ public sealed class PocketSerialPacingTests
     public void PausedMachine_HostPostsFillFifo_WithoutClockingAcia()
     {
         using var harness = PacingHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.PostReceive(0x41);
         harness.Card.PostReceive(0x42);
 
@@ -469,7 +469,7 @@ public sealed class PocketSerialPacingTests
     public void ControlWrite_ReschedulesUnfinishedTransmitFromCurrentCycle()
     {
         using var harness = PacingHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.CaptureTransmittedBytes = true;
         harness.Card.Acia.WriteControl(0x1E, sideEffectFree: false);
         harness.Card.Acia.WriteData(0x55, sideEffectFree: false);
@@ -492,7 +492,7 @@ public sealed class PocketSerialPacingTests
     {
         var factory = new RejectOnceFactory();
         using var harness = PacingHarness.Create(LocalReadyConfig(), factory);
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.Acia.WriteData(0x77, sideEffectFree: false);
         harness.AdvanceTransmit();
 
@@ -514,7 +514,7 @@ public sealed class PocketSerialPacingTests
     public void CarrierLoss_DoesNotStartNewReceiveFrame()
     {
         using var harness = PacingHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.SetLineInputs(cts: true, dsr: true, dcd: false);
         harness.Card.PostReceive(0x61);
         harness.Pump();
@@ -534,7 +534,7 @@ public sealed class PocketSerialPacingTests
     public void Transmit_XonAndXoff_AreOrdinaryDataBytes()
     {
         using var harness = PacingHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.CaptureTransmittedBytes = true;
         harness.Card.Acia.WriteData(0x11, sideEffectFree: false);
         harness.AdvanceTransmit();
@@ -552,8 +552,8 @@ public sealed class PocketSerialPacingTests
     {
         using var first = PacingHarness.Create(externalBaud: 9600);
         using var second = PacingHarness.Create(externalBaud: 19200);
-        first.EnablePort();
-        second.EnablePort();
+        PocketSerialTestHelpers.EnablePort(first.Card);
+        PocketSerialTestHelpers.EnablePort(second.Card);
         first.Card.Acia.WriteControl(0x0E, sideEffectFree: false);
         second.Card.Acia.WriteControl(0x0E, sideEffectFree: false);
 
@@ -605,7 +605,7 @@ public sealed class PocketSerialPacingTests
             Loopback = new PocketSerialConfig.PocketSerialLoopbackConfig { CrossLines = false },
         };
         using var harness = PacingHarness.Create(config);
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.SetLineInputs(cts: true, dsr: true, dcd: false);
         harness.Card.PostReceive(0x01);
         harness.Pump();
@@ -688,7 +688,7 @@ public sealed class PocketSerialPacingTests
         var config = LocalReadyConfig();
         config.ReceiveBufferBytes = 4;
         using var harness = PacingHarness.Create(config);
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         bool? last = null;
         harness.Card.ReceiveBackpressureChanged += canAccept => last = canAccept;
 
@@ -720,7 +720,7 @@ public sealed class PocketSerialPacingTests
     private static ulong ObserveReceiveCycle(bool jump)
     {
         using var harness = PacingHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.PostReceive(0x7E);
         harness.Pump();
         if (jump)
@@ -768,12 +768,6 @@ public sealed class PocketSerialPacingTests
             var card = new PocketSerialCard(config, logger: null, factory, CpuClockHz);
             context.Attach(card);
             return new PacingHarness(card, context);
-        }
-
-        public void EnablePort()
-        {
-            Card.Acia.WriteControl(0x1E, sideEffectFree: false);
-            Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         }
 
         public void Pump() => context.Pump();

@@ -401,6 +401,7 @@ internal sealed class TcpSerialSession
                 return true;
             }
 
+            manager.RecordReadPause();
             manager.WaitForSignal(token);
         }
 

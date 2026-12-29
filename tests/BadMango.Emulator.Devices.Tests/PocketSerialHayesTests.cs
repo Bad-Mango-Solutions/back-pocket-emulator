@@ -585,38 +585,25 @@ public sealed class PocketSerialHayesTests
 
     private void DisableEcho(PocketSerialCard card)
     {
-        SendAt(card, "ATE0");
-        ReadGuestText(card, "OK");
+        PocketSerialTestHelpers.DisableEcho(
+            live!,
+            () => ReadGuestText(card, "OK"),
+            pumpLive: true,
+            commandEchoEnabled,
+            () => DrainOneEcho(card));
+        PocketSerialTestHelpers.UpdateCommandEcho("ATE0", ref commandEchoEnabled);
     }
 
     private void SendAt(PocketSerialCard card, string command, bool? drainEcho = null)
     {
-        bool waitForEcho = drainEcho ?? commandEchoEnabled;
-        foreach (char ch in command)
-        {
-            PocketSerialTestHelpers.WriteGuestByte(live!, (byte)ch, pumpLive: true);
-            if (waitForEcho)
-            {
-                DrainOneEcho(card);
-            }
-        }
-
-        PocketSerialTestHelpers.WriteGuestByte(live!, 0x0D, pumpLive: true);
-        if (waitForEcho)
-        {
-            DrainOneEcho(card);
-        }
-
-        if (command.Contains("ATE0", StringComparison.OrdinalIgnoreCase))
-        {
-            commandEchoEnabled = false;
-        }
-
-        if (command.Contains("ATE1", StringComparison.OrdinalIgnoreCase)
-            || command.Equals("ATZ", StringComparison.OrdinalIgnoreCase))
-        {
-            commandEchoEnabled = true;
-        }
+        PocketSerialTestHelpers.SendAt(
+            live!,
+            command,
+            pumpLive: true,
+            commandEchoEnabled,
+            drainEcho,
+            () => DrainOneEcho(card));
+        PocketSerialTestHelpers.UpdateCommandEcho(command, ref commandEchoEnabled);
     }
 
     private void DrainOneEcho(PocketSerialCard card)

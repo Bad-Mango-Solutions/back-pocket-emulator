@@ -354,16 +354,16 @@ public sealed class TcpClientSerialTransport : ISerialTransport, ITcpSerialSessi
     }
 
     /// <summary>
-    /// Gets how many times the receive worker has entered its backpressure wait.
+    /// Gets how many times the receive worker has recorded a read pause.
     /// </summary>
-    /// <returns>The wait-entry count.</returns>
-    internal int GetReceiveWaitCount() => sessions.ReceiveWaitCount;
+    /// <returns>The read-pause count.</returns>
+    internal int GetReadPauseCount() => sessions.ReadPauseCount;
 
     /// <summary>
-    /// Gets the signal raised when the receive worker enters its backpressure wait.
+    /// Gets the signal raised when the receive worker records a read pause.
     /// </summary>
-    /// <returns>The wait-entered signal.</returns>
-    internal ManualResetEventSlim GetReceiveWaitSignal() => sessions.ReceiveWaitSignal;
+    /// <returns>The read-pause signal.</returns>
+    internal ManualResetEventSlim GetReadPauseSignal() => sessions.ReadPauseSignal;
 
     private void RequestConnect()
     {

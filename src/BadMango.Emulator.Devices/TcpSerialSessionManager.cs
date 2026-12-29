@@ -119,19 +119,14 @@ internal sealed class TcpSerialSessionManager
     public TcpSerialSession? Session => session;
 
     /// <summary>
-    /// Gets how many times the receive worker has entered its backpressure wait.
+    /// Gets how many times the receive worker has recorded a read pause.
     /// </summary>
-    public int ReceiveWaitCount => receiveBackpressure.WaitCount;
+    public int ReadPauseCount => receiveBackpressure.ReadPauseCount;
 
     /// <summary>
-    /// Gets the handle signaled when the receive worker enters its backpressure wait.
+    /// Gets the signal raised when the receive worker records a read pause.
     /// </summary>
-    public ManualResetEventSlim ReceiveWaitSignal => receiveBackpressure.WaitEntered;
-
-    /// <summary>
-    /// Clears the receive-wait signal before a test re-checks <see cref="ReceiveWaitCount"/>.
-    /// </summary>
-    public void ResetReceiveWaitSignal() => receiveBackpressure.ResetWaitEntered();
+    public ManualResetEventSlim ReadPauseSignal => receiveBackpressure.ReadPauseSignal;
 
     /// <summary>
     /// Subscribes to card receive backpressure and wakes session workers when space opens.
@@ -413,6 +408,11 @@ internal sealed class TcpSerialSessionManager
     /// </summary>
     /// <param name="token">The wait cancellation token.</param>
     public void WaitForSignal(CancellationToken token) => receiveBackpressure.Wait(token);
+
+    /// <summary>
+    /// Records that the read loop is about to wait because it cannot read.
+    /// </summary>
+    public void RecordReadPause() => receiveBackpressure.RecordReadPause();
 
     /// <summary>
     /// Disposes the resume and announce wait handles.

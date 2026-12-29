@@ -134,9 +134,9 @@ internal sealed class PocketSerialLiveCard : IDisposable
     {
         ArgumentNullException.ThrowIfNull(condition);
         DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
-        using var socketReady = new ManualResetEventSlim(false);
-        using var cancelSockets = new CancellationTokenSource();
-        Task? socketWait = sockets.Length == 0
+        ManualResetEventSlim? socketReady = sockets.Length == 0 ? null : new ManualResetEventSlim(false);
+        CancellationTokenSource? cancelSockets = sockets.Length == 0 ? null : new CancellationTokenSource();
+        Task? socketWait = socketReady is null || cancelSockets is null
             ? null
             : Task.Run(() => WaitForSockets(sockets, socketReady, deadline, cancelSockets.Token));
         bool socketWakeConsumed = false;
@@ -158,13 +158,13 @@ internal sealed class PocketSerialLiveCard : IDisposable
                 }
 
                 WaitHandle[] handles = CollectHandles(contexts, signals);
-                if (sockets.Length > 0 && !socketWakeConsumed)
+                if (socketReady is not null && !socketWakeConsumed)
                 {
                     handles = [.. handles, socketReady.WaitHandle];
                 }
 
                 WaitHandle.WaitAny(handles, remaining);
-                if (sockets.Length > 0 && socketReady.IsSet)
+                if (socketReady is not null && socketReady.IsSet)
                 {
                     socketWakeConsumed = true;
                     socketReady.Reset();
@@ -179,9 +179,10 @@ internal sealed class PocketSerialLiveCard : IDisposable
         }
         finally
         {
-            cancelSockets.Cancel();
-            socketReady.Set();
-            socketWait?.Wait(TimeSpan.FromSeconds(1));
+            cancelSockets?.Cancel();
+            socketWait?.Wait();
+            socketReady?.Dispose();
+            cancelSockets?.Dispose();
         }
     }
 
@@ -231,7 +232,10 @@ internal sealed class PocketSerialLiveCard : IDisposable
                 }
 
                 var readable = new List<Socket>(sockets);
-                int microseconds = (int)Math.Clamp(remaining.TotalMilliseconds * 1000.0, 0, int.MaxValue);
+                int microseconds = (int)Math.Clamp(
+                    Math.Min(remaining.TotalMilliseconds, 100.0) * 1000.0,
+                    0,
+                    int.MaxValue);
                 Socket.Select(readable, null, null, microseconds);
             }
         }

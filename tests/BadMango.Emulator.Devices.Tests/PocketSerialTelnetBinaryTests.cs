@@ -176,7 +176,7 @@ public sealed class PocketSerialTelnetBinaryTests
         }
 
         PocketSerialLiveCard.WaitUntil(() => !((TcpListenerSerialTransport)card.Transport).HasClient, live!);
-        DrainUntilClosed(client);
+        PocketSerialTestHelpers.DrainUntilClosed(client);
     }
 
     /// <summary>
@@ -345,20 +345,10 @@ public sealed class PocketSerialTelnetBinaryTests
         => ((HayesSerialTransport)card.Transport).BoundListenPort;
 
     private void DisableEcho(PocketSerialCard card)
-    {
-        SendAt(card, "ATE0");
-        ReadGuestText(card, "OK");
-    }
+        => PocketSerialTestHelpers.DisableEcho(live!, () => ReadGuestText(card, "OK"));
 
     private void SendAt(PocketSerialCard card, string command)
-    {
-        foreach (char ch in command)
-        {
-            PocketSerialTestHelpers.WriteGuestByte(live!, (byte)ch);
-        }
-
-        PocketSerialTestHelpers.WriteGuestByte(live!, 0x0D);
-    }
+        => PocketSerialTestHelpers.SendAt(live!, command);
 
     private string ReadGuestText(PocketSerialCard card, string token)
     {
@@ -377,30 +367,6 @@ public sealed class PocketSerialTelnetBinaryTests
             },
             live!);
         return builder.ToString();
-    }
-
-    private void DrainUntilClosed(TcpClient client)
-    {
-        client.ReceiveTimeout = 2000;
-        NetworkStream stream = client.GetStream();
-        byte[] buffer = new byte[1024];
-        try
-        {
-            while (stream.Read(buffer, 0, buffer.Length) > 0)
-            {
-                // Drain leftover negotiation replies until the closed peer returns EOF.
-            }
-        }
-        catch (IOException ex) when (ex.InnerException is SocketException socket
-            && socket.SocketErrorCode is SocketError.ConnectionReset
-                or SocketError.ConnectionAborted
-                or SocketError.Shutdown
-                or SocketError.Disconnecting
-                or SocketError.OperationAborted
-                or SocketError.NetworkReset)
-        {
-            Assert.That(ex.InnerException, Is.InstanceOf<SocketException>());
-        }
     }
 
     private PocketSerialConfig ListenerConfig(

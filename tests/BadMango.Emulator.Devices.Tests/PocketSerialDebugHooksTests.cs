@@ -24,7 +24,7 @@ public sealed class PocketSerialDebugHooksTests
     public void EnqueueReceivedByte_WaitsForReceiveFrame()
     {
         using var harness = DebugHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
 
         Assert.That(harness.Card.EnqueueReceivedByte(0x5A), Is.True);
         harness.Pump();
@@ -51,7 +51,7 @@ public sealed class PocketSerialDebugHooksTests
     public void EnqueueReceivedByte_TwoBytesWithoutRead_SetsOverrun()
     {
         using var harness = DebugHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.EnqueueReceivedByte(0x11);
         harness.Card.EnqueueReceivedByte(0x22);
         harness.Pump();
@@ -95,7 +95,7 @@ public sealed class PocketSerialDebugHooksTests
     public void EnqueueReceivedByte_PreservesPendingTransportOrder()
     {
         using var harness = DebugHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.PostReceive(0x41);
         Assert.That(harness.Card.SnapshotReceiveFifo(), Is.EqualTo(new byte[] { 0x41 }));
 
@@ -139,7 +139,7 @@ public sealed class PocketSerialDebugHooksTests
     public void TransmitState_ExposesHoldingAndShifterBytes()
     {
         using var harness = DebugHarness.Create();
-        harness.EnablePort();
+        PocketSerialTestHelpers.EnablePort(harness.Card);
         harness.Card.Acia.WriteData(0x41, sideEffectFree: false);
 
         Assert.Multiple(() =>
@@ -274,12 +274,6 @@ public sealed class PocketSerialDebugHooksTests
             var card = new PocketSerialCard();
             slots.Install(slot, card);
             return new DebugHarness(card, dispatcher, slot, context: null);
-        }
-
-        public void EnablePort()
-        {
-            Card.Acia.WriteControl(0x1E, sideEffectFree: false);
-            Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         }
 
         public void Pump() => context?.Pump();

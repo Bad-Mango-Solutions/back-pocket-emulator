@@ -13,10 +13,10 @@ internal sealed class SerialReceiveBackpressure : IDisposable
 {
     private readonly Lock gate;
     private readonly ManualResetEventSlim resumeEvent = new(false);
-    private readonly ManualResetEventSlim waitEntered = new(false);
+    private readonly ManualResetEventSlim readPauseSignal = new(false);
     private ISerialTransportHost? host;
     private Action<bool>? handler;
-    private int waitCount;
+    private int readPauseCount;
     private bool flushing;
     private bool flushAgain;
     private bool disposed;
@@ -31,14 +31,14 @@ internal sealed class SerialReceiveBackpressure : IDisposable
     }
 
     /// <summary>
-    /// Gets how many times <see cref="Wait"/> has been entered.
+    /// Gets how many times a read loop has recorded a pause.
     /// </summary>
-    public int WaitCount => Volatile.Read(ref waitCount);
+    public int ReadPauseCount => Volatile.Read(ref readPauseCount);
 
     /// <summary>
-    /// Gets the signal raised when <see cref="Wait"/> is entered.
+    /// Gets the signal raised when a read loop records a pause.
     /// </summary>
-    public ManualResetEventSlim WaitEntered => waitEntered;
+    public ManualResetEventSlim ReadPauseSignal => readPauseSignal;
 
     /// <summary>
     /// Subscribes to card receive backpressure and invokes <paramref name="onAvailable"/> when space opens.
@@ -91,9 +91,20 @@ internal sealed class SerialReceiveBackpressure : IDisposable
     }
 
     /// <summary>
-    /// Clears the wait-entered signal before a test re-checks <see cref="WaitCount"/>.
+    /// Records that a read loop is about to wait because it cannot read.
     /// </summary>
-    public void ResetWaitEntered() => waitEntered.Reset();
+    public void RecordReadPause()
+    {
+        Interlocked.Increment(ref readPauseCount);
+        try
+        {
+            readPauseSignal.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Dispose raced with a late pause record.
+        }
+    }
 
     /// <summary>
     /// Waits up to 50 ms for a resume signal, then resets the event.
@@ -101,8 +112,6 @@ internal sealed class SerialReceiveBackpressure : IDisposable
     /// <param name="token">The wait cancellation token.</param>
     public void Wait(CancellationToken token)
     {
-        Interlocked.Increment(ref waitCount);
-        waitEntered.Set();
         try
         {
             resumeEvent.Wait(TimeSpan.FromMilliseconds(50), token);
@@ -178,7 +187,7 @@ internal sealed class SerialReceiveBackpressure : IDisposable
         disposed = true;
         Detach();
         resumeEvent.Dispose();
-        waitEntered.Dispose();
+        readPauseSignal.Dispose();
     }
 
     private bool ShouldRetry(Func<bool> canRetry)

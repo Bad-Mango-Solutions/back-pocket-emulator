@@ -284,16 +284,16 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     }
 
     /// <summary>
-    /// Gets how many times the receive worker has entered its backpressure wait.
+    /// Gets how many times the receive worker has recorded a read pause.
     /// </summary>
-    /// <returns>The wait-entry count.</returns>
-    internal int GetReceiveWaitCount() => receiveBackpressure.WaitCount;
+    /// <returns>The read-pause count.</returns>
+    internal int GetReadPauseCount() => receiveBackpressure.ReadPauseCount;
 
     /// <summary>
-    /// Gets the signal raised when the receive worker enters its backpressure wait.
+    /// Gets the signal raised when the receive worker records a read pause.
     /// </summary>
-    /// <returns>The wait-entered signal.</returns>
-    internal ManualResetEventSlim GetReceiveWaitSignal() => receiveBackpressure.WaitEntered;
+    /// <returns>The read-pause signal.</returns>
+    internal ManualResetEventSlim GetReadPauseSignal() => receiveBackpressure.ReadPauseSignal;
 
     private static int ResolveBaud(double baudRate)
         => (int)Math.Max(1, Math.Round(baudRate, MidpointRounding.AwayFromZero));
@@ -421,12 +421,14 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
 
             if (!FlushPendingReceive(token) || HasPendingReceive())
             {
+                receiveBackpressure.RecordReadPause();
                 receiveBackpressure.Wait(token);
                 continue;
             }
 
             if (!CanRead())
             {
+                receiveBackpressure.RecordReadPause();
                 receiveBackpressure.Wait(token);
                 continue;
             }

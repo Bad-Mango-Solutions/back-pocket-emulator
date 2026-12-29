@@ -274,17 +274,114 @@ internal static class PocketSerialTestHelpers
             int read = client.GetStream().ReadByte();
             Assert.That(read, Is.EqualTo(-1), "A closed peer returns EOF.");
         }
-        catch (IOException ex) when (ex.InnerException is SocketException socket
+        catch (IOException ex) when (IsClosedPeer(ex))
+        {
+            Assert.That(ex.InnerException, Is.InstanceOf<SocketException>());
+        }
+    }
+
+    /// <summary>
+    /// Drains a peer stream until it closes.
+    /// </summary>
+    /// <param name="client">The peer client.</param>
+    public static void DrainUntilClosed(TcpClient client)
+    {
+        client.ReceiveTimeout = 2000;
+        NetworkStream stream = client.GetStream();
+        byte[] buffer = new byte[1024];
+        try
+        {
+            while (stream.Read(buffer, 0, buffer.Length) > 0)
+            {
+                // Drain leftover negotiation replies until the closed peer returns EOF.
+            }
+        }
+        catch (IOException ex) when (IsClosedPeer(ex))
+        {
+            Assert.That(ex.InnerException, Is.InstanceOf<SocketException>());
+        }
+    }
+
+    /// <summary>
+    /// Sends an AT command, optionally draining Hayes echo.
+    /// </summary>
+    /// <param name="live">The live card to pump.</param>
+    /// <param name="command">The AT command without CR.</param>
+    /// <param name="pumpLive">Whether each guest write advances live receive time.</param>
+    /// <param name="commandEchoEnabled">Current Hayes echo state.</param>
+    /// <param name="drainEcho">Optional override for whether this command waits for echo.</param>
+    /// <param name="drainOneEcho">Drains one echoed byte when echo is enabled.</param>
+    public static void SendAt(
+        PocketSerialLiveCard live,
+        string command,
+        bool pumpLive = false,
+        bool commandEchoEnabled = false,
+        bool? drainEcho = null,
+        Action? drainOneEcho = null)
+    {
+        bool waitForEcho = drainOneEcho is not null && (drainEcho ?? commandEchoEnabled);
+        foreach (char ch in command)
+        {
+            WriteGuestByte(live, (byte)ch, pumpLive);
+            if (waitForEcho)
+            {
+                drainOneEcho!();
+            }
+        }
+
+        WriteGuestByte(live, 0x0D, pumpLive);
+        if (waitForEcho)
+        {
+            drainOneEcho!();
+        }
+    }
+
+    /// <summary>
+    /// Updates Hayes echo state after an AT command.
+    /// </summary>
+    /// <param name="command">The AT command that was sent.</param>
+    /// <param name="commandEchoEnabled">The echo flag to update.</param>
+    public static void UpdateCommandEcho(string command, ref bool commandEchoEnabled)
+    {
+        if (command.Contains("ATE0", StringComparison.OrdinalIgnoreCase))
+        {
+            commandEchoEnabled = false;
+        }
+
+        if (command.Contains("ATE1", StringComparison.OrdinalIgnoreCase)
+            || command.Equals("ATZ", StringComparison.OrdinalIgnoreCase))
+        {
+            commandEchoEnabled = true;
+        }
+    }
+
+    /// <summary>
+    /// Disables Hayes command echo and waits for OK.
+    /// </summary>
+    /// <param name="live">The live card to pump.</param>
+    /// <param name="readOk">Reads the OK result.</param>
+    /// <param name="pumpLive">Whether each guest write advances live receive time.</param>
+    /// <param name="commandEchoEnabled">Current Hayes echo state.</param>
+    /// <param name="drainOneEcho">Drains one echoed byte when echo is enabled.</param>
+    public static void DisableEcho(
+        PocketSerialLiveCard live,
+        Action readOk,
+        bool pumpLive = false,
+        bool commandEchoEnabled = false,
+        Action? drainOneEcho = null)
+    {
+        SendAt(live, "ATE0", pumpLive, commandEchoEnabled, drainEcho: null, drainOneEcho);
+        readOk();
+    }
+
+    private static bool IsClosedPeer(IOException exception)
+        => exception.InnerException is SocketException socket
             && socket.SocketErrorCode is SocketError.ConnectionReset
                 or SocketError.ConnectionAborted
                 or SocketError.Shutdown
                 or SocketError.Disconnecting
                 or SocketError.OperationAborted
-                or SocketError.NetworkReset)
-        {
-            Assert.That(ex.InnerException, Is.InstanceOf<SocketException>());
-        }
-    }
+                or SocketError.NetworkReset;
 
     private static byte[] ReadPeerBytes(
         NetworkStream stream,
