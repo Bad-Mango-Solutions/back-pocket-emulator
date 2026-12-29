@@ -25,14 +25,10 @@ using BadMango.Emulator.Devices.Interfaces;
 public sealed class PocketSerialHayesTests
 {
     private const double CpuClockHz = 1_020_484;
-    private const byte TelnetIac = 255;
-    private const byte TelnetWill = 251;
-    private const byte TelnetDo = 253;
-    private const byte TelnetWont = 252;
     private static readonly byte[] BinaryOffer =
     [
-        TelnetIac, TelnetWill, 0x00,
-        TelnetIac, TelnetDo, 0x00,
+        TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00,
+        TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x00,
     ];
 
     private readonly StringBuilder pendingGuest = new();
@@ -378,12 +374,12 @@ public sealed class PocketSerialHayesTests
         NetworkStream stream = peer.GetStream();
 
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(BinaryOffer));
-        PocketSerialTestHelpers.WriteAll(stream, [TelnetIac, TelnetDo, 0x01, 0x48]);
-        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 3), Is.EqualTo(new byte[] { TelnetIac, TelnetWont, 0x01 }));
+        PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x01, 0x48]);
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 3), Is.EqualTo(new byte[] { TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWont, 0x01 }));
         Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, _ => (byte)0x0B), Is.EqualTo(new byte[] { 0x48 }));
 
         PocketSerialTestHelpers.WriteGuestByte(live!, 0xFF, pumpLive: true);
-        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 2), Is.EqualTo(new byte[] { TelnetIac, TelnetIac }));
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 2), Is.EqualTo(new byte[] { TelnetTestClient.TelnetIac, TelnetTestClient.TelnetIac }));
     }
 
     /// <summary>

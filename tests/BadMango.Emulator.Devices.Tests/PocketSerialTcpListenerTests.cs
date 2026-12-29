@@ -22,17 +22,12 @@ using BadMango.Emulator.Devices.Interfaces;
 public sealed class PocketSerialTcpListenerTests
 {
     private const double CpuClockHz = 1_020_484;
-    private const byte TelnetIac = 255;
-    private const byte TelnetWill = 251;
-    private const byte TelnetWont = 252;
-    private const byte TelnetDo = 253;
-    private const byte TelnetDont = 254;
     private const byte TelnetSb = 250;
     private const byte TelnetSe = 240;
     private static readonly byte[] BinaryOffer =
     [
-        TelnetIac, TelnetWill, 0x00,
-        TelnetIac, TelnetDo, 0x00,
+        TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00,
+        TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x00,
     ];
 
     private PocketSerialLiveCard? live;
@@ -104,24 +99,24 @@ public sealed class PocketSerialTcpListenerTests
         PocketSerialTestHelpers.WriteAll(
             stream,
             [
-                TelnetIac, TelnetDo, 0x01,
-                TelnetIac, TelnetWill, 0x03,
-                TelnetIac, TelnetDont, 0x00,
-                TelnetIac, TelnetWont, 0x01,
-                TelnetIac, TelnetSb, 0x18, 0x01, TelnetIac, TelnetSe,
-                TelnetIac, 244,
-                0x48, TelnetIac, TelnetIac, 0x49,
+                TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x01,
+                TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x03,
+                TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDont, 0x00,
+                TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWont, 0x01,
+                TelnetTestClient.TelnetIac, TelnetSb, 0x18, 0x01, TelnetTestClient.TelnetIac, TelnetSe,
+                TelnetTestClient.TelnetIac, 244,
+                0x48, TelnetTestClient.TelnetIac, TelnetTestClient.TelnetIac, 0x49,
             ]);
 
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(new byte[]
         {
-            TelnetIac, TelnetWont, 0x01,
-            TelnetIac, TelnetDont, 0x03,
+            TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWont, 0x01,
+            TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDont, 0x03,
         }));
         Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 3, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x48, 0xFF, 0x49 }));
 
         PocketSerialTestHelpers.WriteGuestByte(activeContext!, card, 0xFF, live);
-        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 2), Is.EqualTo(new byte[] { TelnetIac, TelnetIac }));
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 2), Is.EqualTo(new byte[] { TelnetTestClient.TelnetIac, TelnetTestClient.TelnetIac }));
     }
 
     /// <summary>
@@ -141,7 +136,7 @@ public sealed class PocketSerialTcpListenerTests
             PocketSerialTestHelpers.WriteGuestByte(activeContext!, card, 0x41, live);
         }
 
-        PocketSerialTestHelpers.WriteAll(stream, [TelnetIac, TelnetDo, 0x01]);
+        PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x01]);
         PocketSerialTestHelpers.WriteGuestByte(activeContext!, card, 0xFF, live);
 
         byte[] received = PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 511 + 2 + 3);
@@ -433,9 +428,9 @@ public sealed class PocketSerialTcpListenerTests
     {
         for (int i = 0; i < received.Length - 1; i++)
         {
-            if (received[i] == TelnetIac
-                && received[i + 1] == TelnetIac
-                && (i + 2 == received.Length || received[i + 2] != TelnetWont))
+            if (received[i] == TelnetTestClient.TelnetIac
+                && received[i + 1] == TelnetTestClient.TelnetIac
+                && (i + 2 == received.Length || received[i + 2] != TelnetTestClient.TelnetWont))
             {
                 return true;
             }
@@ -448,7 +443,7 @@ public sealed class PocketSerialTcpListenerTests
     {
         for (int i = 0; i < received.Length - 2; i++)
         {
-            if (received[i] == TelnetIac && received[i + 1] == TelnetWont && received[i + 2] == 0x01)
+            if (received[i] == TelnetTestClient.TelnetIac && received[i + 1] == TelnetTestClient.TelnetWont && received[i + 2] == 0x01)
             {
                 return true;
             }
