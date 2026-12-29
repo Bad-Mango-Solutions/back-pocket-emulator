@@ -100,6 +100,6 @@ public sealed class TcpSerialSessionManagerTests
 
         public void AnnounceDisconnect() => Announcements.Add("disconnect");
 
-        public bool ShouldAnnounceDisconnect(bool notifyDisconnect) => notifyDisconnect;
+        public bool ShouldAnnounceDisconnect(bool shouldNotifyDisconnect) => shouldNotifyDisconnect;
     }
 }
