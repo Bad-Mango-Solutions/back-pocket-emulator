@@ -55,17 +55,17 @@ internal sealed class XmodemTestTransfer
     /// <summary>
     /// Initializes a new instance of the <see cref="XmodemTestTransfer"/> class.
     /// </summary>
-    /// <param name="write">Writes payload bytes to the peer.</param>
-    /// <param name="read">
+    /// <param name="writePayload">Writes payload bytes to the peer.</param>
+    /// <param name="readPayload">
     /// Returns the next payload byte, or <see langword="null"/> when none arrived
     /// within the given time.
     /// </param>
-    public XmodemTestTransfer(Action<byte[]> write, Func<TimeSpan, byte?> read)
+    public XmodemTestTransfer(Action<byte[]> writePayload, Func<TimeSpan, byte?> readPayload)
     {
-        ArgumentNullException.ThrowIfNull(write);
-        ArgumentNullException.ThrowIfNull(read);
-        this.write = write;
-        this.read = read;
+        ArgumentNullException.ThrowIfNull(writePayload);
+        ArgumentNullException.ThrowIfNull(readPayload);
+        write = writePayload;
+        read = readPayload;
     }
 
     /// <summary>
@@ -114,32 +114,19 @@ internal sealed class XmodemTestTransfer
                 previous = expected;
                 expected = NextBlockNumber(expected);
                 consecutiveErrors = 0;
-                WaitForBlockStart(ref consecutiveErrors, out bool finished);
-                if (finished)
-                {
-                    return [.. received];
-                }
-
-                continue;
             }
-
-            if (valid && previous is byte prior && blockNumber == prior)
+            else if (valid && previous is byte prior && blockNumber == prior)
             {
                 write([Ack]);
                 consecutiveErrors = 0;
-                WaitForBlockStart(ref consecutiveErrors, out bool finished);
-                if (finished)
-                {
-                    return [.. received];
-                }
-
-                continue;
+            }
+            else
+            {
+                consecutiveErrors = FailAfterErrors(consecutiveErrors);
+                write([Nak]);
             }
 
-            consecutiveErrors = FailAfterErrors(consecutiveErrors);
-            write([Nak]);
-            WaitForBlockStart(ref consecutiveErrors, out bool aborted);
-            if (aborted)
+            if (FinishAfterBlockStart(ref consecutiveErrors))
             {
                 return [.. received];
             }
@@ -282,6 +269,12 @@ internal sealed class XmodemTestTransfer
                 return next;
             }
         }
+    }
+
+    private bool FinishAfterBlockStart(ref int consecutiveErrors)
+    {
+        WaitForBlockStart(ref consecutiveErrors, out bool finished);
+        return finished;
     }
 
     private void WaitForBlockStart(ref int consecutiveErrors, out bool finished)

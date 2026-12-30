@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -79,9 +80,9 @@ public sealed class ProLineAcceptanceTests
         string? tempDirectory = null;
         IMachine? machine = null;
         DebugContext? debugContext = null;
-        MachineDebugSession? session = null;
         Task? runTask = null;
-        ProLineTestClient? client = null;
+        AcceptanceRun? run = null;
+        ExceptionDispatchInfo? failure = null;
         try
         {
             tempDirectory = Path.Join(Path.GetTempPath(), "bpe-proline-" + Guid.NewGuid().ToString("N"));
@@ -96,46 +97,81 @@ public sealed class ProLineAcceptanceTests
             runTask = machine.RunAsync();
             debugContext = new DebugContext(new CommandDispatcher(), TextWriter.Null, TextWriter.Null);
             debugContext.AttachMachine(machine);
-            session = new MachineDebugSession(debugContext);
-            var run = new AcceptanceRun(machine, session, runTask, inputs.User, inputs.Password, raw);
+            var session = new MachineDebugSession(debugContext);
+            run = new AcceptanceRun(machine, session, runTask, inputs.User, inputs.Password, raw);
             run.BootToIdle();
             if (!raw)
             {
                 run.LocalLoginAndLogout();
             }
 
-            client = run.ConnectAndRemoteLogin();
+            ProLineTestClient remote = run.ConnectAndRemoteLogin();
             if (!raw)
             {
-                run.EnableTelnetBinary(client);
+                run.EnableTelnetBinary(remote);
             }
 
-            run.XmodemRoundTrip(client);
-            run.RemoteLogout(client);
-            client = null;
+            run.XmodemRoundTrip(remote);
+            run.RemoteLogout(remote);
             run.CarrierLossOnDisconnect();
+        }
+        catch (Exception ex)
+        {
+            failure = ExceptionDispatchInfo.Capture(ex);
         }
         finally
         {
-            client?.Dispose();
-            if (machine is not null)
+            failure = RunTeardownStep(failure, () => run?.Dispose());
+            failure = RunTeardownStep(failure, () => machine?.Stop());
+            if (runTask is not null)
             {
-                machine.Stop();
-                if (runTask is not null)
+                try
                 {
                     await runTask.ConfigureAwait(false);
                 }
-
-                await machine.PowerOffAsync().ConfigureAwait(false);
-                machine.Dispose();
+                catch (Exception ex)
+                {
+                    failure ??= ExceptionDispatchInfo.Capture(ex);
+                }
             }
 
-            debugContext?.Dispose();
+            if (machine is not null)
+            {
+                try
+                {
+                    await machine.PowerOffAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    failure ??= ExceptionDispatchInfo.Capture(ex);
+                }
+
+                failure = RunTeardownStep(failure, machine.Dispose);
+            }
+
+            failure = RunTeardownStep(failure, () => debugContext?.Dispose());
             if (tempDirectory is not null && Directory.Exists(tempDirectory))
             {
-                Directory.Delete(tempDirectory, recursive: true);
+                string directory = tempDirectory;
+                failure = RunTeardownStep(failure, () => Directory.Delete(directory, recursive: true));
             }
         }
+
+        failure?.Throw();
+    }
+
+    private static ExceptionDispatchInfo? RunTeardownStep(ExceptionDispatchInfo? failure, Action step)
+    {
+        try
+        {
+            step();
+        }
+        catch (Exception ex)
+        {
+            failure ??= ExceptionDispatchInfo.Capture(ex);
+        }
+
+        return failure;
     }
 
     private static AcceptanceInputs AssumeInputs()
@@ -149,11 +185,11 @@ public sealed class ProLineAcceptanceTests
 
         string profilePath = Path.GetFullPath(profileVariable!);
         Assume.That(File.Exists(profilePath), Is.True, $"PROLINE_PROFILE file '{profilePath}' does not exist.");
-        MachineProfile? profile = null;
+        MachineProfile? loaded = null;
         string? loadError = null;
         try
         {
-            profile = new MachineProfileLoader().LoadProfileFromFile(profilePath);
+            loaded = new MachineProfileLoader().LoadProfileFromFile(profilePath);
         }
         catch (Exception ex) when (ex is IOException
             or UnauthorizedAccessException
@@ -167,10 +203,11 @@ public sealed class ProLineAcceptanceTests
         string loadMessage = loadError is null
             ? $"PROLINE_PROFILE file '{profilePath}' failed to load."
             : $"PROLINE_PROFILE file '{profilePath}' failed to load: {loadError}";
-        Assume.That(profile, Is.Not.Null, loadMessage);
+        Assume.That(loaded, Is.Not.Null, loadMessage);
+        MachineProfile profile = loaded as MachineProfile ?? throw new InvalidOperationException(loadMessage);
 
         var resolver = new ProfilePathResolver(new DebugPathResolver().LibraryRoot, profilePath);
-        foreach (RomImageProfile romImage in profile!.Memory.RomImages ?? [])
+        foreach (RomImageProfile romImage in profile.Memory.RomImages ?? [])
         {
             if (ProfilePathResolver.IsEmbeddedResource(romImage.Source))
             {
@@ -184,8 +221,36 @@ public sealed class ProLineAcceptanceTests
                 $"PROLINE_PROFILE ROM image '{resolvedRom}' does not exist.");
         }
 
-        foreach (SlotCardProfile card in profile.Slots?.Cards ?? [])
+        AssumeDriveImages(profile, resolver);
+
+        SlotCardProfile? effectiveSlot = EffectiveSlotCard(profile, Slot);
+        Assume.That(effectiveSlot, Is.Not.Null, "PROLINE_PROFILE slot 2 is missing.");
+        SlotCardProfile slotCard = effectiveSlot as SlotCardProfile
+            ?? throw new InvalidOperationException("PROLINE_PROFILE slot 2 is missing.");
+        Assume.That(
+            slotCard.Type,
+            Is.EqualTo("pocketserial").IgnoreCase,
+            "PROLINE_PROFILE slot 2 is not a pocketserial card.");
+        Assume.That(slotCard.Config, Is.Not.Null, "PROLINE_PROFILE slot 2 pocketserial config is missing.");
+        JsonObject slotConfig = JsonNode.Parse(slotCard.Config!.Value.GetRawText())!.AsObject();
+        string? kind = slotConfig["transport"]?["kind"]?.GetValue<string>();
+        Assume.That(
+            kind,
+            Is.EqualTo("hayes").IgnoreCase,
+            "PROLINE_PROFILE slot 2 transport.kind is not hayes.");
+        return new AcceptanceInputs(profile, resolver, user!, password!);
+    }
+
+    private static void AssumeDriveImages(MachineProfile profile, ProfilePathResolver resolver)
+    {
+        ForEachMutableCard(profile, (slot, type, config, _) =>
         {
+            var card = new SlotCardProfile
+            {
+                Slot = slot,
+                Type = type,
+                Config = config,
+            };
             foreach (DriveDeclaration drive in SlotCardDriveParser.Parse(card))
             {
                 if (drive.Image is null)
@@ -199,22 +264,7 @@ public sealed class ProLineAcceptanceTests
                     Is.True,
                     $"PROLINE_PROFILE drive image '{resolvedImage}' does not exist.");
             }
-        }
-
-        SlotCardProfile? slotCard = profile.Slots?.Cards?.Find(entry => entry.Slot == Slot);
-        Assume.That(slotCard, Is.Not.Null, "PROLINE_PROFILE slot 2 is missing.");
-        Assume.That(
-            slotCard!.Type,
-            Is.EqualTo("pocketserial").IgnoreCase,
-            "PROLINE_PROFILE slot 2 is not a pocketserial card.");
-        Assume.That(slotCard.Config, Is.Not.Null, "PROLINE_PROFILE slot 2 pocketserial config is missing.");
-        JsonObject slotConfig = JsonNode.Parse(slotCard.Config!.Value.GetRawText())!.AsObject();
-        string? kind = slotConfig["transport"]?["kind"]?.GetValue<string>();
-        Assume.That(
-            kind,
-            Is.EqualTo("hayes").IgnoreCase,
-            "PROLINE_PROFILE slot 2 transport.kind is not hayes.");
-        return new AcceptanceInputs(profile, resolver, user!, password!);
+        });
     }
 
     private static void PrepareProfile(
@@ -224,16 +274,17 @@ public sealed class ProLineAcceptanceTests
         bool raw)
     {
         int copyIndex = 0;
-        foreach (SlotCardProfile card in profile.Slots?.Cards ?? [])
+        int slot2Owner = EffectiveSlotOwner(profile);
+        ForEachMutableCard(profile, (slot, type, config, setConfig) =>
         {
-            if (card.Config is not JsonElement config)
+            if (config is not JsonElement cardConfig)
             {
-                continue;
+                return;
             }
 
-            JsonObject configObject = JsonNode.Parse(config.GetRawText())!.AsObject();
+            JsonObject configObject = JsonNode.Parse(cardConfig.GetRawText())!.AsObject();
             RewriteDriveImages(configObject, resolver, tempDirectory, ref copyIndex);
-            if (card.Slot == Slot)
+            if (slot == Slot && slot2Owner == slot)
             {
                 JsonObject transport = configObject["transport"]!.AsObject();
                 transport["listenPort"] = 0;
@@ -244,8 +295,98 @@ public sealed class ProLineAcceptanceTests
                 }
             }
 
-            card.Config = JsonSerializer.SerializeToElement(configObject);
+            setConfig(JsonSerializer.SerializeToElement(configObject));
+        });
+    }
+
+    private static int EffectiveSlotOwner(MachineProfile profile)
+        => EffectiveSlotCard(profile, Slot) is null ? -1 : Slot;
+
+    private static void ForEachMutableCard(
+        MachineProfile profile,
+        Action<int, string, JsonElement?, Action<JsonElement?>> visit)
+    {
+        foreach (SlotCardProfile card in profile.Slots?.Cards ?? [])
+        {
+            visit(card.Slot, card.Type, card.Config, value => card.Config = value);
         }
+
+        SlotCardSetProfile? defaultSet = FindDefaultSet(profile);
+        if (defaultSet?.Cards is null)
+        {
+            return;
+        }
+
+        foreach (SlotSetCardProfile card in defaultSet.Cards)
+        {
+            if (string.IsNullOrWhiteSpace(card.Type))
+            {
+                continue;
+            }
+
+            visit(card.Slot, card.Type, card.Config, value => card.Config = value);
+        }
+    }
+
+    private static SlotCardSetProfile? FindDefaultSet(MachineProfile profile)
+    {
+        SlotSystemProfile? slots = profile.Slots;
+        if (slots?.Sets is null || slots.Sets.Count == 0 || string.IsNullOrWhiteSpace(slots.DefaultSet))
+        {
+            return null;
+        }
+
+        foreach ((string setName, SlotCardSetProfile setProfile) in slots.Sets)
+        {
+            if (string.Equals(setName, slots.DefaultSet, StringComparison.OrdinalIgnoreCase))
+            {
+                return setProfile;
+            }
+        }
+
+        return null;
+    }
+
+    private static SlotCardProfile? EffectiveSlotCard(MachineProfile profile, int slot)
+    {
+        SlotCardProfile? current = null;
+        foreach (SlotCardProfile card in profile.Slots?.Cards ?? [])
+        {
+            if (card.Slot == slot)
+            {
+                current = card;
+            }
+        }
+
+        SlotCardSetProfile? defaultSet = FindDefaultSet(profile);
+        if (defaultSet?.Cards is null)
+        {
+            return current;
+        }
+
+        foreach (SlotSetCardProfile overlay in defaultSet.Cards)
+        {
+            if (overlay.Slot != slot)
+            {
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(overlay.Type))
+            {
+                return null;
+            }
+
+            return new SlotCardProfile
+            {
+                Slot = overlay.Slot,
+                Type = overlay.Type,
+                Id = overlay.Id,
+                Preset = overlay.Preset,
+                Config = overlay.Config,
+            };
+        }
+
+        return current;
     }
 
     private static void RewriteDriveImages(
@@ -325,7 +466,7 @@ public sealed class ProLineAcceptanceTests
         string User,
         string Password);
 
-    private sealed class AcceptanceRun
+    private sealed class AcceptanceRun : IDisposable
     {
         private readonly IMachine machine;
         private readonly MachineDebugSession session;
@@ -342,19 +483,19 @@ public sealed class ProLineAcceptanceTests
         private DateTime transferDeadlineUtc;
 
         public AcceptanceRun(
-            IMachine machine,
-            MachineDebugSession session,
-            Task runTask,
-            string user,
-            string password,
-            bool raw)
+            IMachine machineInstance,
+            MachineDebugSession debugSession,
+            Task machineRunTask,
+            string accountUser,
+            string accountPassword,
+            bool rawMode)
         {
-            this.machine = machine;
-            this.session = session;
-            this.runTask = runTask;
-            this.user = user;
-            this.password = password;
-            this.raw = raw;
+            machine = machineInstance;
+            session = debugSession;
+            runTask = machineRunTask;
+            user = accountUser;
+            password = accountPassword;
+            raw = rawMode;
             keyboard = machine.GetComponent<IKeyboardInput>()
                 ?? throw new InvalidOperationException("The machine has no keyboard input.");
             memory = machine.GetComponent<IMainMemoryProvider>()
@@ -365,6 +506,12 @@ public sealed class ProLineAcceptanceTests
                 ?? throw new InvalidOperationException("The machine has no slot manager.");
             card = (PocketSerialCard)slots.Slots[Slot];
             hayes = (HayesSerialTransport)card.Transport;
+        }
+
+        public void Dispose()
+        {
+            client?.Dispose();
+            client = null;
         }
 
         public void BootToIdle()
@@ -411,20 +558,14 @@ public sealed class ProLineAcceptanceTests
 
         public ProLineTestClient ConnectAndRemoteLogin()
         {
-            WaitUntil(
-                "ready for inbound call",
-                DefaultCeiling,
-                () => IsIdle() && card.DtrAsserted && !hayes.IsOnline);
-            client = raw
-                ? ProLineTestClient.ConnectRaw(hayes.BoundListenPort)
-                : ProLineTestClient.ConnectTelnet(hayes.BoundListenPort);
+            ProLineTestClient remote = ConnectInbound("ready for inbound call");
             WaitRemote("remote login", DefaultCeiling, prompt => prompt.EndsWith("login: ", StringComparison.Ordinal));
-            Assert.That(hayes.IsOnline, Is.True, Failure("Hayes online after answer", client));
-            client.WriteLine(user);
+            Assert.That(hayes.IsOnline, Is.True, Failure("Hayes online after answer", remote));
+            remote.WriteLine(user);
             WaitRemote("remote password", DefaultCeiling, prompt => prompt.EndsWith("Password: ", StringComparison.Ordinal));
-            client.WriteLine(password);
-            ReachRemoteShell(client);
-            return client;
+            remote.WriteLine(password);
+            ReachRemoteShell(remote);
+            return remote;
         }
 
         public void EnableTelnetBinary(ProLineTestClient remote)
@@ -472,21 +613,14 @@ public sealed class ProLineAcceptanceTests
                 "remote logout hangup",
                 DefaultCeiling,
                 () => remote.IsPeerClosed() && !hayes.IsOnline && IsIdle());
-            remote.Dispose();
-            client = null;
+            Dispose();
         }
 
         public void CarrierLossOnDisconnect()
         {
-            WaitUntil(
-                "ready for second inbound call",
-                DefaultCeiling,
-                () => IsIdle() && card.DtrAsserted && !hayes.IsOnline);
-            client = raw
-                ? ProLineTestClient.ConnectRaw(hayes.BoundListenPort)
-                : ProLineTestClient.ConnectTelnet(hayes.BoundListenPort);
+            ProLineTestClient remote = ConnectInbound("ready for second inbound call");
             WaitRemote("remote login before disconnect", DefaultCeiling, prompt => prompt.EndsWith("login: ", StringComparison.Ordinal));
-            client.Dispose();
+            remote.Dispose();
             client = null;
             ulong start = machine.Now.Value;
             ulong limit = (ulong)(20 * machine.ClockSpeedHz);
@@ -504,17 +638,50 @@ public sealed class ProLineAcceptanceTests
                 });
         }
 
+        private ProLineTestClient ConnectInbound(string waitName)
+        {
+            WaitUntil(
+                waitName,
+                DefaultCeiling,
+                () => IsIdle() && card.DtrAsserted && !hayes.IsOnline);
+            client = raw
+                ? ProLineTestClient.ConnectRaw(hayes.BoundListenPort)
+                : ProLineTestClient.ConnectTelnet(hayes.BoundListenPort);
+            return client;
+        }
+
         private void ReachLocalShell()
+            => ReachShell(
+                "local C-Shell",
+                LocalPrompt,
+                TypeText,
+                () => FailIfLoginIncorrect(local: true, remote: null),
+                onShell: null);
+
+        private void ReachRemoteShell(ProLineTestClient remote)
+            => ReachShell(
+                "remote C-Shell",
+                remote.RemotePrompt,
+                remote.WriteText,
+                () => FailIfLoginIncorrect(local: false, remote),
+                () => remote.Consume(remote.Unread.Count));
+
+        private void ReachShell(
+            string name,
+            Func<string?> readPrompt,
+            Action<string> sendKey,
+            Action failIfLoginIncorrect,
+            Action? onShell)
         {
             bool sentPager = false;
             bool sentMenu = false;
             WaitUntil(
-                "local C-Shell",
+                name,
                 DefaultCeiling,
                 () =>
                 {
-                    FailIfLoginIncorrect(local: true, remote: null);
-                    string? prompt = LocalPrompt();
+                    failIfLoginIncorrect();
+                    string? prompt = readPrompt();
                     if (prompt is null)
                     {
                         return false;
@@ -522,6 +689,7 @@ public sealed class ProLineAcceptanceTests
 
                     if (ShellPrompt.IsMatch(prompt))
                     {
+                        onShell?.Invoke();
                         return true;
                     }
 
@@ -529,7 +697,7 @@ public sealed class ProLineAcceptanceTests
                     {
                         if (!sentPager)
                         {
-                            TypeText("-");
+                            sendKey("-");
                             sentPager = true;
                         }
 
@@ -542,53 +710,7 @@ public sealed class ProLineAcceptanceTests
                     {
                         if (!sentMenu)
                         {
-                            TypeText("X");
-                            sentMenu = true;
-                        }
-
-                        return false;
-                    }
-
-                    sentMenu = false;
-                    return false;
-                });
-        }
-
-        private void ReachRemoteShell(ProLineTestClient remote)
-        {
-            bool sentPager = false;
-            bool sentMenu = false;
-            WaitUntil(
-                "remote C-Shell",
-                DefaultCeiling,
-                () =>
-                {
-                    FailIfLoginIncorrect(local: false, remote);
-                    string prompt = remote.RemotePrompt();
-                    if (ShellPrompt.IsMatch(prompt))
-                    {
-                        remote.Consume(remote.Unread.Count);
-                        return true;
-                    }
-
-                    if (prompt.EndsWith("--More--", StringComparison.Ordinal))
-                    {
-                        if (!sentPager)
-                        {
-                            remote.WriteText("-");
-                            sentPager = true;
-                        }
-
-                        sentMenu = false;
-                        return false;
-                    }
-
-                    sentPager = false;
-                    if (prompt.Contains("Main Menu: ", StringComparison.Ordinal))
-                    {
-                        if (!sentMenu)
-                        {
-                            remote.WriteText("X");
+                            sendKey("X");
                             sentMenu = true;
                         }
 
@@ -701,12 +823,6 @@ public sealed class ProLineAcceptanceTests
             while (true)
             {
                 remote.Pump();
-                byte? value = remote.TryDequeueUnread();
-                if (value is not null)
-                {
-                    return value;
-                }
-
                 if (runTask.IsCompleted)
                 {
                     Assert.Fail(Failure("XMODEM transfer because the machine run loop completed", remote));
@@ -715,6 +831,12 @@ public sealed class ProLineAcceptanceTests
                 if (DateTime.UtcNow >= transferDeadlineUtc)
                 {
                     Assert.Fail(Failure("XMODEM transfer timed out", remote));
+                }
+
+                byte? value = remote.TryDequeueUnread();
+                if (value is not null)
+                {
+                    return value;
                 }
 
                 if (DateTime.UtcNow >= deadline)

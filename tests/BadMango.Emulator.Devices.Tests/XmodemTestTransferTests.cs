@@ -4,12 +4,16 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Collections.Concurrent;
+
 /// <summary>
 /// In-memory checksum XMODEM coverage for <see cref="XmodemTestTransfer"/>.
 /// </summary>
 [TestFixture]
 public sealed class XmodemTestTransferTests
 {
+    private static readonly TimeSpan LoopbackCeiling = TimeSpan.FromSeconds(5);
+
     /// <summary>
     /// Verifies a multi-block payload round-trips through the sender and receiver.
     /// </summary>
@@ -159,8 +163,10 @@ public sealed class XmodemTestTransferTests
 
     private static byte[] Loopback(byte[] payload)
     {
-        var toReceiver = new System.Collections.Concurrent.ConcurrentQueue<byte>();
-        var toSender = new System.Collections.Concurrent.ConcurrentQueue<byte>();
+        var toReceiver = new ConcurrentQueue<byte>();
+        var toSender = new ConcurrentQueue<byte>();
+        DateTime sharedDeadline = DateTime.UtcNow + LoopbackCeiling;
+        using var stop = new CancellationTokenSource();
         var sender = new XmodemTestTransfer(
             bytes =>
             {
@@ -169,7 +175,7 @@ public sealed class XmodemTestTransferTests
                     toReceiver.Enqueue(value);
                 }
             },
-            timeout => WaitDequeue(toSender, timeout));
+            timeout => WaitDequeue(toSender, timeout, sharedDeadline, stop.Token));
         var receiver = new XmodemTestTransfer(
             bytes =>
             {
@@ -178,42 +184,76 @@ public sealed class XmodemTestTransferTests
                     toSender.Enqueue(value);
                 }
             },
-            timeout => WaitDequeue(toReceiver, timeout));
+            timeout => WaitDequeue(toReceiver, timeout, sharedDeadline, stop.Token));
 
         byte[]? received = null;
         Exception? receiverError = null;
+        Exception? senderError = null;
         var receiverThread = new Thread(() =>
         {
             try
             {
                 received = receiver.Receive();
             }
-            catch (Exception ex) when (ex is InvalidOperationException)
+            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or OperationCanceledException)
             {
                 receiverError = ex;
+                stop.Cancel();
             }
         });
         receiverThread.Start();
-        sender.Send(payload);
-        Assert.That(receiverThread.Join(TimeSpan.FromSeconds(5)), Is.True);
-        Assert.That(receiverError, Is.Null);
-        return received!;
+        try
+        {
+            try
+            {
+                sender.Send(payload);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or OperationCanceledException)
+            {
+                senderError = ex;
+                stop.Cancel();
+            }
+
+            Assert.That(receiverThread.Join(LoopbackCeiling), Is.True, "The XMODEM receiver worker did not finish.");
+            Assert.That(receiverError, Is.Null, receiverError?.Message);
+            Assert.That(senderError, Is.Null, senderError?.Message);
+            Assert.That(received, Is.Not.Null);
+            return received!;
+        }
+        finally
+        {
+            stop.Cancel();
+            receiverThread.Join(LoopbackCeiling);
+        }
     }
 
-    private static byte? WaitDequeue(System.Collections.Concurrent.ConcurrentQueue<byte> queue, TimeSpan timeout)
+    private static byte? WaitDequeue(
+        ConcurrentQueue<byte> queue,
+        TimeSpan timeout,
+        DateTime sharedDeadline,
+        CancellationToken cancellation)
     {
-        DateTime deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
+        DateTime readDeadline = DateTime.UtcNow + timeout;
+        while (true)
         {
+            cancellation.ThrowIfCancellationRequested();
+            if (DateTime.UtcNow >= sharedDeadline)
+            {
+                throw new TimeoutException("The XMODEM loopback exceeded its shared deadline.");
+            }
+
             if (queue.TryDequeue(out byte value))
             {
                 return value;
             }
 
+            if (DateTime.UtcNow >= readDeadline)
+            {
+                return null;
+            }
+
             Thread.Yield();
         }
-
-        return null;
     }
 
     private static byte[] ReceiveScript(List<byte> sent)

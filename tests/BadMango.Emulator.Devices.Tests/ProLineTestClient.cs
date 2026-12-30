@@ -20,10 +20,10 @@ internal sealed class ProLineTestClient : IDisposable
     private bool binary;
     private bool disposed;
 
-    private ProLineTestClient(TcpClient socket, TelnetTestClient? telnet)
+    private ProLineTestClient(TcpClient tcpClient, TelnetTestClient? telnetClient)
     {
-        this.socket = socket;
-        this.telnet = telnet;
+        socket = tcpClient;
+        telnet = telnetClient;
     }
 
     /// <summary>
@@ -42,19 +42,14 @@ internal sealed class ProLineTestClient : IDisposable
     public IReadOnlyList<byte> BinaryOffer => telnet is null ? [] : telnet.BinaryOffer;
 
     /// <summary>
-    /// Gets a value indicating whether this client speaks telnet.
-    /// </summary>
-    public bool IsTelnet => telnet is not null;
-
-    /// <summary>
     /// Connects a telnet client that ignores the binary offer.
     /// </summary>
     /// <param name="port">The Hayes listen port.</param>
     /// <returns>The connected client.</returns>
     public static ProLineTestClient ConnectTelnet(int port)
     {
-        TelnetTestClient client = TelnetTestClient.Connect(port, answerBinary: false);
-        return new ProLineTestClient(client.Client, client);
+        TelnetTestClient connected = TelnetTestClient.Connect(port, answerBinary: false);
+        return new ProLineTestClient(connected.Client, connected);
     }
 
     /// <summary>
@@ -63,7 +58,7 @@ internal sealed class ProLineTestClient : IDisposable
     /// <param name="port">The Hayes listen port.</param>
     /// <returns>The connected client.</returns>
     public static ProLineTestClient ConnectRaw(int port)
-        => new(PocketSerialTestHelpers.ConnectLoopback(port), telnet: null);
+        => new(PocketSerialTestHelpers.ConnectLoopback(port), telnetClient: null);
 
     /// <summary>
     /// Marks telnet binary mode as enabled so later lines end with CR only.
