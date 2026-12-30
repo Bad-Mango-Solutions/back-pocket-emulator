@@ -784,6 +784,100 @@ public sealed class Acia6551Tests
         });
     }
 
+    /// <summary>
+    /// Verifies command writes raise <see cref="Acia6551.TimingChanged"/> only when the frame size changes.
+    /// </summary>
+    [Test]
+    public void WriteCommand_ParityEnable_RaisesTimingChangedOnce()
+    {
+        var acia = new Acia6551();
+        int timingChangedCount = 0;
+        acia.TimingChanged += () => timingChangedCount++;
+
+        acia.WriteCommand(0x01, sideEffectFree: false);
+        Assert.That(timingChangedCount, Is.EqualTo(0));
+
+        acia.WriteCommand(0x20, sideEffectFree: false);
+        Assert.That(timingChangedCount, Is.EqualTo(1));
+
+        acia.WriteCommand(0x20, sideEffectFree: false);
+        Assert.That(timingChangedCount, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// Verifies a side-effect-free command write does not raise <see cref="Acia6551.TimingChanged"/>.
+    /// </summary>
+    [Test]
+    public void WriteCommand_SideEffectFree_DoesNotRaiseTimingChanged()
+    {
+        var acia = new Acia6551();
+        int timingChangedCount = 0;
+        acia.TimingChanged += () => timingChangedCount++;
+        acia.WriteControl(0xE0, sideEffectFree: false);
+        timingChangedCount = 0;
+
+        acia.WriteCommand(0x20, sideEffectFree: true);
+        Assert.That(timingChangedCount, Is.EqualTo(0));
+    }
+
+    /// <summary>
+    /// Verifies rewriting the same control byte is silent and a word-length change raises timing.
+    /// </summary>
+    [Test]
+    public void WriteControl_UnchangedThenWordLength_RaisesTimingChangedOnce()
+    {
+        var acia = new Acia6551();
+        int timingChangedCount = 0;
+        acia.TimingChanged += () => timingChangedCount++;
+        acia.WriteControl(0x1E, sideEffectFree: false);
+        timingChangedCount = 0;
+
+        acia.WriteControl(0x1E, sideEffectFree: false);
+        Assert.That(timingChangedCount, Is.EqualTo(0));
+
+        acia.WriteControl(0x3E, sideEffectFree: false);
+        Assert.That(timingChangedCount, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// Verifies a half-bit frame-size change from seven data bits raises timing.
+    /// </summary>
+    [Test]
+    public void WriteControl_SevenToFiveDataBits_RaisesTimingChanged()
+    {
+        var acia = new Acia6551();
+        int timingChangedCount = 0;
+        acia.TimingChanged += () => timingChangedCount++;
+        acia.WriteControl(0x60, sideEffectFree: false);
+        timingChangedCount = 0;
+
+        acia.WriteControl(0xE0, sideEffectFree: false);
+        Assert.That(timingChangedCount, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// Verifies baud-source and receiver-clock control writes raise timing.
+    /// </summary>
+    [Test]
+    public void WriteControl_BaudSourceOrReceiverClock_RaisesTimingChanged()
+    {
+        var baudSource = new Acia6551();
+        int baudSourceCount = 0;
+        baudSource.TimingChanged += () => baudSourceCount++;
+        baudSource.WriteControl(0x00, sideEffectFree: false);
+        baudSourceCount = 0;
+        baudSource.WriteControl(0x03, sideEffectFree: false);
+        Assert.That(baudSourceCount, Is.EqualTo(1));
+
+        var receiverClock = new Acia6551();
+        int receiverClockCount = 0;
+        receiverClock.TimingChanged += () => receiverClockCount++;
+        receiverClock.WriteControl(0x00, sideEffectFree: false);
+        receiverClockCount = 0;
+        receiverClock.WriteControl(0x10, sideEffectFree: false);
+        Assert.That(receiverClockCount, Is.EqualTo(1));
+    }
+
     private static List<string> RecordIrqEvents(Acia6551 acia)
     {
         var order = new List<string>();

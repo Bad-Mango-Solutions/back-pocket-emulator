@@ -5,9 +5,9 @@
 namespace BadMango.Emulator.Devices.Tests;
 
 using System.IO.Ports;
-using System.Runtime.InteropServices;
 
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Devices;
 
 /// <summary>
 /// Explicit Linux PTY coverage for the <c>host-serial</c> transport.
@@ -43,7 +43,7 @@ public sealed class PocketSerialHostSerialPtyTests
         }
         finally
         {
-            Close(master);
+            UnixSerialNative.CloseFd(master);
         }
     }
 
@@ -74,7 +74,7 @@ public sealed class PocketSerialHostSerialPtyTests
         }
         finally
         {
-            Close(slave);
+            UnixSerialNative.CloseFd(slave);
         }
     }
 
@@ -108,7 +108,7 @@ public sealed class PocketSerialHostSerialPtyTests
         }
         finally
         {
-            Close(master);
+            UnixSerialNative.CloseFd(master);
         }
     }
 
@@ -167,7 +167,7 @@ public sealed class PocketSerialHostSerialPtyTests
         int first = OpenSlave(transport.HostPath!);
         WriteSlave(first, [0x61]);
         Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, _ => (byte)0x0B), Is.EqualTo(new byte[] { 0x61 }));
-        Close(first);
+        UnixSerialNative.CloseFd(first);
 
         int second = OpenSlave(transport.HostPath!);
         try
@@ -178,42 +178,14 @@ public sealed class PocketSerialHostSerialPtyTests
         }
         finally
         {
-            Close(second);
+            UnixSerialNative.CloseFd(second);
         }
     }
-
-    [DllImport("libc", EntryPoint = "posix_openpt", SetLastError = true)]
-    private static extern int PosixOpenpt(int flags);
-
-    [DllImport("libc", EntryPoint = "grantpt", SetLastError = true)]
-    private static extern int Grantpt(int fd);
-
-    [DllImport("libc", EntryPoint = "unlockpt", SetLastError = true)]
-    private static extern int Unlockpt(int fd);
-
-    [DllImport("libc", EntryPoint = "ptsname", SetLastError = true)]
-    private static extern nint Ptsname(int fd);
-
-    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
-    private static extern int Open(string pathname, int flags);
-
-    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
-    private static extern int CloseFd(int fd);
-
-    [DllImport("libc", EntryPoint = "read", SetLastError = true)]
-    private static extern int Read(int fd, byte[] buf, int count);
-
-    [DllImport("libc", EntryPoint = "write", SetLastError = true)]
-    private static extern int Write(int fd, byte[] buf, int count);
-
-    [DllImport("libc", EntryPoint = "poll", SetLastError = true)]
-    private static extern int Poll(ref PollFd fds, nuint nfds, int timeout);
 
     private static void WaitForDescriptor(int fd, TimeSpan timeout)
     {
         int milliseconds = (int)Math.Clamp(timeout.TotalMilliseconds, 0, int.MaxValue);
-        PollFd pollFd = new() { Fd = fd, Events = 0x0001 };
-        _ = Poll(ref pollFd, 1, milliseconds);
+        _ = UnixSerialNative.PollReadable(fd, milliseconds);
     }
 
     private void AssumePtyAvailable()
@@ -240,16 +212,14 @@ public sealed class PocketSerialHostSerialPtyTests
 
     private bool TryCreatePair(out int master, out string slavePath)
     {
-        master = PosixOpenpt(2 | 0x100);
+        master = UnixSerialNative.PosixOpenpt(2 | 0x100);
         slavePath = string.Empty;
-        if (master < 0 || Grantpt(master) != 0 || Unlockpt(master) != 0)
+        if (master < 0 || UnixSerialNative.Grantpt(master) != 0 || UnixSerialNative.Unlockpt(master) != 0)
         {
             return false;
         }
 
-        nint name = Ptsname(master);
-        string? path = name == 0 ? null : Marshal.PtrToStringAnsi(name);
-        if (string.IsNullOrWhiteSpace(path))
+        if (!UnixSerialNative.TryGetPtsName(master, out string path))
         {
             return false;
         }
@@ -260,7 +230,7 @@ public sealed class PocketSerialHostSerialPtyTests
 
     private int OpenSlave(string path)
     {
-        int fd = Open(path, 2 | 0x100);
+        int fd = UnixSerialNative.Open(path, 2 | 0x100);
         if (fd < 0)
         {
             Assert.Inconclusive($"Could not open PTY slave '{path}'.");
@@ -275,7 +245,7 @@ public sealed class PocketSerialHostSerialPtyTests
 
     private void WriteFd(int fd, byte[] bytes)
     {
-        int written = Write(fd, bytes, bytes.Length);
+        int written = UnixSerialNative.WriteOnce(fd, bytes);
         Assert.That(written, Is.EqualTo(bytes.Length));
     }
 
@@ -286,7 +256,7 @@ public sealed class PocketSerialHostSerialPtyTests
         int offset = 0;
         while (offset < count && DateTime.UtcNow < deadline)
         {
-            int read = Read(fd, buffer, count - offset);
+            int read = (int)UnixSerialNative.ReadFd(fd, buffer, count - offset);
             if (read > 0)
             {
                 offset += read;
@@ -298,15 +268,5 @@ public sealed class PocketSerialHostSerialPtyTests
 
         Assert.That(offset, Is.EqualTo(count));
         return buffer;
-    }
-
-    private void Close(int fd) => CloseFd(fd);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PollFd
-    {
-        public int Fd;
-        public short Events;
-        public short Revents;
     }
 }

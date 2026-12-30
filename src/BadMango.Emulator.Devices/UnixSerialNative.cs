@@ -174,7 +174,7 @@ internal static class UnixSerialNative
     /// <param name="buffer">The destination.</param>
     /// <returns>The native read result.</returns>
     public static nint ReadFd(int fd, byte[] buffer)
-        => Read(fd, buffer, (nuint)buffer.Length);
+        => ReadFd(fd, buffer, buffer.Length);
 
     /// <summary>
     /// Writes bytes to a native descriptor.
@@ -225,12 +225,32 @@ internal static class UnixSerialNative
     public static int LastError()
         => Marshal.GetLastPInvokeError();
 
-    private static int OpenFlags()
-        => OperatingSystem.IsMacOS()
-            ? MacORdwr | MacONoctty | MacONonblock | MacOCloexec
-            : LinuxORdwr | LinuxONoctty | LinuxONonblock | LinuxOCloexec;
+    /// <summary>
+    /// Reads up to <paramref name="length"/> bytes from a native descriptor.
+    /// </summary>
+    /// <param name="fd">The descriptor.</param>
+    /// <param name="buffer">The destination.</param>
+    /// <param name="length">The maximum number of bytes to read.</param>
+    /// <returns>The native read result.</returns>
+    internal static nint ReadFd(int fd, byte[] buffer, int length)
+        => Read(fd, buffer, (nuint)length);
 
-    private static bool TryGetPtsName(int fd, out string path)
+    /// <summary>
+    /// Writes a buffer with a single native write.
+    /// </summary>
+    /// <param name="fd">The descriptor.</param>
+    /// <param name="buffer">The source.</param>
+    /// <returns>The native write result.</returns>
+    internal static int WriteOnce(int fd, byte[] buffer)
+        => (int)Write(fd, buffer, (nuint)buffer.Length);
+
+    /// <summary>
+    /// Resolves the slave path for an open PTY master.
+    /// </summary>
+    /// <param name="fd">The master descriptor.</param>
+    /// <param name="path">The slave path when the lookup succeeds.</param>
+    /// <returns><see langword="true"/> when a non-empty slave path was resolved.</returns>
+    internal static bool TryGetPtsName(int fd, out string path)
     {
         path = string.Empty;
         byte[] buffer = new byte[128];
@@ -243,6 +263,44 @@ internal static class UnixSerialNative
         path = System.Text.Encoding.ASCII.GetString(buffer, 0, length < 0 ? buffer.Length : length);
         return !string.IsNullOrWhiteSpace(path);
     }
+
+    /// <summary>
+    /// Opens a POSIX pseudoterminal master.
+    /// </summary>
+    /// <param name="flags">The open flags passed to <c>posix_openpt</c>.</param>
+    /// <returns>The master descriptor, or a negative value on failure.</returns>
+    [DllImport("libc", EntryPoint = "posix_openpt", SetLastError = true)]
+    internal static extern int PosixOpenpt(int flags);
+
+    /// <summary>
+    /// Grants access to the slave pseudoterminal.
+    /// </summary>
+    /// <param name="fd">The master descriptor.</param>
+    /// <returns>Zero on success, or a nonzero value on failure.</returns>
+    [DllImport("libc", EntryPoint = "grantpt", SetLastError = true)]
+    internal static extern int Grantpt(int fd);
+
+    /// <summary>
+    /// Unlocks the slave pseudoterminal.
+    /// </summary>
+    /// <param name="fd">The master descriptor.</param>
+    /// <returns>Zero on success, or a nonzero value on failure.</returns>
+    [DllImport("libc", EntryPoint = "unlockpt", SetLastError = true)]
+    internal static extern int Unlockpt(int fd);
+
+    /// <summary>
+    /// Opens a native path.
+    /// </summary>
+    /// <param name="pathname">The path to open.</param>
+    /// <param name="flags">The open flags.</param>
+    /// <returns>The descriptor, or a negative value on failure.</returns>
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    internal static extern int Open(string pathname, int flags);
+
+    private static int OpenFlags()
+        => OperatingSystem.IsMacOS()
+            ? MacORdwr | MacONoctty | MacONonblock | MacOCloexec
+            : LinuxORdwr | LinuxONoctty | LinuxONonblock | LinuxOCloexec;
 
     private static bool TrySetRaw(int fd)
     {
@@ -286,20 +344,8 @@ internal static class UnixSerialNative
         _ = Poll(ref pollFd, 1, timeoutMs);
     }
 
-    [DllImport("libc", EntryPoint = "posix_openpt", SetLastError = true)]
-    private static extern int PosixOpenpt(int flags);
-
-    [DllImport("libc", EntryPoint = "grantpt", SetLastError = true)]
-    private static extern int Grantpt(int fd);
-
-    [DllImport("libc", EntryPoint = "unlockpt", SetLastError = true)]
-    private static extern int Unlockpt(int fd);
-
     [DllImport("libc", EntryPoint = "ptsname_r", SetLastError = true)]
     private static extern int PtsnameR(int fd, byte[] buffer, nuint buflen);
-
-    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
-    private static extern int Open(string pathname, int flags);
 
     [DllImport("libc", EntryPoint = "close", SetLastError = true)]
     private static extern int Close(int fd);
