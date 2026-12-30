@@ -23,6 +23,7 @@ internal sealed class PocketSerialReceivePath
     private readonly Func<IScheduler?> getScheduler;
     private readonly Func<bool> dcdAsserted;
     private readonly Func<int> receiveCyclesPerFrame;
+    private readonly RtsFlowGate rtsGate;
     private EventHandle? receiveTimer;
     private SerialReceivedByte receiveShifterByte;
     private bool receiveShifterBusy;
@@ -51,6 +52,7 @@ internal sealed class PocketSerialReceivePath
         this.getScheduler = getScheduler;
         this.dcdAsserted = dcdAsserted;
         this.receiveCyclesPerFrame = receiveCyclesPerFrame;
+        rtsGate = new RtsFlowGate(config.Transport.HonorRts ?? true);
     }
 
     /// <summary>
@@ -182,6 +184,7 @@ internal sealed class PocketSerialReceivePath
         receiveShifterBusy = false;
         overrunCount = 0;
         CancelTimer();
+        rtsGate.Reset();
     }
 
     /// <summary>
@@ -190,7 +193,14 @@ internal sealed class PocketSerialReceivePath
     public void ClearShifter()
     {
         receiveShifterBusy = false;
+        rtsGate.Reset();
     }
+
+    /// <summary>
+    /// Records guest RTS for the receive-path flow-control gate.
+    /// </summary>
+    /// <param name="asserted">Whether guest RTS is asserted.</param>
+    internal void UpdateRts(bool asserted) => rtsGate.Update(asserted);
 
     private bool CanStartFrame()
     {
@@ -205,7 +215,7 @@ internal sealed class PocketSerialReceivePath
             return false;
         }
 
-        if ((config.Transport.HonorRts ?? true) && !acia.RtsAsserted)
+        if (!rtsGate.AllowsReceive)
         {
             return false;
         }

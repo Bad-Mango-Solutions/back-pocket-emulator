@@ -263,7 +263,7 @@ internal sealed class TcpSerialSession
     /// <returns><see langword="true"/> when a byte was posted.</returns>
     public bool TryPostNextGuestByte(ISerialTransportHost currentHost)
     {
-        if (manager.HonorRts && !manager.IsRtsAsserted())
+        if (!manager.AllowsReceive())
         {
             return false;
         }
@@ -416,7 +416,7 @@ internal sealed class TcpSerialSession
             return false;
         }
 
-        if (manager.HonorRts && !manager.IsRtsAsserted())
+        if (!manager.AllowsReceive())
         {
             return false;
         }

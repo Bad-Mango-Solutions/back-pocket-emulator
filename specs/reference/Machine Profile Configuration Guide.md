@@ -628,7 +628,7 @@ Omitted keys use those defaults: communications mode, interrupts on, RS-232C DCD
 | `transport.stripLfAfterCr` | false | Drop `$0A` immediately after `$0D`, including across reads |
 | `transport.maxClients` | 1 | TCP listener client cap |
 | `transport.dtrHangup` | true | Guest DTR drop hangs up a session |
-| `transport.honorRts` | true | Guest RTS drop pauses inbound data |
+| `transport.honorRts` | true | After the guest first asserts RTS since reset, an RTS drop pauses inbound data |
 | `transport.listenPort` | 6502 | Hayes inbound listen port. Required for `hayes` |
 | `transport.dialTargets` | omitted | Named Hayes dial targets. Each value is a `host:port` string |
 | `transport.path` | omitted | Host serial device or PTY path. Required for `host-serial`. `auto` creates a PTY on Linux and macOS; Windows opens existing paths only |

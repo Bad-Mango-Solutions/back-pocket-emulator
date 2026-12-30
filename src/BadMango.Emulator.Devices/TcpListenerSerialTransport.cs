@@ -213,7 +213,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport, ITcpSerialSes
     /// <inheritdoc />
     public void ApplyIdleLines()
     {
-        // The card line-state policy owns modem-side idle lines for this transport.
+        sessions.ResetRtsGate();
     }
 
     /// <inheritdoc />

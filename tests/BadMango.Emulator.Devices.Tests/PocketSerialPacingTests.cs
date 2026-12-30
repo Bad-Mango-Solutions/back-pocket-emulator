@@ -235,6 +235,60 @@ public sealed class PocketSerialPacingTests
     }
 
     /// <summary>
+    /// Verifies honor-RTS stays disarmed until the guest first asserts RTS, then pauses, and hardware reset disarms again.
+    /// </summary>
+    [Test]
+    public void HonorRts_UnarmedUntilFirstAssert_ThenPause_HardwareResetDisarms()
+    {
+        using var harness = PacingHarness.Create();
+        harness.Card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        harness.Card.PostReceive(0x55);
+        harness.Pump();
+        harness.AdvanceReceive();
+        Assert.That(harness.Card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x55));
+
+        harness.Card.Acia.WriteCommand(0x09, sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        harness.Card.PostReceive(0x56);
+        harness.Pump();
+        harness.AdvanceReceive();
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(1));
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+        });
+
+        harness.Card.OnResetAsserted(new Cycle(0));
+        harness.Card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        harness.Pump();
+        harness.AdvanceReceive();
+        Assert.That(harness.Card.Acia.ReadData(sideEffectFree: false), Is.EqualTo(0x56));
+    }
+
+    /// <summary>
+    /// Verifies a programmed reset after RTS was asserted leaves honor-RTS armed, so inbound data stays paused.
+    /// </summary>
+    [Test]
+    public void HonorRts_ProgrammedReset_LeavesGateArmedAndPausesReceive()
+    {
+        using var harness = PacingHarness.Create();
+        harness.Card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x09, sideEffectFree: false);
+        harness.Card.Acia.ProgrammedReset(sideEffectFree: false);
+        harness.Card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        harness.Card.PostReceive(0x57);
+        harness.Pump();
+        harness.AdvanceReceive();
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(1));
+            Assert.That(harness.Card.Acia.PeekStatus() & Acia6551.StatusRdrf, Is.EqualTo(0));
+        });
+    }
+
+    /// <summary>
     /// Verifies stepping cycle-by-cycle and jumping to the next event observe RDRF at the same cycle.
     /// </summary>
     [Test]
