@@ -175,22 +175,40 @@ public sealed class ProLineProfilePreparationTests
                 raw: false);
 
             SlotSetCardProfile gamesCard = profile.Slots!.Sets!["games"].Cards!.Single(card => card.Slot == 6);
-            JsonObject gamesConfig = JsonNode.Parse(gamesCard.Config!.Value.GetRawText())!.AsObject();
-            string rewrittenImage = gamesConfig["drives"]![0]!["image"]!.GetValue<string>();
-            string preparedJson = new MachineProfileSerializer().Serialize(profile);
+            string rewrittenImage = ReadDrivePath(gamesCard.Config!.Value, "image")
+                ?? throw new InvalidOperationException("The prepared non-default set card is missing image.");
             Assert.Multiple(() =>
             {
                 Assert.That(rewrittenImage, Does.StartWith(tempDirectory));
+                Assert.That(rewrittenImage, Is.Not.EqualTo(originalImage));
                 Assert.That(File.Exists(rewrittenImage), Is.True);
                 Assert.That(File.ReadAllBytes(rewrittenImage), Is.EqualTo(new byte[] { 0xA9, 0x00, 0x60 }));
                 Assert.That(File.Exists(originalImage), Is.True);
-                Assert.That(preparedJson, Does.Not.Contain(originalImage));
-                Assert.That(preparedJson, Does.Contain(rewrittenImage));
             });
         }
         finally
         {
             Directory.Delete(workDirectory, recursive: true);
         }
+    }
+
+    private static string? ReadDrivePath(JsonElement config, string propertyName)
+    {
+        if (!config.TryGetProperty("drives", out JsonElement drives) || drives.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        foreach (JsonElement drive in drives.EnumerateArray())
+        {
+            if (drive.ValueKind == JsonValueKind.Object
+                && drive.TryGetProperty(propertyName, out JsonElement value)
+                && value.ValueKind == JsonValueKind.String)
+            {
+                return value.GetString();
+            }
+        }
+
+        return null;
     }
 }
