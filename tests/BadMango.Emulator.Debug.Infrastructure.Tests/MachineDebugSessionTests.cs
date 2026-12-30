@@ -87,6 +87,7 @@ public sealed class MachineDebugSessionTests : IDebugSessionContractTests
         machine.Setup(m => m.GetComponent<IVideoDevice>()).Returns(video.Object);
         machine.Setup(m => m.GetComponent<IMainMemoryProvider>()).Returns(provider);
         machine.Setup(m => m.GetComponent<IExtended80ColumnDevice>()).Returns(aux.Object);
+        machine.Setup(m => m.GetComponent<ICharacterDevice>()).Returns((ICharacterDevice?)null);
         machine.SetupGet(m => m.Bus).Returns(Mock.Of<IMemoryBus>());
 
         ram[0x0400] = 0xC2; // 'B'
@@ -103,6 +104,57 @@ public sealed class MachineDebugSessionTests : IDebugSessionContractTests
             Assert.That(screen.Lines[0].Substring(0, 4), Is.EqualTo("ABAB"));
             Assert.That(screen.Is80Column, Is.True);
         });
+    }
+
+    /// <summary>
+    /// Verifies 80-column screen text follows the character device alternate-set flag.
+    /// </summary>
+    /// <param name="altCharSet">Whether the mocked character device reports the alternate set.</param>
+    /// <param name="expected">The decoded prompt for that character set.</param>
+    [TestCase(true, "--More--")]
+    [TestCase(false, "--M/2%--")]
+    public void GetScreenText_When80ColumnAltCharSet_DecodesMorePrompt(bool altCharSet, string expected)
+    {
+        byte[] ram = new byte[0x10000];
+        ram[0x0400] = 0x2D; // odd column 1 '-'
+        ram[0x0401] = 0x6F; // odd column 3, 'o' or '/'
+        ram[0x0402] = 0x65; // odd column 5, 'e' or '%'
+        ram[0x0403] = 0x2D; // odd column 7 '-'
+        var provider = new FakeMainMemoryProvider(ram);
+
+        var aux = new Mock<IExtended80ColumnDevice>(MockBehavior.Strict);
+        aux.Setup(a => a.ReadAuxRam(It.IsAny<ushort>())).Returns((ushort address) => address switch
+        {
+            0x0400 => 0x2D, // even column 0 '-'
+            0x0401 => 0x0D, // even column 2 inverse 'M'
+            0x0402 => 0x72, // even column 4, 'r' or '2'
+            0x0403 => 0x2D, // even column 6 '-'
+            _ => 0xA0,
+        });
+
+        var video = new Mock<IVideoDevice>(MockBehavior.Strict);
+        video.SetupGet(v => v.Is80Column).Returns(true);
+        video.SetupGet(v => v.IsTextMode).Returns(true);
+        video.SetupGet(v => v.IsMixedMode).Returns(false);
+        video.SetupGet(v => v.IsPage2).Returns(false);
+
+        var character = new Mock<ICharacterDevice>(MockBehavior.Strict);
+        character.SetupGet(c => c.IsAltCharSet).Returns(altCharSet);
+
+        var machine = new Mock<IMachine>(MockBehavior.Strict);
+        machine.SetupGet(x => x.State).Returns(MachineState.Stopped);
+        machine.Setup(m => m.GetComponent<IVideoDevice>()).Returns(video.Object);
+        machine.Setup(m => m.GetComponent<IMainMemoryProvider>()).Returns(provider);
+        machine.Setup(m => m.GetComponent<IExtended80ColumnDevice>()).Returns(aux.Object);
+        machine.Setup(m => m.GetComponent<ICharacterDevice>()).Returns(character.Object);
+        machine.SetupGet(m => m.Bus).Returns(Mock.Of<IMemoryBus>());
+
+        var context = new Mock<IDebugContext>(MockBehavior.Strict);
+        context.SetupGet(c => c.Machine).Returns(machine.Object);
+
+        var session = new MachineDebugSession(context.Object);
+        ScreenTextSnapshot screen = session.GetScreenText();
+        Assert.That(screen.Lines[0][..8], Is.EqualTo(expected));
     }
 
     /// <summary>
@@ -202,6 +254,7 @@ public sealed class MachineDebugSessionTests : IDebugSessionContractTests
         machine.Setup(m => m.GetComponent<IVideoDevice>()).Returns(video.Object);
         machine.Setup(m => m.GetComponent<IMainMemoryProvider>()).Returns(provider);
         machine.Setup(m => m.GetComponent<IExtended80ColumnDevice>()).Returns((IExtended80ColumnDevice?)null);
+        machine.Setup(m => m.GetComponent<ICharacterDevice>()).Returns((ICharacterDevice?)null);
         machine.Setup(m => m.Step()).Returns(() =>
         {
             ram[0x0400] = 0xDD; // ']'
@@ -240,6 +293,7 @@ public sealed class MachineDebugSessionTests : IDebugSessionContractTests
         machine.Setup(m => m.GetComponent<IVideoDevice>()).Returns(video.Object);
         machine.Setup(m => m.GetComponent<IMainMemoryProvider>()).Returns(provider);
         machine.Setup(m => m.GetComponent<IExtended80ColumnDevice>()).Returns((IExtended80ColumnDevice?)null);
+        machine.Setup(m => m.GetComponent<ICharacterDevice>()).Returns((ICharacterDevice?)null);
         machine.SetupGet(m => m.Bus).Returns(Mock.Of<IMemoryBus>());
 
         var context = new Mock<IDebugContext>(MockBehavior.Strict);
@@ -252,8 +306,8 @@ public sealed class MachineDebugSessionTests : IDebugSessionContractTests
             Assert.That(screen.Columns, Is.EqualTo(40));
             Assert.That(screen.Lines[0], Has.Length.EqualTo(40));
             Assert.That(screen.IsPage2, Is.True);
-            Assert.That(TextScreen.IsInverse(0x01), Is.True);
-            Assert.That(TextScreen.IsFlashing(0x41), Is.True);
+            Assert.That(TextScreen.IsInverse(0x01, altCharSet: false), Is.True);
+            Assert.That(TextScreen.IsFlashing(0x41, altCharSet: false), Is.True);
             Assert.That(screen.Lines[0][..2], Is.EqualTo("AA"));
             Assert.That(screen.CombinedText, Is.EqualTo(string.Join("\n", screen.Lines)));
             Assert.That(screen.CombinedText, Does.Not.Contain("\r"));
@@ -287,6 +341,7 @@ public sealed class MachineDebugSessionTests : IDebugSessionContractTests
         machine.Setup(m => m.GetComponent<IVideoDevice>()).Returns(video.Object);
         machine.Setup(m => m.GetComponent<IMainMemoryProvider>()).Returns(provider);
         machine.Setup(m => m.GetComponent<IExtended80ColumnDevice>()).Returns((IExtended80ColumnDevice?)null);
+        machine.Setup(m => m.GetComponent<ICharacterDevice>()).Returns((ICharacterDevice?)null);
         machine.Setup(m => m.Step()).Returns(() =>
         {
             steps++;
@@ -335,6 +390,7 @@ public sealed class MachineDebugSessionTests : IDebugSessionContractTests
         machine.Setup(m => m.GetComponent<IVideoDevice>()).Returns(video.Object);
         machine.Setup(m => m.GetComponent<IMainMemoryProvider>()).Returns(provider);
         machine.Setup(m => m.GetComponent<IExtended80ColumnDevice>()).Returns((IExtended80ColumnDevice?)null);
+        machine.Setup(m => m.GetComponent<ICharacterDevice>()).Returns((ICharacterDevice?)null);
         machine.Setup(m => m.Step()).Throws(new InvalidOperationException("step failed"));
 
         var context = new Mock<IDebugContext>(MockBehavior.Strict);

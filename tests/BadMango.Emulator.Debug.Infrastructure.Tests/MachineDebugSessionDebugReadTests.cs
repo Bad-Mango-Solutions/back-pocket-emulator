@@ -99,6 +99,7 @@ public sealed class MachineDebugSessionDebugReadTests
         machine.Setup(item => item.GetComponent<IVideoDevice>()).Returns(video.Object);
         machine.Setup(item => item.GetComponent<IMainMemoryProvider>()).Returns((IMainMemoryProvider?)null);
         machine.Setup(item => item.GetComponent<IExtended80ColumnDevice>()).Returns((IExtended80ColumnDevice?)null);
+        machine.Setup(item => item.GetComponent<ICharacterDevice>()).Returns((ICharacterDevice?)null);
         machine.SetupGet(item => item.Bus).Returns(bus);
 
         var context = new Mock<IDebugContext>(MockBehavior.Strict);

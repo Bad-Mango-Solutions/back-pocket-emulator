@@ -159,7 +159,7 @@ public static class CharacterRenderer
     /// <returns>A string describing the character and its display mode.</returns>
     public static string GetCharacterDisplayString(int charCode)
     {
-        char glyph = TextScreen.GlyphFor(charCode);
+        char glyph = TextScreen.GlyphFor(charCode, altCharSet: false);
         return charCode switch
         {
             < 0x20 => $"'{glyph}' Inverse",
