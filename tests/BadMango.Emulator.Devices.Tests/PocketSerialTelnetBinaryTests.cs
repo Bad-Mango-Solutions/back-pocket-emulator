@@ -31,7 +31,7 @@ public sealed class PocketSerialTelnetBinaryTests
 
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
         PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x00, TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00, TelnetTestClient.TelnetIac, TelnetTestClient.TelnetIac]);
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { TelnetTestClient.TelnetIac }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { TelnetTestClient.TelnetIac }));
 
         PocketSerialTestHelpers.WriteGuestByte(live!, TelnetTestClient.TelnetIac);
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 2), Is.EqualTo(new byte[] { TelnetTestClient.TelnetIac, TelnetTestClient.TelnetIac }));
@@ -68,7 +68,7 @@ public sealed class PocketSerialTelnetBinaryTests
         PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00, 0x00, 0x0D]);
         PocketSerialLiveCard.WaitUntil(() => card.ReceiveFifoCount + PocketSerialTestHelpers.HoldingCount(card) >= 2, live!);
         PocketSerialTestHelpers.WriteAll(stream, [0x0A, 0x0D, 0x00]);
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 6, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x00, 0x0D, 0x0A, 0x0D, 0x00 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 6, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x0D, 0x00, 0x0D, 0x0A, 0x0D, 0x00 }));
         Assert.That(stream.DataAvailable, Is.False);
     }
 
@@ -84,12 +84,12 @@ public sealed class PocketSerialTelnetBinaryTests
         NetworkStream stream = client.GetStream();
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
         PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00, 0x0D, 0x00]);
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x00 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x0D, 0x00 }));
         Assert.That(stream.DataAvailable, Is.False);
 
         PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWont, 0x00, 0x0D, 0x00, 0x41]);
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 3), Is.EqualTo(new byte[] { TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDont, 0x00 }));
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x41 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x0D, 0x41 }));
     }
 
     /// <summary>
@@ -104,7 +104,7 @@ public sealed class PocketSerialTelnetBinaryTests
         NetworkStream stream = client.GetStream();
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
         PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDont, 0x00, TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWont, 0x00, 0x0D, 0x00, 0x41]);
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x41 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x0D, 0x41 }));
         Assert.That(stream.DataAvailable, Is.False);
     }
 
@@ -121,7 +121,7 @@ public sealed class PocketSerialTelnetBinaryTests
             NetworkStream stream = first.GetStream();
             Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
             PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00, 0x0D, 0x00]);
-            Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x00 }));
+            Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x0D, 0x00 }));
         }
 
         PocketSerialLiveCard.WaitUntil(() => !((TcpListenerSerialTransport)card.Transport).HasClient, live!);
@@ -129,7 +129,7 @@ public sealed class PocketSerialTelnetBinaryTests
         NetworkStream next = second.GetStream();
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, next, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
         PocketSerialTestHelpers.WriteAll(next, [0x0D, 0x00, 0x42]);
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x42 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x0D, 0x42 }));
     }
 
     /// <summary>
@@ -181,7 +181,7 @@ public sealed class PocketSerialTelnetBinaryTests
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
         PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWont, 0x00, TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00, 0x0D, 0x00]);
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 3), Is.EqualTo(new byte[] { TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x00 }));
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x00 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x0D, 0x00 }));
     }
 
     /// <summary>
@@ -195,7 +195,7 @@ public sealed class PocketSerialTelnetBinaryTests
         using TcpClient client = ConnectListener(card);
         NetworkStream stream = client.GetStream();
         PocketSerialTestHelpers.WriteAll(stream, [0x41]);
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x41 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x41 }));
         Assert.That(stream.DataAvailable, Is.False);
     }
 
@@ -213,7 +213,7 @@ public sealed class PocketSerialTelnetBinaryTests
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
 
         PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetDo, 0x00, TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00, 0x0D, 0x00, TelnetTestClient.TelnetIac, TelnetTestClient.TelnetIac]);
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 3, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x00, TelnetTestClient.TelnetIac }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 3, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x0D, 0x00, TelnetTestClient.TelnetIac }));
         PocketSerialTestHelpers.WriteGuestByte(live!, TelnetTestClient.TelnetIac);
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 2), Is.EqualTo(new byte[] { TelnetTestClient.TelnetIac, TelnetTestClient.TelnetIac }));
     }
@@ -239,7 +239,7 @@ public sealed class PocketSerialTelnetBinaryTests
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
 
         PocketSerialTestHelpers.WriteAll(stream, [TelnetTestClient.TelnetIac, TelnetTestClient.TelnetWill, 0x00, 0x0D, 0x00]);
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x00 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x0D, 0x00 }));
         Assert.That(stream.DataAvailable, Is.False);
 
         caller.Close();
@@ -254,7 +254,7 @@ public sealed class PocketSerialTelnetBinaryTests
         Assert.That(ReadGuestText(card, "CONNECT"), Does.Contain("CONNECT"));
         Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, next.GetStream(), 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
         PocketSerialTestHelpers.WriteAll(next.GetStream(), [0x0D, 0x00, 0x43]);
-        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(new byte[] { 0x0D, 0x43 }));
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, PocketSerialTestHelpers.CommandPreservingRts), Is.EqualTo(new byte[] { 0x0D, 0x43 }));
     }
 
     /// <summary>
