@@ -74,6 +74,48 @@ public sealed class ProLineAcceptanceTests
     public async Task Raw_RemoteAcceptance()
         => await RunAcceptanceAsync(raw: true).ConfigureAwait(false);
 
+    /// <summary>
+    /// Copies drive images to <paramref name="tempDirectory"/> and rewrites the effective slot 2 transport.
+    /// </summary>
+    /// <param name="profile">The machine profile to mutate.</param>
+    /// <param name="resolver">The path resolver for profile-relative image paths.</param>
+    /// <param name="tempDirectory">The directory that receives copied drive images.</param>
+    /// <param name="raw"><see langword="true"/> to select raw Hayes mode; otherwise telnet.</param>
+    internal static void PrepareProfile(
+        MachineProfile profile,
+        ProfilePathResolver resolver,
+        string tempDirectory,
+        bool raw)
+    {
+        int copyIndex = 0;
+        object? effectiveSlot2 = EffectiveSlotCard(profile, Slot);
+        ForEachMutableCard(
+            profile,
+            (entry, _, _, config, setConfig) =>
+            {
+                if (config is not JsonElement cardConfig)
+                {
+                    return;
+                }
+
+                JsonObject configObject = JsonNode.Parse(cardConfig.GetRawText())!.AsObject();
+                RewriteDriveImages(configObject, resolver, tempDirectory, ref copyIndex);
+                if (ReferenceEquals(entry, effectiveSlot2))
+                {
+                    JsonObject transport = configObject["transport"]!.AsObject();
+                    transport["listenPort"] = 0;
+                    transport["mode"] = raw ? "raw" : "telnet";
+                    if (raw)
+                    {
+                        transport["stripNullAfterCr"] = false;
+                    }
+                }
+
+                setConfig(JsonSerializer.SerializeToElement(configObject));
+            },
+            allNamedSets: true);
+    }
+
     private static async Task RunAcceptanceAsync(bool raw)
     {
         AcceptanceInputs inputs = AssumeInputs();
@@ -231,16 +273,15 @@ public sealed class ProLineAcceptanceTests
 
         AssumeDriveImages(profile, resolver);
 
-        SlotCardProfile? effectiveSlot = EffectiveSlotCard(profile, Slot);
+        object? effectiveSlot = EffectiveSlotCard(profile, Slot);
         Assume.That(effectiveSlot, Is.Not.Null, "PROLINE_PROFILE slot 2 is missing.");
-        SlotCardProfile slotCard = effectiveSlot as SlotCardProfile
-            ?? throw new InvalidOperationException("PROLINE_PROFILE slot 2 is missing.");
+        (string cardType, JsonElement? slotCardConfig) = ReadMutableCard(effectiveSlot!);
         Assume.That(
-            slotCard.Type,
+            cardType,
             Is.EqualTo("pocketserial").IgnoreCase,
             "PROLINE_PROFILE slot 2 is not a pocketserial card.");
-        Assume.That(slotCard.Config, Is.Not.Null, "PROLINE_PROFILE slot 2 pocketserial config is missing.");
-        JsonObject slotConfig = JsonNode.Parse(slotCard.Config!.Value.GetRawText())!.AsObject();
+        Assume.That(slotCardConfig, Is.Not.Null, "PROLINE_PROFILE slot 2 pocketserial config is missing.");
+        JsonObject slotConfig = JsonNode.Parse(slotCardConfig!.Value.GetRawText())!.AsObject();
         string? kind = slotConfig["transport"]?["kind"]?.GetValue<string>();
         Assume.That(
             kind,
@@ -251,12 +292,12 @@ public sealed class ProLineAcceptanceTests
 
     private static void AssumeDriveImages(MachineProfile profile, ProfilePathResolver resolver)
     {
-        ForEachMutableCard(profile, (slot, type, config, _) =>
+        ForEachMutableCard(profile, (_, cardSlot, cardType, config, _) =>
         {
             var card = new SlotCardProfile
             {
-                Slot = slot,
-                Type = type,
+                Slot = cardSlot,
+                Type = cardType,
                 Config = config,
             };
             foreach (DriveDeclaration drive in SlotCardDriveParser.Parse(card))
@@ -275,66 +316,63 @@ public sealed class ProLineAcceptanceTests
         });
     }
 
-    private static void PrepareProfile(
-        MachineProfile profile,
-        ProfilePathResolver resolver,
-        string tempDirectory,
-        bool raw)
-    {
-        int copyIndex = 0;
-        int slot2Owner = EffectiveSlotOwner(profile);
-        ForEachMutableCard(profile, (slot, type, config, setConfig) =>
-        {
-            if (config is not JsonElement cardConfig)
-            {
-                return;
-            }
-
-            JsonObject configObject = JsonNode.Parse(cardConfig.GetRawText())!.AsObject();
-            RewriteDriveImages(configObject, resolver, tempDirectory, ref copyIndex);
-            if (slot == Slot && slot2Owner == slot)
-            {
-                JsonObject transport = configObject["transport"]!.AsObject();
-                transport["listenPort"] = 0;
-                transport["mode"] = raw ? "raw" : "telnet";
-                if (raw)
-                {
-                    transport["stripNullAfterCr"] = false;
-                }
-            }
-
-            setConfig(JsonSerializer.SerializeToElement(configObject));
-        });
-    }
-
-    private static int EffectiveSlotOwner(MachineProfile profile)
-        => EffectiveSlotCard(profile, Slot) is null ? -1 : Slot;
-
     private static void ForEachMutableCard(
         MachineProfile profile,
-        Action<int, string, JsonElement?, Action<JsonElement?>> visit)
+        Action<object, int, string, JsonElement?, Action<JsonElement?>> visit,
+        bool allNamedSets = false)
     {
         foreach (SlotCardProfile card in profile.Slots?.Cards ?? [])
-        {
-            visit(card.Slot, card.Type, card.Config, value => card.Config = value);
-        }
-
-        SlotCardSetProfile? defaultSet = FindDefaultSet(profile);
-        if (defaultSet?.Cards is null)
-        {
-            return;
-        }
-
-        foreach (SlotSetCardProfile card in defaultSet.Cards)
         {
             if (string.IsNullOrWhiteSpace(card.Type))
             {
                 continue;
             }
 
-            visit(card.Slot, card.Type, card.Config, value => card.Config = value);
+            visit(card, card.Slot, card.Type, card.Config, value => card.Config = value);
+        }
+
+        if (allNamedSets)
+        {
+            if (profile.Slots?.Sets is not null)
+            {
+                foreach (SlotCardSetProfile setProfile in profile.Slots.Sets.Values)
+                {
+                    VisitMutableSetCards(setProfile, visit);
+                }
+            }
+
+            return;
+        }
+
+        SlotCardSetProfile? defaultSet = FindDefaultSet(profile);
+        if (defaultSet is not null)
+        {
+            VisitMutableSetCards(defaultSet, visit);
         }
     }
+
+    private static void VisitMutableSetCards(
+        SlotCardSetProfile setProfile,
+        Action<object, int, string, JsonElement?, Action<JsonElement?>> visit)
+    {
+        foreach (SlotSetCardProfile card in setProfile.Cards ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(card.Type))
+            {
+                continue;
+            }
+
+            visit(card, card.Slot, card.Type!, card.Config, value => card.Config = value);
+        }
+    }
+
+    private static (string Type, JsonElement? Config) ReadMutableCard(object entry)
+        => entry switch
+        {
+            SlotCardProfile card => (card.Type, card.Config),
+            SlotSetCardProfile card => (card.Type ?? string.Empty, card.Config),
+            _ => throw new InvalidOperationException("Slot card entry type is not supported."),
+        };
 
     private static SlotCardSetProfile? FindDefaultSet(MachineProfile profile)
     {
@@ -355,10 +393,10 @@ public sealed class ProLineAcceptanceTests
         return null;
     }
 
-    private static SlotCardProfile? EffectiveSlotCard(MachineProfile profile, int slot)
+    private static object? EffectiveSlotCard(MachineProfile profile, int slotNumber)
     {
-        SlotCardProfile? current = null;
-        foreach (SlotCardProfile card in (profile.Slots?.Cards ?? []).Where(entry => entry.Slot == slot))
+        object? current = null;
+        foreach (SlotCardProfile card in (profile.Slots?.Cards ?? []).Where(entry => entry.Slot == slotNumber))
         {
             current = card;
         }
@@ -369,21 +407,9 @@ public sealed class ProLineAcceptanceTests
             return current;
         }
 
-        foreach (SlotSetCardProfile overlay in defaultSet.Cards.Where(entry => entry.Slot == slot))
+        foreach (SlotSetCardProfile overlay in defaultSet.Cards.Where(entry => entry.Slot == slotNumber))
         {
-            if (string.IsNullOrWhiteSpace(overlay.Type))
-            {
-                return null;
-            }
-
-            return new SlotCardProfile
-            {
-                Slot = overlay.Slot,
-                Type = overlay.Type,
-                Id = overlay.Id,
-                Preset = overlay.Preset,
-                Config = overlay.Config,
-            };
+            return string.IsNullOrWhiteSpace(overlay.Type) ? null : overlay;
         }
 
         return current;
