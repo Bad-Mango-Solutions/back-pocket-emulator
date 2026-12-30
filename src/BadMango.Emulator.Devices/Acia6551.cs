@@ -13,8 +13,9 @@ namespace BadMango.Emulator.Devices;
 /// asserted, and transmitter control enables the transmitter. Frame completion is clocked
 /// by <see cref="PocketSerialCard"/> using the §8.1 cycle counts.
 /// Status bits 6 (DSR) and 5 (DCD) are active low: 0 means the pin is asserted.
-/// Every public member is machine-thread only. Events fire directly after the matching
-/// state update, in the order those updates occur.
+/// Every public member is machine-thread only. Transmit start, transmit completion that
+/// reloads the shifter, and receive latch IRQ before delivering data events, then publish
+/// <see cref="IrqStateChanged"/> once from the outermost of those operations.
 /// </remarks>
 public sealed class Acia6551
 {
@@ -90,6 +91,8 @@ public sealed class Acia6551
     private bool transmitHoldingFull;
     private bool transmitShifterFull;
     private bool irq;
+    private bool publishedIrq;
+    private int irqNotifyDepth;
     private bool overrun;
     private bool framingError;
     private bool parityError;
@@ -114,9 +117,12 @@ public sealed class Acia6551
     }
 
     /// <summary>
-    /// Raised when the ACIA IRQ flag changes. The argument is the new pending state.
+    /// Raised when the published ACIA IRQ flag changes. The argument is the new pending state.
     /// </summary>
-    /// <remarks>Machine-thread only.</remarks>
+    /// <remarks>
+    /// Machine-thread only. Publication is deferred while transmit-start, transmit-complete,
+    /// or receive data events are being delivered, then raised once if the published value changed.
+    /// </remarks>
     public event Action<bool>? IrqStateChanged;
 
     /// <summary>
@@ -148,6 +154,13 @@ public sealed class Acia6551
     /// </summary>
     /// <remarks>Machine-thread only.</remarks>
     public event Action? OutputsChanged;
+
+    private enum IrqNotifyKind
+    {
+        TransmitStart,
+        TransmitCompleteAndStart,
+        Receive,
+    }
 
     /// <summary>
     /// Gets the command register.
@@ -613,12 +626,7 @@ public sealed class Acia6551
             receiveFull = true;
         }
 
-        if (EchoEnabled && ctsAsserted)
-        {
-            EchoRequested?.Invoke(value);
-        }
-
-        EvaluateIrq(raiseIfCondition: true);
+        LatchIrqAndNotify(IrqNotifyKind.Receive, value);
         return true;
     }
 
@@ -644,7 +652,7 @@ public sealed class Acia6551
             return false;
         }
 
-        NotifyTransmitStarted();
+        LatchIrqAndNotify(IrqNotifyKind.TransmitStart, 0);
         return true;
     }
 
@@ -688,10 +696,13 @@ public sealed class Acia6551
         byte value = transmitShifter;
         transmitShifterFull = false;
         bool started = TryMoveHoldingToShifter();
-        ByteTransmitted?.Invoke(value);
         if (started)
         {
-            NotifyTransmitStarted();
+            LatchIrqAndNotify(IrqNotifyKind.TransmitCompleteAndStart, value);
+        }
+        else
+        {
+            ByteTransmitted?.Invoke(value);
         }
 
         return true;
@@ -717,10 +728,38 @@ public sealed class Acia6551
         return true;
     }
 
-    private void NotifyTransmitStarted()
+    private void LatchIrqAndNotify(IrqNotifyKind notifyKind, byte data)
     {
-        TransmitShifterStarted?.Invoke();
-        EvaluateIrq(raiseIfCondition: true);
+        irqNotifyDepth++;
+        try
+        {
+            EvaluateIrq(raiseIfCondition: true);
+            switch (notifyKind)
+            {
+                case IrqNotifyKind.TransmitStart:
+                    TransmitShifterStarted?.Invoke();
+                    break;
+                case IrqNotifyKind.TransmitCompleteAndStart:
+                    ByteTransmitted?.Invoke(data);
+                    TransmitShifterStarted?.Invoke();
+                    break;
+                case IrqNotifyKind.Receive:
+                    if (EchoEnabled && ctsAsserted)
+                    {
+                        EchoRequested?.Invoke(data);
+                    }
+
+                    break;
+            }
+        }
+        finally
+        {
+            irqNotifyDepth--;
+            if (irqNotifyDepth == 0)
+            {
+                PublishIrqIfChanged();
+            }
+        }
     }
 
     private byte ComposeStatus()
@@ -802,6 +841,20 @@ public sealed class Acia6551
         }
 
         irq = pending;
+        if (irqNotifyDepth == 0)
+        {
+            PublishIrqIfChanged();
+        }
+    }
+
+    private void PublishIrqIfChanged()
+    {
+        if (publishedIrq == irq)
+        {
+            return;
+        }
+
+        publishedIrq = irq;
         IrqStateChanged?.Invoke(irq);
     }
 

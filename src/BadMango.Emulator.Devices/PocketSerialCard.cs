@@ -1111,7 +1111,9 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         draining = true;
         try
         {
-            foreach (PocketSerialHostWork item in mailbox.TakePendingWork())
+            List<PocketSerialHostWork> pendingWork = mailbox.TakePendingWork();
+            mailbox.PublishIfChanged();
+            foreach (PocketSerialHostWork item in pendingWork)
             {
                 ApplyHostWork(item);
             }
