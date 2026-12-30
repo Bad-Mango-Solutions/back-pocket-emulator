@@ -50,6 +50,8 @@ public sealed class HayesSerialTransport : ISerialTransport
     private readonly PipeHost pipeHost;
     private readonly StringBuilder command = new();
     private readonly Queue<byte> pendingGuestBytes = new();
+    private readonly Queue<byte> heldPeerBytes = new();
+    private readonly int receiveBufferBytes;
     private ISerialTransportHost? host;
     private TcpListener? listener;
     private Thread? acceptThread;
@@ -90,6 +92,7 @@ public sealed class HayesSerialTransport : ISerialTransport
         PocketSerialConfig owned = config.Clone();
         PocketSerialConfig.PocketSerialTransportConfig transport = owned.Transport
             ?? new PocketSerialConfig.PocketSerialTransportConfig();
+        receiveBufferBytes = owned.ReceiveBufferBytes;
         bindAddress = PocketSerialTcpSettings.ParseAddress(transport.Bind, this.logger);
         listenPort = PocketSerialTcpSettings.ResolvePort(transport.ListenPort, this.logger);
         dtrHangup = transport.DtrHangup ?? true;
@@ -193,9 +196,8 @@ public sealed class HayesSerialTransport : ISerialTransport
             started = false;
             host = null;
             pendingGuestBytes.Clear();
-            onlineCommandMode = false;
-            escapeCount = 0;
-            escapeGeneration++;
+            heldPeerBytes.Clear();
+            ClearOnlineCommandLocked();
         }
 
         receiveBackpressure.Detach();
@@ -367,6 +369,12 @@ public sealed class HayesSerialTransport : ISerialTransport
                 || ringingClient is not null
                 || offHook
                 || (dtrHangup && !dtrAsserted);
+            if (!reject)
+            {
+                ringingClient = accepted;
+                ringing = true;
+                ringCount = 0;
+            }
         }
 
         if (reject)
@@ -374,13 +382,6 @@ public sealed class HayesSerialTransport : ISerialTransport
             logger.Information("PocketSerial Hayes modem closed an extra inbound connection.");
             TcpSerialSessionHelpers.CloseSocket(accepted);
             return;
-        }
-
-        lock (gate)
-        {
-            ringingClient = accepted;
-            ringing = true;
-            ringCount = 0;
         }
 
         PostLines(dsr: false, dcd: false, ri: true);
@@ -668,7 +669,6 @@ public sealed class HayesSerialTransport : ISerialTransport
 
     private bool TryHook(string body, ref int index)
     {
-        index++;
         if (!TryReadOptionalDigit(body, ref index, maximum: 1, out int digit))
         {
             return false;
@@ -700,7 +700,6 @@ public sealed class HayesSerialTransport : ISerialTransport
 
     private bool TryReset(string body, ref int index)
     {
-        index++;
         if (!TryReadOptionalDigit(body, ref index, maximum: 0, out _))
         {
             return false;
@@ -714,7 +713,6 @@ public sealed class HayesSerialTransport : ISerialTransport
 
     private bool TrySetResultLevel(string body, ref int index)
     {
-        index++;
         if (!TryReadOptionalDigit(body, ref index, maximum: 4, out int digit))
         {
             return false;
@@ -729,14 +727,10 @@ public sealed class HayesSerialTransport : ISerialTransport
     }
 
     private bool TryIgnoreSpeaker(string body, ref int index)
-    {
-        index++;
-        return TryReadOptionalDigit(body, ref index, maximum: 3, out _);
-    }
+        => TryReadOptionalDigit(body, ref index, maximum: 3, out _);
 
     private bool TryReturnOnline(string body, ref int index, ref bool emitOk)
     {
-        index++;
         if (!TryReadOptionalDigit(body, ref index, maximum: 0, out _))
         {
             return false;
@@ -832,6 +826,7 @@ public sealed class HayesSerialTransport : ISerialTransport
 
     private bool TryReadOptionalDigit(string body, ref int index, int maximum, out int digit)
     {
+        index++;
         digit = 0;
         if (index >= body.Length || !char.IsDigit(body[index]))
         {
@@ -897,11 +892,10 @@ public sealed class HayesSerialTransport : ISerialTransport
             wasOnline = online;
             wasRinging = ringing;
             online = false;
-            onlineCommandMode = false;
             ringing = false;
             ringGeneration++;
-            escapeCount = 0;
-            escapeGeneration++;
+            heldPeerBytes.Clear();
+            ClearOnlineCommandLocked();
         }
 
         CloseRingingClient();
@@ -939,9 +933,8 @@ public sealed class HayesSerialTransport : ISerialTransport
         {
             wasOnline = online;
             online = false;
-            onlineCommandMode = false;
-            escapeCount = 0;
-            escapeGeneration++;
+            heldPeerBytes.Clear();
+            ClearOnlineCommandLocked();
         }
 
         if (!wasOnline)
@@ -976,9 +969,8 @@ public sealed class HayesSerialTransport : ISerialTransport
             s2 = DefaultS2;
             s12 = DefaultS12;
             offHook = false;
-            onlineCommandMode = false;
-            escapeCount = 0;
-            escapeGeneration++;
+            heldPeerBytes.Clear();
+            ClearOnlineCommandLocked();
         }
 
         if (hangup)
@@ -1055,21 +1047,45 @@ public sealed class HayesSerialTransport : ISerialTransport
     {
         lock (gate)
         {
-            onlineCommandMode = false;
-            escapeCount = 0;
-            escapeGeneration++;
+            ClearOnlineCommandLocked();
+            EnqueueConnectResultLocked();
+            while (heldPeerBytes.Count > 0)
+            {
+                pendingGuestBytes.Enqueue(heldPeerBytes.Dequeue());
+            }
         }
 
         SetProtection(false);
-        EmitConnectResult();
+        FlushGuestBytes();
         NotifyPipeReceiveReady();
     }
 
     private void NotifyPipeReceiveReady()
     {
         Action<bool>? subscriber = pipeHost.ReceiveBackpressureSubscriber;
-        bool canAccept = host?.ReceiveCanAccept ?? false;
-        subscriber?.Invoke(canAccept);
+        subscriber?.Invoke(pipeHost.ReceiveCanAccept);
+    }
+
+    private void ClearOnlineCommandLocked()
+    {
+        onlineCommandMode = false;
+        escapeCount = 0;
+        escapeGeneration++;
+    }
+
+    private void EnqueueConnectResultLocked()
+    {
+        if (quiet)
+        {
+            return;
+        }
+
+        string verbal = resultLevel >= 1 && guestBaud > 300 ? $"CONNECT {guestBaud}" : "CONNECT";
+        string text = verbose ? $"\r\n{verbal}\r\n" : "\r\n1\r";
+        foreach (char ch in text)
+        {
+            pendingGuestBytes.Enqueue((byte)ch);
+        }
     }
 
     private void EmitConnectResult()
@@ -1129,10 +1145,15 @@ public sealed class HayesSerialTransport : ISerialTransport
         }
 
         string text = verbose ? $"\r\n{verbal}\r\n" : $"\r\n{numeric}\r";
-        foreach (char ch in text)
+        lock (gate)
         {
-            PostGuest((byte)ch);
+            foreach (char ch in text)
+            {
+                pendingGuestBytes.Enqueue((byte)ch);
+            }
         }
+
+        FlushGuestBytes();
     }
 
     private bool PostPipeReceive(
@@ -1142,23 +1163,39 @@ public sealed class HayesSerialTransport : ISerialTransport
         bool breakCondition,
         bool withFlags)
     {
-        bool commandMode;
+        bool queued;
         bool isOnline;
         ISerialTransportHost? currentHost;
         lock (gate)
         {
-            commandMode = onlineCommandMode;
+            if (onlineCommandMode)
+            {
+                if (heldPeerBytes.Count >= receiveBufferBytes)
+                {
+                    return false;
+                }
+
+                heldPeerBytes.Enqueue(value);
+                return true;
+            }
+
             isOnline = online;
             currentHost = host;
-        }
-
-        if (commandMode)
-        {
-            return false;
+            queued = pendingGuestBytes.Count > 0;
+            if (isOnline && queued)
+            {
+                pendingGuestBytes.Enqueue(value);
+            }
         }
 
         if (!isOnline)
         {
+            return true;
+        }
+
+        if (queued)
+        {
+            FlushGuestBytes();
             return true;
         }
 
@@ -1170,6 +1207,33 @@ public sealed class HayesSerialTransport : ISerialTransport
         return withFlags
             ? currentHost.PostReceive(value, parityError, framingError, breakCondition)
             : currentHost.PostReceive(value);
+    }
+
+    private bool PipeReceiveCanAccept()
+    {
+        bool commandMode;
+        int pending;
+        int held;
+        ISerialTransportHost? currentHost;
+        lock (gate)
+        {
+            commandMode = onlineCommandMode;
+            pending = pendingGuestBytes.Count;
+            held = heldPeerBytes.Count;
+            currentHost = host;
+        }
+
+        if (commandMode)
+        {
+            return held < receiveBufferBytes;
+        }
+
+        if (pending > 0)
+        {
+            return pending < receiveBufferBytes;
+        }
+
+        return currentHost?.ReceiveCanAccept ?? false;
     }
 
     private void PostGuest(byte value)
@@ -1340,18 +1404,7 @@ public sealed class HayesSerialTransport : ISerialTransport
 
         public Action<bool>? ReceiveBackpressureSubscriber => receiveBackpressureSubscriber;
 
-        public bool ReceiveCanAccept
-        {
-            get
-            {
-                if (owner.IsOnlineCommandMode())
-                {
-                    return false;
-                }
-
-                return owner.host?.ReceiveCanAccept ?? false;
-            }
-        }
+        public bool ReceiveCanAccept => owner.PipeReceiveCanAccept();
 
         public bool PostReceive(byte value)
             => owner.PostPipeReceive(value, parityError: false, framingError: false, breakCondition: false, withFlags: false);

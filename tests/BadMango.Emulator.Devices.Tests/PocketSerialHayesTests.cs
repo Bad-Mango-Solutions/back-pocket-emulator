@@ -517,17 +517,12 @@ public sealed class PocketSerialHayesTests
             "ATZ0",
         })
         {
-            if (!commandEchoEnabled)
-            {
-                SendAt(card, commandLine);
-            }
-            else
+            if (commandEchoEnabled)
             {
                 DisableEcho(card);
-                SendAt(card, commandLine);
             }
 
-            Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
+            SendAtExpect(card, commandLine, "OK");
             PocketSerialTestHelpers.UpdateCommandEcho(commandLine, ref commandEchoEnabled);
             if (commandLine is "ATZ" or "ATZ0")
             {
@@ -560,8 +555,7 @@ public sealed class PocketSerialHayesTests
             "ATZ1",
         })
         {
-            SendAt(card, commandLine);
-            Assert.That(ReadGuestText(card, "ERROR"), Does.Contain("ERROR"));
+            SendAtExpect(card, commandLine, "ERROR");
         }
     }
 
@@ -576,45 +570,14 @@ public sealed class PocketSerialHayesTests
         PocketSerialCard card = session.Card;
         DisableEcho(card);
 
-        SendAt(card, $"ATDT127.0.0.1:{port}");
-        using (TcpClient peer = PocketSerialTestHelpers.Accept(live!, server))
-        {
-            string connect = ReadGuestText(card, "CONNECT");
-            Assert.That(connect, Does.Contain("CONNECT"));
-            Assert.That(connect, Does.Not.Contain("CONNECT 9600"));
-        }
-
-        Assert.That(ReadGuestText(card, "NO CARRIER"), Does.Contain("NO CARRIER"));
-
-        SendAt(card, "ATX4");
-        Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
-        SendAt(card, $"ATDT127.0.0.1:{port}");
-        using (TcpClient peer = PocketSerialTestHelpers.Accept(live!, server))
-        {
-            Assert.That(ReadGuestText(card, "CONNECT 9600"), Does.Contain("CONNECT 9600"));
-        }
-
-        Assert.That(ReadGuestText(card, "NO CARRIER"), Does.Contain("NO CARRIER"));
-
+        DialAndAssertConnect(card, server, port, "CONNECT", unexpected: "CONNECT 9600");
+        SendAtExpect(card, "ATX4", "OK");
+        DialAndAssertConnect(card, server, port, "CONNECT 9600");
         card.Acia.WriteControl(0x16, sideEffectFree: false);
-        SendAt(card, $"ATDT127.0.0.1:{port}");
-        using (TcpClient peer = PocketSerialTestHelpers.Accept(live!, server))
-        {
-            string connect = ReadGuestText(card, "CONNECT");
-            Assert.That(connect, Does.Contain("CONNECT"));
-            Assert.That(connect, Does.Not.Contain("CONNECT 300"));
-        }
-
-        Assert.That(ReadGuestText(card, "NO CARRIER"), Does.Contain("NO CARRIER"));
-
+        DialAndAssertConnect(card, server, port, "CONNECT", unexpected: "CONNECT 300");
         card.Acia.WriteControl(0x1E, sideEffectFree: false);
-        SendAt(card, "ATV0");
-        Assert.That(ReadGuestText(card, "0"), Does.Contain("0"));
-        SendAt(card, $"ATDT127.0.0.1:{port}");
-        using (TcpClient numericPeer = PocketSerialTestHelpers.Accept(live!, server))
-        {
-            Assert.That(ReadGuestText(card, "1"), Does.Contain("1"));
-        }
+        SendAtExpect(card, "ATV0", "0");
+        DialAndAssertConnect(card, server, port, "1", hangup: false);
     }
 
     /// <summary>
@@ -626,8 +589,7 @@ public sealed class PocketSerialHayesTests
         using PocketSerialLiveCard session = StartCard(HayesConfig(mode: "raw"));
         PocketSerialCard card = session.Card;
         DisableEcho(card);
-        SendAt(card, "ATH1");
-        Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
+        SendAtExpect(card, "ATH1", "OK");
 
         using (var busyCaller = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 })
         {
@@ -635,8 +597,7 @@ public sealed class PocketSerialHayesTests
             PocketSerialTestHelpers.AssertPeerClosed(busyCaller);
         }
 
-        SendAt(card, "ATH0");
-        Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
+        SendAtExpect(card, "ATH0", "OK");
         using var caller = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
         caller.Connect("127.0.0.1", BoundPort(card));
         Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
@@ -651,8 +612,7 @@ public sealed class PocketSerialHayesTests
         using PocketSerialLiveCard session = StartCard(HayesConfig(mode: "raw"));
         PocketSerialCard card = session.Card;
         DisableEcho(card);
-        SendAt(card, "ATO");
-        Assert.That(ReadGuestText(card, "NO CARRIER"), Does.Contain("NO CARRIER"));
+        SendAtExpect(card, "ATO", "NO CARRIER");
     }
 
     /// <summary>
@@ -664,14 +624,10 @@ public sealed class PocketSerialHayesTests
         using PocketSerialLiveCard session = StartCard(HayesConfig(mode: "raw"));
         PocketSerialCard card = session.Card;
         DisableEcho(card);
-        SendAt(card, "ATX4");
-        Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
-        SendAt(card, "ATS2=128");
-        Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
-        SendAt(card, "ATH1");
-        Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
-        SendAt(card, "ATZ");
-        Assert.That(ReadGuestText(card, "OK"), Does.Contain("OK"));
+        SendAtExpect(card, "ATX4", "OK");
+        SendAtExpect(card, "ATS2=128", "OK");
+        SendAtExpect(card, "ATH1", "OK");
+        SendAtExpect(card, "ATZ", "OK");
         commandEchoEnabled = true;
         DisableEcho(card);
 
@@ -701,15 +657,12 @@ public sealed class PocketSerialHayesTests
     [Test]
     public void Escape_PeerReceivesPlusBytes()
     {
-        PocketSerialTestContext context = StartEscapeHarness(out PocketSerialCard card);
-        using (card)
-        using (TcpClient caller = GoOnlineEscape(context, card, out _))
-        {
-            SendEscapeText(context, card, "+++");
-            Assert.That(
-                PocketSerialTestHelpers.ReadPeerBytes(context, caller.GetStream(), 3),
-                Is.EqualTo(new byte[] { (byte)'+', (byte)'+', (byte)'+' }));
-        }
+        using var harness = new EscapeHarness(this);
+        harness.GoOnline();
+        harness.SendText("+++");
+        Assert.That(
+            PocketSerialTestHelpers.ReadPeerBytes(harness.Context, harness.Caller!.GetStream(), 3),
+            Is.EqualTo(new byte[] { (byte)'+', (byte)'+', (byte)'+' }));
     }
 
     /// <summary>
@@ -718,17 +671,14 @@ public sealed class PocketSerialHayesTests
     [Test]
     public void Escape_PlusPlusPlusQ_CancelsGuard()
     {
-        PocketSerialTestContext context = StartEscapeHarness(out PocketSerialCard card);
-        using (card)
-        using (TcpClient caller = GoOnlineEscape(context, card, out _))
-        {
-            SendEscapeText(context, card, "+++Q");
-            Assert.That(ReadEscapeGuest(context, card, 2000), Does.Not.Contain("OK"));
-            PocketSerialTestHelpers.WriteGuestByte(context, card, (byte)'Z', live: null);
-            Assert.That(
-                PocketSerialTestHelpers.ReadPeerBytes(context, caller.GetStream(), 5),
-                Is.EqualTo(new byte[] { (byte)'+', (byte)'+', (byte)'+', (byte)'Q', (byte)'Z' }));
-        }
+        using var harness = new EscapeHarness(this);
+        harness.GoOnline();
+        harness.SendText("+++Q");
+        Assert.That(harness.ReadGuest(2000), Does.Not.Contain("OK"));
+        PocketSerialTestHelpers.WriteGuestByte(harness.Context, harness.Card, (byte)'Z', live: null);
+        Assert.That(
+            PocketSerialTestHelpers.ReadPeerBytes(harness.Context, harness.Caller!.GetStream(), 5),
+            Is.EqualTo(new byte[] { (byte)'+', (byte)'+', (byte)'+', (byte)'Q', (byte)'Z' }));
     }
 
     /// <summary>
@@ -737,15 +687,12 @@ public sealed class PocketSerialHayesTests
     [Test]
     public void Escape_FourthPlus_RestartsGuardThenOk()
     {
-        PocketSerialTestContext context = StartEscapeHarness(out PocketSerialCard card);
-        using (card)
-        using (GoOnlineEscape(context, card, out _))
-        {
-            SendEscapeText(context, card, "++++");
-            Assert.That(ReadEscapeGuest(context, card, 995), Does.Not.Contain("OK"));
-            ReadEscapeGuest(context, card, 5);
-            Assert.That(ReadEscapeGuest(context, card, 20), Does.Contain("OK"));
-        }
+        using var harness = new EscapeHarness(this);
+        harness.GoOnline();
+        harness.SendText("++++");
+        Assert.That(harness.ReadGuest(995), Does.Not.Contain("OK"));
+        string fired = harness.ReadGuest(5);
+        Assert.That(fired + harness.ReadGuest(20), Does.Contain("OK"));
     }
 
     /// <summary>
@@ -754,17 +701,11 @@ public sealed class PocketSerialHayesTests
     [Test]
     public void Escape_S2Above127_DoesNotEnterCommandMode()
     {
-        PocketSerialTestContext context = StartEscapeHarness(out PocketSerialCard card);
-        using (card)
-        {
-            SendEscapeAt(context, card, "ATS2=128");
-            Assert.That(ReadEscapeGuest(context, card, 20, "OK"), Does.Contain("OK"));
-            using (GoOnlineEscape(context, card, out _))
-            {
-                SendEscapeText(context, card, "+++");
-                Assert.That(ReadEscapeGuest(context, card, 2000), Does.Not.Contain("OK"));
-            }
-        }
+        using var harness = new EscapeHarness(this);
+        harness.SendAtExpect("ATS2=128", "OK");
+        harness.GoOnline();
+        harness.SendText("+++");
+        Assert.That(harness.ReadGuest(2000), Does.Not.Contain("OK"));
     }
 
     /// <summary>
@@ -773,17 +714,13 @@ public sealed class PocketSerialHayesTests
     [Test]
     public void OnlineCommandMode_H1AnswerAndDial_ReturnErrorAndStayOnline()
     {
-        PocketSerialTestContext context = StartEscapeHarness(out PocketSerialCard card);
-        using (card)
-        using (GoOnlineEscape(context, card, out _))
+        using var harness = new EscapeHarness(this);
+        harness.GoOnline();
+        harness.EnterOnlineCommandMode();
+        foreach (string commandLine in new[] { "ATH1", "ATA", "ATDT127.0.0.1:9" })
         {
-            EnterOnlineCommandMode(context, card);
-            foreach (string commandLine in new[] { "ATH1", "ATA", "ATDT127.0.0.1:9" })
-            {
-                SendEscapeAt(context, card, commandLine);
-                Assert.That(ReadEscapeGuest(context, card, 20, "ERROR"), Does.Contain("ERROR"));
-                Assert.That(((HayesSerialTransport)card.Transport).IsOnline, Is.True);
-            }
+            harness.SendAtExpect(commandLine, "ERROR");
+            Assert.That(harness.Transport.IsOnline, Is.True);
         }
     }
 
@@ -793,22 +730,18 @@ public sealed class PocketSerialHayesTests
     [Test]
     public void OnlineCommandMode_Ato_DeliversQueuedPeerBytesAfterConnect()
     {
-        PocketSerialTestContext context = StartEscapeHarness(out PocketSerialCard card);
-        using (card)
-        {
-            SendEscapeAt(context, card, "ATX4");
-            Assert.That(ReadEscapeGuest(context, card, 20, "OK"), Does.Contain("OK"));
-            using TcpClient caller = GoOnlineEscape(context, card, out _);
-            EnterOnlineCommandMode(context, card);
-            PocketSerialTestHelpers.WriteAll(caller.GetStream(), [(byte)'A', (byte)'B', (byte)'C']);
-            Assert.That(ReadEscapeGuest(context, card, 50), Does.Not.Contain("ABC"));
-            SendEscapeAt(context, card, "ATO");
-            string received = WaitEscapeGuest(context, card, "ABC");
-            Assert.That(received, Does.Contain("CONNECT 9600"));
-            Assert.That(
-                received.IndexOf("ABC", StringComparison.Ordinal),
-                Is.GreaterThan(received.IndexOf("CONNECT 9600", StringComparison.Ordinal)));
-        }
+        using var harness = new EscapeHarness(this);
+        harness.SendAtExpect("ATX4", "OK");
+        harness.GoOnline();
+        harness.EnterOnlineCommandMode();
+        PocketSerialTestHelpers.WriteAll(harness.Caller!.GetStream(), [(byte)'A', (byte)'B', (byte)'C']);
+        Assert.That(harness.ReadGuest(50), Does.Not.Contain("ABC"));
+        harness.SendAt("ATO");
+        string received = harness.WaitGuest("ABC");
+        Assert.That(received, Does.Contain("CONNECT 9600"));
+        Assert.That(
+            received.IndexOf("ABC", StringComparison.Ordinal),
+            Is.GreaterThan(received.IndexOf("CONNECT 9600", StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -817,18 +750,14 @@ public sealed class PocketSerialHayesTests
     [Test]
     public void OnlineCommandMode_Ath0_HangsUpAndClosesPeer()
     {
-        PocketSerialTestContext context = StartEscapeHarness(out PocketSerialCard card);
-        using (card)
-        using (TcpClient caller = GoOnlineEscape(context, card, out _))
-        {
-            EnterOnlineCommandMode(context, card);
-            SendEscapeAt(context, card, "ATH0");
-            Assert.That(ReadEscapeGuest(context, card, 20, "OK"), Does.Contain("OK"));
-            Assert.That(
-                PocketSerialTestHelpers.ReadPeerBytes(context, caller.GetStream(), 3),
-                Is.EqualTo(new byte[] { (byte)'+', (byte)'+', (byte)'+' }));
-            PocketSerialTestHelpers.AssertPeerClosed(caller);
-        }
+        using var harness = new EscapeHarness(this);
+        harness.GoOnline();
+        harness.EnterOnlineCommandMode();
+        harness.SendAtExpect("ATH0", "OK");
+        Assert.That(
+            PocketSerialTestHelpers.ReadPeerBytes(harness.Context, harness.Caller!.GetStream(), 3),
+            Is.EqualTo(new byte[] { (byte)'+', (byte)'+', (byte)'+' }));
+        PocketSerialTestHelpers.AssertPeerClosed(harness.Caller);
     }
 
     /// <summary>
@@ -837,24 +766,51 @@ public sealed class PocketSerialHayesTests
     [Test]
     public void OnlineCommandMode_PeerClose_ReportsNoCarrier()
     {
-        PocketSerialTestContext context = StartEscapeHarness(out PocketSerialCard card);
-        using (card)
-        {
-            TcpClient caller = GoOnlineEscape(context, card, out _);
-            EnterOnlineCommandMode(context, card);
-            caller.Close();
-            string received = string.Empty;
-            PocketSerialLiveCard.WaitUntil(
-                () =>
-                {
-                    received += ReadEscapeGuest(context, card, 40);
-                    return !((HayesSerialTransport)card.Transport).IsOnline
-                        && received.Contains("NO CARRIER", StringComparison.Ordinal);
-                },
-                context);
-            Assert.That(((HayesSerialTransport)card.Transport).IsOnline, Is.False);
-            Assert.That(received, Does.Contain("NO CARRIER"));
-        }
+        using var harness = new EscapeHarness(this);
+        harness.GoOnline();
+        harness.EnterOnlineCommandMode();
+        harness.Caller!.Close();
+        string received = harness.WaitPeerClose();
+        Assert.That(harness.Transport.IsOnline, Is.False);
+        Assert.That(received, Does.Contain("NO CARRIER"));
+    }
+
+    /// <summary>
+    /// Verifies a peer that sends bytes and then closes in online command mode reports <c>NO CARRIER</c>.
+    /// </summary>
+    [Test]
+    public void OnlineCommandMode_PeerCloseAfterBytes_ReportsNoCarrierAndDropsHeldBytes()
+    {
+        using var harness = new EscapeHarness(this);
+        harness.GoOnline();
+        harness.EnterOnlineCommandMode();
+        PocketSerialTestHelpers.WriteAll(harness.Caller!.GetStream(), [(byte)'A', (byte)'B', (byte)'C']);
+        Assert.That(harness.ReadGuest(50), Does.Not.Contain("ABC"));
+        harness.Caller.Close();
+        string received = harness.WaitPeerClose();
+        Assert.That(harness.Transport.IsOnline, Is.False);
+        Assert.That(received, Does.Contain("NO CARRIER"));
+        Assert.That(received, Does.Not.Contain("ABC"));
+    }
+
+    /// <summary>
+    /// Verifies <c>ATO</c> delivers the whole <c>CONNECT 9600</c> before held peer bytes when the receive buffer is 8.
+    /// </summary>
+    [Test]
+    public void OnlineCommandMode_Ato_WithSmallReceiveBuffer_DeliversConnectBeforeHeldBytes()
+    {
+        using var harness = new EscapeHarness(this, receiveBufferBytes: 8);
+        harness.SendAtExpect("ATX4", "OK");
+        harness.GoOnline();
+        harness.EnterOnlineCommandMode();
+        PocketSerialTestHelpers.WriteAll(harness.Caller!.GetStream(), [(byte)'A', (byte)'B', (byte)'C']);
+        Assert.That(harness.ReadGuest(50), Does.Not.Contain("ABC"));
+        harness.SendAt("ATO");
+        string received = harness.WaitGuest("ABC");
+        Assert.That(received, Does.Contain("CONNECT 9600"));
+        Assert.That(
+            received.IndexOf("ABC", StringComparison.Ordinal),
+            Is.GreaterThan(received.IndexOf("CONNECT 9600", StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -863,147 +819,61 @@ public sealed class PocketSerialHayesTests
     [Test]
     public void Escape_AtzAfterS2_EscapesAgain()
     {
-        PocketSerialTestContext context = StartEscapeHarness(out PocketSerialCard card);
-        using (card)
-        {
-            SendEscapeAt(context, card, "ATS2=128");
-            Assert.That(ReadEscapeGuest(context, card, 20, "OK"), Does.Contain("OK"));
-            SendEscapeAt(context, card, "ATZ");
-            Assert.That(ReadEscapeGuest(context, card, 20, "OK"), Does.Contain("OK"));
-            SendEscapeAt(context, card, "ATE0");
-            Assert.That(ReadEscapeGuest(context, card, 20, "OK"), Does.Contain("OK"));
-            using (GoOnlineEscape(context, card, out _))
-            {
-                EnterOnlineCommandMode(context, card);
-            }
-        }
+        using var harness = new EscapeHarness(this);
+        harness.SendAtExpect("ATS2=128", "OK");
+        harness.SendAtExpect("ATZ", "OK");
+        harness.SendAtExpect("ATE0", "OK");
+        harness.GoOnline();
+        harness.EnterOnlineCommandMode();
     }
 
     private void AssertEscapeGuard(int? s12, int quietMs, int fireMs)
     {
-        PocketSerialTestContext context = StartEscapeHarness(out PocketSerialCard card);
-        using (card)
-        using (GoOnlineEscape(context, card, out _))
+        using var harness = new EscapeHarness(this);
+        harness.GoOnline();
+        if (s12 is int value)
         {
-            if (s12 is int value)
-            {
-                EnterOnlineCommandMode(context, card);
-                SendEscapeAt(context, card, $"ATS12={value}");
-                Assert.That(ReadEscapeGuest(context, card, 20, "OK"), Does.Contain("OK"));
-                SendEscapeAt(context, card, "ATO");
-                Assert.That(ReadEscapeGuest(context, card, 20, "CONNECT"), Does.Contain("CONNECT"));
-            }
-
-            SendEscapeText(context, card, "+++");
-            Assert.That(ReadEscapeGuest(context, card, quietMs), Does.Not.Contain("OK"));
-            ReadEscapeGuest(context, card, fireMs);
-            Assert.That(ReadEscapeGuest(context, card, 20), Does.Contain("OK"));
+            harness.EnterOnlineCommandMode();
+            harness.SendAtExpect($"ATS12={value}", "OK");
+            harness.SendAtExpect("ATO", "CONNECT");
         }
+
+        harness.SendText("+++");
+        Assert.That(harness.ReadGuest(quietMs), Does.Not.Contain("OK"));
+        string fired = harness.ReadGuest(fireMs);
+        Assert.That(fired + harness.ReadGuest(20), Does.Contain("OK"));
     }
 
-    private PocketSerialTestContext StartEscapeHarness(out PocketSerialCard card)
+    private void SendAtExpect(PocketSerialCard card, string command, string token)
     {
-        var context = new PocketSerialTestContext();
-        card = new PocketSerialCard(HayesConfig(mode: "raw"));
-        context.Attach(card);
-        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
-        context.Pump();
-        Assert.That(((HayesSerialTransport)card.Transport).BoundListenPort, Is.GreaterThan(0));
-        SendEscapeAt(context, card, "ATE0");
-        Assert.That(ReadEscapeGuest(context, card, 20, "OK"), Does.Contain("OK"));
-        return context;
+        SendAt(card, command);
+        Assert.That(ReadGuestText(card, token), Does.Contain(token));
     }
 
-    private void SendEscapeAt(PocketSerialTestContext context, PocketSerialCard card, string commandLine)
-    {
-        SendEscapeText(context, card, commandLine);
-        PocketSerialTestHelpers.WriteGuestByte(context, card, 0x0D, live: null);
-    }
-
-    private void SendEscapeText(PocketSerialTestContext context, PocketSerialCard card, string text)
-    {
-        foreach (char ch in text)
-        {
-            PocketSerialTestHelpers.WriteGuestByte(context, card, (byte)ch, live: null);
-        }
-    }
-
-    private TcpClient GoOnlineEscape(PocketSerialTestContext context, PocketSerialCard card, out int port)
-    {
-        port = ((HayesSerialTransport)card.Transport).BoundListenPort;
-        var caller = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
-        caller.Connect("127.0.0.1", port);
-        PocketSerialLiveCard.WaitUntil(() => card.RiAsserted, context);
-        Assert.That(ReadEscapeGuest(context, card, 40, "RING"), Does.Contain("RING"));
-        SendEscapeAt(context, card, "ATA");
-        Assert.That(ReadEscapeGuest(context, card, 40, "CONNECT"), Does.Contain("CONNECT"));
-        return caller;
-    }
-
-    private void EnterOnlineCommandMode(PocketSerialTestContext context, PocketSerialCard card)
-    {
-        SendEscapeText(context, card, "+++");
-        Assert.That(ReadEscapeGuest(context, card, 995), Does.Not.Contain("OK"));
-        ReadEscapeGuest(context, card, 5);
-        Assert.That(ReadEscapeGuest(context, card, 20), Does.Contain("OK"));
-    }
-
-    private string ReadEscapeGuest(
-        PocketSerialTestContext context,
+    private void DialAndAssertConnect(
         PocketSerialCard card,
-        double milliseconds,
-        string? token = null)
+        TcpListener server,
+        int port,
+        string expected,
+        string? unexpected = null,
+        bool hangup = true)
     {
-        var builder = new StringBuilder();
-        int steps = Math.Max(1, (int)Math.Ceiling(milliseconds / 0.05));
-        ulong stepCycles = EscapeStepCycles();
-        for (int i = 0; i < steps; i++)
+        SendAt(card, $"ATDT127.0.0.1:{port}");
+        using (TcpClient peer = PocketSerialTestHelpers.Accept(live!, server))
         {
-            context.Advance(stepCycles);
-            context.Pump();
-            builder.Append(DrainEscapeGuest(context, card));
-            if (token is not null && builder.ToString().Contains(token, StringComparison.Ordinal))
+            string connect = ReadGuestText(card, expected);
+            Assert.That(connect, Does.Contain(expected));
+            if (unexpected is not null)
             {
-                return builder.ToString();
+                Assert.That(connect, Does.Not.Contain(unexpected));
             }
         }
 
-        return builder.ToString();
-    }
-
-    private string WaitEscapeGuest(PocketSerialTestContext context, PocketSerialCard card, string token)
-    {
-        string received = string.Empty;
-        PocketSerialLiveCard.WaitUntil(
-            () =>
-            {
-                received += ReadEscapeGuest(context, card, 40);
-                return received.Contains(token, StringComparison.Ordinal);
-            },
-            context);
-        return received;
-    }
-
-    private string DrainEscapeGuest(PocketSerialTestContext context, PocketSerialCard card)
-    {
-        var builder = new StringBuilder();
-        while (true)
+        if (hangup)
         {
-            context.Pump();
-            if ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) == 0)
-            {
-                return builder.ToString();
-            }
-
-            builder.Append((char)card.Acia.ReadData(sideEffectFree: false));
-            card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+            Assert.That(ReadGuestText(card, "NO CARRIER"), Does.Contain("NO CARRIER"));
         }
     }
-
-    private ulong EscapeStepCycles()
-        => (ulong)Math.Max(
-            1,
-            Math.Round(CpuClockHz * 0.05 / 1000.0, MidpointRounding.AwayFromZero));
 
     private PocketSerialLiveCard StartCard(PocketSerialConfig config, byte command = 0x0B)
     {
@@ -1178,7 +1048,7 @@ public sealed class PocketSerialHayesTests
         while (true)
         {
             live?.Context.Pump();
-            if ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) == 0)
+            if (!TryDrainGuestByte(card, builder))
             {
                 if (card.ReceiveFifoCount == 0 && !card.ReceiveShifterBusy)
                 {
@@ -1186,24 +1056,35 @@ public sealed class PocketSerialHayesTests
                 }
 
                 live?.Context.PumpLive(card);
-                if ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) == 0)
+                if (!TryDrainGuestByte(card, builder))
                 {
                     return;
                 }
             }
-
-            builder.Append((char)card.Acia.ReadData(sideEffectFree: false));
-            card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         }
+    }
+
+    private bool TryDrainGuestByte(PocketSerialCard card, StringBuilder builder)
+    {
+        if ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) == 0)
+        {
+            return false;
+        }
+
+        builder.Append((char)card.Acia.ReadData(sideEffectFree: false));
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        return true;
     }
 
     private PocketSerialConfig HayesConfig(
         string mode = "raw",
         string? cable = null,
-        bool? dtrHangup = null)
+        bool? dtrHangup = null,
+        int? receiveBufferBytes = null)
         => new()
         {
             Cable = cable ?? string.Empty,
+            ReceiveBufferBytes = receiveBufferBytes ?? PocketSerialConfig.DefaultReceiveBufferBytes,
             Transport = new PocketSerialConfig.PocketSerialTransportConfig
             {
                 Kind = "hayes",
@@ -1213,4 +1094,135 @@ public sealed class PocketSerialHayesTests
                 DtrHangup = dtrHangup,
             },
         };
+
+    private ulong EscapeStepCycles()
+        => (ulong)Math.Max(
+            1,
+            Math.Round(CpuClockHz * 0.05 / 1000.0, MidpointRounding.AwayFromZero));
+
+    private sealed class EscapeHarness : IDisposable
+    {
+        private readonly PocketSerialHayesTests fixture;
+
+        public EscapeHarness(PocketSerialHayesTests fixture, int? receiveBufferBytes = null)
+        {
+            this.fixture = fixture;
+            Context = new PocketSerialTestContext();
+            Card = new PocketSerialCard(fixture.HayesConfig(mode: "raw", receiveBufferBytes: receiveBufferBytes));
+            Context.Attach(Card);
+            Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+            Context.Pump();
+            Assert.That(Transport.BoundListenPort, Is.GreaterThan(0));
+            SendAtExpect("ATE0", "OK");
+        }
+
+        public PocketSerialTestContext Context { get; }
+
+        public PocketSerialCard Card { get; }
+
+        public TcpClient? Caller { get; private set; }
+
+        public HayesSerialTransport Transport => (HayesSerialTransport)Card.Transport;
+
+        public void Dispose()
+        {
+            Caller?.Dispose();
+            Card.Dispose();
+        }
+
+        public void SendText(string text)
+        {
+            foreach (char ch in text)
+            {
+                PocketSerialTestHelpers.WriteGuestByte(Context, Card, (byte)ch, live: null);
+            }
+        }
+
+        public void SendAt(string commandLine)
+        {
+            SendText(commandLine);
+            PocketSerialTestHelpers.WriteGuestByte(Context, Card, 0x0D, live: null);
+        }
+
+        public void SendAtExpect(string commandLine, string token)
+        {
+            SendAt(commandLine);
+            Assert.That(ReadGuest(20, token), Does.Contain(token));
+        }
+
+        public void GoOnline()
+        {
+            Caller = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
+            Caller.Connect("127.0.0.1", Transport.BoundListenPort);
+            PocketSerialLiveCard.WaitUntil(() => Card.RiAsserted, Context);
+            Assert.That(ReadGuest(40, "RING"), Does.Contain("RING"));
+            SendAtExpect("ATA", "CONNECT");
+        }
+
+        public void EnterOnlineCommandMode()
+        {
+            SendText("+++");
+            Assert.That(ReadGuest(995), Does.Not.Contain("OK"));
+            string fired = ReadGuest(5);
+            Assert.That(fired + ReadGuest(20), Does.Contain("OK"));
+        }
+
+        public string ReadGuest(double milliseconds, string? token = null)
+        {
+            var builder = new StringBuilder();
+            int steps = Math.Max(1, (int)Math.Ceiling(milliseconds / 0.05));
+            ulong stepCycles = fixture.EscapeStepCycles();
+            for (int i = 0; i < steps; i++)
+            {
+                Context.Advance(stepCycles);
+                Context.Pump();
+                DrainAvailable(builder);
+                if (token is not null && builder.ToString().Contains(token, StringComparison.Ordinal))
+                {
+                    return builder.ToString();
+                }
+            }
+
+            return builder.ToString();
+        }
+
+        public string WaitGuest(string token)
+        {
+            string received = string.Empty;
+            PocketSerialLiveCard.WaitUntil(
+                () =>
+                {
+                    received += ReadGuest(40);
+                    return received.Contains(token, StringComparison.Ordinal);
+                },
+                Context);
+            return received;
+        }
+
+        public string WaitPeerClose()
+        {
+            string received = string.Empty;
+            PocketSerialLiveCard.WaitUntil(
+                () =>
+                {
+                    received += ReadGuest(40);
+                    return !Transport.IsOnline
+                        && received.Contains("NO CARRIER", StringComparison.Ordinal);
+                },
+                Context);
+            return received;
+        }
+
+        private void DrainAvailable(StringBuilder builder)
+        {
+            while (true)
+            {
+                Context.Pump();
+                if (!fixture.TryDrainGuestByte(Card, builder))
+                {
+                    return;
+                }
+            }
+        }
+    }
 }
