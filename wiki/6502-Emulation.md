@@ -666,6 +666,8 @@ public void Call(int address)
 
 ### What's Emulated
 
+This section describes the current emulator in this repository.
+
 ✅ **Fully Emulated:**
 - All 6502 instructions
 - Processor flags
@@ -674,23 +676,22 @@ public void Call(int address)
 - 64KB memory space
 - Memory-mapped I/O addresses
 
-✅ **Partially Emulated:**
-- Speaker (uses system beep)
-- Soft switches (tracked but no visual output)
+✅ **Emulated Hardware:**
+- Speaker (synthesizes audio from timed `$C030` toggles)
+- Soft switches (video mode switches control the rendered display)
+- Graphics display (text, low-resolution, and high-resolution modes)
+- Disk I/O (floppy and block devices using user-supplied disk images)
+- Joystick/paddle hardware (paddle and pushbutton input)
+- Serial ports (PocketSerial slot card; see the [PocketSerial Serial Port Specification](../specs/reference/PocketSerial%20Serial%20Port%20Specification.md))
+- Timing (`RunAsync` paces execution to the configured `cpu.clockSpeed`)
 
 ❌ **Not Emulated:**
-- Graphics display (stubbed)
-- Disk I/O
-- Joystick/paddle hardware
-- Serial ports
-- Timing (runs at maximum speed)
+- Built-in serial ports of the Apple IIc and Apple IIgs
 
 ### Differences from Real Hardware
 
-1. **Speed**: No cycle-accurate timing
-2. **Graphics**: No visual output for graphics commands
-3. **Sound**: Simple beep instead of actual waveform
-4. **Peripherals**: Most I/O devices not emulated
+1. **Timing**: Execution is paced to `cpu.clockSpeed`, but the emulator does not claim full cycle accuracy
+2. **Peripherals**: The built-in serial ports of the Apple IIc and Apple IIgs are not emulated
 
 ### Use Cases
 
@@ -703,8 +704,6 @@ public void Call(int address)
 
 **Not Suitable For:**
 - Cycle-accurate emulation
-- Graphics-heavy programs
-- Disk-based programs
 - Programs requiring precise timing
 
 ---
