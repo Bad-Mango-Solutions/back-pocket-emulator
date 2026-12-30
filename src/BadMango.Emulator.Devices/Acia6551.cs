@@ -61,6 +61,8 @@ public sealed class Acia6551
     /// </summary>
     public const byte StatusPe = 0x01;
 
+    private const double TimingTolerance = 0.000001;
+
     private static readonly double[] SelectedBaudRates =
     [
         0,
@@ -537,7 +539,7 @@ public sealed class Acia6551
         }
 
         OutputsChanged?.Invoke();
-        if (FrameBits != previousFrameBits)
+        if (TimingDiffers(FrameBits, previousFrameBits))
         {
             TimingChanged?.Invoke();
         }
@@ -564,9 +566,9 @@ public sealed class Acia6551
         double previousRxBaud = ReceiveBaud;
         control = value;
         if (control != previous
-            && (FrameBits != previousFrameBits
-                || TransmitBaud != previousTxBaud
-                || ReceiveBaud != previousRxBaud
+            && (TimingDiffers(FrameBits, previousFrameBits)
+                || TimingDiffers(TransmitBaud, previousTxBaud)
+                || TimingDiffers(ReceiveBaud, previousRxBaud)
                 || ((previous ^ control) & 0x1F) != 0))
         {
             TimingChanged?.Invoke();
@@ -719,6 +721,9 @@ public sealed class Acia6551
     /// <returns>The status register value.</returns>
     /// <remarks>Machine-thread only.</remarks>
     public byte PeekStatus() => ComposeStatus();
+
+    private static bool TimingDiffers(double currentValue, double previousValue)
+        => Math.Abs(currentValue - previousValue) > TimingTolerance;
 
     private bool TryMoveHoldingToShifter()
     {
