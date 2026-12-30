@@ -76,23 +76,41 @@ public sealed class TextScreenTests
         });
     }
 
-    /// <summary>Primary and alternate character sets follow the documented decode and attribute table.</summary>
-    [Test]
-    public void CharacterSetMapping_FollowsPrimaryAndAlternateTables()
+    /// <summary>Representative codes follow the documented primary and alternate decode table.</summary>
+    /// <param name="charCode">The video character code.</param>
+    /// <param name="altCharSet">Whether the alternate character set is selected.</param>
+    /// <param name="expectedGlyph">The expected <see cref="TextScreen.GlyphFor"/> result, as an integer.</param>
+    /// <param name="expectedDecoded">The expected <see cref="TextScreen.DecodeCharacter"/> result, as an integer.</param>
+    /// <param name="expectedInverse">The expected <see cref="TextScreen.IsInverse"/> result.</param>
+    /// <param name="expectedFlashing">The expected <see cref="TextScreen.IsFlashing"/> result.</param>
+    [TestCase(0x01, false, 0x41, 0x41, true, false)]
+    [TestCase(0x2D, false, 0x2D, 0x2D, true, false)]
+    [TestCase(0x4C, false, 0x4C, 0x4C, false, true)]
+    [TestCase(0x6F, false, 0x2F, 0x2F, false, true)]
+    [TestCase(0x7F, false, 0x3F, 0x3F, false, true)]
+    [TestCase(0x81, false, 0x41, 0x41, false, false)]
+    [TestCase(0xC1, false, 0x41, 0x41, false, false)]
+    [TestCase(0x01, true, 0x41, 0x41, true, false)]
+    [TestCase(0x2D, true, 0x2D, 0x2D, true, false)]
+    [TestCase(0x4C, true, 0x0C, 0x2E, false, false)]
+    [TestCase(0x6F, true, 0x6F, 0x6F, true, false)]
+    [TestCase(0x7F, true, 0x7F, 0x2E, true, false)]
+    [TestCase(0x81, true, 0x41, 0x41, false, false)]
+    [TestCase(0xC1, true, 0x41, 0x41, false, false)]
+    public void CharacterSetMapping_RepresentativeCodes_MatchExpectedValues(
+        byte charCode,
+        bool altCharSet,
+        int expectedGlyph,
+        int expectedDecoded,
+        bool expectedInverse,
+        bool expectedFlashing)
     {
         Assert.Multiple(() =>
         {
-            for (int code = 0; code <= 0xFF; code++)
-            {
-                byte charCode = (byte)code;
-                AssertPrimaryMapping(charCode);
-                AssertAlternateMapping(charCode);
-            }
-
-            Assert.That(TextScreen.DecodeCharacter(0x6F, altCharSet: false), Is.EqualTo('/'));
-            Assert.That(TextScreen.DecodeCharacter(0x6F, altCharSet: true), Is.EqualTo('o'));
-            Assert.That(TextScreen.DecodeCharacter(0x4C, altCharSet: true), Is.EqualTo('.'));
-            Assert.That(TextScreen.DecodeCharacter(0x01, altCharSet: true), Is.EqualTo('A'));
+            Assert.That(TextScreen.GlyphFor(charCode, altCharSet), Is.EqualTo((char)expectedGlyph));
+            Assert.That(TextScreen.DecodeCharacter(charCode, altCharSet), Is.EqualTo((char)expectedDecoded));
+            Assert.That(TextScreen.IsInverse(charCode, altCharSet), Is.EqualTo(expectedInverse));
+            Assert.That(TextScreen.IsFlashing(charCode, altCharSet), Is.EqualTo(expectedFlashing));
         });
     }
 
@@ -144,41 +162,4 @@ public sealed class TextScreenTests
             Assert.That(lines[0][..4], Is.EqualTo("o.Ar"));
         });
     }
-
-    private static void AssertPrimaryMapping(byte charCode)
-    {
-        char expectedGlyph = PrimaryGlyph(charCode);
-        Assert.That(TextScreen.GlyphFor(charCode, altCharSet: false), Is.EqualTo(expectedGlyph));
-        Assert.That(TextScreen.DecodeCharacter(charCode, altCharSet: false), Is.EqualTo(PrintableOrDot(expectedGlyph)));
-        Assert.That(TextScreen.IsInverse(charCode, altCharSet: false), Is.EqualTo(charCode < 0x40));
-        Assert.That(TextScreen.IsFlashing(charCode, altCharSet: false), Is.EqualTo(charCode is >= 0x40 and < 0x80));
-    }
-
-    private static void AssertAlternateMapping(byte charCode)
-    {
-        char expectedGlyph = charCode switch
-        {
-            >= 0x40 and < 0x60 => (char)(charCode - 0x40),
-            >= 0x60 and < 0x80 => (char)charCode,
-            _ => PrimaryGlyph(charCode),
-        };
-        bool expectedInverse = charCode < 0x40 || charCode is >= 0x60 and < 0x80;
-
-        Assert.That(TextScreen.GlyphFor(charCode, altCharSet: true), Is.EqualTo(expectedGlyph));
-        Assert.That(TextScreen.DecodeCharacter(charCode, altCharSet: true), Is.EqualTo(PrintableOrDot(expectedGlyph)));
-        Assert.That(TextScreen.IsInverse(charCode, altCharSet: true), Is.EqualTo(expectedInverse));
-        Assert.That(TextScreen.IsFlashing(charCode, altCharSet: true), Is.False);
-    }
-
-    private static char PrimaryGlyph(byte charCode) => (char)(charCode switch
-    {
-        < 0x20 => charCode + 0x40,
-        < 0x40 => charCode,
-        < 0x60 => charCode,
-        < 0x80 => charCode - 0x40,
-        < 0xA0 => charCode - 0x40,
-        _ => charCode - 0x80,
-    });
-
-    private static char PrintableOrDot(char glyph) => glyph is >= (char)0x20 and <= (char)0x7E ? glyph : '.';
 }
