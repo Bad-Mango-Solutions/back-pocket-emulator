@@ -21,7 +21,8 @@ using Serilog.Core;
 /// The modem consumes AT commands while on-hook, emits result codes, and switches to data
 /// mode after connect. Outbound data uses <see cref="TcpClientSerialTransport"/> as the byte
 /// pipe. Inbound calls listen on <c>config.transport.listenPort</c>. RING cadence is 2 seconds
-/// of emulated time. Modem state is per instance.
+/// of emulated time. The <c>+++</c> escape uses S12 guard time on emulated time. Modem state
+/// is per instance.
 /// </remarks>
 public sealed class HayesSerialTransport : ISerialTransport
 {
@@ -31,6 +32,11 @@ public sealed class HayesSerialTransport : ISerialTransport
     public const int RingCadenceMs = 2000;
 
     private const int CommandLimit = 80;
+    private const int DefaultGuestBaud = 9600;
+    private const int DefaultS2 = 43;
+    private const int DefaultS12 = 50;
+    private const int EscapeGuardUnitMs = 20;
+    private const int MinimumEscapeGuardMs = 20;
     private const string HayesJoinWarning = "PocketSerial Hayes thread {Name} did not exit promptly.";
 
     private readonly Lock gate = new();
@@ -56,11 +62,19 @@ public sealed class HayesSerialTransport : ISerialTransport
     private bool echo = true;
     private bool verbose = true;
     private bool quiet;
+    private int resultLevel;
     private int s0;
+    private int s2 = DefaultS2;
+    private int s12 = DefaultS12;
+    private int guestBaud = DefaultGuestBaud;
     private bool online;
+    private bool onlineCommandMode;
+    private bool offHook;
     private bool ringing;
     private int ringCount;
     private int ringGeneration;
+    private int escapeCount;
+    private int escapeGeneration;
     private bool sawA;
 
     /// <summary>
@@ -179,6 +193,9 @@ public sealed class HayesSerialTransport : ISerialTransport
             started = false;
             host = null;
             pendingGuestBytes.Clear();
+            onlineCommandMode = false;
+            escapeCount = 0;
+            escapeGeneration++;
         }
 
         receiveBackpressure.Detach();
@@ -209,10 +226,12 @@ public sealed class HayesSerialTransport : ISerialTransport
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         bool isOnline;
+        bool commandMode;
         bool dtr;
         lock (gate)
         {
             isOnline = online;
+            commandMode = onlineCommandMode;
             dtr = dtrAsserted;
         }
 
@@ -221,9 +240,15 @@ public sealed class HayesSerialTransport : ISerialTransport
             return true;
         }
 
-        if (isOnline)
+        if (isOnline && !commandMode)
         {
-            return pipe.TryEnqueueTransmit(value);
+            bool accepted = pipe.TryEnqueueTransmit(value);
+            if (accepted)
+            {
+                ObserveEscapeByte(value);
+            }
+
+            return accepted;
         }
 
         AcceptCommandByte(value);
@@ -254,6 +279,21 @@ public sealed class HayesSerialTransport : ISerialTransport
     public void SetBreak(bool asserted)
     {
         // TCP transports ignore outbound break.
+    }
+
+    /// <inheritdoc />
+    public void SetGuestFraming(PocketSerialGuestFraming framing)
+    {
+        if (framing.BaudRate <= 0)
+        {
+            return;
+        }
+
+        int baud = (int)Math.Round(framing.BaudRate, MidpointRounding.AwayFromZero);
+        lock (gate)
+        {
+            guestBaud = baud;
+        }
     }
 
     /// <inheritdoc />
@@ -325,6 +365,7 @@ public sealed class HayesSerialTransport : ISerialTransport
                 || online
                 || ringing
                 || ringingClient is not null
+                || offHook
                 || (dtrHangup && !dtrAsserted);
         }
 
@@ -369,8 +410,8 @@ public sealed class HayesSerialTransport : ISerialTransport
             return;
         }
 
-        ScheduleRingDelay(RingCadenceMs, () => OnRingCadence(generation));
-        ScheduleRingDelay(50, () => OnRingWatch(generation));
+        ScheduleDelay(RingCadenceMs, () => OnRingCadence(generation));
+        ScheduleDelay(50, () => OnRingWatch(generation));
     }
 
     private void OnRingCadence(int generation)
@@ -406,10 +447,10 @@ public sealed class HayesSerialTransport : ISerialTransport
             }
         }
 
-        ScheduleRingDelay(50, () => OnRingWatch(generation));
+        ScheduleDelay(50, () => OnRingWatch(generation));
     }
 
-    private void ScheduleRingDelay(int milliseconds, Action callback)
+    private void ScheduleDelay(int milliseconds, Action callback)
     {
         try
         {
@@ -553,30 +594,35 @@ public sealed class HayesSerialTransport : ISerialTransport
             case 'Q':
                 return TrySetFlag(body, ref index, on => quiet = on);
             case 'H':
-                index++;
-                if (index < body.Length && body[index] == '0')
-                {
-                    index++;
-                }
-
-                Hangup(emitNoCarrier: false, reason: "ath");
-                return true;
+                return TryHook(body, ref index);
             case 'A':
                 index++;
+                if (IsOnlineCommandMode())
+                {
+                    return false;
+                }
+
                 emitOk = false;
                 Answer();
                 return true;
             case 'D':
+                if (IsOnlineCommandMode())
+                {
+                    return false;
+                }
+
                 emitOk = false;
                 return TryDial(body, ref index);
             case 'S':
-                return TrySetS0(body, ref index);
+                return TrySetSRegister(body, ref index);
             case 'Z':
-                index++;
-                ResetModemState(hangup: true);
-                ApplyCommandModeLines();
-                NotifyHostDisconnect();
-                return true;
+                return TryReset(body, ref index);
+            case 'X':
+                return TrySetResultLevel(body, ref index);
+            case 'M':
+                return TryIgnoreSpeaker(body, ref index);
+            case 'O':
+                return TryReturnOnline(body, ref index, ref emitOk);
             default:
                 return false;
         }
@@ -620,30 +666,181 @@ public sealed class HayesSerialTransport : ISerialTransport
         return true;
     }
 
-    private bool TrySetS0(string body, ref int index)
+    private bool TryHook(string body, ref int index)
     {
-        if (index + 3 >= body.Length
-            || body[index] != 'S'
-            || body[index + 1] != '0'
-            || body[index + 2] != '=')
+        index++;
+        if (!TryReadOptionalDigit(body, ref index, maximum: 1, out int digit))
         {
             return false;
         }
 
-        index += 3;
-        int start = index;
+        if (digit == 1)
+        {
+            lock (gate)
+            {
+                if (onlineCommandMode)
+                {
+                    return false;
+                }
+
+                offHook = true;
+            }
+
+            return true;
+        }
+
+        lock (gate)
+        {
+            offHook = false;
+        }
+
+        Hangup(emitNoCarrier: false, reason: "ath");
+        return true;
+    }
+
+    private bool TryReset(string body, ref int index)
+    {
+        index++;
+        if (!TryReadOptionalDigit(body, ref index, maximum: 0, out _))
+        {
+            return false;
+        }
+
+        ResetModemState(hangup: true);
+        ApplyCommandModeLines();
+        NotifyHostDisconnect();
+        return true;
+    }
+
+    private bool TrySetResultLevel(string body, ref int index)
+    {
+        index++;
+        if (!TryReadOptionalDigit(body, ref index, maximum: 4, out int digit))
+        {
+            return false;
+        }
+
+        lock (gate)
+        {
+            resultLevel = digit;
+        }
+
+        return true;
+    }
+
+    private bool TryIgnoreSpeaker(string body, ref int index)
+    {
+        index++;
+        return TryReadOptionalDigit(body, ref index, maximum: 3, out _);
+    }
+
+    private bool TryReturnOnline(string body, ref int index, ref bool emitOk)
+    {
+        index++;
+        if (!TryReadOptionalDigit(body, ref index, maximum: 0, out _))
+        {
+            return false;
+        }
+
+        bool commandMode;
+        bool isOnline;
+        lock (gate)
+        {
+            commandMode = onlineCommandMode;
+            isOnline = online;
+        }
+
+        emitOk = false;
+        if (commandMode)
+        {
+            LeaveOnlineCommandMode();
+            return true;
+        }
+
+        if (!isOnline)
+        {
+            EmitResult("NO CARRIER", 3);
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TrySetSRegister(string body, ref int index)
+    {
+        if (body[index] != 'S')
+        {
+            return false;
+        }
+
+        index++;
+        int registerStart = index;
         while (index < body.Length && char.IsDigit(body[index]))
         {
             index++;
         }
 
-        if (start == index || !int.TryParse(body[start..index], out int value) || value < 0)
+        if (registerStart == index
+            || !int.TryParse(body[registerStart..index], out int register)
+            || index >= body.Length
+            || body[index] != '=')
         {
             return false;
         }
 
-        s0 = value;
-        return true;
+        index++;
+        int valueStart = index;
+        while (index < body.Length && char.IsDigit(body[index]))
+        {
+            index++;
+        }
+
+        if (valueStart == index
+            || !int.TryParse(body[valueStart..index], out int value)
+            || value > 255)
+        {
+            return false;
+        }
+
+        switch (register)
+        {
+            case 0:
+                s0 = value;
+                return true;
+            case 2:
+                lock (gate)
+                {
+                    s2 = value;
+                }
+
+                return true;
+            case 3:
+            case 7:
+            case 9:
+                return true;
+            case 12:
+                lock (gate)
+                {
+                    s12 = value;
+                }
+
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private bool TryReadOptionalDigit(string body, ref int index, int maximum, out int digit)
+    {
+        digit = 0;
+        if (index >= body.Length || !char.IsDigit(body[index]))
+        {
+            return true;
+        }
+
+        digit = body[index] - '0';
+        index++;
+        return digit <= maximum;
     }
 
     private bool TryResolveDialTarget(string target, out string hostName, out int port)
@@ -700,8 +897,11 @@ public sealed class HayesSerialTransport : ISerialTransport
             wasOnline = online;
             wasRinging = ringing;
             online = false;
+            onlineCommandMode = false;
             ringing = false;
             ringGeneration++;
+            escapeCount = 0;
+            escapeGeneration++;
         }
 
         CloseRingingClient();
@@ -730,7 +930,7 @@ public sealed class HayesSerialTransport : ISerialTransport
             PostLines(dsr: true, dcd: true, ri: false);
             NotifyHostSessionUp();
             SetProtection(false);
-            EmitResult("CONNECT", 1);
+            EmitConnectResult();
             return;
         }
 
@@ -739,6 +939,9 @@ public sealed class HayesSerialTransport : ISerialTransport
         {
             wasOnline = online;
             online = false;
+            onlineCommandMode = false;
+            escapeCount = 0;
+            escapeGeneration++;
         }
 
         if (!wasOnline)
@@ -767,9 +970,127 @@ public sealed class HayesSerialTransport : ISerialTransport
         s0 = 0;
         command.Clear();
         sawA = false;
+        lock (gate)
+        {
+            resultLevel = 0;
+            s2 = DefaultS2;
+            s12 = DefaultS12;
+            offHook = false;
+            onlineCommandMode = false;
+            escapeCount = 0;
+            escapeGeneration++;
+        }
+
         if (hangup)
         {
             Hangup(emitNoCarrier: false, reason: "reset");
+        }
+    }
+
+    private void ObserveEscapeByte(byte value)
+    {
+        int delayMs;
+        int generation;
+        lock (gate)
+        {
+            if (!online || onlineCommandMode || s2 > 127)
+            {
+                return;
+            }
+
+            if (value != (byte)s2)
+            {
+                if (escapeCount > 0)
+                {
+                    escapeGeneration++;
+                }
+
+                escapeCount = 0;
+                return;
+            }
+
+            if (escapeCount < 3)
+            {
+                escapeCount++;
+                if (escapeCount < 3)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                escapeGeneration++;
+            }
+
+            generation = escapeGeneration;
+            delayMs = Math.Max(MinimumEscapeGuardMs, s12 * EscapeGuardUnitMs);
+        }
+
+        ScheduleDelay(delayMs, () => OnEscapeGuard(generation));
+    }
+
+    private void OnEscapeGuard(int generation)
+    {
+        lock (gate)
+        {
+            if (generation != escapeGeneration
+                || !online
+                || !started
+                || onlineCommandMode)
+            {
+                return;
+            }
+
+            onlineCommandMode = true;
+            escapeCount = 0;
+            command.Clear();
+            sawA = false;
+        }
+
+        SetProtection(true);
+        EmitResult("OK", 0);
+    }
+
+    private void LeaveOnlineCommandMode()
+    {
+        lock (gate)
+        {
+            onlineCommandMode = false;
+            escapeCount = 0;
+            escapeGeneration++;
+        }
+
+        SetProtection(false);
+        EmitConnectResult();
+        NotifyPipeReceiveReady();
+    }
+
+    private void NotifyPipeReceiveReady()
+    {
+        Action<bool>? subscriber = pipeHost.ReceiveBackpressureSubscriber;
+        bool canAccept = host?.ReceiveCanAccept ?? false;
+        subscriber?.Invoke(canAccept);
+    }
+
+    private void EmitConnectResult()
+    {
+        int level;
+        int baud;
+        lock (gate)
+        {
+            level = resultLevel;
+            baud = guestBaud;
+        }
+
+        string verbal = level >= 1 && baud > 300 ? $"CONNECT {baud}" : "CONNECT";
+        EmitResult(verbal, 1);
+    }
+
+    private bool IsOnlineCommandMode()
+    {
+        lock (gate)
+        {
+            return onlineCommandMode;
         }
     }
 
@@ -812,6 +1133,43 @@ public sealed class HayesSerialTransport : ISerialTransport
         {
             PostGuest((byte)ch);
         }
+    }
+
+    private bool PostPipeReceive(
+        byte value,
+        bool parityError,
+        bool framingError,
+        bool breakCondition,
+        bool withFlags)
+    {
+        bool commandMode;
+        bool isOnline;
+        ISerialTransportHost? currentHost;
+        lock (gate)
+        {
+            commandMode = onlineCommandMode;
+            isOnline = online;
+            currentHost = host;
+        }
+
+        if (commandMode)
+        {
+            return false;
+        }
+
+        if (!isOnline)
+        {
+            return true;
+        }
+
+        if (currentHost is null)
+        {
+            return false;
+        }
+
+        return withFlags
+            ? currentHost.PostReceive(value, parityError, framingError, breakCondition)
+            : currentHost.PostReceive(value);
     }
 
     private void PostGuest(byte value)
@@ -956,6 +1314,7 @@ public sealed class HayesSerialTransport : ISerialTransport
     {
         private readonly HayesSerialTransport owner;
         private ISerialTransportHost? subscribedHost;
+        private Action<bool>? receiveBackpressureSubscriber;
 
         public PipeHost(HayesSerialTransport owner)
         {
@@ -966,6 +1325,7 @@ public sealed class HayesSerialTransport : ISerialTransport
         {
             add
             {
+                receiveBackpressureSubscriber = value;
                 subscribedHost = owner.host;
                 subscribedHost?.ReceiveBackpressureChanged += value;
             }
@@ -974,30 +1334,30 @@ public sealed class HayesSerialTransport : ISerialTransport
             {
                 subscribedHost?.ReceiveBackpressureChanged -= value;
                 subscribedHost = null;
+                receiveBackpressureSubscriber = null;
             }
         }
 
-        public bool ReceiveCanAccept => owner.host?.ReceiveCanAccept ?? false;
+        public Action<bool>? ReceiveBackpressureSubscriber => receiveBackpressureSubscriber;
+
+        public bool ReceiveCanAccept
+        {
+            get
+            {
+                if (owner.IsOnlineCommandMode())
+                {
+                    return false;
+                }
+
+                return owner.host?.ReceiveCanAccept ?? false;
+            }
+        }
 
         public bool PostReceive(byte value)
-        {
-            if (!owner.IsOnline)
-            {
-                return true;
-            }
-
-            return owner.host?.PostReceive(value) ?? false;
-        }
+            => owner.PostPipeReceive(value, parityError: false, framingError: false, breakCondition: false, withFlags: false);
 
         public bool PostReceive(byte value, bool parityError, bool framingError, bool breakCondition = false)
-        {
-            if (!owner.IsOnline)
-            {
-                return true;
-            }
-
-            return owner.host?.PostReceive(value, parityError, framingError, breakCondition) ?? false;
-        }
+            => owner.PostPipeReceive(value, parityError, framingError, breakCondition, withFlags: true);
 
         public void PostLines(SerialLineState lines)
         {
