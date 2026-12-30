@@ -619,7 +619,7 @@ Omitted keys use those defaults: communications mode, interrupts on, RS-232C DCD
 | `dip.sw2.interrupts` | true | SW2-6 connects ACIA IRQ to the bus |
 | `dip.sw2.sctsForDcd` | false | SW2-7 selects secondary CTS for `/DCD` |
 | `loopback.crossLines` | true | Loopback crosses control lines as a null-modem |
-| `transport.kind` | `local-ready` | `null`, `local-ready`, `loopback`, `tcp-listener`, `tcp-client`, `hayes`, `host-serial`, or `printer-sink` |
+| `transport.kind` | `local-ready` | `null`, `local-ready`, `loopback`, `tcp-listener`, `tcp-client`, `hayes`, `host-serial`, `printer-sink`. `printer-sink` is not implemented yet; it is planned under the printing epic [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111) |
 | `transport.bind` | `127.0.0.1` | TCP listener bind address |
 | `transport.port` | 6502 | TCP listener or client port. Required for `tcp-listener` and `tcp-client` |
 | `transport.host` | omitted | TCP client dial host. Required for `tcp-client` |

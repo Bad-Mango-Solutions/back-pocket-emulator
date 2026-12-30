@@ -4,8 +4,8 @@
 
 | Field | Value |
 | --- | --- |
-| Version | 1.2 |
-| Date | 2026-12-28 |
+| Version | 1.8 |
+| Date | 2026-12-30 |
 | Status | Normative design for epic [#449](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/449) |
 | Design issue | [#450](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/450) |
 | Applies to | Pocket2e slot serial. Pocket2c and PocketGS serial ports are out of scope except §16 |
@@ -45,7 +45,7 @@ Apple product names appear only in descriptive and compatibility prose. Code ide
 
 `[DeviceType("superserial")]` is not a project-native name and must not be used.
 
-Transport `kind` values: `null`, `local-ready`, `loopback`, `tcp-listener`, `tcp-client`, `hayes`, `host-serial`, `printer-sink`.
+Transport `kind` values: `null`, `local-ready`, `loopback`, `tcp-listener`, `tcp-client`, `hayes`, `host-serial`, `printer-sink`. `printer-sink` is not implemented yet; it is planned under [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111). The built-in `SerialTransportFactory` provides the other listed kinds.
 
 Line-policy values: `transport-default`, `hold-carrier`, `follow-session`, `pulse-carrier`.
 
@@ -74,7 +74,7 @@ Implementation lives on these existing types. This spec does not change them; it
 | [`IMachineDispatcher`](../../src/BadMango.Emulator.Core/Interfaces/IMachineDispatcher.cs) | Transport threads `Post` onto the machine thread. The posted drain schedules `DeferredWork`, matching [`KeyboardInput`](../../src/BadMango.Emulator.Devices/KeyboardInput.cs). |
 | [`ITrapRegistry`](../../src/BadMango.Emulator.Core/Interfaces/ITrapRegistry.cs) | Firmware traps, when `firmware` is `traps`. A built machine's registry starts empty. |
 | [`DeviceDebugCommand`](../../src/BadMango.Emulator.Devices/DeviceDebugCommandAttribute.cs) | `serial` commands in `BadMango.Emulator.Debug.Infrastructure/Commands/DeviceCommands`. |
-| [`schemas/machine-profile.schema.json`](../../schemas/machine-profile.schema.json) | Slot cards under `devices.slots.cards[]`. Implementation stories add a closed `pocketserial` `config` shape. This design PR does not change the schema. |
+| [`schemas/machine-profile.schema.json`](../../schemas/machine-profile.schema.json) | Slot cards under `devices.slots.cards[]`. Defines a closed `pocketserial` `config` shape. |
 
 `PocketSerialCard` implements `ISlotCard`, `IScheduledDevice`, `IResetReceiver`, and `IDisposable`. It lives in `BadMango.Emulator.Devices`. Transports that open sockets, PTYs, or files live on the host-service boundary described by the [bpui Three-Hub Design](../ui/bpui%20Three-Hub%20Design.md) ("Printer and serial"). The device model sees only `ISerialTransport`.
 
@@ -388,7 +388,7 @@ No Apple or third-party ROM bytes are committed.
 
 Pascal 1.1 entry offsets live at `$Cn0D` (init), `$Cn0E` (read), `$Cn0F` (write), and `$Cn10` (status). The stub points those offsets at RTS unless `firmware` is `traps`. The rest of the page is a NOP slide into RTS. These identification bytes are interface facts, not copied firmware.
 
-`traps` implements Pascal 1.1 INIT, READ, WRITE, and STATUS well enough for a guest that calls those entries to send and receive bytes through `Acia6551`. BASIC `PR#n` / `IN#n` firmware commands (`Ctrl-A` / `Ctrl-I`) are not required for ProLine. They may be added later without changing the register model.
+`traps` implements Pascal 1.1 INIT, READ, WRITE, and STATUS well enough for a guest that calls those entries to send and receive bytes through `Acia6551`. BASIC `PR#n` / `IN#n` firmware commands (`Ctrl-A` / `Ctrl-I`) are not implemented and are not required for ProLine. Printer firmware belongs to the printing epic [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111).
 
 ProLine Serial 3.1, as loaded, does not read `$C0n1`/`$C0n2` and does not call `$Cn00` or `$C800`. Firmware is therefore not on the ProLine path. Firmware matters for Pascal, for `PR#` printer use, and for any guest that boots or initializes through the slot ROM.
 
@@ -753,7 +753,7 @@ Where the host reports DSR, DCD, CTS, and RI, those inputs map 1:1 through `Post
 
 #### Printer sink (`printer-sink`)
 
-Serial printer path for epic #449. Bytes the guest transmits are appended to `IPrinterSink`. Default policy `hold-carrier`, modem CTS asserted, default cable `straight-modem`, so printer firmware and direct 6551 writes can proceed. DTR drop does not discard already accepted bytes. §13 defines the sink contract. Rendering to PDF, PNG, and text is a follow-on design.
+Serial printer path planned under the printing epic [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111); not implemented yet. When implemented, bytes the guest transmits are appended to `IPrinterSink`. Default policy `hold-carrier`, modem CTS asserted, default cable `straight-modem`, so printer firmware and direct 6551 writes can proceed. DTR drop does not discard already accepted bytes. §13 defines the sink contract. Rendering to PDF, PNG, and text belongs to [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111).
 
 ### 9.5 Guest DTR and RTS
 
@@ -900,15 +900,14 @@ On Linux and macOS, `"path": "auto"` creates a PTY and `serial status` reports t
 
 No ProLine-specific profile is required. Checked-in Pocket2e profiles are not changed by this design. Slot 2 is empty on current Pocket2e profiles so a serial card can be added later. For `tcp-listener`, `tcp-client`, and `hayes`, an omitted `transport.mode` defaults to `telnet`.
 
-Schema work, owned by an implementation story:
+`schemas/machine-profile.schema.json` defines the closed `pocketserial` card configuration:
 
-- add `pocketserial` as a closed card `config`;
-- reject unknown keys;
-- require `rom` when `firmware` is `user-rom`;
-- require listen or dial fields for the matching transport `kind`;
-- accept `cable` values `straight-modem`, `proline-ssc`, and `null-modem`.
+- it rejects unknown keys;
+- it requires `rom` when `firmware` is `user-rom`;
+- it requires `port` for `tcp-listener`, `host` and `port` for `tcp-client`, `listenPort` for `hayes`, and `path` for `host-serial`;
+- it accepts the `cable` values `straight-modem`, `proline-ssc`, and `null-modem`.
 
-This design PR documents the keys in the [Machine Profile Configuration Guide](Machine%20Profile%20Configuration%20Guide.md) and does not edit `schemas/machine-profile.schema.json`.
+The [Machine Profile Configuration Guide](Machine%20Profile%20Configuration%20Guide.md) documents every `pocketserial` key.
 
 `PocketSerialCard.FromProfileConfig` follows `PocketWatchCard.FromProfileConfig`: a null, non-object, or unreadable config keeps defaults and logs a warning when a logger is present.
 
@@ -935,7 +934,7 @@ The trace ring is per card, capped (default 256 entries), and holds cycle, addre
 
 ## 13. Printer boundary
 
-The serial port ends at bytes and modem-control lines. Printer language and page rendering are a follow-on design. This spec defines only the sink contract those stories build on.
+The serial port ends at bytes and modem-control lines. Printer cards, printer firmware, printer languages, and page rendering belong to the printing epic [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111). This spec defines only the sink contract that [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111) builds on.
 
 ```csharp
 public interface IPrinterSink
@@ -948,11 +947,11 @@ public interface IPrinterSink
 
 `printer-sink` is an `ISerialTransport` that forwards transmitted bytes to an `IPrinterSink`. ImageWriter and Epson ESC/P interpretation, PDF, PNG, and plain-text capture consume that sink. They do not access `Acia6551`.
 
-The parallel printer card is a separate slot device. It may share `IPrinterSink` and the later renderer. It does not share 6551 registers, DIP switches, or `ISerialTransport`.
+The parallel printer card is a separate slot device planned under [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111) ([#1095](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1095)). It uses `IPrinterSink` and the printer renderer, with its own registers and interface instead of the 6551 registers, DIP switches, and `ISerialTransport`.
 
-Serial printer firmware (`PR#n` in printer mode) needs the firmware path in §6.4. Direct 6551 writes need only the register model and `printer-sink`.
+Serial printer firmware (`PR#n` in printer mode) is planned under [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111) and builds on the firmware path in §6.4. Direct 6551 writes need only the register model and `printer-sink` ([#1094](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1094)).
 
-[`Apple II Printing Specification.md`](Apple%20II%20Printing%20Specification.md) remains a historical draft until that follow-on design replaces it.
+[`Apple II Printing Specification.md`](Apple%20II%20Printing%20Specification.md) remains a historical draft. The design story [#1112](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1112) under [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111) writes its replacement.
 
 ## 14. ProLine compatibility requirements
 
@@ -997,42 +996,50 @@ Console input needs from the serial port: stable asserted carrier while the sess
 - Transport tests on ephemeral loopback ports, with `try` / `finally` cleanup.
 - Tests that depend on optional host or external preconditions, such as user-supplied firmware, a host serial port, a PTY, or ProLine images, are NUnit `[Explicit]` and report unmet preconditions with `Assume.That` or `Assert.Inconclusive`, never `Assert.Ignore`.
 - No Apple ROM and no ProLine media in the repository.
-- `dotnet build BackPocketEmulator.slnx -c Release -warnaserror` stays the bar for implementation stories. This design change is documentation only.
+- `dotnet build BackPocketEmulator.slnx -c Release -warnaserror` must pass for every change to this implementation.
 
 ## 16. Out of scope
 
-- Runtime implementation, profile changes, schema edits, and tests. Those belong to the stories in §17.
-- Apple IIgs Z8530 ports and IIc serial ports. A later design can put those chips behind the same `ISerialTransport` host-service boundary. This spec does not define their registers.
-- Editing issues #969, #970, #971, or #972.
+- Printer cards, printer firmware, printer languages, and printed-document rendering belong to [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111).
+- Apple IIgs Z8530 ports and Apple IIc serial ports are outside this specification. This spec does not define their registers.
 
-## 17. Follow-up story breakdown
+## 17. Implementation history
 
-The spec PR proposes this breakdown. It does not edit the existing issues.
+All serial, modem, and telnet stories under [#449](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/449) are completed:
 
-| Issue | Proposal | Why |
+| Story | Delivered | Status |
 | --- | --- | --- |
-| [#969](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/969) Super Serial Card: 6551 ACIA register-level emulation | **Revise** | Keep the register-level card, but rename it to `pocketserial` / `PocketSerialCard` / `Acia6551`. IRQ is required, not conditional: Serial 3.1 is interrupt-driven. Status DSR/DCD are active low. I/O decode is `$C0n8`–`$C0nB` plus DIP reads at `$C0n1`/`$C0n2`. Idle DSR cannot mean "TCP client connected" if the same story's backend is also used for local login. Split IRQ delivery into its own story if #969 would otherwise stay too large; the revised #969 must still require the interrupt conditions in §7. |
-| [#970](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/970) Serial TCP backend | **Revise** | Keep inbound TCP, raw and telnet, and null-after-CR stripping. Replace "DSR follows client connected" with the `pulse-carrier` default for `tcp-listener`. Local console login needs asserted DSR with no client. Document telnet replies from §10. Threading stays dispatcher plus `DeferredWork`. |
-| [#971](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/971) Serial port validation | **Revise** | Keep the self-contained guest program and CI loopback. Add the interrupt-driven receive path, active-low DSR/DCD checks, and `pulse-carrier` arrival/disconnect. Polling-only coverage is not enough. |
-| [#972](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/972) ProLine 3.0 acceptance | **Revise** | Keep `[Explicit]`, user-supplied images, and `Assume.That`. Cover local `Waiting` / `login:` as well as remote telnet login, carrier loss on disconnect, and DTR or `& HANGUP`. Requirement 10 is the acceptance bar. |
+| [#450](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/450) | Serial port design and specification | Completed in [#1084](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1084) |
+| [#969](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/969) | 6551 ACIA register-level emulation | Completed in [#1096](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1096) |
+| [#970](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/970) | TCP listener, raw and telnet modes | Completed in [#1102](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1102) |
+| [#971](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/971) | Self-contained guest loopback, interrupt-driven receive, dual-slot isolation | Completed in [#1119](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1119) |
+| [#972](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/972) | Opt-in ProLine 3.0 acceptance tests | Completed in [#1130](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1130) |
+| [#1085](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1085) | Interrupt delivery through `SignalLine.IRQ` | Completed in [#1101](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1101) |
+| [#1086](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1086) | DIP switches, jumper, cables, firmware modes | Completed in [#1097](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1097) |
+| [#1087](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1087) | Baud pacing and buffering | Completed in [#1099](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1099) |
+| [#1088](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1088) | `ISerialTransport` host-service seam, `null`, `local-ready`, `loopback` | Completed in [#1098](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1098) |
+| [#1089](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1089) | Modem-side line-state policies | Completed in [#1100](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1100) |
+| [#1090](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1090) | TCP client and Hayes modem | Completed in [#1107](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1107) |
+| [#1091](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1091) | Host serial and PTY bridge | Completed in [#1110](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1110) |
+| [#1092](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1092) | Serial debug commands | Completed in [#1109](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1109) |
+| [#1093](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1093) | Profile schema and configuration guide | Completed in [#1103](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1103) |
+| [#1106](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1106) | Telnet `TRANSMIT-BINARY` | Completed in [#1108](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1108) |
+| [#1113](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1113) | Single machine-thread owner for card and ACIA | Completed in [#1115](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1115) |
+| [#1114](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1114) | Shared transport code and deterministic serial tests | Completed in [#1116](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1116) |
+| [#1118](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1118) | Interrupt latching and receive backpressure ordering | Completed in [#1133](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1133) |
+| [#1120](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1120) | Language Card `$C011` and `$C012` status reads | Completed in [#1123](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1123) |
+| [#1121](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1121) | `honorRts` armed by the first RTS assertion | Completed in [#1124](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1124) |
+| [#1122](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1122) | Hayes commands, baud-qualified `CONNECT`, escape sequence | Completed in [#1125](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1125) |
+| [#1128](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1128) | Telnet CR LF delivered as CR | Completed in [#1129](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1129) |
+| [#1131](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1131) | ProLine fixture support for slot sets | Completed in [#1132](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/pull/1132) |
 
-New stories under #449:
+Printing belongs to the separate printing epic [#1111](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111):
 
-| Proposed story | Scope |
+| Story | Scope |
 | --- | --- |
-| Interrupt delivery for PocketSerial | `SignalLine.IRQ`, SW2-6 gate, DSR/DCD transition IRQ, `$03FE` handler tests with our own guest program |
-| DIP switches, jumper, cable, and firmware modes | `$C0n1`/`$C0n2`, `straight-modem` / `proline-ssc` / `null-modem`, stub / user ROM / traps, Pascal identification bytes, no committed ROM images |
-| Baud pacing and buffering | `DeviceTimer` frame clocks, FIFOs, overrun, CTS, RTS backpressure, unthrottled runs |
-| Transport host-service seam | `ISerialTransport`, factory, dispatcher/`DeferredWork`, `null`, `local-ready`, `loopback` |
-| Line-state policy | Modem-side `hold-carrier`, `follow-session`, `pulse-carrier`, ProLine idle and arrival rules after `proline-ssc` mapping |
-| TCP client and Hayes modem | Dial-out, AT subset, `RING`/`ATA`/`ATDT host:port`, DTR hangup |
-| Host serial / PTY bridge | Optional `host-serial` behind the same interface |
-| Serial debug commands | §12 |
-| Profile schema and guide | Closed `pocketserial` schema, `FromProfileConfig`, guide examples. Guide prose starts in this design PR; schema lands with the card |
-| Printer sink and renderer | `printer-sink`, `IPrinterSink`, then a follow-on design for ImageWriter / ESC/P to PDF, PNG, and text |
-| Parallel printer card | Separate slot device sharing `IPrinterSink` |
-
-Suggested order: revised #969 with interrupt delivery, DIP/firmware, and pacing; transport seam and line policy; revised #970; TCP client and Hayes (#1090); revised #971; debug commands and schema; revised #972; optional host serial; printer sink and parallel card.
+| [#1112](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1112) | Printing design and specification |
+| [#1094](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1094) | `printer-sink` and `IPrinterSink` |
+| [#1095](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1095) | Parallel printer card sharing `IPrinterSink` |
 
 ## Document history
 
@@ -1046,3 +1053,4 @@ Suggested order: revised #969 with interrupt delivery, DIP/firmware, and pacing;
 | 1.5 | 2026-12-29 | §8.4, §8.5, §9.4, §9.5, and §14 arm `honorRts` flow control only after the guest first asserts RTS since power-on or hardware reset |
 | 1.6 | 2026-12-30 | §9.4 adds Hayes `X`, `M`, `H1`, S-registers, `O`, baud-qualified `CONNECT`, `+++` escape, and online command mode for the stock `Std.Hayes.Modem` modemcap |
 | 1.7 | 2026-12-30 | §10.3 defaults `stripLfAfterCr` on for `tcp-listener`, `tcp-client`, and `hayes` unless `mode` is `raw`, so telnet CR LF arrives at the guest as CR |
+| 1.8 | 2026-12-30 | Updates §3, §6.4, §9.4, §11, §13, §15, §16, and §17 to describe the completed #449 implementation and links the remaining printing work to #1111 |

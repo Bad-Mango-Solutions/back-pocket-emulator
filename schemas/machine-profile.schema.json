@@ -776,7 +776,7 @@
                 "kind": {
                     "type": "string",
                     "enum": ["null", "local-ready", "loopback", "tcp-listener", "tcp-client", "hayes", "host-serial", "printer-sink"],
-                    "description": "Transport kind. local-ready is the default when transport is omitted.",
+                    "description": "Transport kind. local-ready is the default when transport is omitted. printer-sink is not implemented yet; it is planned under printing epic #1111 (https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1111).",
                     "default": "local-ready"
                 },
                 "bind": {
