@@ -75,7 +75,7 @@ public sealed class TcpListenerSerialTransport : ISerialTransport, ITcpSerialSes
         requestedPort = PocketSerialTcpSettings.ResolvePort(transport.Port, this.logger);
         telnetMode = PocketSerialTcpSettings.ResolveTelnetMode(transport.Mode, this.logger);
         bool stripNullAfterCr = PocketSerialTcpSettings.ResolveStripNullAfterCr(transport, telnetMode);
-        bool stripLfAfterCr = transport.StripLfAfterCr ?? false;
+        bool stripLfAfterCr = PocketSerialTcpSettings.ResolveStripLfAfterCr(transport, telnetMode);
         maxClients = transport.MaxClients is > 0 ? transport.MaxClients.Value : DefaultMaxClients;
         dtrHangup = transport.DtrHangup ?? true;
         bool honorRts = transport.HonorRts ?? true;

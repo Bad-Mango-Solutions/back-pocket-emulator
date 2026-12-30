@@ -798,7 +798,7 @@ A guest transmit byte `$FF` is sent to the client as IAC IAC.
 
 `config.transport.stripNullAfterCr` (default true for `tcp-listener`, `tcp-client`, and `hayes` unless `mode` is `raw`) drops a `$00` immediately after `$0D`.
 
-`config.transport.stripLfAfterCr` (default false) drops a `$0A` immediately after `$0D`.
+`config.transport.stripLfAfterCr` (default true for `tcp-listener`, `tcp-client`, and `hayes` unless `mode` is `raw`) drops a `$0A` immediately after `$0D`. Telnet CR LF therefore arrives at the guest as CR.
 
 Both filters keep one pending CR flag across reads, so `$0D` at the end of one socket read and `$00` or `$0A` at the start of the next still strip. Other nulls and line feeds pass through. Raw mode leaves both filters off unless the profile turns them on.
 
@@ -847,7 +847,7 @@ TCP listener example for slot 2, ProLine / NoModem:
       "port": 6502,
       "mode": "telnet",
       "stripNullAfterCr": true,
-      "stripLfAfterCr": false,
+      "stripLfAfterCr": true,
       "maxClients": 1,
       "dtrHangup": true,
       "honorRts": true
@@ -1043,3 +1043,4 @@ Suggested order: revised #969 with interrupt delivery, DIP/firmware, and pacing;
 | 1.4 | 2026-12-29 | §9.4, §9.5, §11, and §12 describe the optional `host-serial` bridge: existing paths, `auto` PTY creation on Linux and macOS, `hostBaud`, line mapping, and status reporting |
 | 1.5 | 2026-12-29 | §8.4, §8.5, §9.4, §9.5, and §14 arm `honorRts` flow control only after the guest first asserts RTS since power-on or hardware reset |
 | 1.6 | 2026-12-30 | §9.4 adds Hayes `X`, `M`, `H1`, S-registers, `O`, baud-qualified `CONNECT`, `+++` escape, and online command mode for the stock `Std.Hayes.Modem` modemcap |
+| 1.7 | 2026-12-30 | §10.3 defaults `stripLfAfterCr` on for `tcp-listener`, `tcp-client`, and `hayes` unless `mode` is `raw`, so telnet CR LF arrives at the guest as CR |

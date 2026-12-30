@@ -142,7 +142,7 @@ public class MachineProfileSchemaPocketSerialTests
                         "port": 6502,
                         "mode": "telnet",
                         "stripNullAfterCr": true,
-                        "stripLfAfterCr": false,
+                        "stripLfAfterCr": true,
                         "maxClients": 1,
                         "dtrHangup": true,
                         "honorRts": true

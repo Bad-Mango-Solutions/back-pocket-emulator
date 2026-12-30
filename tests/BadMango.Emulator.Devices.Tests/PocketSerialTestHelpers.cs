@@ -83,6 +83,14 @@ internal static class PocketSerialTestHelpers
         => (card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0 ? 1 : 0;
 
     /// <summary>
+    /// Returns the ACIA command that preserves the card's current RTS state.
+    /// </summary>
+    /// <param name="card">The card whose RTS line is inspected.</param>
+    /// <returns><c>$0B</c> when RTS is asserted; otherwise <c>$01</c>.</returns>
+    public static byte CommandPreservingRts(PocketSerialCard card)
+        => card.RtsAsserted ? (byte)0x0B : (byte)0x01;
+
+    /// <summary>
     /// Writes every byte and flushes the stream.
     /// </summary>
     /// <param name="stream">The destination stream.</param>
