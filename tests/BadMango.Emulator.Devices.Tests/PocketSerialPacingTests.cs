@@ -422,6 +422,70 @@ public sealed class PocketSerialPacingTests
     }
 
     /// <summary>
+    /// Verifies a same-batch line update that starts a receive frame still publishes fullness first.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_LineWorkStartsFrame_RaisesFalseThenTrue()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        PocketSerialTestHelpers.EnablePort(harness.Card);
+        harness.Pump();
+
+        var changes = new List<bool>();
+        bool shifterBusyDuringFalse = true;
+        harness.Card.ReceiveBackpressureChanged += canAccept =>
+        {
+            changes.Add(canAccept);
+            if (!canAccept)
+            {
+                shifterBusyDuringFalse = harness.Card.ReceiveShifterBusy;
+            }
+        };
+
+        harness.Card.PostReceive(0x41);
+        harness.Card.PostLines(SerialLineState.HoldCarrier);
+        harness.Pump();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(changes, Is.EqualTo(new[] { false, true }));
+            Assert.That(shifterBusyDuringFalse, Is.False);
+            Assert.That(harness.Card.ReceiveShifterBusy, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// Verifies a power-on reset during the early fullness callback drops the detached receive batch.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_PowerOnResetDuringFalseEvent_DropsDetachedBatch()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        harness.Card.ReceiveBackpressureChanged += canAccept =>
+        {
+            if (!canAccept)
+            {
+                harness.Card.PowerOnReset();
+            }
+        };
+
+        Assert.That(harness.Card.PostReceive(0x41), Is.True);
+        harness.Pump();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.SnapshotReceiveFifo(), Is.Empty);
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(0));
+            Assert.That(harness.Card.ReceiveCanAccept, Is.True);
+            Assert.That(harness.Card.Acia.ReceiveHoldingFull, Is.False);
+        });
+    }
+
+    /// <summary>
     /// Verifies a refused post before drain still publishes false, then true once space opens.
     /// </summary>
     [Test]
