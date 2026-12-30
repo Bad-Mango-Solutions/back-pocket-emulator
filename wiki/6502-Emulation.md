@@ -690,10 +690,8 @@ This section describes the current emulator in this repository.
 
 ### Differences from Real Hardware
 
-1. **Speed**: No cycle-accurate timing
-2. **Graphics**: No visual output for graphics commands
-3. **Sound**: Simple beep instead of actual waveform
-4. **Peripherals**: Most I/O devices not emulated
+1. **Timing**: Execution is paced to `cpu.clockSpeed`, but the emulator does not claim full cycle accuracy
+2. **Peripherals**: The built-in serial ports of the Apple IIc and Apple IIgs are not emulated
 
 ### Use Cases
 
@@ -706,8 +704,6 @@ This section describes the current emulator in this repository.
 
 **Not Suitable For:**
 - Cycle-accurate emulation
-- Graphics-heavy programs
-- Disk-based programs
 - Programs requiring precise timing
 
 ---
