@@ -493,7 +493,7 @@ public sealed class PocketSerialTcpListenerTests
             ReceiveTimeout = 5000,
             NoDelay = true,
         };
-        if (live is not null)
+        if (live is not null && ReferenceEquals(live.Card, card))
         {
             PocketSerialLiveCard.WaitUntil(() => TryConnect(client, card), live);
             PocketSerialLiveCard.WaitUntil(() => ((TcpListenerSerialTransport)card.Transport).HasClient, live);
