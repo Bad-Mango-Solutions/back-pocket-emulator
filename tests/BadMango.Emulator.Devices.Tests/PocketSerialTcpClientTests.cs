@@ -190,6 +190,42 @@ public sealed class PocketSerialTcpClientTests
     }
 
     /// <summary>
+    /// Verifies inbound bytes flow while RTS stays deasserted until the guest first asserts RTS, then pause, and flow again after reset.
+    /// </summary>
+    [Test]
+    public void HonorRts_UnarmedUntilFirstAssert_ThenPause_ResetDisarms()
+    {
+        using var server = PocketSerialTestHelpers.StartServer(out int port);
+        using PocketSerialLiveCard session = StartCard(ClientConfig(port, "raw"), command: 0x01);
+        PocketSerialCard card = session.Card;
+        card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        using (TcpClient peer = PocketSerialTestHelpers.Accept(live!, server))
+        {
+            PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, live!);
+            PocketSerialTestHelpers.WriteAll(peer.GetStream(), [0x55]);
+            Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, _ => (byte)0x01), Is.EqualTo(new byte[] { 0x55 }));
+
+            card.Acia.WriteCommand(0x09, sideEffectFree: false);
+            card.Acia.WriteCommand(0x01, sideEffectFree: false);
+            var transport = (TcpClientSerialTransport)card.Transport;
+            PocketSerialTestHelpers.WriteAll(peer.GetStream(), [0x56]);
+            int pauses = transport.GetReadPauseCount();
+            PocketSerialLiveCard.WaitUntil(() => transport.GetReadPauseCount() >= pauses + 2, session, signals: [transport.GetReadPauseSignal()]);
+            session.Context.Pump();
+            Assert.That(card.ReceiveFifoCount, Is.EqualTo(0));
+        }
+
+        card.Reset();
+        PocketSerialLiveCard.WaitUntil(() => !((TcpClientSerialTransport)card.Transport).IsConnected, live!);
+        card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        using TcpClient next = PocketSerialTestHelpers.Accept(live!, server);
+        PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, live!);
+        PocketSerialTestHelpers.WriteAll(next.GetStream(), [0x57]);
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 1, _ => (byte)0x01), Is.EqualTo(new byte[] { 0x57 }));
+    }
+
+    /// <summary>
     /// Verifies a full receive FIFO applies TCP backpressure until the guest drains bytes.
     /// </summary>
     [Test]
@@ -233,10 +269,10 @@ public sealed class PocketSerialTcpClientTests
         Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, expected.Length, card => card.RtsAsserted ? (byte)0x0B : (byte)0x01), Is.EqualTo(expected));
     }
 
-    private PocketSerialLiveCard StartCard(PocketSerialConfig config)
+    private PocketSerialLiveCard StartCard(PocketSerialConfig config, byte command = 0x0B)
     {
         live = PocketSerialLiveCard.Start(config);
-        live.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        live.Card.Acia.WriteCommand(command, sideEffectFree: false);
         live.Context.Pump();
         return live;
     }

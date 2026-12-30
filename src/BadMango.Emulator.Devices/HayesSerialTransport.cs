@@ -199,6 +199,7 @@ public sealed class HayesSerialTransport : ISerialTransport
     public void ApplyIdleLines()
     {
         ResetModemState(hangup: true);
+        pipe.ApplyIdleLines();
         ApplyCommandModeLines();
         SetProtection(true);
     }

@@ -997,6 +997,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void OnAciaOutputsChanged()
     {
+        receivePath.UpdateRts(acia.RtsAsserted);
         if (!transportStarted)
         {
             return;

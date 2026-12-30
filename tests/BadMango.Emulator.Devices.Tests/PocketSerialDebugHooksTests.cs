@@ -73,6 +73,7 @@ public sealed class PocketSerialDebugHooksTests
     public void SnapshotReceiveFifo_IsNonDestructive()
     {
         using var card = new PocketSerialCard();
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         card.Acia.WriteCommand(0x01, sideEffectFree: false);
         Assert.That(card.EnqueueReceivedByte(0x41), Is.True);
         Assert.That(card.EnqueueReceivedByte(0x42), Is.True);

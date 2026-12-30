@@ -277,6 +277,7 @@ public sealed class PocketSerialHostSerialTests
         PocketSerialCard card = session.Card;
         PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, lives);
         card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         card.Acia.WriteCommand(0x01, sideEffectFree: false);
         var transport = (HostSerialSerialTransport)card.Transport;
         port.EnqueueInbound(0x55);
@@ -287,6 +288,37 @@ public sealed class PocketSerialHostSerialTests
 
         card.Acia.WriteCommand(0x0B, sideEffectFree: false);
         Assert.That(PocketSerialTestHelpers.ReadGuestBytes(lives, card, 1, 0x0B), Is.EqualTo(new byte[] { 0x55 }));
+    }
+
+    /// <summary>
+    /// Verifies fallback honor-RTS stays disarmed until the guest first asserts RTS, then pauses, and hardware reset disarms again.
+    /// </summary>
+    [Test]
+    public void Fallback_HonorRts_UnarmedUntilFirstAssert_ThenPause_HardwareResetDisarms()
+    {
+        var backend = new FakeHostSerialBackend();
+        FakeHostSerialConnection port = backend.AddExisting("/dev/pts/rts-unarmed", reportsModemLines: false);
+        using PocketSerialLiveCard session = StartCard(HostConfig("/dev/pts/rts-unarmed"), backend);
+        PocketSerialCard card = session.Card;
+        PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, lives);
+        card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        var transport = (HostSerialSerialTransport)card.Transport;
+        port.EnqueueInbound(0x55);
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(lives, card, 1, 0x01), Is.EqualTo(new byte[] { 0x55 }));
+
+        card.Acia.WriteCommand(0x09, sideEffectFree: false);
+        card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        port.EnqueueInbound(0x56);
+        int pauses = transport.GetReadPauseCount();
+        PocketSerialLiveCard.WaitUntil(() => transport.GetReadPauseCount() >= pauses + 2, session, signals: [transport.GetReadPauseSignal()]);
+        session.Context.Pump();
+        Assert.That(card.ReceiveFifoCount, Is.EqualTo(0));
+
+        card.OnResetAsserted(new Cycle(0));
+        card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        card.Acia.WriteCommand(0x01, sideEffectFree: false);
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(lives, card, 1, 0x01), Is.EqualTo(new byte[] { 0x56 }));
     }
 
     /// <summary>

@@ -31,13 +31,13 @@ internal sealed class TcpSerialSessionManager
     private readonly string readThreadName;
     private readonly string writeThreadName;
     private readonly SerialReceiveBackpressure receiveBackpressure;
+    private readonly RtsFlowGate rtsGate;
     private readonly ManualResetEventSlim sessionAnnounceDone = new(true);
     private readonly List<TcpSerialSession> retiredSessions = [];
     private TcpSerialSession? session;
     private bool sessionUpPosted;
     private bool deferredSessionDisconnect;
     private int announceThreadId;
-    private bool rtsAsserted;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TcpSerialSessionManager"/> class.
@@ -72,8 +72,8 @@ internal sealed class TcpSerialSessionManager
         this.owner = owner;
         this.logger = logger;
         receiveBackpressure = new SerialReceiveBackpressure(gate);
+        rtsGate = new RtsFlowGate(honorRts);
         TelnetMode = telnetMode;
-        HonorRts = honorRts;
         this.observeIncomingBreak = observeIncomingBreak;
         this.stripNullAfterCr = stripNullAfterCr;
         this.stripLfAfterCr = stripLfAfterCr;
@@ -91,11 +91,6 @@ internal sealed class TcpSerialSessionManager
     /// Gets a value indicating whether the transport encodes telnet.
     /// </summary>
     public bool TelnetMode { get; }
-
-    /// <summary>
-    /// Gets a value indicating whether socket reads wait for guest RTS.
-    /// </summary>
-    public bool HonorRts { get; }
 
     /// <summary>
     /// Gets the <c>notifyDisconnect</c> value used by session-initiated closes.
@@ -381,22 +376,35 @@ internal sealed class TcpSerialSessionManager
     {
         lock (gate)
         {
-            rtsAsserted = asserted;
+            rtsGate.Update(asserted);
         }
 
         SignalResume();
     }
 
     /// <summary>
-    /// Returns whether guest RTS is asserted.
+    /// Returns whether inbound data may proceed under the RTS flow-control gate.
     /// </summary>
-    /// <returns><see langword="true"/> when RTS is asserted.</returns>
-    public bool IsRtsAsserted()
+    /// <returns><see langword="true"/> when the gate allows receive.</returns>
+    public bool AllowsReceive()
     {
         lock (gate)
         {
-            return rtsAsserted;
+            return rtsGate.AllowsReceive;
         }
+    }
+
+    /// <summary>
+    /// Disarms the RTS flow-control gate and wakes workers that wait on it.
+    /// </summary>
+    public void ResetRtsGate()
+    {
+        lock (gate)
+        {
+            rtsGate.Reset();
+        }
+
+        SignalResume();
     }
 
     /// <summary>

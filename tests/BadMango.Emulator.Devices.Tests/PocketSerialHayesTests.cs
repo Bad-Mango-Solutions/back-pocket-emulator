@@ -231,6 +231,29 @@ public sealed class PocketSerialHayesTests
     }
 
     /// <summary>
+    /// Verifies Hayes command-mode RING reaches the guest while RTS stays deasserted and the gate is unarmed.
+    /// </summary>
+    [Test]
+    public void HonorRts_UnarmedCommandMode_DeliversRingWithoutAssertingRts()
+    {
+        using PocketSerialLiveCard session = StartCard(HayesConfig(mode: "raw"), command: 0x01);
+        PocketSerialCard card = session.Card;
+        card.Acia.WriteControl(0x1E, sideEffectFree: false);
+        using var caller = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
+        caller.Connect("127.0.0.1", BoundPort(card));
+
+        var builder = new StringBuilder();
+        while (!builder.ToString().Contains("RING", StringComparison.Ordinal))
+        {
+            byte[] next = PocketSerialTestHelpers.ReadGuestBytes(live!, 1, _ => (byte)0x01);
+            builder.Append((char)next[0]);
+        }
+
+        Assert.That(builder.ToString(), Does.Contain("RING"));
+        Assert.That(card.RtsAsserted, Is.False);
+    }
+
+    /// <summary>
     /// Verifies <c>ATS0=1</c> auto-answers after one ring and <c>S0=0</c> disables auto-answer.
     /// </summary>
     [Test]
@@ -474,12 +497,12 @@ public sealed class PocketSerialHayesTests
         Assert.That(fired, Is.True);
     }
 
-    private PocketSerialLiveCard StartCard(PocketSerialConfig config)
+    private PocketSerialLiveCard StartCard(PocketSerialConfig config, byte command = 0x0B)
     {
         pendingGuest.Clear();
         commandEchoEnabled = true;
         live = PocketSerialLiveCard.Start(config);
-        live.Card.Acia.WriteCommand(0x0B, sideEffectFree: false);
+        live.Card.Acia.WriteCommand(command, sideEffectFree: false);
         live.Context.Pump();
         Assert.That(BoundPort(live.Card), Is.GreaterThan(0));
         return live;

@@ -30,7 +30,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
     private readonly IHostSerialBackend backend;
     private readonly string configuredPath;
     private readonly int? hostBaud;
-    private readonly bool honorRts;
+    private readonly RtsFlowGate rtsGate;
     private readonly Queue<byte> transmitQueue = new();
     private readonly Queue<PendingReceive> pendingReceive = new();
     private ISerialTransportHost? host;
@@ -70,7 +70,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             ?? new PocketSerialConfig.PocketSerialTransportConfig();
         configuredPath = string.IsNullOrWhiteSpace(transport.Path) ? string.Empty : transport.Path.Trim();
         hostBaud = transport.HostBaud is int pinned && pinned > 0 ? pinned : null;
-        honorRts = transport.HonorRts ?? true;
+        rtsGate = new RtsFlowGate(transport.HonorRts ?? true);
     }
 
     /// <inheritdoc />
@@ -167,10 +167,13 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         HostSerialModemLines lines;
         lock (gate)
         {
+            rtsGate.Reset();
             current = connection;
             hardware = hardwareLines;
             lines = lastHardwareLines;
         }
+
+        receiveBackpressure.Signal();
 
         if (current is not { IsOpen: true })
         {
@@ -239,6 +242,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
         lock (gate)
         {
             rtsAsserted = asserted;
+            rtsGate.Update(asserted);
             current = connection;
         }
 
@@ -770,7 +774,7 @@ public sealed class HostSerialSerialTransport : ISerialTransport, ISerialHostSta
             return false;
         }
 
-        return hardwareLines || !honorRts || rtsAsserted;
+        return hardwareLines || rtsGate.AllowsReceive;
     }
 
     private void LoseDevice(Exception? error = null, string reason = "io-failed")

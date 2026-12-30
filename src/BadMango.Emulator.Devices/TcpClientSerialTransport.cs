@@ -193,6 +193,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport, ITcpSerialSessi
     /// <inheritdoc />
     public void ApplyIdleLines()
     {
+        sessions.ResetRtsGate();
         TcpSerialSession? current;
         lock (gate)
         {
