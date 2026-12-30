@@ -1118,7 +1118,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
             List<PocketSerialHostWork> pendingWork = mailbox.TakePendingWork();
             int capturedEpoch = lifecycleEpoch;
             mailbox.PublishIfChanged();
-            if (lifecycleEpoch == capturedEpoch && !disposed)
+            if (lifecycleEpoch == capturedEpoch)
             {
                 foreach (PocketSerialHostWork item in pendingWork)
                 {
