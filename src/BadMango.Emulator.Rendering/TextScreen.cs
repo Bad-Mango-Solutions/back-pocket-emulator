@@ -16,9 +16,12 @@ namespace BadMango.Emulator.Rendering;
 /// PAGE2 does not select a second 80-column page.
 /// </para>
 /// <para>
-/// Character codes use the Apple II video generator ranges: <c>$00-$3F</c> inverse,
-/// <c>$40-$7F</c> flashing, and <c>$80-$FF</c> normal. Decoding returns the visible glyph.
-/// Inverse and flashing are display attributes, not different characters.
+/// Character codes use the video generator ranges. In the primary set, <c>$00-$3F</c> are
+/// inverse, <c>$40-$7F</c> are flashing, and <c>$80-$FF</c> are normal. With the alternate
+/// character set selected, <c>$00-$3F</c> stay inverse, <c>$40-$5F</c> are MouseText,
+/// <c>$60-$7F</c> are inverse lowercase, and <c>$80-$FF</c> stay normal. Decoding returns
+/// the visible glyph. Inverse and flashing are display attributes, not different characters.
+/// MouseText and other non-printable glyphs decode as <c>'.'</c>.
 /// </para>
 /// </remarks>
 public static class TextScreen
@@ -64,29 +67,41 @@ public static class TextScreen
     /// Gets a value indicating whether a character code is displayed inverse.
     /// </summary>
     /// <param name="charCode">The video character code.</param>
-    /// <returns><see langword="true"/> when <paramref name="charCode"/> is in <c>$00-$3F</c>.</returns>
-    public static bool IsInverse(byte charCode) => charCode < 0x40;
+    /// <param name="altCharSet">Whether the alternate character set is selected.</param>
+    /// <returns>
+    /// <see langword="true"/> when <paramref name="charCode"/> is displayed inverse:
+    /// <c>$00-$3F</c> in either set, and <c>$60-$7F</c> when <paramref name="altCharSet"/>
+    /// is <see langword="true"/>.
+    /// </returns>
+    public static bool IsInverse(byte charCode, bool altCharSet) =>
+        charCode < 0x40 || (altCharSet && charCode is >= 0x60 and < 0x80);
 
     /// <summary>
     /// Gets a value indicating whether a character code is displayed flashing.
     /// </summary>
     /// <param name="charCode">The video character code.</param>
-    /// <returns><see langword="true"/> when <paramref name="charCode"/> is in <c>$40-$7F</c>.</returns>
-    public static bool IsFlashing(byte charCode) => charCode is >= 0x40 and < 0x80;
+    /// <param name="altCharSet">Whether the alternate character set is selected.</param>
+    /// <returns>
+    /// <see langword="true"/> when the primary set is selected and <paramref name="charCode"/>
+    /// is in <c>$40-$7F</c>. The alternate set has no flashing range.
+    /// </returns>
+    public static bool IsFlashing(byte charCode, bool altCharSet) =>
+        !altCharSet && charCode is >= 0x40 and < 0x80;
 
     /// <summary>
     /// Maps a video character code to its glyph, including non-printable results.
     /// </summary>
     /// <param name="charCode">The video character code.</param>
+    /// <param name="altCharSet">Whether the alternate character set is selected.</param>
     /// <returns>The glyph before the printable-ASCII filter.</returns>
-    public static char GlyphFor(int charCode)
+    public static char GlyphFor(int charCode, bool altCharSet)
     {
         int mapped = charCode switch
         {
             < 0x20 => charCode + 0x40,
             < 0x40 => charCode,
-            < 0x60 => charCode,
-            < 0x80 => charCode - 0x40,
+            < 0x60 => altCharSet ? charCode - 0x40 : charCode,
+            < 0x80 => altCharSet ? charCode : charCode - 0x40,
             < 0xA0 => charCode - 0x40,
             _ => charCode - 0x80,
         };
@@ -98,13 +113,15 @@ public static class TextScreen
     /// Maps a video character code to a printable glyph.
     /// </summary>
     /// <param name="charCode">The video character code.</param>
+    /// <param name="altCharSet">Whether the alternate character set is selected.</param>
     /// <returns>
     /// The visible character, or <c>'.'</c> when the mapped glyph is outside printable ASCII.
     /// Inverse and flashing codes return the same glyph as the corresponding normal character.
+    /// MouseText codes in the alternate set decode as <c>'.'</c>.
     /// </returns>
-    public static char DecodeCharacter(byte charCode)
+    public static char DecodeCharacter(byte charCode, bool altCharSet)
     {
-        char glyph = GlyphFor(charCode);
+        char glyph = GlyphFor(charCode, altCharSet);
         return glyph is >= (char)0x20 and <= (char)0x7E ? glyph : '.';
     }
 
@@ -118,12 +135,14 @@ public static class TextScreen
     /// </param>
     /// <param name="is80Column">Whether 80-column mode is selected.</param>
     /// <param name="isPage2">Whether page 2 is selected. Ignored in 80-column mode.</param>
+    /// <param name="altCharSet">Whether the alternate character set is selected.</param>
     /// <returns>Twenty-four lines of decoded text. Each line is 40 or 80 characters.</returns>
     public static string[] ReadLines(
         Func<ushort, byte> readMain,
         Func<ushort, byte>? readAux,
         bool is80Column,
-        bool isPage2)
+        bool isPage2,
+        bool altCharSet)
     {
         ArgumentNullException.ThrowIfNull(readMain);
 
@@ -147,14 +166,14 @@ public static class TextScreen
                     byte charCode = (col & 1) == 0
                         ? readAux!(address)
                         : readMain(address);
-                    chars[col] = DecodeCharacter(charCode);
+                    chars[col] = DecodeCharacter(charCode, altCharSet);
                 }
             }
             else
             {
                 for (int col = 0; col < columns; col++)
                 {
-                    chars[col] = DecodeCharacter(readMain((ushort)(rowAddress + col)));
+                    chars[col] = DecodeCharacter(readMain((ushort)(rowAddress + col)), altCharSet);
                 }
             }
 

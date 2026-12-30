@@ -2075,11 +2075,13 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
             : mainMemory.ReadMainRam;
 
         bool is80Column = video.Is80Column;
+        bool altCharSet = machine.GetComponent<ICharacterDevice>()?.IsAltCharSet ?? false;
         string[] lines = TextScreen.ReadLines(
             readMain,
             aux is null ? null : aux.ReadAuxRam,
             is80Column,
-            video.IsPage2);
+            video.IsPage2,
+            altCharSet);
 
         return new ScreenTextSnapshot(
             Rows: lines.Length,
