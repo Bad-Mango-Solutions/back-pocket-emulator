@@ -78,7 +78,7 @@ public sealed class TcpClientSerialTransport : ISerialTransport, ITcpSerialSessi
         remotePort = PocketSerialTcpSettings.ResolvePort(transport.Port, this.logger);
         bool telnetMode = PocketSerialTcpSettings.ResolveTelnetMode(transport.Mode, this.logger);
         bool stripNullAfterCr = PocketSerialTcpSettings.ResolveStripNullAfterCr(transport, telnetMode);
-        bool stripLfAfterCr = transport.StripLfAfterCr ?? false;
+        bool stripLfAfterCr = PocketSerialTcpSettings.ResolveStripLfAfterCr(transport, telnetMode);
         dtrHangup = transport.DtrHangup ?? true;
         bool honorRts = transport.HonorRts ?? true;
         this.notifySession = notifySession;

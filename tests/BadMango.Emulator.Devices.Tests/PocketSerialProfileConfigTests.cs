@@ -79,7 +79,7 @@ public sealed class PocketSerialProfileConfigTests
                 "port": 6502,
                 "mode": "telnet",
                 "stripNullAfterCr": true,
-                "stripLfAfterCr": false,
+                "stripLfAfterCr": true,
                 "maxClients": 1,
                 "dtrHangup": true,
                 "honorRts": true
@@ -96,7 +96,7 @@ public sealed class PocketSerialProfileConfigTests
             Assert.That(card.Config.Transport.Port, Is.EqualTo(6502));
             Assert.That(card.Config.Transport.Mode, Is.EqualTo("telnet"));
             Assert.That(card.Config.Transport.StripNullAfterCr, Is.True);
-            Assert.That(card.Config.Transport.StripLfAfterCr, Is.False);
+            Assert.That(card.Config.Transport.StripLfAfterCr, Is.True);
             Assert.That(card.Config.Transport.MaxClients, Is.EqualTo(1));
             Assert.That(card.Config.Transport.DtrHangup, Is.True);
             Assert.That(card.Config.Transport.HonorRts, Is.True);
@@ -243,26 +243,37 @@ public sealed class PocketSerialProfileConfigTests
 
     /// <summary>
     /// Raw tcp-listener mode leaves CR filters off unless the profile turns them on.
+    /// Telnet mode, including an omitted mode, defaults LF stripping on.
     /// </summary>
     [Test]
     public void FromProfileConfig_TcpListenerRawMode_LeavesCrFiltersOff()
     {
         using var rawDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502,"mode":"raw"}}""");
         using var telnetDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502,"mode":"telnet"}}""");
+        using var omittedModeDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502}}""");
         using var rawOverrideDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502,"mode":"raw","stripNullAfterCr":true}}""");
         using var telnetOverrideDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502,"mode":"telnet","stripNullAfterCr":false}}""");
+        using var telnetLfOnDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502,"mode":"telnet","stripLfAfterCr":true}}""");
+        using var telnetLfOffDoc = JsonDocument.Parse("""{"transport":{"kind":"tcp-listener","port":6502,"mode":"telnet","stripLfAfterCr":false}}""");
         using var raw = PocketSerialCard.FromProfileConfig(rawDoc.RootElement);
         using var telnet = PocketSerialCard.FromProfileConfig(telnetDoc.RootElement);
+        using var omittedMode = PocketSerialCard.FromProfileConfig(omittedModeDoc.RootElement);
         using var rawOverride = PocketSerialCard.FromProfileConfig(rawOverrideDoc.RootElement);
         using var telnetOverride = PocketSerialCard.FromProfileConfig(telnetOverrideDoc.RootElement);
+        using var telnetLfOn = PocketSerialCard.FromProfileConfig(telnetLfOnDoc.RootElement);
+        using var telnetLfOff = PocketSerialCard.FromProfileConfig(telnetLfOffDoc.RootElement);
 
         Assert.Multiple(() =>
         {
             Assert.That(raw.Config.Transport.StripNullAfterCr, Is.False);
             Assert.That(raw.Config.Transport.StripLfAfterCr, Is.False);
             Assert.That(telnet.Config.Transport.StripNullAfterCr, Is.True);
+            Assert.That(telnet.Config.Transport.StripLfAfterCr, Is.True);
+            Assert.That(omittedMode.Config.Transport.StripLfAfterCr, Is.True);
             Assert.That(rawOverride.Config.Transport.StripNullAfterCr, Is.True);
             Assert.That(telnetOverride.Config.Transport.StripNullAfterCr, Is.False);
+            Assert.That(telnetLfOn.Config.Transport.StripLfAfterCr, Is.True);
+            Assert.That(telnetLfOff.Config.Transport.StripLfAfterCr, Is.False);
         });
     }
 

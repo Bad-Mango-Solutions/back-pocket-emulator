@@ -223,7 +223,7 @@ internal static class PocketSerialConfigNormalizer
         {
             bool rawMode = string.Equals(transport.Mode, "raw", StringComparison.OrdinalIgnoreCase);
             transport.StripNullAfterCr ??= !rawMode;
-            transport.StripLfAfterCr ??= false;
+            transport.StripLfAfterCr ??= !rawMode;
         }
 
         if (listener)

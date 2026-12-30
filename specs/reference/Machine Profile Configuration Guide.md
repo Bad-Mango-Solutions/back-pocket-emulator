@@ -625,7 +625,7 @@ Omitted keys use those defaults: communications mode, interrupts on, RS-232C DCD
 | `transport.host` | omitted | TCP client dial host. Required for `tcp-client` |
 | `transport.mode` | `telnet` | `raw` or `telnet`. An omitted `transport.mode` defaults to `telnet` |
 | `transport.stripNullAfterCr` | true for `tcp-listener`, `tcp-client`, and `hayes` unless `mode` is `raw` | Drop `$00` immediately after `$0D`, including across reads. Raw mode leaves the filter off unless the profile turns it on. Inbound `TRANSMIT-BINARY` bypasses the filter for that connection |
-| `transport.stripLfAfterCr` | false | Drop `$0A` immediately after `$0D`, including across reads |
+| `transport.stripLfAfterCr` | true for `tcp-listener`, `tcp-client`, and `hayes` unless `mode` is `raw` | Drop `$0A` immediately after `$0D`, including across reads. Raw mode leaves the filter off unless the profile turns it on. Inbound `TRANSMIT-BINARY` bypasses the filter for that connection |
 | `transport.maxClients` | 1 | TCP listener client cap |
 | `transport.dtrHangup` | true | Guest DTR drop hangs up a session |
 | `transport.honorRts` | true | After the guest first asserts RTS since reset, an RTS drop pauses inbound data |
@@ -651,7 +651,7 @@ TCP listener in slot 2, with the cable used by ProLine / NoModem:
             "port": 6502,
             "mode": "telnet",
             "stripNullAfterCr": true,
-            "stripLfAfterCr": false,
+            "stripLfAfterCr": true,
             "maxClients": 1,
             "dtrHangup": true,
             "honorRts": true

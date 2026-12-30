@@ -225,6 +225,26 @@ public sealed class PocketSerialHayesTests
     }
 
     /// <summary>
+    /// Verifies an inbound telnet call with omitted <c>stripLfAfterCr</c> delivers CR LF as CR.
+    /// </summary>
+    [Test]
+    public void InboundCall_TelnetOmittedStripLfAfterCr_DeliversCrLfAsCr()
+    {
+        using PocketSerialLiveCard session = StartCard(HayesConfig(mode: "telnet"));
+        PocketSerialCard card = session.Card;
+        DisableEcho(card);
+        using var caller = new TcpClient { NoDelay = true, ReceiveTimeout = 5000 };
+        caller.Connect("127.0.0.1", BoundPort(card));
+        Assert.That(ReadGuestText(card, "RING"), Does.Contain("RING"));
+        SendAtExpect(card, "ATA", "CONNECT");
+        PocketSerialLiveCard.WaitUntil(() => card.ModemDcdAsserted, live!);
+        NetworkStream stream = caller.GetStream();
+        Assert.That(PocketSerialTestHelpers.ReadPeerBytes(live!, stream, 6), Is.EqualTo(TelnetTestClient.ExpectedBinaryOffer));
+        PocketSerialTestHelpers.WriteAll(stream, [0x0D, 0x0A, 0x51]);
+        Assert.That(PocketSerialTestHelpers.ReadGuestBytes(live!, 2, _ => (byte)0x0B), Is.EqualTo(new byte[] { 0x0D, 0x51 }));
+    }
+
+    /// <summary>
     /// Verifies Hayes command-mode RING reaches the guest while RTS stays deasserted and the gate is unarmed.
     /// </summary>
     [Test]

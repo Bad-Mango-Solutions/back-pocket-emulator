@@ -111,6 +111,20 @@ internal static class PocketSerialTcpSettings
     }
 
     /// <summary>
+    /// Resolves the LF-after-CR filter. Telnet defaults to on; raw defaults to off.
+    /// </summary>
+    /// <param name="transport">The transport configuration.</param>
+    /// <param name="telnetMode">Whether telnet mode is active.</param>
+    /// <returns>Whether LF after CR is stripped.</returns>
+    public static bool ResolveStripLfAfterCr(
+        PocketSerialConfig.PocketSerialTransportConfig transport,
+        bool telnetMode)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        return transport.StripLfAfterCr ?? telnetMode;
+    }
+
+    /// <summary>
     /// Parses a <c>host:port</c> dial target.
     /// </summary>
     /// <param name="target">The dial string.</param>

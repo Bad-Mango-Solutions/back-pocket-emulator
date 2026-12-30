@@ -808,8 +808,7 @@
                 },
                 "stripLfAfterCr": {
                     "type": "boolean",
-                    "description": "Drop an LF immediately after CR. Default false.",
-                    "default": false
+                    "description": "Drop an LF immediately after CR. Default true for tcp-listener, tcp-client, and hayes unless mode is raw."
                 },
                 "maxClients": {
                     "type": "integer",
