@@ -457,6 +457,35 @@ public sealed class PocketSerialPacingTests
     }
 
     /// <summary>
+    /// Verifies a power-on reset during the early fullness callback drops the detached receive batch.
+    /// </summary>
+    [Test]
+    public void ReceiveBackpressure_PowerOnResetDuringFalseEvent_DropsDetachedBatch()
+    {
+        var config = LocalReadyConfig();
+        config.ReceiveBufferBytes = 1;
+        using var harness = PacingHarness.Create(config);
+        harness.Card.ReceiveBackpressureChanged += canAccept =>
+        {
+            if (!canAccept)
+            {
+                harness.Card.PowerOnReset();
+            }
+        };
+
+        Assert.That(harness.Card.PostReceive(0x41), Is.True);
+        harness.Pump();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(harness.Card.SnapshotReceiveFifo(), Is.Empty);
+            Assert.That(harness.Card.ReceiveFifoCount, Is.EqualTo(0));
+            Assert.That(harness.Card.ReceiveCanAccept, Is.True);
+            Assert.That(harness.Card.Acia.ReceiveHoldingFull, Is.False);
+        });
+    }
+
+    /// <summary>
     /// Verifies a refused post before drain still publishes false, then true once space opens.
     /// </summary>
     [Test]

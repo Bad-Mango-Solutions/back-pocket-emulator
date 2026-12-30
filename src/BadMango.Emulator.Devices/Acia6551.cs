@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Devices;
 
+using System.Runtime.ExceptionServices;
+
 /// <summary>
 /// Register-level model of the Synertek SY6551 ACIA used by <see cref="PocketSerialCard"/>.
 /// </summary>
@@ -529,8 +531,11 @@ public sealed class Acia6551
 
         double previousFrameBits = FrameBits;
         command = value;
-        TryStartTransmit();
-        EvaluateIrq(raiseIfCondition: true);
+        if (!TryStartTransmit())
+        {
+            EvaluateIrq(raiseIfCondition: true);
+        }
+
         OutputsChanged?.Invoke();
         if (FrameBits != previousFrameBits)
         {
@@ -731,25 +736,33 @@ public sealed class Acia6551
     private void LatchIrqAndNotify(IrqNotifyKind notifyKind, byte data)
     {
         irqNotifyDepth++;
+        ExceptionDispatchInfo? dataEventFailure = null;
         try
         {
-            EvaluateIrq(raiseIfCondition: true);
-            switch (notifyKind)
+            try
             {
-                case IrqNotifyKind.TransmitStart:
-                    TransmitShifterStarted?.Invoke();
-                    break;
-                case IrqNotifyKind.TransmitCompleteAndStart:
-                    ByteTransmitted?.Invoke(data);
-                    TransmitShifterStarted?.Invoke();
-                    break;
-                case IrqNotifyKind.Receive:
-                    if (EchoEnabled && ctsAsserted)
-                    {
-                        EchoRequested?.Invoke(data);
-                    }
+                EvaluateIrq(raiseIfCondition: true);
+                switch (notifyKind)
+                {
+                    case IrqNotifyKind.TransmitStart:
+                        TransmitShifterStarted?.Invoke();
+                        break;
+                    case IrqNotifyKind.TransmitCompleteAndStart:
+                        ByteTransmitted?.Invoke(data);
+                        TransmitShifterStarted?.Invoke();
+                        break;
+                    case IrqNotifyKind.Receive:
+                        if (EchoEnabled && ctsAsserted)
+                        {
+                            EchoRequested?.Invoke(data);
+                        }
 
-                    break;
+                        break;
+                }
+            }
+            catch (Exception dataEventException) when (dataEventFailure is null)
+            {
+                dataEventFailure = ExceptionDispatchInfo.Capture(dataEventException);
             }
         }
         finally
@@ -757,8 +770,17 @@ public sealed class Acia6551
             irqNotifyDepth--;
             if (irqNotifyDepth == 0)
             {
-                PublishIrqIfChanged();
+                try
+                {
+                    PublishIrqIfChanged();
+                }
+                catch (Exception) when (dataEventFailure is not null)
+                {
+                    // Keep the original data-event exception; publication was still attempted.
+                }
             }
+
+            dataEventFailure?.Throw();
         }
     }
 

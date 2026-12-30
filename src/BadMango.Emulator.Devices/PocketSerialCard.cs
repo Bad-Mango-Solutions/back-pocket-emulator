@@ -79,6 +79,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     private bool draining;
     private bool transportStarted;
     private bool disposed;
+    private int lifecycleEpoch;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PocketSerialCard"/> class with default configuration.
@@ -894,6 +895,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
     /// <remarks>Machine-thread only.</remarks>
     public void PowerOnReset()
     {
+        lifecycleEpoch++;
         mailbox.Reset();
         transmitPath.Reset();
         CancelPacingTimers();
@@ -928,6 +930,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         }
 
         disposed = true;
+        lifecycleEpoch++;
         firmware.Detach();
         acia.IrqStateChanged -= OnAciaIrqStateChanged;
         acia.ByteTransmitted -= OnByteTransmitted;
@@ -960,6 +963,7 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
 
     private void HardwareReset()
     {
+        lifecycleEpoch++;
         transmitPath.Reset();
         acia.HardwareReset();
         transmittedBytes.Clear();
@@ -1112,10 +1116,14 @@ public sealed class PocketSerialCard : ISlotCard, ISerialTransportHost, IResetRe
         try
         {
             List<PocketSerialHostWork> pendingWork = mailbox.TakePendingWork();
+            int capturedEpoch = lifecycleEpoch;
             mailbox.PublishIfChanged();
-            foreach (PocketSerialHostWork item in pendingWork)
+            if (lifecycleEpoch == capturedEpoch && !disposed)
             {
-                ApplyHostWork(item);
+                foreach (PocketSerialHostWork item in pendingWork)
+                {
+                    ApplyHostWork(item);
+                }
             }
 
             mailbox.PublishIfChanged();

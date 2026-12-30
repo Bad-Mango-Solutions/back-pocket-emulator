@@ -587,7 +587,7 @@ public sealed class Acia6551Tests
         acia.ReadStatus(sideEffectFree: false);
         acia.WriteData(0x42, sideEffectFree: false);
 
-        var order = new List<string>();
+        List<string> order = RecordIrqEvents(acia);
         bool transmittedSawIrq = false;
         bool startedSawIrq = false;
         acia.ByteTransmitted += value =>
@@ -604,7 +604,6 @@ public sealed class Acia6551Tests
             startedSawIrq = acia.IrqPending;
             order.Add("TransmitShifterStarted");
         };
-        acia.IrqStateChanged += pending => order.Add(pending ? "IrqStateChanged(true)" : "IrqStateChanged(false)");
 
         acia.CompleteTransmit();
 
@@ -631,7 +630,7 @@ public sealed class Acia6551Tests
         acia.WriteData(0x42, sideEffectFree: false);
         acia.ReadStatus(sideEffectFree: false);
 
-        var order = new List<string>();
+        List<string> order = RecordIrqEvents(acia);
         bool startedSawIrq = false;
         acia.TransmitShifterStarted += () =>
         {
@@ -639,7 +638,6 @@ public sealed class Acia6551Tests
             order.Add("TransmitShifterStarted");
             acia.WriteData(0x43, sideEffectFree: false);
         };
-        acia.IrqStateChanged += pending => order.Add(pending ? "IrqStateChanged(true)" : "IrqStateChanged(false)");
 
         acia.SetLineInputs(cts: true, dsr: true, dcd: true);
 
@@ -660,7 +658,7 @@ public sealed class Acia6551Tests
         var acia = new Acia6551();
         acia.WriteCommand(0x11, sideEffectFree: false);
 
-        var order = new List<string>();
+        List<string> order = RecordIrqEvents(acia);
         bool echoSawIrq = false;
         acia.EchoRequested += _ =>
         {
@@ -668,7 +666,6 @@ public sealed class Acia6551Tests
             order.Add("EchoRequested");
             acia.ReadData(sideEffectFree: false);
         };
-        acia.IrqStateChanged += pending => order.Add(pending ? "IrqStateChanged(true)" : "IrqStateChanged(false)");
 
         Assert.That(acia.ReceiveByte(0x41), Is.True);
 
@@ -690,14 +687,13 @@ public sealed class Acia6551Tests
         var acia = new Acia6551();
         acia.WriteCommand(0x11, sideEffectFree: false);
 
-        var order = new List<string>();
+        List<string> order = RecordIrqEvents(acia);
         byte handlerStatus = 0;
         acia.EchoRequested += _ =>
         {
             order.Add("EchoRequested");
             handlerStatus = acia.ReadStatus(sideEffectFree: false);
         };
-        acia.IrqStateChanged += pending => order.Add(pending ? "IrqStateChanged(true)" : "IrqStateChanged(false)");
 
         Assert.That(acia.ReceiveByte(0x41), Is.True);
 
@@ -722,13 +718,12 @@ public sealed class Acia6551Tests
         Assert.That(acia.IrqPending, Is.True);
         acia.ReadData(sideEffectFree: false);
 
-        var order = new List<string>();
+        List<string> order = RecordIrqEvents(acia);
         acia.EchoRequested += _ =>
         {
             order.Add("EchoRequested");
             acia.ReadStatus(sideEffectFree: false);
         };
-        acia.IrqStateChanged += pending => order.Add(pending ? "IrqStateChanged(true)" : "IrqStateChanged(false)");
 
         Assert.That(acia.ReceiveByte(0x42), Is.True);
 
@@ -737,6 +732,63 @@ public sealed class Acia6551Tests
             Assert.That(acia.IrqPending, Is.False);
             Assert.That(order, Is.EqualTo(new[] { "EchoRequested", "IrqStateChanged(false)" }));
         });
+    }
+
+    /// <summary>
+    /// Verifies a command write that starts transmission keeps a start-handler acknowledgment.
+    /// </summary>
+    [Test]
+    public void WriteCommand_StartHandlerReadStatus_DoesNotReassertAcknowledgedIrq()
+    {
+        var acia = new Acia6551();
+        acia.WriteCommand(0x01, sideEffectFree: false);
+        acia.WriteData(0x42, sideEffectFree: false);
+
+        List<string> order = RecordIrqEvents(acia);
+        acia.TransmitShifterStarted += () => acia.ReadStatus(sideEffectFree: false);
+
+        acia.WriteCommand(0x05, sideEffectFree: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(acia.IrqPending, Is.False);
+            Assert.That(order, Does.Not.Contain("IrqStateChanged(true)"));
+        });
+    }
+
+    /// <summary>
+    /// Verifies a throwing echo handler remains the observed failure when IRQ publication also throws.
+    /// </summary>
+    [Test]
+    public void ReceiveByte_EchoAndIrqHandlersThrow_PreservesEchoException()
+    {
+        var acia = new Acia6551();
+        acia.WriteCommand(0x11, sideEffectFree: false);
+        var echoError = new InvalidOperationException("echo");
+        Action<bool> throwingIrqHandler = _ => throw new InvalidOperationException("irq");
+        acia.EchoRequested += _ => throw echoError;
+        acia.IrqStateChanged += throwingIrqHandler;
+
+        InvalidOperationException thrown = Assert.Throws<InvalidOperationException>(() => acia.ReceiveByte(0x41))!;
+
+        acia.IrqStateChanged -= throwingIrqHandler;
+        List<string> order = RecordIrqEvents(acia);
+        Assert.That(acia.IrqPending, Is.True);
+        acia.ReadStatus(sideEffectFree: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown, Is.SameAs(echoError));
+            Assert.That(acia.IrqPending, Is.False);
+            Assert.That(order, Is.EqualTo(new[] { "IrqStateChanged(false)" }));
+        });
+    }
+
+    private static List<string> RecordIrqEvents(Acia6551 acia)
+    {
+        var order = new List<string>();
+        acia.IrqStateChanged += pending => order.Add(pending ? "IrqStateChanged(true)" : "IrqStateChanged(false)");
+        return order;
     }
 
     private static Acia6551 EnabledAcia()
