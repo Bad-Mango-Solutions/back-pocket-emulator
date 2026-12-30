@@ -669,6 +669,8 @@ Default policy by transport:
 
 `follow-session` remains available for a profile that wants modem DCD to mean "socket connected" and that accepts ProLine's force-carrier setting (`sm -s 7`) for local use. It is not the default for `tcp-listener`. Hayes uses `follow-session` with `proline-ssc` so command-mode bytes still arrive while modem DCD is down (§9.4).
 
+ProLine 3.0's stock `Modem` module with `Std.Hayes.Modem` runs over `hayes` with `proline-ssc` and `follow-session`. `NoModem` with `Modem.Emulator` uses `tcp-listener` and tracks online state in software, requiring CR to answer and ignoring card DSR and carrier loss.
+
 Modem CTS stays asserted in every policy except `null`, unless a debug command changes it. CTS backpressure is not used on `proline-ssc` (§6.5.3).
 
 ### 9.4 Required transports
@@ -739,7 +741,7 @@ With `proline-ssc` and modem-side `follow-session`, command-mode bytes (`OK`, `R
 
 With `straight-modem`, card DCD follows modem DCD, so the authentic 6551 `/DCD` receiver gate applies. Command-mode bytes are not received while modem DCD is deasserted. That combination is valid hardware behavior and is not the Hayes default.
 
-ProLine 3.0 can run its `Modem` module with the stock `Std.Hayes.Modem` modemcap over `hayes`. Hayes remains required for the epic and for Hayes modemcaps. NoModem uses `tcp-listener` with `pulse-carrier` and `proline-ssc`.
+ProLine 3.0's stock `Modem` module with `Std.Hayes.Modem` runs over `hayes` with `proline-ssc` and `follow-session`. Hayes remains required for the epic and for Hayes modemcaps. `NoModem` with `Modem.Emulator` uses `tcp-listener` and tracks online state in software, requiring CR to answer and ignoring card DSR and carrier loss.
 
 #### Host serial port or PTY (`host-serial`)
 
@@ -978,12 +980,12 @@ Console input needs from the serial port: stable asserted carrier while the sess
 | 1 | With the serial card present and no remote caller, ProLine's `Waiting` screen and local `login:` prompt stay stable. `login:` does not fall back to `Waiting` because of a spurious carrier loss. | Unit: `local-ready` with `proline-ssc`, and idle `tcp-listener` with `pulse-carrier` and `proline-ssc`, keep card DSR asserted (status bit 6 clear). Explicit ProLine: boot to `Waiting`, enter local `login:`, wait several seconds, confirm the prompt remains. |
 | 2 | At the local `login:` prompt, `& READ B$` accepts keyboard input, and a typed user name is read. | Explicit ProLine: type a user name at `login:` and confirm it is echoed and accepted. CI stand-in: a guest program that reads `$C000` while also polling `$C0n9` still sees keyboard strobes. |
 | 3 | The console input path's carrier checks see DSR (or DCD, when selected) asserted while the session is valid. | Unit: with `proline-ssc`, status bit 6 clear while idle under `hold-carrier` and `pulse-carrier`; bit 5 clear while modem CTS keeps card DCD asserted. Explicit ProLine: local `login:` does not take the disconnect path. |
-| 4 | An inbound TCP or telnet caller is detected by `login` (`& FN 1` ring, `& PICKUP`, `& WAIT FOR CARRIER`), and the caller receives the ProLine login prompt. | Transport tests: inbound connect runs the `pulse-carrier` arrival sequence. Explicit ProLine: a loopback telnet client connects and receives the login prompt. |
-| 5 | A remote disconnect is seen as carrier loss, and ProLine returns to `Waiting`. | Transport tests: disconnect deasserts modem DCD, which `proline-ssc` maps to card DSR. Explicit ProLine: close the client and confirm `Waiting`. |
-| 6 | `& HANGUP` and DTR drop end the remote connection. | Unit/transport: command bit 0 clear closes the TCP client when `dtrHangup` is true. Explicit ProLine: `& HANGUP` drops the caller. |
+| 4 | An inbound TCP or telnet caller is detected by `login` (`& FN 1` ring, `& PICKUP`, `& WAIT FOR CARRIER`), and the caller receives the ProLine login prompt. | Transport tests: inbound connect runs the `pulse-carrier` arrival sequence. Explicit ProLine: connect to the Hayes listener and wait for ProLine to answer `RING` with `ATA` and emit `login: `. |
+| 5 | A remote disconnect is seen as carrier loss, and ProLine returns to `Waiting`. | Transport tests: disconnect deasserts modem DCD, which `proline-ssc` maps to card DSR. Explicit ProLine: an abrupt TCP disconnect drops carrier and returns ProLine to `Waiting`. |
+| 6 | `& HANGUP` and DTR drop end the remote connection. | Unit/transport: command bit 0 clear closes the TCP client when `dtrHangup` is true. Explicit ProLine: remote `logout` hangs up, closes the TCP connection, and returns ProLine to `Waiting`. |
 | 7 | Interrupt-driven receive delivers caller input to `& READ`, and ProLine's flow control (XON/XOFF or RTS) does not lose data. | Loopback guest program using a ProDOS-style IRQ handler and a 256-byte ring. After RTS has been asserted since reset, RTS deassert pauses `tcp-listener` reads and pauses new receive frames from the FIFO, so a backlog cannot overflow the ring. Burst larger than the ring still arrives intact. Explicit ProLine: remote typing reaches the guest. |
-| 8 | Telnet negotiation and a null or LF after CR do not corrupt input. | Telnet unit tests for IAC handling, IAC IAC, split `$0D $00`, and optional `$0D $0A`. Explicit ProLine: a telnet client sending CR NUL still logs in. |
-| 9 | `& IOCTL` and `& INT ON` / `& INT STOP` / `& ON INT GOTO` behave as ProLine expects, with the serial interrupt path working underneath. | Unit: receive IRQ reaches the CPU and a `$03FE` handler can claim it. Explicit ProLine: those commands run without dropping carrier or wedging receive. `& IOCTL` is not required to touch serial registers. |
+| 8 | Telnet negotiation and a null or LF after CR do not corrupt input. | Telnet unit tests for IAC handling, IAC IAC, split `$0D $00`, and optional `$0D $0A`. Explicit ProLine: log in with `CR NUL` before enabling telnet binary mode for the 8-bit XMODEM round trip. |
+| 9 | `& IOCTL` and `& INT ON` / `& INT STOP` / `& ON INT GOTO` behave as ProLine expects, with the serial interrupt path working underneath. | Unit: receive IRQ reaches the CPU and a `$03FE` handler can claim it. Interrupt-driven guest tests from [#971](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/971) cover this path. `& IOCTL` is not required to touch serial registers. |
 | 10 | End-to-end verification: an opt-in `[Explicit]` ProLine acceptance run with user-supplied images covers local login and remote telnet login. ProLine media is licensed for personal use only and is never committed. | `[Explicit]` test. Missing images or ROMs: `Assume.That` or `Assert.Inconclusive`. Never `Assert.Ignore`. Never commit ProLine disks, manuals, or source. |
 
 ## 15. Testing strategy
