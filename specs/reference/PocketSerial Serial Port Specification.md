@@ -709,21 +709,37 @@ Required subset:
 | `ATE0` / `ATE1` | echo off / on |
 | `ATV0` / `ATV1` | numeric / verbal codes |
 | `ATQ0` / `ATQ1` | result codes on / off |
-| `ATH` / `ATH0` | hang up |
-| `ATA` | answer a ringing inbound call |
-| `ATD`, `ATDT`, `ATDP` | dial. `host:port` or a named target from `config.transport.dialTargets` opens `tcp-client` or a telnet client |
-| `ATS0=n` | auto-answer after n rings. `S0=0` disables auto-answer |
-| `ATZ` | reset modem state |
+| `ATH` / `ATH0` | hang up and clear off-hook |
+| `ATH1` | in command mode while not online, go off-hook and return `OK`. Does not answer or drop a ringing caller. In online command mode, `ERROR` and no state change. A digit above 1 is `ERROR` |
+| `ATA` | answer a ringing inbound call. In online command mode, `ERROR` and the session stays up |
+| `ATD`, `ATDT`, `ATDP` | dial. `host:port` or a named target from `config.transport.dialTargets` opens `tcp-client` or a telnet client. In online command mode, `ERROR` and the session stays up |
+| `ATS0=n` | auto-answer after n rings. `n` is 0–255. `S0=0` disables auto-answer |
+| `ATS2=n` | escape byte. Default 43 (`+`). `n` is 0–255. Escape is disabled when `S2` is 128 or higher |
+| `ATS3=n` | accepted and ignored. Default 13. `n` is 0–255. The line terminator stays `$0D` |
+| `ATS7=n` | accepted and ignored. Default 50. `n` is 0–255 |
+| `ATS9=n` | accepted and ignored. Default 6. `n` is 0–255 |
+| `ATS12=n` | escape guard time in 20 ms units. Default 50. `n` is 0–255 |
+| `ATX0`–`ATX4` | result level. Default `X0`. A digit above 4 is `ERROR`. `X1`–`X4` qualify verbal `CONNECT` with baud as described below |
+| `ATM0`–`ATM3` | accepted and ignored. A digit above 3 is `ERROR` |
+| `ATO` / `ATO0` | return to data mode from online command mode and emit the connect result. In command mode while not online, `NO CARRIER`. A digit other than 0 is `ERROR` |
+| `+++` | while online in data mode and `S2` is 127 or lower, three consecutive guest `S2` bytes start the escape guard. After the guard, the modem enters online command mode and emits `OK` |
+| `ATZ` / `ATZ0` | restore every setting to its default. Any other `Z` digit is `ERROR` |
 
 Default cable is `proline-ssc`. Default line policy is modem-side `follow-session`: modem CTS stays asserted while the virtual modem is ready, and modem DCD stays deasserted until a data connection exists.
 
 Inbound TCP on `config.transport.listenPort` produces `RING` at a 2-second emulated cadence while ringing, asserts RI, and leaves modem DCD down until `ATA` or auto-answer. Then modem DCD asserts and `CONNECT` is sent (verbal or numeric per `ATV`). Disconnect sends `NO CARRIER` and drops modem DCD. Modem CTS stays asserted across that drop so the receiver can still take `NO CARRIER`. DTR drop hangs up when `dtrHangup` is true.
 
+When the result level is `X1` or higher and the guest ACIA baud is above 300, every verbal connect result from dial, `ATA`, auto-answer, and `ATO` is `CONNECT <baud>` with one space and the decimal baud. Otherwise the verbal text is `CONNECT`. The numeric code stays `1`, and quiet mode emits nothing. `X0` always gives `CONNECT`. The guest baud follows the ACIA and is 9600 until the card reports framing.
+
+`+++` applies only in online data mode. The modem counts consecutive guest bytes equal to `S2` that the pipe accepts, still forwarding those bytes to the peer. No leading guard is required. A different byte resets the count. When the count reaches 3, the modem waits `max(20, S12 * 20)` milliseconds of emulated time. A further `S2` byte restarts that guard. A different byte cancels it. After the guard, the modem enters online command mode, keeps the session and modem DCD up, and emits `OK`. Guest bytes then parse as AT commands. Peer bytes received in online command mode are held by the Hayes transport so the pipe keeps reading the socket, and they are delivered in order after `ATO` behind the connect result. `ATH0` and `ATZ` hang up from online command mode. A peer close leaves online command mode, drops modem DCD, and emits `NO CARRIER`. Held peer bytes are discarded, including when the peer sent bytes before closing.
+
+While off-hook after `ATH1`, new inbound connections are closed until `ATH0`, `ATZ`, or reset. Dialing, answering, connecting, a DTR hangup, and a peer close leave off-hook set.
+
 With `proline-ssc` and modem-side `follow-session`, command-mode bytes (`OK`, `RING`, `NO CARRIER`) are received before any TCP session exists and on disconnect, because card DCD follows modem CTS and modem CTS stays asserted. Verification: with no TCP session, `AT` returns `OK` to the guest; an inbound listener produces `RING` before `ATA`; disconnect delivers `NO CARRIER`.
 
 With `straight-modem`, card DCD follows modem DCD, so the authentic 6551 `/DCD` receiver gate applies. Command-mode bytes are not received while modem DCD is deasserted. That combination is valid hardware behavior and is not the Hayes default.
 
-ProLine 3.0 as observed has NoModem 3.1 installed, which does not send Hayes AT commands. Hayes remains required for the epic and for Hayes modemcaps. NoModem uses `tcp-listener` with `pulse-carrier` and `proline-ssc`.
+ProLine 3.0 can run its `Modem` module with the stock `Std.Hayes.Modem` modemcap over `hayes`. Hayes remains required for the epic and for Hayes modemcaps. NoModem uses `tcp-listener` with `pulse-carrier` and `proline-ssc`.
 
 #### Host serial port or PTY (`host-serial`)
 
@@ -1026,3 +1042,4 @@ Suggested order: revised #969 with interrupt delivery, DIP/firmware, and pacing;
 | 1.3 | 2026-12-28 | §12 `serial status` names the concrete ACIA register state (control, command, status, baud/framing, line state) in place of the undefined “programmed shadows” phrase |
 | 1.4 | 2026-12-29 | §9.4, §9.5, §11, and §12 describe the optional `host-serial` bridge: existing paths, `auto` PTY creation on Linux and macOS, `hostBaud`, line mapping, and status reporting |
 | 1.5 | 2026-12-29 | §8.4, §8.5, §9.4, §9.5, and §14 arm `honorRts` flow control only after the guest first asserts RTS since power-on or hardware reset |
+| 1.6 | 2026-12-30 | §9.4 adds Hayes `X`, `M`, `H1`, S-registers, `O`, baud-qualified `CONNECT`, `+++` escape, and online command mode for the stock `Std.Hayes.Modem` modemcap |
