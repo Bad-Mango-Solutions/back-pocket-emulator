@@ -840,10 +840,11 @@ public sealed class Acia6551Tests
     }
 
     /// <summary>
-    /// Verifies a half-bit frame-size change from seven data bits raises timing.
+    /// Verifies a half-bit frame-size change, from five data bits with one stop bit
+    /// to five data bits with 1.5 stop bits, raises timing.
     /// </summary>
     [Test]
-    public void WriteControl_SevenToFiveDataBits_RaisesTimingChanged()
+    public void WriteControl_FiveDataBitsOneToOneAndHalfStopBits_RaisesTimingChanged()
     {
         var acia = new Acia6551();
         int timingChangedCount = 0;
