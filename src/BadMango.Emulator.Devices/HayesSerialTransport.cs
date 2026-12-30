@@ -196,7 +196,6 @@ public sealed class HayesSerialTransport : ISerialTransport
             started = false;
             host = null;
             pendingGuestBytes.Clear();
-            heldPeerBytes.Clear();
             ClearOnlineCommandLocked();
         }
 
@@ -894,7 +893,6 @@ public sealed class HayesSerialTransport : ISerialTransport
             online = false;
             ringing = false;
             ringGeneration++;
-            heldPeerBytes.Clear();
             ClearOnlineCommandLocked();
         }
 
@@ -933,7 +931,6 @@ public sealed class HayesSerialTransport : ISerialTransport
         {
             wasOnline = online;
             online = false;
-            heldPeerBytes.Clear();
             ClearOnlineCommandLocked();
         }
 
@@ -969,7 +966,6 @@ public sealed class HayesSerialTransport : ISerialTransport
             s2 = DefaultS2;
             s12 = DefaultS12;
             offHook = false;
-            heldPeerBytes.Clear();
             ClearOnlineCommandLocked();
         }
 
@@ -1047,11 +1043,13 @@ public sealed class HayesSerialTransport : ISerialTransport
     {
         lock (gate)
         {
+            byte[] held = [.. heldPeerBytes];
+            heldPeerBytes.Clear();
             ClearOnlineCommandLocked();
             EnqueueConnectResultLocked();
-            while (heldPeerBytes.Count > 0)
+            foreach (byte value in held)
             {
-                pendingGuestBytes.Enqueue(heldPeerBytes.Dequeue());
+                pendingGuestBytes.Enqueue(value);
             }
         }
 
@@ -1071,35 +1069,37 @@ public sealed class HayesSerialTransport : ISerialTransport
         onlineCommandMode = false;
         escapeCount = 0;
         escapeGeneration++;
+        heldPeerBytes.Clear();
     }
 
     private void EnqueueConnectResultLocked()
+    {
+        string verbal = resultLevel >= 1 && guestBaud > 300 ? $"CONNECT {guestBaud}" : "CONNECT";
+        EnqueueResultLocked(verbal, 1);
+    }
+
+    private void EmitConnectResult()
+    {
+        lock (gate)
+        {
+            EnqueueConnectResultLocked();
+        }
+
+        FlushGuestBytes();
+    }
+
+    private void EnqueueResultLocked(string verbal, int numeric)
     {
         if (quiet)
         {
             return;
         }
 
-        string verbal = resultLevel >= 1 && guestBaud > 300 ? $"CONNECT {guestBaud}" : "CONNECT";
-        string text = verbose ? $"\r\n{verbal}\r\n" : "\r\n1\r";
+        string text = verbose ? $"\r\n{verbal}\r\n" : $"\r\n{numeric}\r";
         foreach (char ch in text)
         {
             pendingGuestBytes.Enqueue((byte)ch);
         }
-    }
-
-    private void EmitConnectResult()
-    {
-        int level;
-        int baud;
-        lock (gate)
-        {
-            level = resultLevel;
-            baud = guestBaud;
-        }
-
-        string verbal = level >= 1 && baud > 300 ? $"CONNECT {baud}" : "CONNECT";
-        EmitResult(verbal, 1);
     }
 
     private bool IsOnlineCommandMode()
@@ -1139,18 +1139,9 @@ public sealed class HayesSerialTransport : ISerialTransport
 
     private void EmitResult(string verbal, int numeric)
     {
-        if (quiet)
-        {
-            return;
-        }
-
-        string text = verbose ? $"\r\n{verbal}\r\n" : $"\r\n{numeric}\r";
         lock (gate)
         {
-            foreach (char ch in text)
-            {
-                pendingGuestBytes.Enqueue((byte)ch);
-            }
+            EnqueueResultLocked(verbal, numeric);
         }
 
         FlushGuestBytes();
