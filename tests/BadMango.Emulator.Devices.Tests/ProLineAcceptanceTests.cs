@@ -115,7 +115,7 @@ public sealed class ProLineAcceptanceTests
             run.RemoteLogout(remote);
             run.CarrierLossOnDisconnect();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (IsRecoverable(ex))
         {
             failure = ExceptionDispatchInfo.Capture(ex);
         }
@@ -125,28 +125,15 @@ public sealed class ProLineAcceptanceTests
             failure = RunTeardownStep(failure, () => machine?.Stop());
             if (runTask is not null)
             {
-                try
-                {
-                    await runTask.ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    failure ??= ExceptionDispatchInfo.Capture(ex);
-                }
+                Task machineRun = runTask;
+                failure = await RunTeardownStepAsync(failure, () => machineRun).ConfigureAwait(false);
             }
 
             if (machine is not null)
             {
-                try
-                {
-                    await machine.PowerOffAsync().ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    failure ??= ExceptionDispatchInfo.Capture(ex);
-                }
-
-                failure = RunTeardownStep(failure, machine.Dispose);
+                IMachine runningMachine = machine;
+                failure = await RunTeardownStepAsync(failure, () => runningMachine.PowerOffAsync()).ConfigureAwait(false);
+                failure = RunTeardownStep(failure, runningMachine.Dispose);
             }
 
             failure = RunTeardownStep(failure, () => debugContext?.Dispose());
@@ -166,13 +153,34 @@ public sealed class ProLineAcceptanceTests
         {
             step();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (IsRecoverable(ex))
         {
             failure ??= ExceptionDispatchInfo.Capture(ex);
         }
 
         return failure;
     }
+
+    private static async Task<ExceptionDispatchInfo?> RunTeardownStepAsync(
+        ExceptionDispatchInfo? failure,
+        Func<Task> step)
+    {
+        try
+        {
+            await step().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsRecoverable(ex))
+        {
+            failure ??= ExceptionDispatchInfo.Capture(ex);
+        }
+
+        return failure;
+    }
+
+    private static bool IsRecoverable(Exception exception)
+        => exception is not OutOfMemoryException
+            and not StackOverflowException
+            and not AccessViolationException;
 
     private static AcceptanceInputs AssumeInputs()
     {
@@ -350,12 +358,9 @@ public sealed class ProLineAcceptanceTests
     private static SlotCardProfile? EffectiveSlotCard(MachineProfile profile, int slot)
     {
         SlotCardProfile? current = null;
-        foreach (SlotCardProfile card in profile.Slots?.Cards ?? [])
+        foreach (SlotCardProfile card in (profile.Slots?.Cards ?? []).Where(entry => entry.Slot == slot))
         {
-            if (card.Slot == slot)
-            {
-                current = card;
-            }
+            current = card;
         }
 
         SlotCardSetProfile? defaultSet = FindDefaultSet(profile);
@@ -364,13 +369,8 @@ public sealed class ProLineAcceptanceTests
             return current;
         }
 
-        foreach (SlotSetCardProfile overlay in defaultSet.Cards)
+        foreach (SlotSetCardProfile overlay in defaultSet.Cards.Where(entry => entry.Slot == slot))
         {
-            if (overlay.Slot != slot)
-            {
-                continue;
-            }
-
             if (string.IsNullOrWhiteSpace(overlay.Type))
             {
                 return null;
