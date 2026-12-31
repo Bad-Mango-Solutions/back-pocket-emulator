@@ -515,6 +515,8 @@ and are not open design questions.
 | 10 | Transparent translation windows? | Later. Nothing is reserved now. |
 | 11 | RTI in U? | Trap only if it would change I; it may restore other flags, including M and X. |
 
+If the protected 65816 or any 65xx extension adds general registers, only `X` and `Y` index, and the added registers never create new indexed addressing modes.
+
 ## 11. Proposed implementation children
 
 **Status: Proposed work breakdown; do not file automatically**

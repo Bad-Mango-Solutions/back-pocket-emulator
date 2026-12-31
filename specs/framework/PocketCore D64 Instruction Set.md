@@ -1,6 +1,6 @@
 # PocketCore D64 Instruction Set
 
-This document is the normative instruction set and encoding of the PocketCore D64 Processor. It is the design deliverable of [#1162](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1162) and applies [`PocketCore D64 Host Architecture.md`](PocketCore%20D64%20Host%20Architecture.md) without revising it.
+This document is the normative instruction set and encoding of the PocketCore D64 Processor. It is the design deliverable of [#1162](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1162) and applies [`PocketCore D64 Host Architecture.md`](PocketCore%20D64%20Host%20Architecture.md). The one host-architecture edit in this design is the §3 `SP` row, which now names `SP` as the alias of `R15`.
 
 The spec is scoped to the Milestone 1 hypervisor firmware subset named by function in host-architecture §12, plus the D32 mapping of that same encoding. D32 guest partitions come after Milestone 1. `CpuD32` ([#1163](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1163)) owns the D32 register model and every D32 instruction outside this subset.
 
@@ -25,7 +25,7 @@ Future deliverables named here, and not yet in the repository, are:
 
 These host-architecture facts are inputs. This spec encodes instructions over them.
 
-- Register file: `R0`–`R15`, `PC`, `SP`, `P`, `SR`, `PTBR`, `ASID`, `VBAR`, `FAR`, `FSC`, `MODE`.
+- Register file: `R0`–`R15`, `PC`, `P`, `SR`, `PTBR`, `ASID`, `VBAR`, `FAR`, `FSC`, `MODE`. `SP` is the architectural name for `R15`.
 - `P` bits: `C` (0), `Z` (1), `I` (2), `D` (3), `B` (4), `V` (6), `N` (7). Bit 5 and bits 8–15 read as zero. Reset sets `I` and clears the other defined flags. `I` masks IRQ.
 - `SR` bits 1:0 hold privilege. Other `SR` bits read as zero.
 - Host vector table at `VBAR`: Reset, IRQ, NMI, Exit, Fault, Privilege, Timer, HostService. Entries are 64-bit. `VBAR` is 4 KB aligned.
@@ -79,12 +79,14 @@ Unused `Rd` and `Rs` fields are encoded as 0. A nonzero unused field is a reserv
 
 | Form | Role | Bytes when decoding mode is D64 | Bytes when decoding mode is D32 |
 | --- | --- | --- | --- |
-| 0 | Register, implied, system-register, stack | 2 | 2 |
-| 1 | Immediate, base displacement, PC-relative | 2 + W | 2 + w |
-| 2 | Absolute address | 2 + A | 2 + a |
-| 3 | Reserved | invalid | invalid |
+| 0 | Register, implied, system-register, stack, `[Rs]` | 2 | 2 |
+| 1 | Immediate, base displacement, PC-relative branch, `MOVE`, `FILL` | 2 + W | 2 + w |
+| 2 | Absolute address, absolute branch, `LEA` PC-relative | 2 + A | 2 + a |
+| 3 | Scaled indexed memory | 8 | 6 |
 
 `W` is 8 when the opcode is `MOVI64`, and 4 for every other form-1 opcode. `w` is 4 when the opcode is `MOVI32`, and 2 for every other form-1 opcode. `A` is 8. `a` is 4. Immediate, displacement and address payloads follow the first unit with no padding.
+
+Form 3 is legal only for `LD8`–`LD64`, `ST8`–`ST64`, `LEA`, and the memory-indirect `JMP` and `CALL` opcodes. For every other opcode, form 3 is invalid. A form-3 payload is one 16-bit index unit followed by a signed displacement. The displacement is 4 bytes when the decoding mode is D64 and 2 bytes when the decoding mode is D32. In the index unit, bits 3:0 are `Ri`, bits 5:4 are the log2 of the scale, and bits 15:6 must be 0. Scale values are 1, 2, 4 and 8, encoded as log2 values 0, 1, 2 and 3. A nonzero bit in bits 15:6 takes the invalid-opcode path in §6. The effective address is `Rs + (Ri << scale) + disp`, wrapping modulo 2^64. Canonical checks apply as they do for the other memory forms.
 
 `MOVI64` is a D64 opcode. When the decoding mode is D32, it is an invalid opcode.
 
@@ -92,7 +94,7 @@ Unused `Rd` and `Rs` fields are encoded as 0. A nonzero unused field is a reserv
 
 A 64-bit immediate is the 8-byte payload of `MOVI64`. A 32-bit immediate is the 4-byte payload of `MOVI32`, zero-extended to 64 bits. An ALU immediate is a 4-byte payload when the decoding mode is D64, sign-extended to 64 bits.
 
-A 64-bit address is the 8-byte payload of a form-2 memory instruction, a form-2 `JMP`, and a form-2 `CALL`. That payload is the absolute target of those instructions. A base-plus-displacement address is `Rs` plus a 4-byte signed displacement when the decoding mode is D64.
+A 64-bit address is the 8-byte payload of a form-2 memory instruction, a form-2 direct `JMP`, a form-2 direct `CALL`, and a form-2 branch. That payload is the absolute target of those instructions. A base-plus-displacement address is `Rs` plus a 4-byte signed displacement when the decoding mode is D64. A form-2 `LEA` payload is a signed displacement from the next `PC`, 8 bytes when the decoding mode is D64 and 4 bytes when the decoding mode is D32.
 
 ### Separate opcode space
 
@@ -108,6 +110,7 @@ The D64 opcode space is separate from the 65C02 opcode space, the 65816 opcode s
 - Encoding is variable length. The opcode unit is 16 bits, little-endian. Length comes from the first unit and the decoding mode.
 - All multibyte data is little-endian.
 - 64-bit immediates and 64-bit addresses are little-endian payloads of the forms above.
+- Form 3 is the scaled indexed memory form. Its length is 8 bytes in D64 and 6 bytes in D32.
 - The D64 opcode space is separate from every 65xx opcode space.
 
 ## 2. D32 forms
@@ -119,16 +122,23 @@ A D32 encoding is the D64 encoding with the narrower immediate and address forms
 | Form-1 ALU immediate | 4-byte signed | 2-byte signed |
 | Form-1 memory displacement | 4-byte signed | 2-byte signed |
 | Form-1 PC-relative branch displacement | 4-byte signed, from the next `PC` | 2-byte signed, from the next `PC` |
+| Form-1 `MOVE` and `FILL` payload | 4-byte | 2-byte |
 | Form-2 absolute address | 8-byte | 4-byte, zero-extended to the D32 address width that #1163 defines |
+| Form-2 `LEA` displacement | 8-byte signed, from the next `PC` | 4-byte signed, from the next `PC` |
+| Form-3 index displacement | 4-byte signed | 2-byte signed |
+| Memory-indirect target width | 8-byte | 4-byte, zero-extended |
 | `MOVI32` payload | 4-byte, zero-extended | 4-byte |
 | `MOVI64` | 8-byte payload | Invalid opcode |
 
-D32 form-0 instructions stay 2 bytes. #1163 owns the 32-bit view of the 64-bit registers and every further D32 instruction. This section is only the mapping of narrower immediates and addresses. Firmware at `Hypervisor` never uses these narrower forms, including after `WRSYS MODE` stores 1.
+D32 form-0 instructions stay 2 bytes. D32 form-3 instructions are 6 bytes. #1163 owns the 32-bit view of the 64-bit registers and every further D32 instruction. This section is only the mapping of narrower immediates and addresses. Firmware at `Hypervisor` never uses these narrower forms, including after `WRSYS MODE` stores 1.
+
+If the protected 65816 or any 65xx extension adds general registers, only `X` and `Y` index, and the added registers never create new indexed addressing modes. D64 and D32 are not bound by that rule: any `R` register can index through form 3.
 
 ### Decisions
 
 - D32 uses the D64 first unit and opcodes. The decoding mode selects the narrower payload widths and lengths in the table above.
 - `MOVI64` is invalid when the decoding mode is D32.
+- The 65xx index rule above does not bind D64 or D32.
 
 ## 3. Minimum firmware instruction set
 
@@ -168,46 +178,58 @@ Memory addresses are computed as follows.
 | 0 | `Rs` | `Rs` |
 | 1 | `Rs` + signed displacement | `Rs` + signed displacement |
 | 2 | Absolute address payload | Absolute address payload |
+| 3 | `Rs + (Ri << scale) + disp`, wrapping modulo 2^64 | `Rs + (Ri << scale) + disp`, wrapping modulo 2^64 |
 
 A non-canonical D64 address raises `MmuFault` as host-architecture §5 states. Loads zero-extend to 64 bits. Stores write the low bits of `Rd` for the mnemonic width. Access width is the mnemonic width. Multibyte loads and stores use the little-endian rule in §1. Unaligned access executes and costs the unaligned extra in §5.
 
 | Mnemonic | Encoding | Operands | Semantics | Flags | Privilege | Cycles |
 | --- | --- | --- | --- | --- | --- | --- |
-| `LD8` | op 16, forms 0–2 | `Rd`, memory | `Rd` ← zero-extended byte at address. | N,Z at width 8 | Any | 2 + mem |
-| `LD16` | op 17, forms 0–2 | `Rd`, memory | `Rd` ← zero-extended 16-bit value. | N,Z at width 16 | Any | 2 + mem |
-| `LD32` | op 18, forms 0–2 | `Rd`, memory | `Rd` ← zero-extended 32-bit value. | N,Z at width 32 | Any | 2 + mem |
-| `LD64` | op 19, forms 0–2 | `Rd`, memory | `Rd` ← 64-bit value. | N,Z at width 64 | Any | 2 + mem |
-| `ST8` | op 20, forms 0–2 | `Rd`, memory | Store low 8 bits of `Rd`. | - | Any | 2 + mem |
-| `ST16` | op 21, forms 0–2 | `Rd`, memory | Store low 16 bits of `Rd`. | - | Any | 2 + mem |
-| `ST32` | op 22, forms 0–2 | `Rd`, memory | Store low 32 bits of `Rd`. | - | Any | 2 + mem |
-| `ST64` | op 23, forms 0–2 | `Rd`, memory | Store `Rd`. | - | Any | 2 + mem |
+| `LD8` | op 16, forms 0–3 | `Rd`, memory | `Rd` ← zero-extended byte at address. | N,Z at width 8 | Any | 2 + mem; form 3 adds 1 |
+| `LD16` | op 17, forms 0–3 | `Rd`, memory | `Rd` ← zero-extended 16-bit value. | N,Z at width 16 | Any | 2 + mem; form 3 adds 1 |
+| `LD32` | op 18, forms 0–3 | `Rd`, memory | `Rd` ← zero-extended 32-bit value. | N,Z at width 32 | Any | 2 + mem; form 3 adds 1 |
+| `LD64` | op 19, forms 0–3 | `Rd`, memory | `Rd` ← 64-bit value. | N,Z at width 64 | Any | 2 + mem; form 3 adds 1 |
+| `ST8` | op 20, forms 0–3 | `Rd`, memory | Store low 8 bits of `Rd`. | - | Any | 2 + mem; form 3 adds 1 |
+| `ST16` | op 21, forms 0–3 | `Rd`, memory | Store low 16 bits of `Rd`. | - | Any | 2 + mem; form 3 adds 1 |
+| `ST32` | op 22, forms 0–3 | `Rd`, memory | Store low 32 bits of `Rd`. | - | Any | 2 + mem; form 3 adds 1 |
+| `ST64` | op 23, forms 0–3 | `Rd`, memory | Store `Rd`. | - | Any | 2 + mem; form 3 adds 1 |
+| `LEA` | op 50, forms 0, 1, 3 | `Rd`, memory address | `Rd` ← effective address. No memory access. | - | Any | form 0: 1; form 1: 2; form 3: 3 |
+| `LEA` | op 50, form 2 | `Rd`, `[PC+disp]` | `Rd` ← next `PC` + signed displacement. | - | Any | 2 |
+| `MOVE` | op 51, form 1 | `[Rd]`, `[Rs]`, `Rc` | Copy the byte count in register `Rc` from the address in `Rs` to the address in `Rd`, correct for overlapping ranges. | - | Any | 2 + mem per chunk read and per chunk write |
+| `FILL` | op 52, form 1 | `[Rd]`, `Rs`, `Rc` | Store the low byte of `Rs` into the byte count in register `Rc`, starting at the address in `Rd`. | - | Any | 2 + mem per chunk write |
 
 Firmware reaches partition memory through `HCALL` (host-architecture §11). A firmware load uses the firmware translation of the decoding mode. A firmware store uses that same translation. Milestone 1 firmware translation is identity over the firmware region `0x00000000`–`0x000FFFFF`.
 
+`MOVE` and `FILL` name the count register `Rc`. The payload holds that register number in bits 3:0 of the first payload byte. Every other payload bit must be 0, or the instruction takes the invalid-opcode path in §6. Both instructions are restartable. Each step transfers one chunk of at most 8 bytes, then advances `Rd` and, for `MOVE`, `Rs`, and counts the `Rc` register down. The count lives in `Rc`, not in the instruction bytes. An interrupt or exit can land between chunks. `PC` stays on the instruction until `Rc` is 0, so a resume continues the operation. Each `MOVE` chunk copies from a snapshot of the remaining range, which keeps the overlap rule. A starting `Rc` of 0 completes without a memory access.
+
 ### Branch, call, return, stack
 
-Branch displacement is signed, counted from the `PC` of the next instruction, and must be even. An odd displacement is a reserved encoding.
+Branch displacement is signed, counted from the `PC` of the next instruction, and must be even. An odd displacement is a reserved encoding. A form-2 branch target is an absolute address and must be even. An odd form-2 branch target is a reserved encoding.
 
 | Mnemonic | Encoding | Operands | Semantics | Flags | Privilege | Cycles |
 | --- | --- | --- | --- | --- | --- | --- |
 | `B` | op 24, form 1 | label | `PC` ← next `PC` + displacement. | - | Any | 1 + taken |
-| `BEQ` | op 25, form 1 | label | Branch when `Z` = 1. | - | Any | 1 + taken |
-| `BNE` | op 26, form 1 | label | Branch when `Z` = 0. | - | Any | 1 + taken |
-| `BCS` | op 27, form 1 | label | Branch when `C` = 1. | - | Any | 1 + taken |
-| `BCC` | op 28, form 1 | label | Branch when `C` = 0. | - | Any | 1 + taken |
-| `BMI` | op 29, form 1 | label | Branch when `N` = 1. | - | Any | 1 + taken |
-| `BPL` | op 30, form 1 | label | Branch when `N` = 0. | - | Any | 1 + taken |
-| `BVS` | op 31, form 1 | label | Branch when `V` = 1. | - | Any | 1 + taken |
-| `BVC` | op 32, form 1 | label | Branch when `V` = 0. | - | Any | 1 + taken |
+| `B` | op 24, form 2 | address | `PC` ← address. | - | Any | 1 + taken |
+| `BEQ` | op 25, forms 1–2 | label or address | Branch when `Z` = 1. | - | Any | 1 + taken |
+| `BNE` | op 26, forms 1–2 | label or address | Branch when `Z` = 0. | - | Any | 1 + taken |
+| `BCS` | op 27, forms 1–2 | label or address | Branch when `C` = 1. | - | Any | 1 + taken |
+| `BCC` | op 28, forms 1–2 | label or address | Branch when `C` = 0. | - | Any | 1 + taken |
+| `BMI` | op 29, forms 1–2 | label or address | Branch when `N` = 1. | - | Any | 1 + taken |
+| `BPL` | op 30, forms 1–2 | label or address | Branch when `N` = 0. | - | Any | 1 + taken |
+| `BVS` | op 31, forms 1–2 | label or address | Branch when `V` = 1. | - | Any | 1 + taken |
+| `BVC` | op 32, forms 1–2 | label or address | Branch when `V` = 0. | - | Any | 1 + taken |
 | `JMP` | op 33, form 0 | `Rs` | `PC` ← `Rs`. | - | Any | 2 |
 | `JMP` | op 33, form 2 | address | `PC` ← address. | - | Any | 2 |
-| `CALL` | op 34, form 0 | `Rs` | Push next `PC`; `PC` ← `Rs`. | - | Any | 3 + mem |
-| `CALL` | op 34, form 2 | address | Push next `PC`; `PC` ← address. | - | Any | 3 + mem |
-| `RET` | op 35, form 0 | none | Pop `PC`. | - | Any | 3 + mem |
-| `PUSH` | op 36, form 0 | `Rs` | `SP` ← `SP` − 8; store `Rs` at `SP`. | - | Any | 2 + mem |
-| `POP` | op 37, form 0 | `Rd` | Load `Rd` from `SP`; `SP` ← `SP` + 8. | N,Z from `Rd` | Any | 2 + mem |
+| `JMP` | op 48, forms 0–3 | memory | Read the little-endian target from memory, then `PC` ← that target. | - | Any | 2 + mem |
+| `CALL` | op 34, form 0 | `Rs` | Push next `PC` on `R15`; `PC` ← `Rs`. | - | Any | 3 + mem |
+| `CALL` | op 34, form 2 | address | Push next `PC` on `R15`; `PC` ← address. | - | Any | 3 + mem |
+| `CALL` | op 49, forms 0–3 | memory | Read the little-endian target from memory, push next `PC` on `R15`, then `PC` ← that target. | - | Any | 3 + 2 × mem |
+| `RET` | op 35, form 0 | none | Pop `PC` from `R15`. | - | Any | 3 + mem |
+| `PUSH` | op 36, form 0 | `Rs` | `R15` ← `R15` − 8; store `Rs` at `R15`. | - | Any | 2 + mem |
+| `POP` | op 37, form 0 | `Rd` | Load `Rd` from `R15`; `R15` ← `R15` + 8. When `Rd` is `R15`, the loaded value is the new `R15` and the add is not applied. | N,Z from `Rd` | Any | 2 + mem |
 
-The stack is full descending. `PUSH`, `POP`, `CALL`, `RET`, firmware vector entry and `IRET` use 8-byte little-endian slots. `RET` pops the address `CALL` pushed. Each of those stack accesses adds the unaligned extra in §5 when `SP` is not aligned to 8 bytes.
+The stack is full descending. `PUSH`, `POP`, `CALL`, `RET`, firmware vector entry, `IRET` and `RETX` use `R15` and 8-byte little-endian slots. `RET` pops the address `CALL` pushed. Each of those stack accesses adds the unaligned extra in §5 when `R15` is not aligned to 8 bytes. A memory-indirect target is 8 bytes when the decoding mode is D64. When the decoding mode is D32, the target is 4 bytes, zero-extended. Brackets always mean a memory access. Direct `JMP` and `CALL` operands are written without brackets.
+
+Opcodes 53–63 and every reserved form are invalid.
 
 ### System registers
 
@@ -216,7 +238,7 @@ System-register ids occupy the `Rs` field of `RDSYS` and the `Rd` field of `WRSY
 | Id | Register | Width written to `Rd` |
 | --- | --- | --- |
 | 0 | `P` | 16, zero-extended |
-| 1 | `SP` | 64 |
+| 1 | Reserved | invalid |
 | 2 | `SR` | 16, zero-extended |
 | 3 | `PTBR` | 64 |
 | 4 | `ASID` | 16, zero-extended |
@@ -237,7 +259,7 @@ Guest privilege is set only through the guest-state record with service 10 `Writ
 | `RDSYS` | op 38, form 0 | `Rd`, sysreg | `Rd` ← named system register. `RDSYS MODE` returns the stored `MODE`. | - | Hypervisor | 2 |
 | `WRSYS` | op 39, form 0 | sysreg, `Rs` | Named system register ← `Rs`, subject to the checks above. | `WRSYS P` replaces defined `P` bits from `Rs` | Hypervisor | 2 |
 
-Host-architecture §12 names read and write of `SR`, `PTBR`, `VBAR`, `FAR`, `FSC` and `MODE`. `P`, `SP` and `ASID` are in the §3 register file. Firmware boot writes `SP`. Translation tagging uses `ASID`. Those three ids are included so the firmware can initialize the fixed register file.
+Host-architecture §12 names read and write of `SR`, `PTBR`, `VBAR`, `FAR`, `FSC` and `MODE`. `P` and `ASID` are in the host-architecture §3 register file. Firmware boot writes `SP` as `R15` with a general-register instruction. Translation tagging uses `ASID`. `P` and `ASID` are included so the firmware can initialize the fixed register file. `RDSYS` and `WRSYS` of system-register id 1 are invalid.
 
 ### Guest entry, exit, cache, interrupts, host call, halt
 
@@ -251,8 +273,6 @@ Host-architecture §12 names read and write of `SR`, `PTBR`, `VBAR`, `FAR`, `FSC
 | `IRET` | op 45, form 0 | none | Pop `PC`, then pop `P`. | Restored from the stacked `P` | Hypervisor | 4 + 2 × mem |
 | `HCALL` | op 46, form 0 | none | Issue the host-service call in §3.1. | C,Z as §3.1 | Hypervisor | 8 |
 | `HALT` | op 47, form 0 | none | Stop firmware fetch. A timer wakes the firmware. A host request wakes the firmware. | - | Hypervisor | 1 |
-
-Opcodes 48–63 and every reserved form are invalid.
 
 #### `ENTERG` and `RETX`
 
@@ -276,7 +296,7 @@ An Exit handler that does not resume the partition finishes with the two-slot Ex
 
 #### Firmware vector entry
 
-This rule applies only to firmware at `Hypervisor`. IRQ, NMI, Exit, Fault, Privilege, Timer and HostService entry push `P` zero-extended to 64 bits, then push `PC`, set `I`, and load `PC` from the host vector at `VBAR` + 8 × index. Index 0 is Reset. Reset loads `PC` from the Reset entry and does not push a frame. Vector reads are little-endian 8-byte reads. The cost of this entry is the rule in §5.
+This rule applies only to firmware at `Hypervisor`. IRQ, NMI, Exit, Fault, Privilege, Timer and HostService entry push `P` zero-extended to 64 bits on `R15`, then push `PC` on `R15`, set `I`, and load `PC` from the host vector at `VBAR` + 8 × index. Index 0 is Reset. Reset loads `PC` from the Reset entry and does not push a frame. Vector reads are little-endian 8-byte reads. The cost of this entry is the rule in §5.
 
 Each host thread holds one firmware event context: vector index, partition index, and timer id. Every firmware vector entry sets that context. A nested firmware interrupt saves the previous context and restores it when the nested handler returns. Service 12 `ReadEvent` returns the current context.
 
@@ -306,7 +326,8 @@ Guest `H.CALL IDENT` (`$42 $42 $EA`) resolves to service 9 operation 0 (`Capabil
 | `R5` | Argument 3 | Fifth result | Unchanged |
 | `R6` | Argument 4 | 0 | Unchanged |
 | `R7` | Argument 5 | 0 | Unchanged |
-| `R8`–`R15` | Preserved | Preserved | Preserved |
+| `R8`–`R14` | Preserved | Preserved | Preserved |
+| `R15` (`SP`) | Preserved | Preserved | Preserved |
 
 Unused argument registers are 0. A successful call clears `C` and sets `Z`. A failed call sets `C` and clears `Z`. `N`, `V`, `D`, `B` and `I` stay unchanged. Completion is the return of `HCALL`. Catalog operations run synchronously on the calling thread. The firmware timer thread does not run catalog operations. Structured data transferred by a host call uses the little-endian rule in §1.
 
@@ -393,7 +414,7 @@ Grant mask bits, low bit first: `block.read`, `block.write`, `clock.read`, `seri
 
 `ReadEvent` returns partition index 0 when the current entry has no partition. It returns timer id 0 when the current entry is not a Timer event.
 
-`HostKey.None` is rejected with `BadArgument`. Map permission bits are bit 0 read, bit 1 write, bit 2 execute, bit 3 user. The guest-state record, exit-frame record, create record and policy record are firmware-memory byte arrays named by the pointer arguments above. The guest-state record includes the guest privilege and the guest's current mode as required fields. The exit-frame record includes the faulting `PC` and the following instruction's `PC` as required fields. #1165 defines the byte layout of those four records. This spec fixes the pointer arguments, the required fields, and the service numbers.
+`HostKey.None` is rejected with `BadArgument`. Map permission bits are bit 0 read, bit 1 write, bit 2 execute, bit 3 user. The guest-state record, exit-frame record, create record and policy record are firmware-memory byte arrays named by the pointer arguments above. The guest-state record includes the guest privilege, the guest's current mode, and `R15` carried as `SP` as required fields. The exit-frame record includes the faulting `PC` and the following instruction's `PC` as required fields. #1165 defines the byte layout of those four records. This spec fixes the pointer arguments, the required fields, and the service numbers.
 
 `ReportReady` is the boot handshake in host-architecture §11. The C# runtime treats a missing ready report as a boot failure.
 
@@ -406,6 +427,7 @@ Firmware `HCALL` has no mouse operation and no capture operation. Those host-ses
 - Guest `$42 $42` `H.CALL` and firmware `HCALL` resolve to the same catalog services 1–9. Services 10–12 are firmware-only.
 - `ENTERG` and `RETX` implement guest entry and resume. `INVTC` invalidates the derived translation cache. `HALT` waits for a timer. `HALT` waits for a host request.
 - Partition index 0 is never a partition. `Create` returns indices starting at 1.
+- `SP` is `R15`. Form 3, `LEA`, memory-indirect `JMP` and `CALL`, `MOVE`, and `FILL` are part of the minimum set.
 
 ## 4. Privilege and exits
 
@@ -439,13 +461,16 @@ Firmware instruction costs are counted in root ticks on the root timebase. One n
 | --- | --- |
 | Base | The Cycles column in §3, before extras |
 | `mem` | 1 for an aligned access that hits the firmware region. 1 for an aligned access that hits a cached translation. 4 for an aligned access that walks translation. 8 for an access that raises `MmuFault` before the fault is taken. |
-| Unaligned extra | 1 when the access address is not aligned to the access width. For an 8-byte stack access, 1 when `SP` is not aligned to 8 bytes. |
+| Unaligned extra | 1 when the access address is not aligned to the access width. For an 8-byte stack access, 1 when `R15` is not aligned to 8 bytes. |
+| Form 3 | 1 base root tick more than the form-1 version of the same instruction |
 | `taken` | 1 when a conditional branch is taken, and 1 for every `B` |
 | Host service | 0 extra firmware cycles. `HCALL` costs 8. The service runs synchronously inside that instruction. |
 
-`CALL`, `RET`, `PUSH`, `POP`, `IRET` and `RETX` add `mem` once per 8-byte stack access, plus the unaligned extra for that access when `SP` is not aligned to 8 bytes.
+`CALL`, `RET`, `PUSH`, `POP`, `IRET` and `RETX` add `mem` once per 8-byte stack access, plus the unaligned extra for that access when `R15` is not aligned to 8 bytes. A memory-indirect `JMP` or `CALL` adds `mem` for the pointer read on top of the direct cost.
 
-Firmware vector entry for IRQ, NMI, Exit, Fault, Privilege, Timer and HostService costs 2 base root ticks, plus two 8-byte stack writes, plus one 8-byte vector read. Each of those three accesses adds its own `mem` cost. Each stack write adds the unaligned extra when `SP` is not aligned to 8 bytes. Reset costs 2 plus one vector read.
+Firmware vector entry for IRQ, NMI, Exit, Fault, Privilege, Timer and HostService costs 2 base root ticks, plus two 8-byte stack writes, plus one 8-byte vector read. Each of those three accesses adds its own `mem` cost. Each stack write adds the unaligned extra when `R15` is not aligned to 8 bytes. Reset costs 2 plus one vector read.
+
+`MOVE` costs 2 base root ticks plus `mem` for each chunk read and each chunk write. `FILL` costs 2 base root ticks plus `mem` for each chunk write. A chunk is at most 8 bytes.
 
 A firmware invalid instruction, a firmware reserved instruction, a failed `WRSYS`, and every other firmware fault charge none of the instruction's normal base cost. They charge only the cost of the failing access when this section already defines one, plus the Fault entry cost. A faulting memory access uses `mem` = 8.
 
@@ -458,8 +483,8 @@ Milestone 1 firmware data accesses hit the dedicated region and use `mem` = 1 wh
 ### Decisions
 
 - Each instruction has the cycle rule in its §3 row, plus the extras in this section.
-- Costs are root ticks. Memory operands add `mem` and the unaligned extra. A taken branch adds 1.
-- Firmware vector entry, Reset, firmware faults, and guest rejection use the costs in this section.
+- Costs are root ticks. Memory operands add `mem` and the unaligned extra. A taken branch adds 1. Form 3 adds 1 base root tick over the form-1 cost.
+- Firmware vector entry, Reset, firmware faults, guest rejection, `MOVE`, and `FILL` use the costs in this section.
 
 ## 6. Dispatch
 
@@ -467,7 +492,7 @@ Milestone 1 firmware data accesses hit the dedicated region and use `mem` = 1 wh
 
 The 65C02 state uses today's 256-entry table unchanged. The D32 state uses a table compiled from the same definitions with the D32 length rule. At `Hypervisor` the active table is the D64 table even when the stored `MODE` is not 0.
 
-An invalid opcode is opcode 48–63. An invalid opcode is form 3. An invalid opcode is a form the opcode does not list. An invalid opcode is a nonzero unused register field. An invalid opcode is a reserved system-register id. An invalid opcode is a failed `WRSYS` check at `Hypervisor`. An invalid opcode is an odd branch displacement. An invalid opcode is `MOVI64` when the decoding mode is D32. At `Hypervisor`, the invalid-opcode path sets `FSC` = 2 (`InvalidOpcode`), `FAR` = faulting `PC`, and takes the firmware Fault vector. `PC` of the faulting instruction is the stacked `PC`. At D64 `Kernel` and at D64 `User`, an invalid opcode follows the guest invalid-instruction path in §4.
+An invalid opcode is opcode 53–63. An invalid opcode is form 3 on an opcode that does not list form 3. An invalid opcode is a form-3 index unit whose bits 15:6 are not 0. An invalid opcode is a `MOVE` or `FILL` payload with any bit set outside the `Rc` register number. An invalid opcode is a form the opcode does not list. An invalid opcode is a nonzero unused register field. An invalid opcode is a reserved system-register id, including id 1. An invalid opcode is a failed `WRSYS` check at `Hypervisor`. An invalid opcode is an odd branch displacement. An invalid opcode is an odd form-2 branch target. An invalid opcode is `MOVI64` when the decoding mode is D32. At `Hypervisor`, the invalid-opcode path sets `FSC` = 2 (`InvalidOpcode`), `FAR` = faulting `PC`, and takes the firmware Fault vector. `PC` of the faulting instruction is the stacked `PC`. At D64 `Kernel` and at D64 `User`, an invalid opcode follows the guest invalid-instruction path in §4.
 
 A reserved encoding is an invalid opcode. There is no separate reserved-instruction trap.
 
@@ -492,20 +517,55 @@ Mnemonics are the §3 names, case-insensitive. Operands are comma-separated.
 | Operand | Syntax | Example |
 | --- | --- | --- |
 | General register | `R0`–`R15` | `MOV R1, R2` |
+| Register alias | `A`, `X`, `Y`, `D`, `SP` | `LD8 A, [D+$12]` |
 | Immediate | `#` expression | `MOVI32 R0, #$1000` |
-| System register | `P`, `SP`, `SR`, `PTBR`, `ASID`, `VBAR`, `FAR`, `FSC`, `MODE` | `RDSYS R0, VBAR` |
+| System register | `P`, `SR`, `PTBR`, `ASID`, `VBAR`, `FAR`, `FSC`, `MODE` | `RDSYS R0, VBAR` |
 | Memory, register | `[Rs]` | `LD64 R1, [R2]` |
 | Memory, displacement | `[Rs+disp]` | `ST32 R1, [R2+$10]` |
 | Memory, displacement | `[Rs-disp]` | `ST32 R1, [R2-$10]` |
 | Memory, absolute | `[address]` | `LD8 R0, [$000C0000]` |
+| Memory, indexed | `[Rs+Ri]` | `LD8 A, [D+X]` |
+| Memory, scaled index | `[Rs+Ri*s]` | `JMP [R5+X*8]` |
+| Memory, scaled index and displacement | `[Rs+Ri*s+disp]` | `LD8 A, [D+X+$12]` |
+| Memory, scaled index and negative displacement | `[Rs+Ri*s-disp]` | `LD8 A, [D+X-$12]` |
+| `LEA` PC-relative | `label` | `LEA R4, TABLE` |
+| `LEA` PC-relative | `[PC+disp]` | `LEA R4, [PC+16]` |
 | Branch target | label | `BNE LOOP` |
 | Branch target | `*` expression | `BNE *+8` |
+| Branch target | absolute address | `BNE $00001000` |
 | Jump target | `Rs` | `JMP R3` |
-| Jump target | absolute address | `JMP [$00001000]` |
+| Jump target | absolute address | `JMP $00001000` |
+| Jump target | label | `JMP LOOP` |
+| Jump target | memory | `JMP [R5]` |
 | Call target | `Rs` | `CALL R3` |
-| Call target | absolute address | `CALL [$00001000]` |
+| Call target | absolute address | `CALL $00001000` |
+| Call target | label | `CALL LOOP` |
+| Call target | memory | `CALL [R5]` |
+| Block move | `[Rd], [Rs], Rc` | `MOVE [R4], [R5], R6` |
+| Block fill | `[Rd], Rs, Rc` | `FILL [R4], R5, R6` |
 
 `HCALL`, `RET`, `RETX`, `EI`, `DI`, `IRET`, `HALT`, `NOP` take no operands.
+
+The assembler and this spec accept these fixed aliases. An alias is a name only. It has no width and no behavior of its own. Any register can be a base or an index. D64 and D32 both accept the aliases. The disassembler prints `R0`–`R14` and `SP`.
+
+| Alias | Register |
+| --- | --- |
+| `A` | `R0` |
+| `X` | `R1` |
+| `Y` | `R2` |
+| `D` | `R3` |
+| `SP` | `R15` |
+
+65xx-familiar code uses those aliases:
+
+```assembly
+LD8 A, [D+$12]      ; LDA dp
+LD8 A, [D+X+$12]    ; LDA dp,X
+LD8 A, [R4+Y]       ; LDA (dp),Y with the pointer in R4
+JMP [R5+X*8]        ; JMP (abs,X)
+```
+
+The assembler emits op 48 for a bracketed `JMP` operand and op 49 for a bracketed `CALL` operand. The assembler emits `LEA` form 2 for `LEA Rd, label`. `MOVE` and `FILL` take `Rc` as a register name. The assembler encodes that register number in the payload.
 
 ### Directives
 
@@ -514,39 +574,43 @@ The assembler implements `.ORG`, `.BYTE` / `.DB`, `.WORD` / `.DW`, `.LONG`, `.QU
 ### Deviations from PocketASM
 
 - Mnemonics are longer than three letters.
-- Registers are `R0`–`R15` and the named system registers. There is no accumulator-only form.
+- Registers are `R0`–`R15` and the named system registers. There is no accumulator-only form. The aliases `A`, `X`, `Y`, `D` and `SP` name `R0`, `R1`, `R2`, `R3` and `R15`.
 - Immediates of 32 and 64 bits are required.
-- Memory syntax uses brackets. 65C02 addressing-mode spellings are not D64 syntax.
+- Memory syntax uses brackets. Brackets always mean a memory access. Direct jumps and calls are written without brackets. 65C02 addressing-mode spellings are not D64 syntax.
 - `.QUAD` is added for 64-bit data.
 - `.CPU "D64"` selects this instruction set.
 - Macros, conditional assembly, linker directives and 65C02 opcodes are outside the minimal firmware assembler (#1164). They stay PocketASM features for #439.
+- Scaled indexed addressing, `LEA`, memory-indirect jumps and calls, `MOVE` and `FILL` are D64 syntax with no PocketASM equivalent.
 
 ### Decisions
 
 - Assembly syntax is PocketASM line structure, literals, comments, labels and the directives listed above, with the D64 operand syntax in this section.
-- The deviations are the seven items listed above.
+- The deviations are the eight items listed above.
+- The aliases are `A` = `R0`, `X` = `R1`, `Y` = `R2`, `D` = `R3`, and `SP` = `R15`.
 
 ## 8. Implementation stories
 
 Existing stories, in dependency order:
 
-1. [#1164](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1164) Minimal firmware assembler, targeting the encodings in this spec.
-2. [#1170](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1170) `CpuD64` with its D64 state and a 65C02 state, implementing every §3 row, the decoding-mode rule, and the cycle rules in §5.
+1. [#1164](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1164) Minimal firmware assembler, targeting the encodings in this spec, including the register aliases, form 3, `LEA`, and memory-indirect operands.
+2. [#1170](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1170) `CpuD64` with its D64 state and a 65C02 state, implementing the original §3 rows, `SP` = `R15`, the decoding-mode rule, and the cycle rules in §5.
 3. [#1171](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1171) D64 host loads and boots firmware in D64 mode.
 
 Extra stories, sized M, in dependency order. This task does not file them.
 
-4. **M.** Implement the firmware `HCALL` dispatcher and hypervisor services 10–12, including `ReportReady`, `ReadEvent`, `SetGrants`, `SetSignal`, `ReportNotice`, partition-memory copy, guest-state records and exit-frame reads. Depends on #1170. Blocks #1171, because boot reports ready through `HCALL`.
-5. **M.** Implement firmware vector entry, `IRET`, `RETX` frame pop, `HALT` wake through the Timer and HostService vectors, nested event-context save and restore, and `EI`/`DI`. Depends on #1170. Blocks #1171.
+4. **M.** D64 indexed addressing, LEA, indirect jumps, MOVE/FILL. Implements form 3, `LEA`, memory-indirect `JMP` and `CALL`, absolute branches, `MOVE`, and `FILL`. Depends on #1170.
+5. **M.** Implement the firmware `HCALL` dispatcher and hypervisor services 10–12, including `ReportReady`, `ReadEvent`, `SetGrants`, `SetSignal`, `ReportNotice`, partition-memory copy, guest-state records and exit-frame reads. Depends on #1170. Blocks #1171, because boot reports ready through `HCALL`.
+6. **M.** Implement firmware vector entry, `IRET`, `RETX` frame pop, `HALT` wake through the Timer and HostService vectors, nested event-context save and restore, and `EI`/`DI`. Depends on #1170. Blocks #1171.
 
 #1172 remains the Milestone 1C story that runs Pocket2e as a 65C02 partition. `ENTERG` and `RETX` land in #1170 as instruction handlers and are exercised by #1172. #1172 also carries D64 guest `PartitionFault` exits for invalid guest instructions.
 
 ### Decisions
 
-- Implementation maps onto #1164, #1170 and #1171, plus the two M-sized stories above, in that dependency order.
+- Implementation maps onto #1164, #1170 and #1171, plus the three M-sized stories above, in that dependency order.
 
 ## Rules
 
 - Use project-native identifiers (PocketCore, D64, D32, Pocket2e, PocketGS). Apple and other trademark names appear only in description text, to indicate compatibility.
 - Never ship third-party ROMs and disk images. The project's own ROMs and firmware, such as `pocket2-charset.rom`, `boot.rom` and the D64 hypervisor firmware, ship with the product.
-- This spec does not change [`PocketCore D64 Host Architecture.md`](PocketCore%20D64%20Host%20Architecture.md).
+- This spec changes [`PocketCore D64 Host Architecture.md`](PocketCore%20D64%20Host%20Architecture.md) only in the §3 `SP` row, which names `SP` as the alias of `R15`.
+- This spec adds one decision sentence to [`specs/architecture/protected-65816.md`](../architecture/protected-65816.md).
