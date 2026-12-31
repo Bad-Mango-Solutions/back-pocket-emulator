@@ -123,6 +123,16 @@ internal sealed class TcpSerialSessionManager
     public ManualResetEventSlim ReadPauseSignal => receiveBackpressure.ReadPauseSignal;
 
     /// <summary>
+    /// Gets or sets the test signal raised when a reader is about to call <c>PeerClosed</c>.
+    /// </summary>
+    internal ManualResetEventSlim? TestReachedBeforePeerClosed { get; set; }
+
+    /// <summary>
+    /// Gets or sets the test hold released after a reader has reached the <c>PeerClosed</c> seam.
+    /// </summary>
+    internal ManualResetEventSlim? TestHoldBeforePeerClosed { get; set; }
+
+    /// <summary>
     /// Subscribes to card receive backpressure and wakes session workers when space opens.
     /// </summary>
     /// <param name="host">The card host.</param>
@@ -161,7 +171,11 @@ internal sealed class TcpSerialSessionManager
                 cancellation,
                 observeIncomingBreak,
                 stripNullAfterCr,
-                stripLfAfterCr);
+                stripLfAfterCr)
+            {
+                TestReachedBeforePeerClosed = TestReachedBeforePeerClosed,
+                TestHoldBeforePeerClosed = TestHoldBeforePeerClosed,
+            };
             session = created;
             sessionUpPosted = false;
             deferredSessionDisconnect = false;

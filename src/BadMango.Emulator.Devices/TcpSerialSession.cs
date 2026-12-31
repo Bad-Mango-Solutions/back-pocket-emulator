@@ -95,6 +95,16 @@ internal sealed class TcpSerialSession
     public PocketSerialCrFilter CrFilter { get; }
 
     /// <summary>
+    /// Gets or sets the test signal raised when the read loop is about to call <c>PeerClosed</c>.
+    /// </summary>
+    internal ManualResetEventSlim? TestReachedBeforePeerClosed { get; set; }
+
+    /// <summary>
+    /// Gets or sets the test hold released after the reader has reached the <c>PeerClosed</c> seam.
+    /// </summary>
+    internal ManualResetEventSlim? TestHoldBeforePeerClosed { get; set; }
+
+    /// <summary>
     /// Reads the socket until the session ends.
     /// </summary>
     public void ReadLoop()
@@ -396,6 +406,9 @@ internal sealed class TcpSerialSession
             {
                 return false;
             }
+
+            TestReachedBeforePeerClosed?.Set();
+            TestHoldBeforePeerClosed?.Wait();
 
             if (TcpSerialSessionHelpers.PeerClosed(Client))
             {

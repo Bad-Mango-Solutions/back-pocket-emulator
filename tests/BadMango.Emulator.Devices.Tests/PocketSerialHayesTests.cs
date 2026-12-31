@@ -29,6 +29,7 @@ public sealed class PocketSerialHayesTests
     private readonly StringBuilder pendingGuest = new();
     private PocketSerialLiveCard? live;
     private bool commandEchoEnabled = true;
+    private bool commandVerbose = true;
 
     /// <summary>
     /// Verifies the built-in factory creates a <c>hayes</c> transport.
@@ -862,6 +863,7 @@ public sealed class PocketSerialHayesTests
     {
         pendingGuest.Clear();
         commandEchoEnabled = true;
+        commandVerbose = true;
         live = PocketSerialLiveCard.Start(config);
         live.Card.Acia.WriteCommand(command, sideEffectFree: false);
         live.Context.Pump();
@@ -979,6 +981,22 @@ public sealed class PocketSerialHayesTests
             drainEcho,
             () => DrainOneEcho(card));
         PocketSerialTestHelpers.UpdateCommandEcho(command, ref commandEchoEnabled);
+        UpdateCommandVerbose(command);
+    }
+
+    private void UpdateCommandVerbose(string command)
+    {
+        if (command.Contains("ATV0", StringComparison.OrdinalIgnoreCase))
+        {
+            commandVerbose = false;
+        }
+
+        if (command.Contains("ATV1", StringComparison.OrdinalIgnoreCase)
+            || command.Equals("ATZ", StringComparison.OrdinalIgnoreCase)
+            || command.Equals("ATZ0", StringComparison.OrdinalIgnoreCase))
+        {
+            commandVerbose = true;
+        }
     }
 
     private void DrainOneEcho(PocketSerialCard card)
@@ -995,27 +1013,19 @@ public sealed class PocketSerialHayesTests
     {
         var builder = new StringBuilder(pendingGuest.ToString());
         pendingGuest.Clear();
-        if (PocketSerialTestHelpers.HayesResultComplete(builder.ToString(), token, PocketSerialTestHelpers.ReceiveIdle(card)))
+        bool numeric = !commandVerbose;
+        if (!PocketSerialTestHelpers.HayesResultComplete(builder.ToString(), token, numeric))
         {
-            return builder.ToString();
+            PocketSerialLiveCard.WaitUntil(
+                () =>
+                {
+                    DrainGuest(card, builder);
+                    return PocketSerialTestHelpers.HayesResultComplete(builder.ToString(), token, numeric);
+                },
+                live!);
         }
 
-        PocketSerialLiveCard.WaitUntil(
-            () =>
-            {
-                DrainGuest(card, builder);
-                bool idle = PocketSerialTestHelpers.ReceiveIdle(card);
-                return PocketSerialTestHelpers.HayesResultComplete(builder.ToString(), token, idle);
-            },
-            live!);
-        string received = builder.ToString();
-        int end = PocketSerialTestHelpers.HayesResultEnd(received, token);
-        if (end < received.Length)
-        {
-            pendingGuest.Append(received[end..]);
-        }
-
-        return received;
+        return PocketSerialTestHelpers.SplitHayesResult(builder.ToString(), token, pendingGuest);
     }
 
     private string ReadAvailableGuestText(PocketSerialCard card)
@@ -1186,7 +1196,7 @@ public sealed class PocketSerialHayesTests
                         return PocketSerialTestHelpers.HayesResultComplete(
                             builder.ToString(),
                             token,
-                            PocketSerialTestHelpers.ReceiveIdle(Card));
+                            numeric: false);
                     },
                     Context);
                 return builder.ToString();

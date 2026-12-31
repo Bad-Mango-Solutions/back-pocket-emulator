@@ -49,6 +49,7 @@ internal static class TcpSerialSessionHelpers
     /// <returns><see langword="true"/> when the peer is closed.</returns>
     public static bool PeerClosed(TcpClient client)
     {
+        ArgumentNullException.ThrowIfNull(client);
         try
         {
             Socket? socket = client.Client;
@@ -61,11 +62,6 @@ internal static class TcpSerialSessionHelpers
         }
         catch (ObjectDisposedException)
         {
-            return true;
-        }
-        catch (NullReferenceException)
-        {
-            // Dispose can null Client between the read and Poll.
             return true;
         }
     }

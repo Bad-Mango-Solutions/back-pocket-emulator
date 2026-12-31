@@ -6,6 +6,7 @@ namespace BadMango.Emulator.Devices.Tests;
 
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
@@ -79,9 +80,9 @@ internal static class PocketSerialTestHelpers
     /// </summary>
     /// <param name="text">The guest text received so far.</param>
     /// <param name="token">The result token to find.</param>
-    /// <param name="receiveIdle">Whether the receive FIFO, shifter, and holding register are empty.</param>
+    /// <param name="numeric">Whether the modem is in numeric result mode.</param>
     /// <returns><see langword="true"/> when the result line is complete.</returns>
-    public static bool HayesResultComplete(string text, string token, bool receiveIdle)
+    public static bool HayesResultComplete(string text, string token, bool numeric)
     {
         int index = text.IndexOf(token, StringComparison.Ordinal);
         if (index < 0)
@@ -95,12 +96,27 @@ internal static class PocketSerialTestHelpers
             return false;
         }
 
-        if (cr + 1 < text.Length && text[cr + 1] == '\n')
+        return numeric || (cr + 1 < text.Length && text[cr + 1] == '\n');
+    }
+
+    /// <summary>
+    /// Returns the requested Hayes result through its terminator and stores any suffix in <paramref name="pending"/>.
+    /// </summary>
+    /// <param name="text">The guest text received so far.</param>
+    /// <param name="token">The result token.</param>
+    /// <param name="pending">The buffer that keeps unread suffix bytes.</param>
+    /// <returns>The result text through its terminator.</returns>
+    public static string SplitHayesResult(string text, string token, StringBuilder pending)
+    {
+        ArgumentNullException.ThrowIfNull(pending);
+        int end = HayesResultEnd(text, token);
+        pending.Clear();
+        if (end < text.Length)
         {
-            return true;
+            pending.Append(text[end..]);
         }
 
-        return receiveIdle;
+        return text[..end];
     }
 
     /// <summary>

@@ -57,19 +57,32 @@ public sealed class TcpSerialSessionHelpersTests
             "pocketserial-test-write",
             sessionInitiatedNotifyDisconnect: true);
         manager.Lifetime = lifetime;
+        using var reached = new ManualResetEventSlim(false);
+        using var hold = new ManualResetEventSlim(false);
+        manager.TestReachedBeforePeerClosed = reached;
+        manager.TestHoldBeforePeerClosed = hold;
         manager.BeginSession(accepted);
 
         TcpSerialSession session = manager.Session
             ?? throw new InvalidOperationException("The session did not start.");
-        Assert.That(manager.ReadPauseSignal.Wait(TimeSpan.FromSeconds(5)), Is.True);
+        Assert.That(reached.Wait(TimeSpan.FromSeconds(5)), Is.True);
 
-        var closer = new Thread(() => manager.CloseSession(session, notifyDisconnect: true, reason: "test-close"))
+        try
         {
-            IsBackground = true,
-            Name = "pocketserial-test-close",
-        };
-        closer.Start();
-        Assert.That(closer.Join(TimeSpan.FromSeconds(5)), Is.True);
+            var closer = new Thread(() => manager.CloseSession(session, notifyDisconnect: true, reason: "test-close"))
+            {
+                IsBackground = true,
+                Name = "pocketserial-test-close",
+            };
+            closer.Start();
+            Assert.That(closer.Join(TimeSpan.FromSeconds(5)), Is.True);
+            Assert.That(accepted.Client, Is.Null);
+        }
+        finally
+        {
+            hold.Set();
+        }
+
         Assert.That(session.ReadThread, Is.Not.Null);
         Assert.That(session.ReadThread!.Join(TimeSpan.FromSeconds(5)), Is.True);
         Assert.That(manager.Session, Is.Null);
