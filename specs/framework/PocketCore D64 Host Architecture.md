@@ -176,7 +176,7 @@ D64 native mode is the 64-bit mode of the processor. Its architectural state is:
 | --- | --- | --- |
 | `R0`–`R15` | 64-bit | General registers. |
 | `PC` | 64-bit | Program counter. |
-| `SP` | 64-bit | Stack pointer. |
+| `SP` | 64-bit | Alias of `R15`. |
 | `P` | 16-bit | Status flags. |
 | `SR` | 16-bit | Privilege in bits 1:0; other bits reserved and read as zero. |
 | `PTBR` | 64-bit | Root of the architectural translation tree. |
