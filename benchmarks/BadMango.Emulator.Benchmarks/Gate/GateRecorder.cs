@@ -29,6 +29,7 @@ internal static class GateRecorder
     public static void Record(string outputPath)
     {
         GatePreconditions.EnsureCanRecord(outputPath);
+        GateEnvironment environment = GateEnvironmentCapture.Capture();
 
         Assembly assembly = typeof(GateRecorder).Assembly;
         IReadOnlyList<Type> types = GateCatalog.DiscoverTypes(assembly);
@@ -55,7 +56,7 @@ internal static class GateRecorder
             Profile = GateConstants.Profile,
             RecordedAtUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
             Commit = GateGit.Run(Environment.CurrentDirectory, "rev-parse HEAD"),
-            Environment = GateEnvironmentCapture.Capture(),
+            Environment = environment,
             Settings = new GateSettings
             {
                 LaunchCount = GateConstants.LaunchCount,
@@ -76,7 +77,8 @@ internal static class GateRecorder
             .WithWarmupCount(GateConstants.WarmupCount)
             .WithIterationCount(GateConstants.MeasuredIterationCount)
             .WithIterationTime(TimeInterval.FromMilliseconds(GateConstants.IterationTimeMs))
-            .WithStrategy(RunStrategy.Throughput);
+            .WithStrategy(RunStrategy.Throughput)
+            .WithAffinity((nint)1);
         ManualConfig config = ManualConfig.Create(DefaultConfig.Instance)
             .AddJob(job)
             .WithArtifactsPath(artifactsPath);
@@ -159,23 +161,18 @@ internal static class GateRecorder
             Directory.CreateDirectory(directory);
         }
 
-        string temporaryPath = fullPath + ".tmp";
+        string temporaryPath = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             string json = JsonSerializer.Serialize(document, GateJson.Options);
             File.WriteAllText(temporaryPath, json);
-            File.Move(temporaryPath, fullPath);
+            File.Move(temporaryPath, fullPath, overwrite: false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             if (File.Exists(temporaryPath))
             {
                 File.Delete(temporaryPath);
-            }
-
-            if (File.Exists(fullPath))
-            {
-                File.Delete(fullPath);
             }
 
             throw;

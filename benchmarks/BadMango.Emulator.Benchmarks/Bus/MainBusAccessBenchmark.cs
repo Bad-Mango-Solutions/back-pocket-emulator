@@ -53,6 +53,25 @@ public class MainBusAccessBenchmark
     public MainBus Bus => bus;
 
     /// <summary>
+    /// Creates the decomposed 8-bit data access used by this benchmark and its tests.
+    /// </summary>
+    /// <param name="address">The virtual address.</param>
+    /// <param name="intent">The data-read or data-write intent.</param>
+    /// <returns>The bus access descriptor.</returns>
+    public static BusAccess CreateAccess(Addr address, AccessIntent intent) =>
+        new(
+            Address: address,
+            Value: 0,
+            WidthBits: 8,
+            Mode: BusAccessMode.Decomposed,
+            EmulationFlag: true,
+            Intent: intent,
+            SourceId: 0,
+            Cycle: 0,
+            Flags: AccessFlags.None,
+            PrivilegeLevel: PrivilegeLevel.User);
+
+    /// <summary>
     /// Builds the bus, maps RAM, initializes the accessed bytes, and prebuilds descriptors.
     /// </summary>
     [GlobalSetup]
@@ -120,17 +139,4 @@ public class MainBusAccessBenchmark
             measured.Write8(in descriptors[i & 255], (byte)i);
         }
     }
-
-    private static BusAccess CreateAccess(Addr address, AccessIntent intent) =>
-        new(
-            Address: address,
-            Value: 0,
-            WidthBits: 8,
-            Mode: BusAccessMode.Decomposed,
-            EmulationFlag: true,
-            Intent: intent,
-            SourceId: 0,
-            Cycle: 0,
-            Flags: AccessFlags.None,
-            PrivilegeLevel: PrivilegeLevel.User);
 }

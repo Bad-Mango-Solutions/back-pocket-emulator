@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Tests;
 
+using BadMango.Emulator.Benchmarks.Bus;
 using BadMango.Emulator.Benchmarks.Cpu;
 using BadMango.Emulator.Bus;
 
@@ -51,21 +52,9 @@ public sealed class TrapCheckBenchmarkTests
         benchmark.DataMiss();
         Assert.That(benchmark.HandlerCalls, Is.EqualTo(0), "after measurement");
 
-        _ = benchmark.Bus.Read8(Access(0xA000, AccessIntent.DataRead));
+        _ = benchmark.Bus.Read8(MainBusAccessBenchmark.CreateAccess(0xA000, AccessIntent.DataRead));
         Assert.That(benchmark.HandlerCalls, Is.EqualTo(1), "read trap");
-        benchmark.Bus.Write8(Access(0x6FF0, AccessIntent.DataWrite), 0x5A);
+        benchmark.Bus.Write8(MainBusAccessBenchmark.CreateAccess(0x6FF0, AccessIntent.DataWrite), 0x5A);
         Assert.That(benchmark.HandlerCalls, Is.EqualTo(2), "write trap");
     }
-
-    private static BusAccess Access(Addr address, AccessIntent intent) =>
-        new(
-            Address: address,
-            Value: 0,
-            WidthBits: 8,
-            Mode: BusAccessMode.Decomposed,
-            EmulationFlag: true,
-            Intent: intent,
-            SourceId: 0,
-            Cycle: 0,
-            Flags: AccessFlags.None);
 }

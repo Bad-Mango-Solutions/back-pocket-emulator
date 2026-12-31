@@ -34,7 +34,7 @@ Recording is rejected before any benchmark starts when:
 - the output file already exists
 - any of these environment variables is set: `DOTNET_TieredCompilation`, `DOTNET_TieredPGO`, `DOTNET_ReadyToRun`, `DOTNET_gcServer`, `DOTNET_GCServer`, and the same names with the `COMPlus_` prefix
 
-The job is fixed: default out-of-process BenchmarkDotNet toolchain, throughput strategy, 1 launch, 6 warmup iterations, 6 measured iterations, 100 ms iteration time, BenchmarkDotNet's normal JIT stage, and default tiered compilation and PGO.
+The job is fixed: default out-of-process BenchmarkDotNet toolchain, throughput strategy, 1 launch, 6 warmup iterations, 6 measured iterations, 100 ms iteration time, BenchmarkDotNet's normal JIT stage, default tiered compilation and PGO, and CPU affinity that pins each benchmark child process to CPU 0.
 
 The recorder runs every benchmark class in `BadMango.Emulator.Benchmarks.Cpu` and `BadMango.Emulator.Benchmarks.Bus`, plus every class marked with `[GateVariant]`. The `Coding/` classes are excluded.
 
@@ -110,7 +110,7 @@ CI builds the benchmark project and runs the correctness tests. CI does not exec
 
 Case IDs are `FullTypeName.Method`, plus `|Name=Value` parameters in declaration order.
 
-The checked-in baseline was recorded at commit `78cc10e1041c8842ab16a24ea20f168501489de1` on a cloud VM (`Intel(R) Xeon(R) Processor`, 4 physical / 4 logical cores, Ubuntu 24.04.5 LTS, .NET 11.0.0, SDK 11.0.100). Josh may want to re-record it on his own hardware. Absolute times are machine-specific; later gates record a fresh reference on the same machine.
+The checked-in baseline is provisional. It was recorded at commit `78cc10e1041c8842ab16a24ea20f168501489de1` on a cloud VM (`Intel(R) Xeon(R) Processor`, 4 physical / 4 logical cores, Ubuntu 24.04.5 LTS, .NET 11.0.0, SDK 11.0.100). The official baseline will be recorded on Josh's Windows PC after this fix, followed by a second `gate record` and `gate compare ... baseline` on that PC. Absolute times are machine-specific; later gates record a fresh reference on the same machine.
 
 | Case | Median (ns) | Mean (ns) | StdDev (ns) | Allocated (B) |
 | --- | ---: | ---: | ---: | ---: |

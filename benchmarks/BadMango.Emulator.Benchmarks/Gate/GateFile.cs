@@ -53,7 +53,7 @@ internal static class GateFile
             throw new InvalidOperationException($"Gate file {path} has an unsupported profile.");
         }
 
-        if (document.Commit.Length != 40)
+        if (!IsFullCommitSha(document.Commit))
         {
             throw new InvalidOperationException($"Gate file {path} is missing a full commit SHA.");
         }
@@ -69,6 +69,11 @@ internal static class GateFile
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (GateCaseResult result in document.Results)
         {
+            if (result is null)
+            {
+                throw new InvalidOperationException($"Gate file {path} has a null case.");
+            }
+
             if (string.IsNullOrEmpty(result.Id) || !ids.Add(result.Id))
             {
                 throw new InvalidOperationException($"Gate file {path} has a missing or duplicate case identifier.");
@@ -114,6 +119,27 @@ internal static class GateFile
         {
             throw new InvalidOperationException($"Gate file {path} is missing an environment value.");
         }
+    }
+
+    private static bool IsFullCommitSha(string? commit)
+    {
+        if (commit is null || commit.Length != 40)
+        {
+            return false;
+        }
+
+        foreach (char character in commit)
+        {
+            bool hex = character is (>= '0' and <= '9')
+                or (>= 'a' and <= 'f')
+                or (>= 'A' and <= 'F');
+            if (!hex)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void RequireTime(double value, string path, string id, string field)

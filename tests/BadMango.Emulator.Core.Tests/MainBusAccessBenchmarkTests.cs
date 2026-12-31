@@ -36,27 +36,28 @@ public sealed class MainBusAccessBenchmarkTests
 
         for (int i = 0; i < 256; i++)
         {
-            byte value = benchmark.Bus.Read8(Access(accessBase + (Addr)i, AccessIntent.DataRead));
+            byte value = benchmark.Bus.Read8(MainBusAccessBenchmark.CreateAccess(accessBase + (Addr)i, AccessIntent.DataRead));
             Assert.That(value, Is.EqualTo((byte)i), $"initialized ${accessBase + (Addr)i:X}");
+        }
+
+        for (int i = 0; i < 256; i++)
+        {
+            benchmark.Bus.Write8(
+                MainBusAccessBenchmark.CreateAccess(accessBase + (Addr)i, AccessIntent.DataWrite),
+                (byte)(i ^ 0xFF));
+        }
+
+        for (int i = 0; i < 256; i++)
+        {
+            byte value = benchmark.Bus.Read8(MainBusAccessBenchmark.CreateAccess(accessBase + (Addr)i, AccessIntent.DataRead));
+            Assert.That(value, Is.EqualTo((byte)(i ^ 0xFF)), $"filled ${accessBase + (Addr)i:X}");
         }
 
         benchmark.Write8();
         for (int i = 0; i < 256; i++)
         {
-            byte value = benchmark.Bus.Read8(Access(accessBase + (Addr)i, AccessIntent.DataRead));
+            byte value = benchmark.Bus.Read8(MainBusAccessBenchmark.CreateAccess(accessBase + (Addr)i, AccessIntent.DataRead));
             Assert.That(value, Is.EqualTo((byte)i), $"written ${accessBase + (Addr)i:X}");
         }
     }
-
-    private static BusAccess Access(Addr address, AccessIntent intent) =>
-        new(
-            Address: address,
-            Value: 0,
-            WidthBits: 8,
-            Mode: BusAccessMode.Decomposed,
-            EmulationFlag: true,
-            Intent: intent,
-            SourceId: 0,
-            Cycle: 0,
-            Flags: AccessFlags.None);
 }

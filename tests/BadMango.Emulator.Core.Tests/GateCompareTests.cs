@@ -6,6 +6,7 @@ namespace BadMango.Emulator.Tests;
 
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 using BadMango.Emulator.Benchmarks;
 using BadMango.Emulator.Benchmarks.Gate;
@@ -193,6 +194,60 @@ public sealed class GateCompareTests
     }
 
     /// <summary>
+    /// A missing allocation field is invalid input.
+    /// </summary>
+    [Test]
+    public void MissingAllocatedBytes_ReturnsTwo()
+    {
+        Assert.That(CompareMutatedCandidate(node => node["results"]![0]!.AsObject().Remove("allocatedBytesPerOperation")), Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// A missing standard-deviation field is invalid input.
+    /// </summary>
+    [Test]
+    public void MissingStddev_ReturnsTwo()
+    {
+        Assert.That(CompareMutatedCandidate(node => node["results"]![0]!.AsObject().Remove("stddevNs")), Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// A missing server-GC field is invalid input.
+    /// </summary>
+    [Test]
+    public void MissingServerGc_ReturnsTwo()
+    {
+        Assert.That(CompareMutatedCandidate(node => node["environment"]!.AsObject().Remove("serverGc")), Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// A null commit is invalid input.
+    /// </summary>
+    [Test]
+    public void NullCommit_ReturnsTwo()
+    {
+        Assert.That(CompareMutatedCandidate(node => node["commit"] = null), Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// A commit that is not 40 hex characters is invalid input.
+    /// </summary>
+    [Test]
+    public void NonHexCommit_ReturnsTwo()
+    {
+        Assert.That(CompareMutatedCandidate(node => node["commit"] = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// A null result entry is invalid input.
+    /// </summary>
+    [Test]
+    public void NullResult_ReturnsTwo()
+    {
+        Assert.That(CompareMutatedCandidate(node => node["results"]![0] = null), Is.EqualTo(2));
+    }
+
+    /// <summary>
     /// Cpu and partition stages reject a reference whose commit is not the expected baseline commit.
     /// </summary>
     [Test]
@@ -241,6 +296,7 @@ public sealed class GateCompareTests
             Profile = "gate-v1",
             RecordedAtUtc = "2026-12-31T00:00:00.0000000Z",
             Commit = commit,
+            Results = [],
             Environment = new GateEnvironment
             {
                 ProcessorName = "test-cpu",
@@ -287,5 +343,17 @@ public sealed class GateCompareTests
         Write(referencePath, reference);
         Write(candidatePath, candidate);
         return GateCli.Run(["gate", "compare", referencePath, candidatePath, stage]);
+    }
+
+    private int CompareMutatedCandidate(Action<JsonObject> mutate)
+    {
+        string referencePath = Path.Join(directory, "reference.json");
+        string candidatePath = Path.Join(directory, "candidate.json");
+        Write(referencePath, CreateOriginal());
+        Write(candidatePath, CreateOriginal(CandidateCommit));
+        JsonObject candidate = JsonNode.Parse(File.ReadAllText(candidatePath))!.AsObject();
+        mutate(candidate);
+        File.WriteAllText(candidatePath, candidate.ToJsonString());
+        return GateCli.Run(["gate", "compare", referencePath, candidatePath, "baseline"]);
     }
 }

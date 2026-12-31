@@ -4,13 +4,14 @@
 
 namespace BadMango.Emulator.Benchmarks.Gate;
 
-using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime;
 using System.Runtime.InteropServices;
 
 using BenchmarkDotNet.Running;
+
+using Microsoft.Win32;
 
 /// <summary>
 /// Captures the machine and runtime values stored in a gate file.
@@ -54,6 +55,78 @@ internal static class GateEnvironmentCapture
 
     private static string ReadProcessorName()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            using RegistryKey? key = Registry.LocalMachine.OpenSubKey(
+                @"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+            string? name = key?.GetValue("ProcessorNameString") as string;
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                return name.Trim();
+            }
+
+            throw new InvalidOperationException("The processor name could not be read.");
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            string name = GateProcess.Run(
+                "sysctl",
+                "-n machdep.cpu.brand_string",
+                Environment.CurrentDirectory).Trim();
+            if (name.Length == 0)
+            {
+                throw new InvalidOperationException("The processor name could not be read.");
+            }
+
+            return name;
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            return ReadLinuxProcessorName();
+        }
+
+        throw new InvalidOperationException("The processor name could not be read on this platform.");
+    }
+
+    private static int ReadPhysicalCoreCount()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            string output = GateProcess.Run(
+                "powershell",
+                "-NoProfile -Command \"(Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfCores -Sum).Sum\"",
+                Environment.CurrentDirectory).Trim();
+            if (!int.TryParse(output, NumberStyles.Integer, CultureInfo.InvariantCulture, out int cores) || cores <= 0)
+            {
+                throw new InvalidOperationException("The physical core count could not be read.");
+            }
+
+            return cores;
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            string output = GateProcess.Run("sysctl", "-n hw.physicalcpu", Environment.CurrentDirectory).Trim();
+            if (!int.TryParse(output, NumberStyles.Integer, CultureInfo.InvariantCulture, out int cores) || cores <= 0)
+            {
+                throw new InvalidOperationException("The physical core count could not be read.");
+            }
+
+            return cores;
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            return ReadLinuxPhysicalCoreCount();
+        }
+
+        throw new InvalidOperationException("The physical core count could not be read on this platform.");
+    }
+
+    private static string ReadLinuxProcessorName()
+    {
         if (File.Exists("/proc/cpuinfo"))
         {
             foreach (string line in File.ReadLines("/proc/cpuinfo"))
@@ -69,16 +142,10 @@ internal static class GateEnvironmentCapture
             }
         }
 
-        string? identifier = Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER");
-        if (!string.IsNullOrWhiteSpace(identifier))
-        {
-            return identifier;
-        }
-
         throw new InvalidOperationException("The processor name could not be read.");
     }
 
-    private static int ReadPhysicalCoreCount()
+    private static int ReadLinuxPhysicalCoreCount()
     {
         if (File.Exists("/proc/cpuinfo"))
         {
@@ -125,19 +192,8 @@ internal static class GateEnvironmentCapture
 
     private static string ReadSdkVersion()
     {
-        var start = new ProcessStartInfo
-        {
-            FileName = "dotnet",
-            Arguments = "--version",
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        using Process process = Process.Start(start)
-            ?? throw new InvalidOperationException("dotnet --version could not be started.");
-        string output = process.StandardOutput.ReadToEnd().Trim();
-        process.WaitForExit();
-        if (process.ExitCode != 0 || output.Length == 0)
+        string output = GateProcess.Run("dotnet", "--version", Environment.CurrentDirectory).Trim();
+        if (output.Length == 0)
         {
             throw new InvalidOperationException("dotnet --version failed.");
         }

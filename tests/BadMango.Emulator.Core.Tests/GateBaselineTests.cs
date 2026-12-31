@@ -34,9 +34,10 @@ public sealed class GateBaselineTests
         Assert.That(document.Profile, Is.EqualTo("gate-v1"));
         Assert.That(document.Commit, Has.Length.EqualTo(40));
         Assert.That(document.Results.Select(result => result.Id), Is.EqualTo(expected));
-        Assert.That(
-            document.Results,
-            Has.All.Matches<GateCaseResult>(result => result is not null && result.AllocatedBytesPerOperation == 0));
+        foreach (GateCaseResult result in document.Results)
+        {
+            Assert.That(result.AllocatedBytesPerOperation, Is.Zero, result.Id);
+        }
     }
 
     private static string FindRepositoryRoot()
