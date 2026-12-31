@@ -5,10 +5,10 @@ This spec sets the boundary between the services the outermost C# host provides 
 It applies three decisions from [#1157](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1157) and [`PocketCore D64 Host Architecture.md`](PocketCore%20D64%20Host%20Architecture.md) and does not reopen them:
 
 - Decision 4: 65xx guests run as hardware execution modes of the D64. The C# core executes the guest directly, and only privileged events exit to the D64 hypervisor.
-- Decision 16: the firmware owns trap and host-call policy. The C# runtime carries traps out on the guest's fast path (`TrapRegistry` handlers, [#869](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/869) `H.CALL`, [#1159](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1159) services). Only privileged events take a full exit to the firmware.
+- Decision 16: the firmware owns trap and host-call policy. The C# runtime carries traps out on the guest's fast path (`TrapRegistry` handlers, [#869](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/869) `VMCALL`, [#1159](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1159) services). Only privileged events take a full exit to the firmware.
 - Decision 17: one host thread per running partition. Firmware exits run on that thread, and a separate firmware timer thread runs on the root timebase.
 
-[#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870) owns the guest-facing `$42 $42` encoding and detection. This spec owns the host-side service catalog that `H.CALL` selectors, ROM traps, and firmware services resolve to. It does not redefine the guest encoding.
+[#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870) owns the guest-facing `$42 $42` encoding and detection. This spec owns the host-side service catalog that `VMCALL` selectors, ROM traps, and firmware services resolve to. It does not redefine the guest encoding.
 
 The current trap registry is described in [`specs/architecture/rom-traps.md`](../architecture/rom-traps.md). The emulator host/client contract is [`specs/architecture/host-api.md`](../architecture/host-api.md). Those pages stay the source for the mechanisms they already document.
 
@@ -33,7 +33,7 @@ Each row is one place where the host does work for a guest today. Rows that name
 | ProDOS file-load tracker | [`ProDosFileLoadTracker.cs`](../../src/BadMango.Emulator.Devices/GuestOs/ProDosFileLoadTracker.cs) | Call trap | A one-shot observe-only trap on the instruction after an MLI file call. The guest instruction still runs. |
 | Boot-load tracker and OS call log | [`BootLoadTracker.cs`](../../src/BadMango.Emulator.Devices/GuestOs/BootLoadTracker.cs), [`OsCallLog.cs`](../../src/BadMango.Emulator.Devices/GuestOs/OsCallLog.cs) | Debugger read | Merged: both subscribe to the boot monitor and peek guest memory. They register no trap of their own. |
 | Boot scan policy | [`BootScanTrapController.cs`](../../src/BadMango.Emulator.Core/BootScanTrapController.cs) | Call trap | `$FABA` SLOOP picks the next boot target and redirects to `$Cn00`. `$Cn14` applies a pending block unit. |
-| `$42` WDM dispatch | [`Instructions.cs`](../../src/BadMango.Emulator.Core/Cpu/Instructions.cs) | `DispatchWdm` | Opcode `$42` is a 2-byte, 2-cycle NOP. `H.CALL` is not installed. |
+| `$42` WDM dispatch | [`Instructions.cs`](../../src/BadMango.Emulator.Core/Cpu/Instructions.cs) | `DispatchWdm` | Opcode `$42` is a 2-byte, 2-cycle NOP. `VMCALL` is not installed. |
 | Disk mount, eject, and write-protect | [`InProcessHostSession.Disks.cs`](../../src/BadMango.Emulator.Host/InProcessHostSession.Disks.cs), [`IMachineIoSession.cs`](../../src/BadMango.Emulator.Debug.Infrastructure/IMachineIoSession.cs) | Host-session API | Merged: both surfaces open, flush, and release the same drive images. The guest sees media present, write-protect, and disk-switched status on the next access. |
 | Video device and soft switches | [`VideoDevice.cs`](../../src/BadMango.Emulator.Devices/VideoDevice.cs) | Device model | `$C050`–`$C057` and the scanner. The guest sees text and graphics memory and the current mode. |
 | Video frames to the host | [`IHostPresentation.cs`](../../src/BadMango.Emulator.Host.Contracts/Presentation/IHostPresentation.cs), [`VideoPipelineBuilderExtensions.cs`](../../src/BadMango.Emulator.Rendering/VideoPipelineBuilderExtensions.cs) | Host-session API | The host publishes frames. The guest sees the scanner result in its own memory. |
@@ -119,25 +119,27 @@ No current row needs cross-partition arbitration or privileged state. A Pocket2e
 
 ## 4. Host service catalog
 
-Each C# host service lists its operations, the thread it runs on, how a blocking operation completes, its error model, the capability the firmware grants, and how `H.CALL` and ROM traps resolve to it.
+Each C# host service lists its operations, the thread it runs on, how a blocking operation completes, its error model, the capability the firmware grants, and how `VMCALL` and ROM traps resolve to it.
 
-`H.CALL IDENT` is `$42 $42 $EA` ([#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870)). It resolves to `Capabilities.Query`. Every other catalog operation is reached by one `H.CALL` selector after `IDENT` reports the host. [#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870) owns those selector bytes. This catalog names the operations those selectors resolve to. A denied call returns carry set and a documented error code, and it has no side effects.
+`VMCALL IDENT` is `$42 $42 $EA` ([#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870)). It resolves to `Capabilities.Query`. Every other catalog operation is reached by one `VMCALL` selector after `IDENT` reports the host. [#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870) owns those selector bytes. This catalog names the operations those selectors resolve to. A denied call returns carry set and a documented error code, and it has no side effects.
+
+`VMCALL` was formerly `H.CALL`.
 
 All catalog operations run on the partition thread (decision 17). A blocking host operation completes synchronously on that thread. Completion is the return of the call. The firmware timer thread does not run catalog operations.
 
-Guest-facing errors use the ProDOS form: carry set and a code in A on failure, carry clear on success. `H.CALL IDENT` is the exception to success clearing carry: a successful detection sets carry, and on real hardware and with the gateway off, carry stays clear ([#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870)). Host-session errors stay the exceptions and receipts those APIs already return.
+Guest-facing errors use the ProDOS form: carry set and a code in A on failure, carry clear on success. `VMCALL IDENT` is the exception to success clearing carry: a successful detection sets carry, and on real hardware and with the gateway off, carry stays clear ([#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870)). Host-session errors stay the exceptions and receipts those APIs already return.
 
 | Service | Operations, arguments, results | Capability | Resolution |
 | --- | --- | --- | --- |
-| Block storage | `ReadBlock(unit, block, buffer)`, `WriteBlock(unit, block, buffer)`, `Status(unit)`. Results are a status code and, for a read, 512 bytes in guest memory. Sector operations are `ReadSector(unit, track, sector, buffer)` and `WriteSector(unit, track, sector, buffer)`. `sector` is the DOS 3.3 logical sector, and the service maps it to the physical sector with DOS 3.3 skew. `buffer` is 256 bytes in guest memory. The result is the RWTS status: `$00` OK, `$10` write-protected, `$20` volume mismatch, `$40` I/O error and bad track/sector. | `block.read`, `block.write` | `$Cn80` ProDOS and `$Cn83` SmartPort traps resolve to the block operations. DrivePort RWTS READ and WRITE resolve to the sector operations, under the `block.read` and `block.write` grants, when a sector image is mounted. An `H.CALL` block selector resolves here. |
-| Clock | `Now()` returns the configured host, frozen, or offset time. | `clock.read` | `$BF06` `DATETIME` and PocketWatch `$Cn08`/`$Cn0B` resolve here. An `H.CALL` clock selector resolves here. |
-| Serial | `ReadByte()`, `WriteByte(value)`, `Status()`. Results are a byte, a ready flag, and a status code. | `serial.read`, `serial.write` | PocketSerial Pascal READ, WRITE, and STATUS resolve here. The 6551 register model stays device emulation and feeds the same carriage. An `H.CALL` serial selector resolves here. |
+| Block storage | `ReadBlock(unit, block, buffer)`, `WriteBlock(unit, block, buffer)`, `Status(unit)`. Results are a status code and, for a read, 512 bytes in guest memory. Sector operations are `ReadSector(unit, track, sector, buffer)` and `WriteSector(unit, track, sector, buffer)`. `sector` is the DOS 3.3 logical sector, and the service maps it to the physical sector with DOS 3.3 skew. `buffer` is 256 bytes in guest memory. The result is the RWTS status: `$00` OK, `$10` write-protected, `$20` volume mismatch, `$40` I/O error and bad track/sector. | `block.read`, `block.write` | `$Cn80` ProDOS and `$Cn83` SmartPort traps resolve to the block operations. DrivePort RWTS READ and WRITE resolve to the sector operations, under the `block.read` and `block.write` grants, when a sector image is mounted. An `VMCALL` block selector resolves here. |
+| Clock | `Now()` returns the configured host, frozen, or offset time. | `clock.read` | `$BF06` `DATETIME` and PocketWatch `$Cn08`/`$Cn0B` resolve here. An `VMCALL` clock selector resolves here. |
+| Serial | `ReadByte()`, `WriteByte(value)`, `Status()`. Results are a byte, a ready flag, and a status code. | `serial.read`, `serial.write` | PocketSerial Pascal READ, WRITE, and STATUS resolve here. The 6551 register model stays device emulation and feeds the same carriage. An `VMCALL` serial selector resolves here. |
 | Files and mount | `Mount(slot, unit, path, writeProtect)`, `Eject(slot, unit)`, `Flush(slot, unit)`, `SetWriteProtect(slot, unit, value)`. | `media.mount` | `InProcessHostSession.Disks` and `IMachineIoSession` resolve here. A guest does not mount media through a ROM trap. |
 | Display | `PublishFrame()`, `GetScreenText()`. | `display.present` | The presentation plane and the text snapshot resolve here. Video soft switches stay device emulation. |
 | Audio | `PlayPcm(block)`. | `audio.out` | `IAudioOutput` resolves here. `$C030` stays device emulation. |
 | Input | `KeyDown` and `KeyUp(machineId, HostKey, HostKeyModifiers)`, where `HostKey.None` is rejected. `InjectText` returns `HostTextReceipt(Accepted, Skipped)`. `SetPaddle(machineId, 0–3, 0–255)`. `SetButton(machineId, 0–3, pressed)`. `SetJoystick(machineId, 0–1, x, y)`, with axes from -1 to 1. `IMachineIoSession.TypeKeys` returns `TypeKeysReceipt`. Mouse and capture members are on [`IHostInput.cs`](../../src/BadMango.Emulator.Host.Contracts/Input/IHostInput.cs). | `input.inject` | `IHostInput` and `IMachineIoSession.TypeKeys` resolve here. Keyboard and game-port registers stay device emulation. |
-| Memory | `Copy(source, dest, length)`, `Fill(dest, length, value)`. | `memory.bulk` | No ROM trap resolves here today. A future fast-path trap and an `H.CALL` memory selector resolve here. |
-| Capabilities | `Query()` returns the granted set and a version. | Granted when the gateway is on. Detection and this query need no further grant ([#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870)). | `H.CALL IDENT` resolves here. |
+| Memory | `Copy(source, dest, length)`, `Fill(dest, length, value)`. | `memory.bulk` | No ROM trap resolves here today. A future fast-path trap and an `VMCALL` memory selector resolve here. |
+| Capabilities | `Query()` returns the granted set and a version. | Granted when the gateway is on. Detection and this query need no further grant ([#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870)). | `VMCALL IDENT` resolves here. |
 
 Firmware services 10–12 are not catalog rows. They are defined in [`PocketCore D64 Instruction Set.md`](PocketCore%20D64%20Instruction%20Set.md) §3.1, stay firmware-only, and may run on the calling firmware thread, including the firmware timer thread. Catalog services 1–9 stay on the partition thread.
 
@@ -183,7 +185,7 @@ The order of ranks 4 through 6 is provisional until the MLI dispatcher is measur
 
 What stays cycle-accurate: copy-protected and nibble-timed Disk II reads, IWM soft-switch loops, video scanner timing, speaker toggle timing, and 6551 baud timing. Those paths stay on the device models.
 
-**Service authorization.** An ungranted service is refused. An enabled `H.CALL` returns carry set with the capability-denied code and has no side effects. A mandatory trap handler such as `$Cn80` and `$Cn83` stays installed, because those bytes are `STP` in [`BlockFirmwareImage.cs`](../../src/BadMango.Emulator.Devices/BlockFirmwareImage.cs).
+**Service authorization.** An ungranted service is refused. An enabled `VMCALL` returns carry set with the capability-denied code and has no side effects. A mandatory trap handler such as `$Cn80` and `$Cn83` stays installed, because those bytes are `STP` in [`BlockFirmwareImage.cs`](../../src/BadMango.Emulator.Devices/BlockFirmwareImage.cs).
 
 **Acceleration opt-out.** Withholding a grant applies only to fast paths that replace a guest routine that exists in guest code: RWTS, MLI READ and WRITE, the monitor scroll and clear, and memory move and fill. With the grant withheld, the trap is not installed and the guest routine runs instruction by instruction. Copy-protected media stays on the nibble path, because the RWTS trap falls through when no sector image is mounted.
 
@@ -194,7 +196,7 @@ What stays cycle-accurate: copy-protected and nibble-timed Disk II reads, IWM so
 These stories are the implementation that follows. They are sized M and listed in dependency order. This task does not file them.
 
 1. **M.** Add the host service catalog interfaces for block storage, including `ReadSector` and `WriteSector`, clock, serial, files, display, audio, input, memory, and capabilities.
-2. **M.** Record each partition's trap and `H.CALL` grants as firmware policy, and enforce those grants on the C# fast path.
+2. **M.** Record each partition's trap and `VMCALL` grants as firmware policy, and enforce those grants on the C# fast path.
 3. **M.** Route the existing block, `DATETIME`, PocketWatch, and PocketSerial traps through the catalog on the Direct path.
 4. **M.** Route disk mount, presentation, audio, and input host-session calls through the same catalog.
 5. **M.** Add the text-scroll fast path, with capability opt-out.
@@ -202,6 +204,6 @@ These stories are the implementation that follows. They are sized M and listed i
 7. **M.** Add the hi-res clear fast path, with capability opt-out.
 8. **M.** Add the MLI READ and WRITE fast paths, with capability opt-out.
 9. **M.** Add the text-clear, memory-move, and memory-fill fast paths, with capability opt-out.
-10. **M.** Bind `H.CALL` selectors to the catalog after [#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870) assigns the selector bytes.
+10. **M.** Bind `VMCALL` selectors to the catalog after [#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870) assigns the selector bytes.
 
 **Decision.** The follow-up stories are the ten M-sized items above, in that dependency order, and they stay unfiled in this task.

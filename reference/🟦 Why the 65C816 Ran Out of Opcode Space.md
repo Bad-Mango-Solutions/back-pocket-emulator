@@ -6,7 +6,7 @@ Let’s build this step by step, starting with the opcode space problem you iden
 
 # 🟦 Why the 65C816 Ran Out of Opcode Space
 
-> **Superseded encoding (Josh, 2026-12-07, #920 / #921).** This file is a historical essay in `reference/`. It is not the ISA. The banks below are the original sketch, not assigned opcodes. `$43` is `EOR d,S` and `$44` is `MVP`; neither is a prefix. `$42` is a prefix only when a profile enables it, independent of `CP`; otherwise it is WDM. `$42 $42` is H.CALL. `$42 $43 xx` is only a possible future bank and is unassigned. System instructions live at `$42 $F0`–`$42 $FF`, assigned by [`specs/architecture/protected-65816.md`](../specs/architecture/protected-65816.md). Operand-carrying system instructions are valid only after a successful PFEAT check (`$42 $F0 $EA`), the same trailing-`$EA` idea as H.CALL IDENT (`$42 $42 $EA`). The old names `ENTER_SUPERVISOR`, `EXIT_SUPERVISOR`, `SET_PAGE_TABLE`, and `SET_ASID` are not opcodes.
+> **Superseded encoding (Josh, 2026-12-07, #920 / #921).** This file is a historical essay in `reference/`. It is not the ISA. The banks below are the original sketch, not assigned opcodes. `$43` is `EOR d,S` and `$44` is `MVP`; neither is a prefix. `$42` is a prefix only when a profile enables it, independent of `CP`; otherwise it is WDM. `$42 $42` is VMCALL. `$42 $43 xx` is only a possible future bank and is unassigned. System instructions live at `$42 $F0`–`$42 $FF`, assigned by [`specs/architecture/protected-65816.md`](../specs/architecture/protected-65816.md). Operand-carrying system instructions are valid only after a successful PFEAT check (`$42 $F0 $EA`), the same trailing-`$EA` idea as VMCALL IDENT (`$42 $42 $EA`). The old names `ENTER_SUPERVISOR`, `EXIT_SUPERVISOR`, `SET_PAGE_TABLE`, and `SET_ASID` are not opcodes.
 
 The 6502 and 65C816 both use:
 
@@ -69,12 +69,12 @@ This keeps the 65xx “feel” while giving you enormous room to grow.
 
 ### ⭐ Proposed scheme (original essay, not the ISA):
 
-The bullets are the sketch this essay made. The banner above is the binding correction: there is no top-level `$43` or `$44` bank, and `$42 42` is H.CALL rather than a deeper arithmetic bank.
+The bullets are the sketch this essay made. The banner above is the binding correction: there is no top-level `$43` or `$44` bank, and `$42 42` is VMCALL rather than a deeper arithmetic bank.
 
 - **$00–$FF** → legacy 6502/65C816 opcodes
 - **$42** → “extended instruction prefix” (just an example)
 - **$42 xx** → 256 new opcodes
-- **$42 42 xx** → historical deeper bank; now H.CALL, not a 256-opcode bank
+- **$42 42 xx** → historical deeper bank; now VMCALL, not a 256-opcode bank
 - **$42 43 xx** → possible future bank, unassigned
 - **$43 xx** → historical alternate bank; `$43` is `EOR d,S`
 - **$44 xx** → historical system sketch; `$44` is `MVP`. System instructions are `$42 $F0`–`$42 $FF`
@@ -431,11 +431,11 @@ This would make the 65832 surprisingly competitive for graphics and DSP.
 
 # 🟦 **Tier 6 — historical deep-prefix sketch**
 
-This is where the essay looked for more banks. The binding rule is narrower: `$42 $42` is H.CALL and has no bank under it. `$42 $43 xx` is only a possible future bank and is unassigned. There is no `$43` or `$44` prefix, so the `$43 42` and `$44 42` lines are not banks. System instructions are the `$42 $F0`–`$42 $FF` group, not `42 44 xx`.
+This is where the essay looked for more banks. The binding rule is narrower: `$42 $42` is VMCALL and has no bank under it. `$42 $43 xx` is only a possible future bank and is unassigned. There is no `$43` or `$44` prefix, so the `$43 42` and `$44 42` lines are not banks. System instructions are the `$42 $F0`–`$42 $FF` group, not `42 44 xx`.
 
 The original sketch was:
 
-- `42 42 xx` — was "future arithmetic"; now H.CALL
+- `42 42 xx` — was "future arithmetic"; now VMCALL
 - `42 43 xx` — possible future bank, unassigned
 - `42 44 xx` — was "future system"; the system group is `$42 $F0`–`$42 $FF` instead
 - `43 42 xx` — not a bank; `$43` is `EOR d,S`
@@ -461,12 +461,12 @@ The table below is the original essay. It is not the encoding.
 | $42 43 | future memory                  | 256         |
 | ...    | unlimited expansion            | infinite    |
 
-Binding rows as of 2026-12-07. `$43` and `$44` are removed as banks. `$42 $42` is H.CALL. The system group is added.
+Binding rows as of 2026-12-07. `$43` and `$44` are removed as banks. `$42 $42` is VMCALL. The system group is added.
 
 | Prefix | Meaning | Size |
 | --- | --- | --- |
 | none | 6502 + 65C816 legacy | 256 opcodes |
-| `$42 $42` | H.CALL | selector follows |
+| `$42 $42` | VMCALL | selector follows |
 | `$42 $43 xx` | possible future bank, unassigned | not assigned |
 | `$42 $F0`–`$42 $FF` | system group | 16 codes |
 | `$43` | `EOR d,S`, not a prefix | one opcode |
