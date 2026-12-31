@@ -57,28 +57,99 @@ public sealed class GateCompareTests
     }
 
     /// <summary>
-    /// Exactly five percent slower still passes.
+    /// A first comparison with no time failure is final.
     /// </summary>
     [Test]
-    public void ExactlyFivePercentSlower_Passes()
+    public void FirstComparison_NoFailures_ReturnsZero()
     {
-        GateDocument candidate = CreateOriginal(CandidateCommit);
-        candidate.Results[0].MedianNs = candidate.Results[0].MedianNs * 1.05;
-        GateCompareResult result = CompareBaseline(CreateOriginal(), candidate);
-        Assert.That(result.ExitCode, Is.EqualTo(0));
+        Assert.That(CompareFiles(CreateOriginal(), CreateOriginal(CandidateCommit), "baseline"), Is.EqualTo(0));
     }
 
     /// <summary>
-    /// More than five percent slower is a timing failure.
+    /// A case at exactly 10 percent slower on both runs passes.
     /// </summary>
     [Test]
-    public void MoreThanFivePercentSlower_FailsTiming()
+    public void TenPercentSlowerOnBothRuns_Passes()
+    {
+        GateDocument first = ScaleCase(CreateOriginal(CandidateCommit), 0, 1.10);
+        GateDocument rerun = ScaleCase(CreateOriginal(CandidateCommit), 0, 1.10);
+        Assert.That(CompareRerunFiles(CreateOriginal(), first, CreateOriginal(), rerun), Is.EqualTo(0));
+    }
+
+    /// <summary>
+    /// A case at 10.1 percent slower on both runs fails.
+    /// </summary>
+    [Test]
+    public void TenPointOnePercentSlowerOnBothRuns_Fails()
+    {
+        GateDocument first = ScaleCase(CreateOriginal(CandidateCommit), 0, 1.101);
+        GateDocument rerun = ScaleCase(CreateOriginal(CandidateCommit), 0, 1.101);
+        Assert.That(CompareFiles(CreateOriginal(), first, "baseline"), Is.EqualTo(1));
+        Assert.That(CompareRerunFiles(CreateOriginal(), first, CreateOriginal(), rerun), Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// A case at 25 percent slower on only one run passes the rerun comparison.
+    /// </summary>
+    [Test]
+    public void TwentyFivePercentSlowerOnOneRun_Passes()
+    {
+        GateDocument first = ScaleCase(CreateOriginal(CandidateCommit), 0, 1.25);
+        Assert.That(CompareFiles(CreateOriginal(), first, "baseline"), Is.EqualTo(1));
+        Assert.That(
+            CompareRerunFiles(CreateOriginal(), first, CreateOriginal(), CreateOriginal(CandidateCommit)),
+            Is.EqualTo(0));
+    }
+
+    /// <summary>
+    /// Every case 3.5 percent slower on both runs fails on the geometric mean.
+    /// </summary>
+    [Test]
+    public void EveryCaseThreePointFivePercentOnBothRuns_FailsGeometricMean()
+    {
+        GateDocument first = ScaleAll(CreateOriginal(CandidateCommit), 1.035);
+        GateDocument rerun = ScaleAll(CreateOriginal(CandidateCommit), 1.035);
+        Assert.That(CompareFiles(CreateOriginal(), first, "baseline"), Is.EqualTo(1));
+        Assert.That(CompareRerunFiles(CreateOriginal(), first, CreateOriginal(), rerun), Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// Every case 3.5 percent slower on only one run passes the rerun comparison.
+    /// </summary>
+    [Test]
+    public void EveryCaseThreePointFivePercentOnOneRun_Passes()
+    {
+        GateDocument first = ScaleAll(CreateOriginal(CandidateCommit), 1.035);
+        Assert.That(CompareFiles(CreateOriginal(), first, "baseline"), Is.EqualTo(1));
+        Assert.That(
+            CompareRerunFiles(CreateOriginal(), first, CreateOriginal(), CreateOriginal(CandidateCommit)),
+            Is.EqualTo(0));
+    }
+
+    /// <summary>
+    /// An allocation in the first comparison returns 3 and is not retried.
+    /// </summary>
+    [Test]
+    public void AllocationInFirstComparison_ReturnsThree()
     {
         GateDocument candidate = CreateOriginal(CandidateCommit);
-        candidate.Results[0].MedianNs = (candidate.Results[0].MedianNs * 1.05) + 0.0001;
-        GateCompareResult result = CompareBaseline(CreateOriginal(), candidate);
-        Assert.That(result.ExitCode, Is.EqualTo(1));
-        Assert.That(result.Report, Does.Contain("| fail |"));
+        candidate.Results[0].AllocatedBytesPerOperation = 1;
+        Assert.That(CompareFiles(CreateOriginal(), candidate, "baseline"), Is.EqualTo(3));
+    }
+
+    /// <summary>
+    /// A rerun reference whose commit differs from the first reference is invalid input.
+    /// </summary>
+    [Test]
+    public void MismatchedRerunReferenceCommit_ReturnsTwo()
+    {
+        Assert.That(
+            CompareRerunFiles(
+                CreateOriginal(),
+                CreateOriginal(CandidateCommit),
+                CreateOriginal(CandidateCommit),
+                CreateOriginal(CandidateCommit)),
+            Is.EqualTo(2));
     }
 
     /// <summary>
@@ -357,6 +428,22 @@ public sealed class GateCompareTests
         return document;
     }
 
+    private static GateDocument ScaleCase(GateDocument document, int index, double factor)
+    {
+        document.Results[index].MedianNs *= factor;
+        return document;
+    }
+
+    private static GateDocument ScaleAll(GateDocument document, double factor)
+    {
+        foreach (GateCaseResult result in document.Results)
+        {
+            result.MedianNs *= factor;
+        }
+
+        return document;
+    }
+
     private int CompareFiles(GateDocument reference, GateDocument candidate, string stage)
     {
         string referencePath = Path.Join(directory, "reference.json");
@@ -364,6 +451,32 @@ public sealed class GateCompareTests
         Write(referencePath, reference);
         Write(candidatePath, candidate);
         return GateCli.Run(["gate", "compare", referencePath, candidatePath, stage]);
+    }
+
+    private int CompareRerunFiles(
+        GateDocument reference,
+        GateDocument candidate,
+        GateDocument rerunReference,
+        GateDocument rerunCandidate)
+    {
+        string referencePath = Path.Join(directory, "reference.json");
+        string candidatePath = Path.Join(directory, "candidate.json");
+        string rerunReferencePath = Path.Join(directory, "rerun-reference.json");
+        string rerunCandidatePath = Path.Join(directory, "rerun-candidate.json");
+        Write(referencePath, reference);
+        Write(candidatePath, candidate);
+        Write(rerunReferencePath, rerunReference);
+        Write(rerunCandidatePath, rerunCandidate);
+        return GateCli.Run(
+        [
+            "gate",
+            "compare",
+            referencePath,
+            candidatePath,
+            rerunReferencePath,
+            rerunCandidatePath,
+            "baseline",
+        ]);
     }
 
     private int CompareMutatedCandidate(Action<JsonObject> mutate)

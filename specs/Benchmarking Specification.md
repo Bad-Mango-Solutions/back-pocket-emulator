@@ -5,7 +5,7 @@
 
 ## Milestone 1 gate
 
-The Milestone 1 performance gate is defined by `benchmarks/README.md`. That file lists the recorded cases, the `gate record` and `gate compare` commands, the 5% median threshold, the allocation rule, and how #1170–#1172 apply the gate. The remaining unimplemented work in this specification (#504–#506) is unchanged.
+The Milestone 1 performance gate is defined by `benchmarks/README.md`. That file lists the recorded cases, the `gate record` and `gate compare` commands, the both-runs time rule, the allocation rule, and how #1170–#1172 apply the gate. The remaining unimplemented work in this specification (#504–#506) is unchanged.
 
 ## 1. Purpose
 
