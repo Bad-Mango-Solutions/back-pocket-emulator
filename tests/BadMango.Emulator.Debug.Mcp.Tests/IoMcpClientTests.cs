@@ -277,10 +277,10 @@ public sealed class IoMcpClientTests
             File.WriteAllBytes(outsideFile, "SECRET-OUTSIDE"u8.ToArray());
             string parent = Path.Join(sandbox, "..", Path.GetFileName(outsideFile));
             string link = Path.Join(sandbox, "linked.do");
-            CreateLinkOrIgnore(() => File.CreateSymbolicLink(link, outsideFile));
+            SymbolicLinkTestSupport.CreateLinkOrInconclusive(() => File.CreateSymbolicLink(link, outsideFile));
             string inside = WriteDosVolume(sandbox, "inside.do");
             string alias = Path.Join(sandbox, "alias.do");
-            CreateLinkOrIgnore(() => File.CreateSymbolicLink(alias, inside));
+            SymbolicLinkTestSupport.CreateLinkOrInconclusive(() => File.CreateSymbolicLink(alias, inside));
 
             await using McpSession session = await McpSession.StartAsync(sandbox);
             JsonElement parentMount = await session.CallErrorAsync("mount_disk", new Dictionary<string, object?> { ["path"] = parent });
@@ -390,14 +390,14 @@ public sealed class IoMcpClientTests
             Directory.CreateDirectory(outside);
             string outsideImage = WriteDosVolume(outside, "secret.do");
             string mid = Path.Join(sandbox, "mid");
-            CreateLinkOrIgnore(() => Directory.CreateSymbolicLink(mid, outside));
+            SymbolicLinkTestSupport.CreateLinkOrInconclusive(() => Directory.CreateSymbolicLink(mid, outside));
             string ab = Path.Join(parent, "ab");
             Directory.CreateDirectory(ab);
             WriteDosVolume(ab, "z");
             string relativeLink = Path.Join(sandbox, "escape.do");
-            CreateLinkOrIgnore(() => File.CreateSymbolicLink(relativeLink, "../ab/z"));
+            SymbolicLinkTestSupport.CreateLinkOrInconclusive(() => File.CreateSymbolicLink(relativeLink, "../ab/z"));
             string dangling = Path.Join(sandbox, "gone.do");
-            CreateLinkOrIgnore(() => File.CreateSymbolicLink(dangling, "missing.do"));
+            SymbolicLinkTestSupport.CreateLinkOrInconclusive(() => File.CreateSymbolicLink(dangling, "missing.do"));
             string inside = WriteDosVolume(sandbox, "inside.do");
 
             string shortRoot = Path.Join(parent, "a");
@@ -406,14 +406,14 @@ public sealed class IoMcpClientTests
             Directory.CreateDirectory(sibling);
             string siblingImage = WriteDosVolume(sibling, "x.do");
             string prefixLink = Path.Join(shortRoot, "x.do");
-            CreateLinkOrIgnore(() => File.CreateSymbolicLink(prefixLink, siblingImage));
+            SymbolicLinkTestSupport.CreateLinkOrInconclusive(() => File.CreateSymbolicLink(prefixLink, siblingImage));
             WriteDosVolume(shortRoot, "kept.do");
 
             string real = Path.Join(parent, "real");
             Directory.CreateDirectory(real);
             WriteDosVolume(real, "note.do");
             string linkedRoot = Path.Join(parent, "via");
-            CreateLinkOrIgnore(() => Directory.CreateSymbolicLink(linkedRoot, real));
+            SymbolicLinkTestSupport.CreateLinkOrInconclusive(() => Directory.CreateSymbolicLink(linkedRoot, real));
 
             await using McpSession session = await McpSession.StartAsync(sandbox);
             JsonElement throughDirectory = await session.CallErrorAsync("disk_read_file", new Dictionary<string, object?>
@@ -663,18 +663,6 @@ public sealed class IoMcpClientTests
               "boot": { "autoStart": false }
             }
             """.Replace("PROFILE_NAME", Path.GetFileNameWithoutExtension(profileFileName), StringComparison.Ordinal));
-    }
-
-    private static void CreateLinkOrIgnore(Action create)
-    {
-        try
-        {
-            create();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
-        {
-            Assert.Ignore($"Symbolic links are not available: {ex.Message}");
-        }
     }
 
     private static void DeleteDirectory(string path)

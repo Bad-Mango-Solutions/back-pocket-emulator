@@ -146,7 +146,7 @@ public sealed class SandboxPathGuardTests
         File.WriteAllText(outsideFile, "secret");
         try
         {
-            CreateLinkOrIgnore(() => File.CreateSymbolicLink(link, outsideFile));
+            SymbolicLinkTestSupport.CreateLinkOrInconclusive(() => File.CreateSymbolicLink(link, outsideFile));
             var guard = Guard(root);
 
             Assert.Multiple(() =>
@@ -176,7 +176,7 @@ public sealed class SandboxPathGuardTests
         File.WriteAllText(Path.Join(outside, "note.txt"), "hidden");
         try
         {
-            CreateLinkOrIgnore(() => Directory.CreateSymbolicLink(link, outside));
+            SymbolicLinkTestSupport.CreateLinkOrInconclusive(() => Directory.CreateSymbolicLink(link, outside));
             var guard = Guard(root);
 
             Assert.That(guard.IsAllowed(hidden), Is.False);
@@ -201,7 +201,7 @@ public sealed class SandboxPathGuardTests
         File.WriteAllText(inside, "ok");
         try
         {
-            CreateLinkOrIgnore(() => File.CreateSymbolicLink(alias, inside));
+            SymbolicLinkTestSupport.CreateLinkOrInconclusive(() => File.CreateSymbolicLink(alias, inside));
             var guard = Guard(root);
 
             Assert.That(guard.IsAllowed(alias), Is.True);
@@ -219,18 +219,6 @@ public sealed class SandboxPathGuardTests
         {
             SandboxRoots = [root],
         }));
-    }
-
-    private static void CreateLinkOrIgnore(Action create)
-    {
-        try
-        {
-            create();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
-        {
-            Assert.Ignore($"Symbolic links are not available: {ex.Message}");
-        }
     }
 
     private static void DeleteLink(string link)

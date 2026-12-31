@@ -39,24 +39,11 @@ public sealed class ResetSignalMachineTests
     private const ushort PushButton2Address = 0xC063;
 
     /// <summary>
-    /// The Apple ROM images the <c>pocket2e-a2-enh</c> profile loads. They are not
-    /// redistributable, so they are not in the repository; supply them under <c>roms/</c>.
-    /// </summary>
-    private static readonly string[] RequiredRomFiles =
-    [
-        "a2-enh-system.rom",
-        "a2-enh-monitor.rom",
-        "a2-enh-expansion.rom",
-        "a2-diskii-p6.rom",
-    ];
-
-    private static string RepositoryRoot { get; } = LocateRepositoryRoot();
-
-    /// <summary>
     /// Verifies that a freshly built machine has been power-on reset: PC is the ROM reset
     /// vector and the CPU registers are in their power-on state.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void PowerOn_BuiltMachine_IsAtResetVectorWithPowerOnRegisters()
     {
         var machine = CreateMachine();
@@ -79,6 +66,7 @@ public sealed class ResetSignalMachineTests
     /// Verifies that the ROM boots to the Apple //e banner after power-on.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void PowerOn_RomBootsToAppleIIeBanner()
     {
         var machine = CreateMachine();
@@ -94,6 +82,7 @@ public sealed class ResetSignalMachineTests
     /// runs (cold-starting, because the power-up byte is invalid).
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void SoftReset_RunsWarmResetSequenceAndRebootsRom()
     {
         var machine = CreateMachine();
@@ -134,6 +123,7 @@ public sealed class ResetSignalMachineTests
     /// lose the next VBlank edge, and its phase is preserved.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void SoftReset_KeepsVBlankCadenceAndPhase()
     {
         var machine = CreateMachine();
@@ -170,6 +160,7 @@ public sealed class ResetSignalMachineTests
     /// <c>RDVBL</c> stuck: blanking still ends and starts again.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void SoftReset_DuringVerticalBlanking_DoesNotLeaveBlankingStuck()
     {
         var machine = CreateMachine();
@@ -201,6 +192,7 @@ public sealed class ResetSignalMachineTests
     /// HIRES and AN0–AN3 are reset; TEXT and MIXED keep their values.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void SoftReset_ResetsDisplaySwitchesPerHardwareReference()
     {
         var machine = CreateMachine();
@@ -250,6 +242,7 @@ public sealed class ResetSignalMachineTests
     /// must still start at the ROM vector.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void SoftReset_FetchesVectorThroughPostResetBanking()
     {
         var machine = CreateMachine();
@@ -280,6 +273,7 @@ public sealed class ResetSignalMachineTests
     /// banks on hard reset while preserving ROM bytes, and that soft reset preserves RAM contents.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void HardReset_ProfileMachine_ClearsAllRamButPreservesRom()
     {
         var machine = CreateMachine();
@@ -367,6 +361,7 @@ public sealed class ResetSignalMachineTests
     /// machine reset pulse ends but the CPU stays held until the key is released too.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void WiredOr_KeyboardHoldsLineAfterMachinePulse()
     {
         var machine = CreateMachine();
@@ -410,6 +405,7 @@ public sealed class ResetSignalMachineTests
     /// Verifies that the Reset key alone does not reset the machine when Control is required.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void WiredOr_ResetKeyWithoutControl_DoesNotAssertTheLine()
     {
         var machine = CreateMachine();
@@ -436,6 +432,7 @@ public sealed class ResetSignalMachineTests
     /// type-ahead, and leaves the keyboard able to type again.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void SoftReset_DuringTypeString_ReleasesTypedKeyAndKeepsKeyboardUsable()
     {
         var machine = CreateMachine();
@@ -480,6 +477,7 @@ public sealed class ResetSignalMachineTests
     /// Releasing the held key after RESET must clear <c>$C010</c>.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void SoftReset_KeepsHeldKeyAndModifiers_KeyUpAfterResetClearsC010()
     {
         var machine = CreateMachine();
@@ -519,6 +517,7 @@ public sealed class ResetSignalMachineTests
     /// turn) is not lost when a RESET flushes the scheduler before the insert is applied.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/ and disks/dos33-master.dsk.")]
     public void SoftReset_DoesNotDropDeferredDiskInsert()
     {
         var machine = CreateMachine();
@@ -527,11 +526,8 @@ public sealed class ResetSignalMachineTests
         machine.Cpu.Read8(0xC0E9); // Slot 6 motor on
         Assume.That(controller.IsMotorOn, Is.True);
 
-        string diskPath = Path.Join(RepositoryRoot, "disks", "dos33-master.dsk");
-        if (!File.Exists(diskPath))
-        {
-            Assert.Ignore("Disk image not present (missing disks/dos33-master.dsk); supply it locally to run this test.");
-        }
+        RomTestPreconditions.RequireFile(Path.Join("disks", "dos33-master.dsk"));
+        string diskPath = Path.Join(RomTestPreconditions.RepositoryRoot, "disks", "dos33-master.dsk");
 
         using var image = new DiskImageFactory().Open(diskPath, forceReadOnly: true);
         var media = image switch
@@ -566,6 +562,7 @@ public sealed class ResetSignalMachineTests
     /// at the reset vector.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void ResetCommand_WhenStopped_PulsesKeyboardResetAndStopsAtVector()
     {
         var machine = CreateMachine();
@@ -597,6 +594,7 @@ public sealed class ResetSignalMachineTests
     /// Verifies that PB0/PB1/PB2 bus reads are the OR of keyboard modifiers and game-port buttons.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void PushButtons_OnProfileMachine_OrKeyboardAndJoystickSources()
     {
         var machine = CreateMachine();
@@ -640,6 +638,7 @@ public sealed class ResetSignalMachineTests
     /// <param name="address">Pushbutton address expected to be asserted during hold.</param>
     [TestCase("--open-apple", 0xC061)]
     [TestCase("--closed-apple", 0xC062)]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void ResetCommand_WithAppleHoldFlags_AssertsThenReleasesPushButton(string flag, int address)
     {
         var machine = CreateMachine();
@@ -668,6 +667,7 @@ public sealed class ResetSignalMachineTests
     /// </summary>
     /// <returns>A task that represents the asynchronous operation.</returns>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public async Task ResetCommand_WhileRunning_ResetsOnTheRunLoopAndKeepsRunning()
     {
         var machine = CreateMachine();
@@ -752,12 +752,12 @@ public sealed class ResetSignalMachineTests
 
     private static IMachine CreateMachine()
     {
-        IgnoreIfAppleRomsMissing();
+        RomTestPreconditions.RequireRoms();
 
-        string profilePath = Path.Join(RepositoryRoot, "profiles", ProfileName + ".json");
-        var loader = new MachineProfileLoader(Path.Join(RepositoryRoot, "profiles"));
+        string profilePath = Path.Join(RomTestPreconditions.RepositoryRoot, "profiles", ProfileName + ".json");
+        var loader = new MachineProfileLoader(Path.Join(RomTestPreconditions.RepositoryRoot, "profiles"));
         var profile = loader.LoadProfileFromFile(profilePath);
-        var resolver = new ProfilePathResolver(libraryRoot: RepositoryRoot, profileFilePath: profilePath);
+        var resolver = new ProfilePathResolver(libraryRoot: RomTestPreconditions.RepositoryRoot, profileFilePath: profilePath);
         var machine = MachineFactory.CreateMachine(profile, resolver);
 
         // Power on: a freshly built machine is Off, and the first power-on applies the
@@ -839,38 +839,6 @@ public sealed class ResetSignalMachineTests
         {
             machine.Cpu.Poke8((uint)(0x400 + (row * 0x80) + i), 0xA0);
         }
-    }
-
-    /// <summary>
-    /// Marks the current test as ignored when the user-supplied Apple ROM images are not
-    /// present under <c>roms/</c> (for example in CI, where the ROMs are not available).
-    /// </summary>
-    private static void IgnoreIfAppleRomsMissing()
-    {
-        var missing = RequiredRomFiles
-            .Where(name => !File.Exists(Path.Join(RepositoryRoot, "roms", name)))
-            .ToArray();
-        if (missing.Length > 0)
-        {
-            Assert.Ignore($"Apple ROMs not present (missing roms/{string.Join(", roms/", missing)}); supply them locally to run this test.");
-        }
-    }
-
-    private static string LocateRepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Join(dir.FullName, "BackPocketEmulator.slnx")) &&
-                Directory.Exists(Path.Join(dir.FullName, "profiles")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate the repository root from {AppContext.BaseDirectory}.");
     }
 
     /// <summary>

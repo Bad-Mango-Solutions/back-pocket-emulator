@@ -62,23 +62,10 @@ public sealed class KeyboardMachineTests
     private const int AutoRepeatIntervalVBlanks = 4;
 
     /// <summary>
-    /// The Apple ROM images the <c>pocket2e-a2-enh</c> profile loads. They are not
-    /// redistributable, so they are not in the repository; supply them under <c>roms/</c>.
-    /// </summary>
-    private static readonly string[] RequiredRomFiles =
-    [
-        "a2-enh-system.rom",
-        "a2-enh-monitor.rom",
-        "a2-enh-expansion.rom",
-        "a2-diskii-p6.rom",
-    ];
-
-    private static string RepositoryRoot { get; } = LocateRepositoryRoot();
-
-    /// <summary>
     /// Verifies keyboard data/strobe behavior through real soft-switch reads and writes.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardSoftSwitches_KeyDownAndStrobeClear_BehaveOnMachineBus()
     {
         var machine = CreateMachine();
@@ -113,6 +100,7 @@ public sealed class KeyboardMachineTests
     /// Verifies that debugger reads of <c>$C010</c> do not clear the keyboard strobe.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardSoftSwitches_DebugReadC010_DoesNotClearStrobe()
     {
         var machine = CreateMachine();
@@ -142,6 +130,7 @@ public sealed class KeyboardMachineTests
     /// (<see cref="IKeyboardDevice.HasKeyDown"/> observably false) before the next one goes down.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void TypeText_HelloWorld_PollingLoopReceivesEveryCharacterWithKeyUpBetween()
     {
         const string Text = "Hello, World!";
@@ -188,6 +177,7 @@ public sealed class KeyboardMachineTests
     /// the queued keys arrive once a program starts reading the keyboard.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void TypeText_ProgramNotReadingYet_KeepsTypeAheadUntilItReads()
     {
         var machine = CreateMachine();
@@ -215,6 +205,7 @@ public sealed class KeyboardMachineTests
     /// <c>Hi!</c> in the polling loop's buffer.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardKeys_ShiftH_I_Shift1_TypesHiBang()
     {
         var machine = CreateMachine();
@@ -260,6 +251,7 @@ public sealed class KeyboardMachineTests
     /// gives lowercase (current PC-style rule), and digits ignore Caps Lock.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardKeys_CapsLock_UppercasesLettersOnly()
     {
         var machine = CreateMachine();
@@ -278,6 +270,7 @@ public sealed class KeyboardMachineTests
     /// Verifies control codes through the host-key path: Ctrl+G, Ctrl+Shift+G, Ctrl+@ and Ctrl+[.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardKeys_Control_DeliversControlCodes()
     {
         var machine = CreateMachine();
@@ -296,6 +289,7 @@ public sealed class KeyboardMachineTests
     /// receives, while both still show up on the pushbutton soft switches.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardKeys_AppleKeysHeld_DoNotChangeCodes()
     {
         var machine = CreateMachine();
@@ -324,6 +318,7 @@ public sealed class KeyboardMachineTests
     /// and requires a matching key-up to release it.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardKeys_ResetKeyWithControl_AssertsAndReleasesResetSignal()
     {
         var machine = CreateMachine();
@@ -349,6 +344,7 @@ public sealed class KeyboardMachineTests
     /// <see cref="IResetSource.RequireControlForReset"/> is enabled.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardKeys_ResetKeyWithoutControl_DoesNotAssertOrLatch()
     {
         var machine = CreateMachine();
@@ -379,6 +375,7 @@ public sealed class KeyboardMachineTests
     /// keyboard data or AKD.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardKeys_ResetKeyWithControl_DoesNotLatchStrobeOrAkd()
     {
         var machine = CreateMachine();
@@ -409,6 +406,7 @@ public sealed class KeyboardMachineTests
     /// Closed Apple is bit 7 of <c>$C062</c>.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardKeys_ResetWithAppleModifiers_SetsPushbuttonWhileHeld()
     {
         var machine = CreateMachine();
@@ -443,6 +441,7 @@ public sealed class KeyboardMachineTests
     /// Verifies that <see cref="KeyboardKey.Power"/> is ignored on the IIe keyboard path.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void KeyboardKeys_PowerKey_IsIgnored()
     {
         var machine = CreateMachine();
@@ -471,6 +470,7 @@ public sealed class KeyboardMachineTests
     /// key can go down again. A soft reset leaves that memory in place.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void HardReset_ClearsLiveHeldKeys_SoftResetDoesNot()
     {
         var machine = CreateMachine();
@@ -529,6 +529,7 @@ public sealed class KeyboardMachineTests
     /// leaves the other's <c>$C000</c> unchanged.
     /// </summary>
     [Test]
+    [Explicit("Requires user-supplied ROMs under roms/.")]
     public void TwoMachines_TypeTextOnOne_LeavesTheOtherKeyboardUnchanged()
     {
         var first = CreateMachine();
@@ -704,7 +705,7 @@ public sealed class KeyboardMachineTests
     [Test]
     public void ProfileKeyboardConfig_AutoRepeat_ParsesTrue()
     {
-        string profilePath = Path.Join(RepositoryRoot, "profiles", ProfileName + ".json");
+        string profilePath = Path.Join(RomTestPreconditions.RepositoryRoot, "profiles", ProfileName + ".json");
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(profilePath));
         JsonElement config = default;
         foreach (JsonElement device in document.RootElement.GetProperty("devices").GetProperty("motherboard").EnumerateArray())
@@ -809,7 +810,7 @@ public sealed class KeyboardMachineTests
 
     private static ulong ReadProfileClockHz()
     {
-        string profilePath = Path.Join(RepositoryRoot, "profiles", ProfileName + ".json");
+        string profilePath = Path.Join(RomTestPreconditions.RepositoryRoot, "profiles", ProfileName + ".json");
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(profilePath));
         return document.RootElement.GetProperty("cpu").GetProperty("clockSpeed").GetUInt64();
     }
@@ -842,12 +843,12 @@ public sealed class KeyboardMachineTests
 
     private static IMachine CreateMachine()
     {
-        IgnoreIfAppleRomsMissing();
+        RomTestPreconditions.RequireRoms();
 
-        string profilePath = Path.Join(RepositoryRoot, "profiles", ProfileName + ".json");
-        var loader = new MachineProfileLoader(Path.Join(RepositoryRoot, "profiles"));
+        string profilePath = Path.Join(RomTestPreconditions.RepositoryRoot, "profiles", ProfileName + ".json");
+        var loader = new MachineProfileLoader(Path.Join(RomTestPreconditions.RepositoryRoot, "profiles"));
         var profile = loader.LoadProfileFromFile(profilePath);
-        var resolver = new ProfilePathResolver(libraryRoot: RepositoryRoot, profileFilePath: profilePath);
+        var resolver = new ProfilePathResolver(libraryRoot: RomTestPreconditions.RepositoryRoot, profileFilePath: profilePath);
         var machine = MachineFactory.CreateMachine(profile, resolver);
 
         // Power on: a freshly built machine is Off, and the first power-on applies the
@@ -904,37 +905,5 @@ public sealed class KeyboardMachineTests
 
         var result = bus.TryRead8(access);
         return result.Ok ? result.Value : (byte)0xFF;
-    }
-
-    /// <summary>
-    /// Marks the current test as ignored when the user-supplied Apple ROM images are not
-    /// present under <c>roms/</c> (for example in CI, where the ROMs are not available).
-    /// </summary>
-    private static void IgnoreIfAppleRomsMissing()
-    {
-        var missing = RequiredRomFiles
-            .Where(name => !File.Exists(Path.Join(RepositoryRoot, "roms", name)))
-            .ToArray();
-        if (missing.Length > 0)
-        {
-            Assert.Ignore($"Apple ROMs not present (missing roms/{string.Join(", roms/", missing)}); supply them locally to run this test.");
-        }
-    }
-
-    private static string LocateRepositoryRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Join(dir.FullName, "BackPocketEmulator.slnx")) &&
-                Directory.Exists(Path.Join(dir.FullName, "profiles")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate the repository root from {AppContext.BaseDirectory}.");
     }
 }
