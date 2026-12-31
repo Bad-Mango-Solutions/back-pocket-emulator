@@ -2,12 +2,17 @@
 
 ## Summary
 
-The registry is empty in a built machine. `MachineBuilder.Build` installs a
-`TrapRegistry` and registers no handler. No type under `src/` registers a
-monitor, Applesoft, slot-ROM, or expansion-ROM trap. Profiles that use the
-`composite-io` handler, such as
+`MachineBuilder.Build` installs a `TrapRegistry` and registers no handler
+itself. Device initialization and debug-host setup then register traps.
+`DrivePortCard`, `SmartPortCard`, `ScsiCard`, `ProDosClockDevice`,
+`PocketWatchCard`, `PocketSerialFirmware`, `GuestOsSessionTrap` through
+`BootSequenceMonitor`, `ProDosFileLoadTracker`, and `BootScanTrapController`
+are the production `TrapRegistry` users. `BootScanTrapController` registers
+the monitor-ROM SLOOP trap at `$FABA`. No type under `src/` registers an
+Applesoft trap. Profiles that use the `composite-io` handler, such as
 [`profiles/pocket2e-a2-enh.json`](../../profiles/pocket2e-a2-enh.json), declare
-ROM images and do not register traps.
+ROM images. The host-services boundary for those traps is
+[`Host Services Boundary.md`](../framework/Host%20Services%20Boundary.md).
 
 Expansion-ROM banking is separate and does run. A read or write in
 `$C100`-`$C7FF` selects a slot, and an access to `$CFFF` deselects it so the
@@ -34,7 +39,7 @@ disagree, this page follows the code and the audit.
 - Expansion-ROM selection, deselection, and the default ROM underneath
   (§7.7–§7.7.3).
 - The trap registry, its memory contexts, and the 65C02 fetch check
-  (§8.3–§8.3.12), including the empty registry in a built machine.
+  (§8.3–§8.3.12), including the traps a built machine registers after `Build`.
 
 ## Does not cover
 
@@ -79,7 +84,8 @@ namespace. Pocket2e builder extensions stay in `BadMango.Emulator.Systems`.
 - [`Cpu65C02`](../../src/BadMango.Emulator.Core/Cpu/Cpu65C02.cs) calls
   `ContainsAddress`, then `TryExecute`, on fetch.
 - [`MachineBuilder`](../../src/BadMango.Emulator.Core/MachineBuilder.cs)
-  constructs the empty registry in `Build`.
+  constructs the registry in `Build`. Device initialization then registers
+  the traps named in the Summary.
 - [`Pocket2eMachineBuilderExtensions`](../../src/BadMango.Emulator.Systems/Pocket2eMachineBuilderExtensions.cs)
   supplies `WithStubRom`.
 - [`DiskIIController`](../../src/BadMango.Emulator.Devices/DiskIIController.cs),
@@ -93,8 +99,9 @@ namespace. Pocket2e builder extensions stay in `BadMango.Emulator.Systems`.
   [`BreakpointManager`](../../src/BadMango.Emulator.Debug.Infrastructure/BreakpointManager.cs)
   can register debugger call traps after the machine exists.
 
-`Build` adds an empty `TrapRegistry` and assigns that same instance to a
-`Cpu65C02`. `NullTrapRegistry` remains the default for a CPU that was not
+`Build` adds a `TrapRegistry` and assigns that same instance to a
+`Cpu65C02`. Device initialization then registers traps on that instance.
+`NullTrapRegistry` remains the default for a CPU that was not
 built by `MachineBuilder`. `NullTrapRegistry.Register` throws
 `NotSupportedException`. `MachineFactory.WireTrapRegistry` assigns the same
 component again for the debug hosts.
@@ -214,8 +221,9 @@ so the overlay and expansion-slot checks do not apply to it.
 `Build` constructs the registry after copying pre-registered components onto
 the machine, and before device initialization. It passes the slot manager,
 language-card state, and internal-ROM handler it can resolve, and it passes
-a null context resolver. It registers no traps. With an empty registry, a
-normal boot has nothing for those checks to suppress.
+a null context resolver. It registers no traps. Device initialization then
+registers the traps named in the Summary. Those slot-dependent entries use
+the checks above.
 
 `WithLanguageCard` and `WithSlotManager` add their components before `Build`,
 so an `AsPocket2e` machine resolves both. `IInternalRomHandler` depends on
@@ -231,19 +239,23 @@ The v1.0 `DiskIIExpansionTrap` sample is not a type in the tree.
 
 ## 8.3 ROM routine interception — Partly implemented
 
-The registry and the 65C02 fetch check exist. A built machine registers no
-traps. Shipped profiles that declare a composite I/O region name the handler
-`composite-io`, including [`profiles/pocket2e.json`](../../profiles/pocket2e.json).
+The registry and the 65C02 fetch check exist. A built machine registers the
+traps named in the Summary. Shipped profiles that declare a composite I/O
+region name the handler `composite-io`, including
+[`profiles/pocket2e.json`](../../profiles/pocket2e.json).
 They name `memory.rom-images` and do not name trap handlers. `MachineFactory`
-registers `composite-io` only.
+registers `composite-io` only. Trap registration comes from the devices and
+from `BootScanTrapController`. The owner and per-call path of each trap are
+in [`Host Services Boundary.md`](../framework/Host%20Services%20Boundary.md).
 
 ### 8.3.1 Why trap ROM routines? — Partly implemented
 
 The v1.0 section lists copyright avoidance, speed, extra behavior, ROM-free
 operation, and diagnostics as reasons to replace ROM calls. The code
 provides registration and a fetch check so a handler can replace a call.
-Shipping profiles load ROM images and leave the registry empty, so a built
-machine runs the ROM image.
+Shipping profiles load ROM images. Device initialization then registers the
+slot-firmware, clock, serial, boot-scan, and guest-OS traps named in the
+Summary. Untrapped ROM entries still run from the loaded image.
 
 ### 8.3.2 The trap mechanism — Implemented
 
@@ -289,8 +301,8 @@ language-card bank id, or a custom id. Those contexts can be stored with
 
 | Range | Live classification | Built machine |
 | --- | --- | --- |
-| `$D000`-`$FFFF` | `Rom`, or `LanguageCardRam` while language-card RAM is the read source | No trap is registered |
-| `$Cn00`-`$CnFF` | Slot-dependent only when `RegisterSlotDependent` stored it | No `$Cn00` handler is registered |
+| `$D000`-`$FFFF` | `Rom`, or `LanguageCardRam` while language-card RAM is the read source | `BootScanTrapController` registers `$FABA` when the autostart SLOOP bytes match |
+| `$Cn00`-`$CnFF` | Slot-dependent only when `RegisterSlotDependent` stored it | Block cards register `$Cn10`, `$Cn80`, `$Cn83`, and `$Cn3E`. DrivePort also registers `$Cn5C`. `BootSequenceMonitor` registers observe-only `$Cn00` when boot logging is on |
 | `$C800`-`$CFFF` | `RequiresExpansionRom` when `RegisterSlotDependent` stored it | No expansion-ROM trap is registered |
 | Other named contexts | Present on `MemoryContexts` | The built resolver does not select them |
 
@@ -309,15 +321,18 @@ language-card context and does not run a ROM-context trap at that address.
 The v1.0 text chooses to ignore language-card state for Pocket2e. The code
 checks it.
 
-No `Register` call site in `src/` names a monitor or Applesoft entry.
-`TrapCategory.MonitorRom` and `TrapCategory.BasicInterpreter` exist and are
-unused by production registration.
+`BootScanTrapController` registers the monitor SLOOP entry at `$FABA` with
+`TrapCategory.MonitorRom`. No `Register` call site in `src/` names an
+Applesoft entry. `TrapCategory.BasicInterpreter` exists and is unused by
+production registration.
 
 ### 8.3.5 Slot ROM traps — Partly implemented
 
 `RegisterSlotDependent` stores one ROM-context trap with a slot number from
 1 to 7. `UnregisterSlotTraps` removes every entry whose `SlotNumber`
-matches. No caller registers a `$Cn00` handler.
+matches. `BootSequenceMonitor` registers an observe-only `$Cn00` handler
+when boot logging is on. Block-card traps sit at other offsets on the same
+slot page.
 
 For a slot-dependent entry outside `$C800`-`$CFFF`, `CheckContext` requires
 a slot manager and a card in that slot, and it applies the internal-ROM
@@ -328,8 +343,8 @@ device-type test is not what the registry does.
 A handled call trap returns before `Cpu65C02` fetches the opcode, so the
 composite target does not see that fetch and does not run
 `SelectExpansionSlot` for it. No production handler selects a slot in its
-place. The registry is empty, so a built machine still selects through the
-bus when a fetch actually reads a slot ROM byte.
+place. An observe-only `$Cn00` trap returns not-handled, so a built machine
+still selects through the bus when a fetch actually reads a slot ROM byte.
 
 The dictionary key is `(address, operation, MemoryContexts.Rom)`. The slot
 number is metadata on that one entry. A second registration for the same
@@ -372,7 +387,8 @@ The live lifecycle is the registry API:
 `SlotManager.Install` and `Remove` do not call the registry. The v1.0
 `OnSlotInstall` / `OnSlotRemove` hooks are not in the tree. The comment on
 `MachineBuilder.Build` says a peripheral may register during `Initialize` or
-slot installation. No type in `src/` does.
+slot installation. Slot cards, the boot-scan controller, and the guest-OS
+monitor register during initialization and machine-built callbacks.
 
 ### 8.3.8 Handling the $CFFF access — Implemented
 
@@ -534,8 +550,9 @@ path the I/O page is also the registry's `IInternalRomHandler`.
 added. A handled hit requests a CPU stop and returns
 `TrapResult.Success(Cycle.Zero, TrapReturnMethod.None)`, so the program
 counter stays on the breakpoint. That registration happens after the machine
-exists. It is not a ROM-routine replacement. A built machine that has not
-had a breakpoint added still has an empty registry.
+exists. It is not a ROM-routine replacement. A built machine already holds
+the device and boot-scan traps named in the Summary before any breakpoint
+is added.
 
 ### 8.3.12 ROM-free operation mode — Partly implemented
 
