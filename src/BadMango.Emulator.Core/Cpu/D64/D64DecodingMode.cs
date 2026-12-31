@@ -5,13 +5,13 @@
 namespace BadMango.Emulator.Emulation.Cpu;
 
 /// <summary>
-/// Selects the D64 or D32 payload widths and instruction lengths in ISA §1–§2.
+/// Decoding mode used for D64 and D32 instruction length, payload width and dispatch.
 /// </summary>
 public enum D64DecodingMode : byte
 {
-    /// <summary>D64 decoding: 64-bit addresses and the wider form-1 payloads.</summary>
+    /// <summary>D64 native decoding. Firmware at <see cref="PrivilegeLevel.Hypervisor"/> always uses this mode.</summary>
     D64 = 0,
 
-    /// <summary>D32 decoding: the narrower immediate, displacement and address forms.</summary>
+    /// <summary>D32 decoding, selected from the stored <c>MODE</c> at Kernel or User privilege.</summary>
     D32 = 1,
 }

@@ -45,7 +45,7 @@ public class D64AssemblerCliTests
         string input = Path.Join(directory, "in.asm");
         string output = Path.Join(directory, "out.bin");
         File.WriteAllText(input, ".CPU \"D64\"\nNOP\n");
-        StringWriter error = new();
+        using StringWriter error = new();
         int exit = D64AsmCli.Run([input, "-o", output], error);
         Assert.That(exit, Is.EqualTo(0), error.ToString());
         Assert.That(File.ReadAllBytes(output), Is.EqualTo(new byte[] { 0x00, 0x00 }));
@@ -70,7 +70,7 @@ public class D64AssemblerCliTests
         File.WriteAllText(input, source);
         File.WriteAllBytes(output, [0x11, 0x22]);
         File.WriteAllText(symbols, "keep");
-        StringWriter error = new();
+        using StringWriter error = new();
         int exit = D64AsmCli.Run([input, "-o", output], error);
         Assert.That(exit, Is.EqualTo(1));
         Assert.That(error.ToString(), Does.Contain(": error:"));
@@ -90,7 +90,7 @@ public class D64AssemblerCliTests
         File.WriteAllText(input, ".CPU \"D64\"\n.INCLUDE \"part.inc\"\n");
         File.WriteAllText(include, "START FOOBAR\n");
         File.WriteAllBytes(output, [0x33]);
-        StringWriter error = new();
+        using StringWriter error = new();
         int exit = D64AsmCli.Run([input, "-o", output], error);
         Assert.That(exit, Is.EqualTo(1));
         Assert.That(error.ToString(), Does.Contain("part.inc"));
@@ -118,7 +118,7 @@ public class D64AssemblerCliTests
     [Test]
     public void MissingOutput_ExitsOne()
     {
-        StringWriter error = new();
+        using StringWriter error = new();
         int exit = D64AsmCli.Run(["in.asm"], error);
         Assert.That(exit, Is.EqualTo(1));
     }

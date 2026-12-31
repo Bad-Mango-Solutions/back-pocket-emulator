@@ -66,7 +66,7 @@ internal static class D64Encoder
     /// <returns>The length in bytes.</returns>
     public static int GetD64Length(D64InstructionDefinition definition, byte form)
     {
-        return definition.TryGetForm(form, out D64FormMetadata metadata)
+        return definition.TryGetForm(form, out D64FormDefinition metadata)
             ? metadata.GetLength(D64DecodingMode.D64)
             : throw new InvalidOperationException("The form is not legal for this opcode.");
     }

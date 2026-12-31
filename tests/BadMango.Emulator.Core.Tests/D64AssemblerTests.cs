@@ -205,21 +205,22 @@ public class D64AssemblerTests
     [Test]
     public void InstructionTable_DescribesEveryDefinedOpcode()
     {
-        Assert.That(D64InstructionDefinitions.TryGetByOpcode(46, out D64InstructionDefinition hvcall), Is.True);
+        Assert.That(D64InstructionDefinitions.TryGet(46, out D64InstructionDefinition hvcall), Is.True);
         Assert.That(hvcall.Mnemonic, Is.EqualTo("HVCALL"));
-        Assert.That(D64InstructionDefinitions.TryGetByMnemonic("HCALL", out _), Is.False);
+        Assert.That(D64InstructionDefinitions.TryGet(0, out D64InstructionDefinition nop), Is.True);
+        Assert.That(nop.Mnemonic, Is.EqualTo("NOP"));
         for (byte opcode = 0; opcode <= 52; opcode++)
         {
-            Assert.That(D64InstructionDefinitions.TryGetByOpcode(opcode, out D64InstructionDefinition definition), Is.True);
+            Assert.That(D64InstructionDefinitions.TryGet(opcode, out D64InstructionDefinition definition), Is.True);
             Assert.That(definition.Opcode, Is.EqualTo(opcode));
-            Assert.That(definition.Forms, Is.Not.Empty);
+            Assert.That(definition.Forms.IsEmpty, Is.False);
         }
 
-        Assert.That(D64InstructionDefinitions.TryGetByOpcode(53, out _), Is.False);
-        Assert.That(D64InstructionDefinitions.GetInstructionLength(3, 1, D64DecodingMode.D64), Is.EqualTo(10));
-        Assert.That(D64InstructionDefinitions.TryGetByOpcode(3, out D64InstructionDefinition movi64), Is.True);
-        Assert.That(movi64.TryGetForm(1, out D64FormMetadata form), Is.True);
-        Assert.That(form.IsLegalInD32, Is.False);
+        Assert.That(D64InstructionDefinitions.TryGet(53, out _), Is.False);
+        Assert.That(D64InstructionDefinitions.TryGet(3, out D64InstructionDefinition movi64), Is.True);
+        Assert.That(movi64.TryGetForm(1, out D64FormDefinition form), Is.True);
+        Assert.That(form.GetLength(D64DecodingMode.D64), Is.EqualTo(10));
+        Assert.That(form.D32Legal, Is.False);
     }
 
     private static void AssertUnsupported(string source, string fragment)

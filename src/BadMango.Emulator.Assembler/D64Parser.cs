@@ -544,7 +544,7 @@ internal sealed class D64Parser
 
     private bool IsKnownOperator(string text)
     {
-        if (D64InstructionDefinitions.TryGetByMnemonic(text, out _))
+        if (D64MnemonicLookup.TryGetByMnemonic(text, out _))
         {
             return true;
         }

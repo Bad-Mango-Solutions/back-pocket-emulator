@@ -116,7 +116,7 @@ public static class D64Assembler
             return unchecked((ulong)value);
         }
 
-        private static string LocalKey(string scope, int number) => scope + "\0" + number.ToString();
+        private static string LocalKey(string scope, int number) => scope + "\0" + number;
 
         private static bool IsReservedName(string name)
         {
@@ -437,12 +437,9 @@ public static class D64Assembler
                 return;
             }
 
-            if (statement.IncludedStatements is null)
+            if (statement.IncludedStatements is null && !TryLoadInclude(statement, includeDepth))
             {
-                if (!TryLoadInclude(statement, includeDepth))
-                {
-                    return;
-                }
+                return;
             }
 
             string canonical = Path.GetFullPath(statement.ResolvedIncludePath ?? statement.IncludePath!);
@@ -642,7 +639,7 @@ public static class D64Assembler
                 return false;
             }
 
-            if (!D64InstructionDefinitions.TryGetByMnemonic(mnemonic, out IReadOnlyList<D64InstructionDefinition> matches))
+            if (!D64MnemonicLookup.TryGetByMnemonic(mnemonic, out IReadOnlyList<D64InstructionDefinition> matches))
             {
                 AddError(statement.File, statement.Line, statement.Column, $"Unknown instruction '{mnemonic}'.");
                 return false;
