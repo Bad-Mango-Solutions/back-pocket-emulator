@@ -129,7 +129,7 @@ These bind every implementation issue in Appendix A.
 - No empty `catch`, and no `catch (Exception)` except a filtered clause that lists the types the callee is documented to throw. Log with an injected `Serilog.ILogger`. Best-effort teardown in `Dispose` logs and continues.
 - Do not use `unsafe` for the block copy. A loop of `ICpu.Write8` / `Read8` over 512 bytes is the intended implementation. The Disk II hot path already avoids per-cycle allocation; block traps are not that path, and they still MUST NOT allocate on the success path after the first call (reuse a pooled or owner-held 512-byte buffer).
 - Public types get XML docs. StyleCop stays clean. `dotnet build BackPocketEmulator.slnx -c Release -warnaserror` is the CI bar from `.github/copilot-instructions.md`.
-- Tests are NUnit. They MUST pass under `dotnet test` and under the ReSharper runner: no `async void` tests, no tests that depend on static mutable fixtures, no `Assert.Inconclusive` for a missing optional file, except opt-in tests. An opt-in test that needs a user-supplied ROM or disk image is NUnit `[Explicit]` so CI never runs it, and reports a missing file as Inconclusive with `Assume.That` or `Assert.Inconclusive`, with a message that names the missing path, never `Assert.Ignore`.
+- Tests are NUnit. They MUST pass under `dotnet test` and under the ReSharper runner: no `async void` tests, no tests that depend on static mutable fixtures. An opt-in test that needs a user-supplied ROM or disk image is NUnit `[Explicit]` so CI never runs it, and reports a missing file as Inconclusive with `Assume.That` or `Assert.Inconclusive`, with a message that names the missing path, never `Assert.Ignore`.
 - The product is unreleased. Changing `IDiskController` consumers, `IMachineIoSession`, or profile JSON is allowed. The three checked-in profiles that still say `drive1` / `drive2` are updated in the same change that starts enforcing `drives[]`.
 - Log at mount, eject, profile failure, and the first ignored register-level access. Do not log per block on the success path.
 
@@ -765,7 +765,7 @@ Synthetic means the bytes are produced in the test process. No test adds a file 
 | Opt-in | User P5A plus a user disk image, `[Explicit]`, Inconclusive via `Assume.That` or `Assert.Inconclusive` when either file is absent, never `Assert.Ignore`. Not required for CI. |
 | WOZ | Parser vectors and an LSS vector from bytes the test builds. Integration test uses that fixture. |
 | Filesystems | Catalog and read against images the test builds. One test per bug named in §19. |
-| ReSharper | The new fixtures do not use `Assert.Inconclusive`. Ignored opt-in tests show as skipped. |
+| ReSharper | Only `[Explicit]` opt-in tests report Inconclusive, and only when their user-supplied file is absent. No test is ignored or skipped. |
 
 `dotnet test BackPocketEmulator.slnx -c Release` is the run. The build that must be clean is `dotnet build BackPocketEmulator.slnx -c Release -warnaserror`.
 
