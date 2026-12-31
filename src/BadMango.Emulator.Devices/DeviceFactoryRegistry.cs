@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Devices;
 
+using System.Collections.ObjectModel;
 using System.Reflection;
 using System.Text.Json;
 
@@ -135,9 +136,7 @@ public sealed class DeviceFactoryRegistry
         {
             lock (this.syncLock)
             {
-                return new Dictionary<string, Func<MachineBuilder, IMotherboardDevice>>(
-                    this.motherboardFactories,
-                    StringComparer.OrdinalIgnoreCase);
+                return CopyReadOnlyDictionary(this.motherboardFactories);
             }
         }
     }
@@ -159,9 +158,7 @@ public sealed class DeviceFactoryRegistry
         {
             lock (this.syncLock)
             {
-                return new Dictionary<string, Func<MachineBuilder, JsonElement?, ISlotCard>>(
-                    this.slotCardFactories,
-                    StringComparer.OrdinalIgnoreCase);
+                return CopyReadOnlyDictionary(this.slotCardFactories);
             }
         }
     }
@@ -187,7 +184,7 @@ public sealed class DeviceFactoryRegistry
         {
             lock (this.syncLock)
             {
-                return new Dictionary<string, string>(this.skippedDeviceTypes, StringComparer.Ordinal);
+                return CopyReadOnlyDictionary(this.skippedDeviceTypes);
             }
         }
     }
@@ -209,20 +206,12 @@ public sealed class DeviceFactoryRegistry
         string deviceType,
         Func<MachineBuilder, IMotherboardDevice> factory)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(deviceType);
-        ArgumentNullException.ThrowIfNull(factory);
-
-        lock (this.syncLock)
-        {
-            if (this.motherboardFactories.ContainsKey(deviceType))
-            {
-                throw new ArgumentException(
-                    $"A motherboard device factory for '{deviceType}' is already registered.",
-                    nameof(deviceType));
-            }
-
-            this.motherboardFactories[deviceType] = factory;
-        }
+        this.RegisterFactory(
+            this.motherboardFactories,
+            deviceType,
+            factory,
+            nameof(deviceType),
+            $"A motherboard device factory for '{deviceType}' is already registered.");
     }
 
     /// <summary>
@@ -242,20 +231,12 @@ public sealed class DeviceFactoryRegistry
         string cardType,
         Func<MachineBuilder, JsonElement?, ISlotCard> factory)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(cardType);
-        ArgumentNullException.ThrowIfNull(factory);
-
-        lock (this.syncLock)
-        {
-            if (this.slotCardFactories.ContainsKey(cardType))
-            {
-                throw new ArgumentException(
-                    $"A slot card factory for '{cardType}' is already registered.",
-                    nameof(cardType));
-            }
-
-            this.slotCardFactories[cardType] = factory;
-        }
+        this.RegisterFactory(
+            this.slotCardFactories,
+            cardType,
+            factory,
+            nameof(cardType),
+            $"A slot card factory for '{cardType}' is already registered.");
     }
 
     /// <summary>
@@ -272,12 +253,8 @@ public sealed class DeviceFactoryRegistry
         Dictionary<string, Func<MachineBuilder, JsonElement?, ISlotCard>> slotCardSnapshot;
         lock (this.syncLock)
         {
-            motherboardSnapshot = new Dictionary<string, Func<MachineBuilder, IMotherboardDevice>>(
-                this.motherboardFactories,
-                StringComparer.OrdinalIgnoreCase);
-            slotCardSnapshot = new Dictionary<string, Func<MachineBuilder, JsonElement?, ISlotCard>>(
-                this.slotCardFactories,
-                StringComparer.OrdinalIgnoreCase);
+            motherboardSnapshot = CopyDictionary(this.motherboardFactories);
+            slotCardSnapshot = CopyDictionary(this.slotCardFactories);
         }
 
         foreach (var (typeId, factory) in motherboardSnapshot)
@@ -292,6 +269,24 @@ public sealed class DeviceFactoryRegistry
 
         return builder;
     }
+
+    /// <summary>
+    /// Copies <paramref name="source"/> into a new dictionary that keeps the source comparer.
+    /// </summary>
+    /// <typeparam name="T">The dictionary value type.</typeparam>
+    /// <param name="source">The dictionary to copy.</param>
+    /// <returns>A mutable copy of <paramref name="source"/>.</returns>
+    private static Dictionary<string, T> CopyDictionary<T>(Dictionary<string, T> source)
+        => new(source, source.Comparer);
+
+    /// <summary>
+    /// Copies <paramref name="source"/> into a read-only dictionary that keeps the source comparer.
+    /// </summary>
+    /// <typeparam name="T">The dictionary value type.</typeparam>
+    /// <param name="source">The dictionary to copy.</param>
+    /// <returns>A read-only snapshot of <paramref name="source"/>.</returns>
+    private static ReadOnlyDictionary<string, T> CopyReadOnlyDictionary<T>(Dictionary<string, T> source)
+        => new(CopyDictionary(source));
 
     /// <summary>
     /// Finds a public constructor the registry can satisfy, selecting the resolvable public
@@ -324,6 +319,27 @@ public sealed class DeviceFactoryRegistry
 
     private static bool CanResolveParameter(ParameterInfo parameter)
         => parameter.ParameterType == typeof(ILogger) || parameter.HasDefaultValue;
+
+    private void RegisterFactory<TFactory>(
+        Dictionary<string, TFactory> factories,
+        string id,
+        TFactory factory,
+        string idParameterName,
+        string duplicateMessage)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id, idParameterName);
+        ArgumentNullException.ThrowIfNull(factory);
+
+        lock (this.syncLock)
+        {
+            if (factories.ContainsKey(id))
+            {
+                throw new ArgumentException(duplicateMessage, idParameterName);
+            }
+
+            factories[id] = factory;
+        }
+    }
 
     /// <summary>
     /// Resolves the logger handed to a device constructed by a registry or extension factory.

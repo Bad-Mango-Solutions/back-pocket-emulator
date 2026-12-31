@@ -175,14 +175,20 @@ public class DebugConsoleModuleTests
         var deviceTypes = handlers.OfType<DeviceTypesCommand>().Single();
         var slot = handlers.OfType<SlotCommand>().Single();
         CommandResult typesResult = deviceTypes.Execute(context, []);
-        CommandResult slotResult = slot.Execute(context, ["types"]);
-        string output = outputWriter.ToString();
-
+        string typesOutput = outputWriter.ToString();
         Assert.Multiple(() =>
         {
             Assert.That(typesResult.Success, Is.True, typesResult.Message);
+            Assert.That(typesOutput, Does.Contain("custom-slot-card"));
+        });
+
+        outputWriter.GetStringBuilder().Clear();
+        CommandResult slotResult = slot.Execute(context, ["types"]);
+        string slotOutput = outputWriter.ToString();
+        Assert.Multiple(() =>
+        {
             Assert.That(slotResult.Success, Is.True, slotResult.Message);
-            Assert.That(output, Does.Contain("custom-slot-card"));
+            Assert.That(slotOutput, Does.Contain("custom-slot-card"));
         });
 
         resolvedContext.Machine?.Dispose();

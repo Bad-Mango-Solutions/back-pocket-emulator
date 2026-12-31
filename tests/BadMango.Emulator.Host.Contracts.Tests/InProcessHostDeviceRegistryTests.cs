@@ -35,8 +35,9 @@ public sealed class InProcessHostDeviceRegistryTests
                     return registryA.MotherboardDeviceFactories["prodos-clock"](builder);
                 });
 
-            using InProcessHostSession session1 = new InProcessHostTransport(libraryRoot, registryA).Connect(HostApi.Version);
-            using InProcessHostSession session2 = new InProcessHostTransport(libraryRoot, registryA).Connect(HostApi.Version);
+            var transport = new InProcessHostTransport(libraryRoot, registryA);
+            using InProcessHostSession session1 = transport.Connect(HostApi.Version);
+            using InProcessHostSession session2 = transport.Connect(HostApi.Version);
             string profileJson = BootProfile.WithExtra(
                 "\"devices\": {\"motherboard\": [{\"type\": \"test-device\", \"name\": \"Test\", \"enabled\": true}]}");
             session1.Control.UpsertProfile(new HostProfileDocument(BootProfile.Id, "Boot ROM Test", profileJson));

@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Collections;
+
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Devices.Interfaces;
@@ -354,12 +356,25 @@ public class DeviceFactoryRegistryTests
     {
         var registryA = new DeviceFactoryRegistry();
         var snapshot = registryA.MotherboardDeviceFactories;
+        var slotSnapshot = registryA.SlotCardFactories;
+        var skippedSnapshot = registryA.SkippedDeviceTypes;
         registryA.RegisterMotherboardDeviceFactory(
             "later-device",
             builder => registryA.MotherboardDeviceFactories["speaker"](builder));
 
-        Assert.That(snapshot, Does.Not.ContainKey("later-device"));
-        Assert.That(registryA.MotherboardDeviceFactories, Does.ContainKey("later-device"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(snapshot, Is.InstanceOf<IDictionary>());
+            Assert.That(((IDictionary)snapshot).IsReadOnly, Is.True);
+            Assert.That(slotSnapshot, Is.InstanceOf<IDictionary>());
+            Assert.That(((IDictionary)slotSnapshot).IsReadOnly, Is.True);
+            Assert.That(skippedSnapshot, Is.InstanceOf<IDictionary>());
+            Assert.That(((IDictionary)skippedSnapshot).IsReadOnly, Is.True);
+            Assert.That(snapshot, Does.ContainKey("SPEAKER"));
+            Assert.That(slotSnapshot, Does.ContainKey("POCKETWATCH"));
+            Assert.That(snapshot, Does.Not.ContainKey("later-device"));
+            Assert.That(registryA.MotherboardDeviceFactories, Does.ContainKey("later-device"));
+        });
 
         int invocations = 0;
         MachineProfile profile = CreateDefaultTestProfile();
@@ -429,7 +444,7 @@ public class DeviceFactoryRegistryTests
         var registry = new DeviceFactoryRegistry(_ =>
         {
             entered.Set();
-            release.Wait(timeout);
+            release.Wait();
             return new LoggerConfiguration().CreateLogger();
         });
 
@@ -443,6 +458,8 @@ public class DeviceFactoryRegistryTests
                 builder => registry.MotherboardDeviceFactories["speaker"](builder)));
             Assert.That(registerTask.Wait(timeout), Is.True, "Registration blocked while the logger callback was running.");
             Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("late-device"));
+            Assert.That(release.IsSet, Is.False);
+            Assert.That(createTask.IsCompleted, Is.False);
 
             release.Set();
             Assert.That(createTask.Wait(timeout), Is.True, "Device creation did not finish.");

@@ -13,10 +13,10 @@ using BadMango.Emulator.Devices;
 internal static class DeviceFactoryRegistryTestSetup
 {
     /// <summary>
-    /// Creates the default 16-bit 65C02 profile with one enabled <c>test-device</c>.
+    /// Creates the base 16-bit 65C02 profile with 64 KB of RAM.
     /// </summary>
-    /// <returns>The test profile.</returns>
-    internal static MachineProfile CreateDefaultTestProfile()
+    /// <returns>The base test profile.</returns>
+    internal static MachineProfile CreateBaseTestProfile()
     {
         return new()
         {
@@ -49,19 +49,29 @@ internal static class DeviceFactoryRegistryTestSetup
                     },
                 ],
             },
-            Devices = new()
-            {
-                Motherboard =
-                [
-                    new()
-                    {
-                        Type = "test-device",
-                        Name = "Test",
-                        Enabled = true,
-                    },
-                ],
-            },
         };
+    }
+
+    /// <summary>
+    /// Creates the default 16-bit 65C02 profile with one enabled <c>test-device</c>.
+    /// </summary>
+    /// <returns>The test profile.</returns>
+    internal static MachineProfile CreateDefaultTestProfile()
+    {
+        MachineProfile profile = CreateBaseTestProfile();
+        profile.Devices = new()
+        {
+            Motherboard =
+            [
+                new()
+                {
+                    Type = "test-device",
+                    Name = "Test",
+                    Enabled = true,
+                },
+            ],
+        };
+        return profile;
     }
 
     /// <summary>
