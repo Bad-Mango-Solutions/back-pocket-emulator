@@ -10,6 +10,7 @@ using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Systems;
 
 using SessionMachineInfo = BadMango.Emulator.Debug.Abstractions.MachineInfo;
@@ -31,26 +32,32 @@ public sealed class DebugMcpProfileLoader
     /// <param name="session">The session that reports machine info after the load.</param>
     /// <param name="loader">The profile deserializer.</param>
     /// <param name="sandbox">The sandbox used for profiles that are not shipped with the host.</param>
+    /// <param name="registry">The device factory registry used to rebuild the machine.</param>
     public DebugMcpProfileLoader(
         IDebugContext context,
         IDebugSession session,
         IMachineProfileLoader loader,
-        SandboxPathGuard sandbox)
+        SandboxPathGuard sandbox,
+        DeviceFactoryRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(loader);
         ArgumentNullException.ThrowIfNull(sandbox);
+        ArgumentNullException.ThrowIfNull(registry);
         this.context = context;
         this.session = session;
         this.loader = loader;
         this.sandbox = sandbox;
+        this.Registry = registry;
         if (context is DebugContext debugContext)
         {
             // AttachMachine sends watchpoint lines to Output. Stdout is the MCP protocol.
             debugContext.RedirectOutput(Console.Error);
         }
     }
+
+    private DeviceFactoryRegistry Registry { get; }
 
     /// <summary>
     /// Loads <paramref name="name"/> and rebuilds the machine.
@@ -80,7 +87,7 @@ public sealed class DebugMcpProfileLoader
         }
 
         (IMachine machine, IDisassembler disassembler, BadMango.Emulator.Core.Configuration.MachineInfo info) =
-            MachineFactory.CreateDebugSystem(profile, resolver);
+            MachineFactory.CreateDebugSystem(profile, resolver, this.Registry);
 
         IMachine? previousMachine = debugContext.Machine;
         previousMachine?.Dispose();

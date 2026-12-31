@@ -4,9 +4,14 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
+using System.Collections;
+
 using BadMango.Emulator.Bus.Interfaces;
+using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Unit.Components;
+
+using Serilog;
 
 /// <summary>
 /// Unit tests for the <see cref="DeviceFactoryRegistry"/> class.
@@ -15,60 +20,60 @@ using BadMango.Unit.Components;
 public class DeviceFactoryRegistryTests
 {
     /// <summary>
-    /// Verifies that EnsureInitialized discovers motherboard device factories.
+    /// Verifies that construction discovers motherboard device factories.
     /// </summary>
     [Test]
-    public void EnsureInitialized_DiscoversMotherboardDeviceFactories()
+    public void Constructor_DiscoversMotherboardDeviceFactories()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("speaker"));
+        Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("speaker"));
     }
 
     /// <summary>
-    /// Verifies that EnsureInitialized discovers keyboard device factory.
+    /// Verifies that construction discovers keyboard device factory.
     /// </summary>
     [Test]
-    public void EnsureInitialized_DiscoversAppleIIeKeyboardFactory()
+    public void Constructor_DiscoversAppleIIeKeyboardFactory()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("keyboard"));
+        Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("keyboard"));
     }
 
     /// <summary>
-    /// Verifies that EnsureInitialized discovers video device factory.
+    /// Verifies that construction discovers video device factory.
     /// </summary>
     [Test]
-    public void EnsureInitialized_DiscoversVideoDeviceFactory()
+    public void Constructor_DiscoversVideoDeviceFactory()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("video"));
+        Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("video"));
     }
 
     /// <summary>
-    /// Verifies that EnsureInitialized discovers the RGB card factory.
+    /// Verifies that construction discovers the RGB card factory.
     /// </summary>
     [Test]
-    public void EnsureInitialized_DiscoversRgbCardFactory()
+    public void Constructor_DiscoversRgbCardFactory()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("rgb-card"));
+        Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("rgb-card"));
     }
 
     /// <summary>
-    /// Verifies that EnsureInitialized discovers slot card factories.
+    /// Verifies that construction discovers slot card factories.
     /// </summary>
     [Test]
-    public void EnsureInitialized_DiscoversSlotCardFactories()
+    public void Constructor_DiscoversSlotCardFactories()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("pocketwatch"));
-        Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("pocketserial"));
-        Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.Not.ContainKey("superserial"));
+        Assert.That(registry.SlotCardFactories, Does.ContainKey("pocketwatch"));
+        Assert.That(registry.SlotCardFactories, Does.ContainKey("pocketserial"));
+        Assert.That(registry.SlotCardFactories, Does.Not.ContainKey("superserial"));
     }
 
     /// <summary>
@@ -77,9 +82,9 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void SpeakerFactory_CreatesSpeakerController()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        var factory = DeviceFactoryRegistry.MotherboardDeviceFactories["speaker"];
+        var factory = registry.MotherboardDeviceFactories["speaker"];
         using var device = factory(null!) as IDisposable;
 
         Assert.That(device, Is.Not.Null);
@@ -92,9 +97,9 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void KeyboardFactory_CreatesAppleIIeKeyboard()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        var factory = DeviceFactoryRegistry.MotherboardDeviceFactories["keyboard"];
+        var factory = registry.MotherboardDeviceFactories["keyboard"];
         var device = factory(null!);
 
         Assert.That(device, Is.Not.Null);
@@ -108,9 +113,9 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void VideoFactory_CreatesVideoDevice()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        var factory = DeviceFactoryRegistry.MotherboardDeviceFactories["video"];
+        var factory = registry.MotherboardDeviceFactories["video"];
         var device = factory(null!);
 
         Assert.That(device, Is.Not.Null);
@@ -124,9 +129,9 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void PocketWatchFactory_CreatesPocketWatchCard()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        var factory = DeviceFactoryRegistry.SlotCardFactories["pocketwatch"];
+        var factory = registry.SlotCardFactories["pocketwatch"];
         var card = factory(null!, null);
 
         Assert.That(card, Is.Not.Null);
@@ -140,9 +145,9 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void PocketSerialFactory_CreatesPocketSerialCard()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        var factory = DeviceFactoryRegistry.SlotCardFactories["pocketserial"];
+        var factory = registry.SlotCardFactories["pocketserial"];
         var card = factory(null!, null);
 
         Assert.That(card, Is.Not.Null);
@@ -156,45 +161,45 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void Factories_AreCaseInsensitive()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
         Assert.Multiple(() =>
         {
-            Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("SPEAKER"));
-            Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("Speaker"));
-            Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("KEYBOARD"));
-            Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("Keyboard"));
-            Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("VIDEO"));
-            Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("Video"));
-            Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("POCKETWATCH"));
-            Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("PocketWatch"));
-            Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("DISK-II-COMPATIBLE"));
-            Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("Disk-II-Compatible"));
-            Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("SCSI"));
-            Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("Scsi"));
+            Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("SPEAKER"));
+            Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("Speaker"));
+            Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("KEYBOARD"));
+            Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("Keyboard"));
+            Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("VIDEO"));
+            Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("Video"));
+            Assert.That(registry.SlotCardFactories, Does.ContainKey("POCKETWATCH"));
+            Assert.That(registry.SlotCardFactories, Does.ContainKey("PocketWatch"));
+            Assert.That(registry.SlotCardFactories, Does.ContainKey("DISK-II-COMPATIBLE"));
+            Assert.That(registry.SlotCardFactories, Does.ContainKey("Disk-II-Compatible"));
+            Assert.That(registry.SlotCardFactories, Does.ContainKey("SCSI"));
+            Assert.That(registry.SlotCardFactories, Does.ContainKey("Scsi"));
         });
     }
 
     /// <summary>
-    /// Verifies that EnsureInitialized discovers the SCSI slot card factory.
+    /// Verifies that construction discovers the SCSI slot card factory.
     /// </summary>
     [Test]
-    public void EnsureInitialized_DiscoversScsiFactory()
+    public void Constructor_DiscoversScsiFactory()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("scsi"));
+        Assert.That(registry.SlotCardFactories, Does.ContainKey("scsi"));
     }
 
     /// <summary>
-    /// Verifies that EnsureInitialized discovers the DrivePort slot card factory.
+    /// Verifies that construction discovers the DrivePort slot card factory.
     /// </summary>
     [Test]
-    public void EnsureInitialized_DiscoversDrivePortFactory()
+    public void Constructor_DiscoversDrivePortFactory()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("driveport"));
+        Assert.That(registry.SlotCardFactories, Does.ContainKey("driveport"));
     }
 
     /// <summary>
@@ -203,9 +208,9 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void DrivePortFactory_CreatesDrivePortCard()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        var factory = DeviceFactoryRegistry.SlotCardFactories["driveport"];
+        var factory = registry.SlotCardFactories["driveport"];
         var card = factory(null!, null);
 
         Assert.That(card, Is.InstanceOf<DrivePortCard>());
@@ -218,9 +223,9 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void ScsiFactory_CreatesScsiCard()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        var factory = DeviceFactoryRegistry.SlotCardFactories["scsi"];
+        var factory = registry.SlotCardFactories["scsi"];
         var card = factory(null!, null);
 
         Assert.That(card, Is.InstanceOf<ScsiCard>());
@@ -228,16 +233,16 @@ public class DeviceFactoryRegistryTests
     }
 
     /// <summary>
-    /// Verifies that EnsureInitialized discovers the Disk II compatible slot card factory.
+    /// Verifies that construction discovers the Disk II compatible slot card factory.
     /// The full <see cref="DiskIIController"/> is the registered implementation; the
     /// registry resolves its <see cref="Serilog.ILogger"/> dependency at invocation time.
     /// </summary>
     [Test]
-    public void EnsureInitialized_DiscoversDiskIIFactory()
+    public void Constructor_DiscoversDiskIIFactory()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("disk-ii-compatible"));
+        Assert.That(registry.SlotCardFactories, Does.ContainKey("disk-ii-compatible"));
     }
 
     /// <summary>
@@ -248,9 +253,9 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void DiskIIFactory_CreatesFullDiskIIController()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        var factory = DeviceFactoryRegistry.SlotCardFactories["disk-ii-compatible"];
+        var factory = registry.SlotCardFactories["disk-ii-compatible"];
         var card = factory(null!, null);
 
         Assert.That(card, Is.Not.Null);
@@ -265,27 +270,18 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void DiskIIFactory_UsesConfiguredLoggerFactory()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
         var loggerMock = Generator.Log();
         var requestedTypes = new List<Type>();
-        var previous = DeviceFactoryRegistry.LoggerFactory;
-        DeviceFactoryRegistry.LoggerFactory = t =>
+        var registry = new DeviceFactoryRegistry(t =>
         {
             requestedTypes.Add(t);
             return loggerMock.Object;
-        };
-        try
-        {
-            var factory = DeviceFactoryRegistry.SlotCardFactories["disk-ii-compatible"];
-            var card = factory(null!, null);
+        });
+        var factory = registry.SlotCardFactories["disk-ii-compatible"];
+        var card = factory(null!, null);
 
-            Assert.That(card, Is.InstanceOf<DiskIIController>());
-            Assert.That(requestedTypes, Does.Contain(typeof(DiskIIController)));
-        }
-        finally
-        {
-            DeviceFactoryRegistry.LoggerFactory = previous;
-        }
+        Assert.That(card, Is.InstanceOf<DiskIIController>());
+        Assert.That(requestedTypes, Does.Contain(typeof(DiskIIController)));
     }
 
     /// <summary>
@@ -296,26 +292,238 @@ public class DeviceFactoryRegistryTests
     [Test]
     public void SpeakerFactory_UsesConfiguredLoggerFactory()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
         var loggerMock = Generator.Log();
         var requestedTypes = new List<Type>();
-        var previous = DeviceFactoryRegistry.LoggerFactory;
-        DeviceFactoryRegistry.LoggerFactory = t =>
+        var registry = new DeviceFactoryRegistry(t =>
         {
             requestedTypes.Add(t);
             return loggerMock.Object;
-        };
+        });
+        var factory = registry.MotherboardDeviceFactories["speaker"];
+        using var device = factory(null!) as IDisposable;
+
+        Assert.That(device, Is.InstanceOf<SpeakerController>());
+        Assert.That(requestedTypes, Does.Contain(typeof(SpeakerController)));
+    }
+
+    /// <summary>
+    /// Two registries keep independent factories, including explicit registrations.
+    /// </summary>
+    [Test]
+    public void Constructor_DiscoversBuiltIns_AndKeepsRegistriesIsolated()
+    {
+        var registryA = new DeviceFactoryRegistry();
+        var registryB = new DeviceFactoryRegistry();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(registryA.MotherboardDeviceFactories, Does.ContainKey("speaker"));
+            Assert.That(registryA.SlotCardFactories, Does.ContainKey("pocketwatch"));
+            Assert.That(registryA.SlotCardFactories, Does.ContainKey("disk-ii-compatible"));
+        });
+
+        registryA.RegisterMotherboardDeviceFactory("test-device", builder => registryA.MotherboardDeviceFactories["prodos-clock"](builder));
+        registryA.RegisterSlotCardFactory("test-card", (_, _) => registryA.SlotCardFactories["pocketwatch"](null!, null));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(registryA.MotherboardDeviceFactories, Does.ContainKey("test-device"));
+            Assert.That(registryA.MotherboardDeviceFactories, Does.ContainKey("TEST-DEVICE"));
+            Assert.That(registryA.SlotCardFactories, Does.ContainKey("test-card"));
+            Assert.That(registryA.SlotCardFactories, Does.ContainKey("TEST-CARD"));
+            Assert.That(registryB.MotherboardDeviceFactories, Does.Not.ContainKey("test-device"));
+            Assert.That(registryB.SlotCardFactories, Does.Not.ContainKey("test-card"));
+        });
+
+        var originalSpeaker = registryA.MotherboardDeviceFactories["speaker"];
+        var originalPocketWatch = registryA.SlotCardFactories["pocketwatch"];
+        Assert.Throws<ArgumentException>(() => registryA.RegisterMotherboardDeviceFactory("SPEAKER", builder => originalSpeaker(builder)));
+        Assert.Throws<ArgumentException>(() => registryA.RegisterSlotCardFactory("POCKETWATCH", (builder, config) => originalPocketWatch(builder, config)));
+        Assert.That(registryA.MotherboardDeviceFactories["speaker"], Is.SameAs(originalSpeaker));
+        Assert.That(registryA.SlotCardFactories["pocketwatch"], Is.SameAs(originalPocketWatch));
+
+        Assert.Throws<ArgumentNullException>(() => registryA.RegisterMotherboardDeviceFactory("another-device", null!));
+        Assert.Throws<ArgumentNullException>(() => registryA.RegisterSlotCardFactory("another-card", null!));
+        Assert.Throws<ArgumentException>(() => registryA.RegisterMotherboardDeviceFactory(" ", builder => originalSpeaker(builder)));
+        Assert.Throws<ArgumentException>(() => registryA.RegisterSlotCardFactory("\t", (builder, config) => originalPocketWatch(builder, config)));
+    }
+
+    /// <summary>
+    /// Snapshots stay frozen, and a builder keeps the factories copied onto it.
+    /// </summary>
+    [Test]
+    public void Snapshots_DoNotChange_AndBuildersKeepCopiedFactories()
+    {
+        var registryA = new DeviceFactoryRegistry();
+        var snapshot = registryA.MotherboardDeviceFactories;
+        var slotSnapshot = registryA.SlotCardFactories;
+        var skippedSnapshot = registryA.SkippedDeviceTypes;
+        registryA.RegisterMotherboardDeviceFactory(
+            "later-device",
+            builder => registryA.MotherboardDeviceFactories["speaker"](builder));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(snapshot, Is.InstanceOf<IDictionary>());
+            Assert.That(((IDictionary)snapshot).IsReadOnly, Is.True);
+            Assert.That(slotSnapshot, Is.InstanceOf<IDictionary>());
+            Assert.That(((IDictionary)slotSnapshot).IsReadOnly, Is.True);
+            Assert.That(skippedSnapshot, Is.InstanceOf<IDictionary>());
+            Assert.That(((IDictionary)skippedSnapshot).IsReadOnly, Is.True);
+            Assert.That(snapshot, Does.ContainKey("SPEAKER"));
+            Assert.That(slotSnapshot, Does.ContainKey("POCKETWATCH"));
+            Assert.That(snapshot, Does.Not.ContainKey("later-device"));
+            Assert.That(registryA.MotherboardDeviceFactories, Does.ContainKey("later-device"));
+        });
+
+        int invocations = 0;
+        MachineProfile profile = CreateDefaultTestProfile();
+        var builderBefore = new MachineBuilder()
+            .RegisterAllDeviceFactories(registryA)
+            .WithCpuFactory(TestCpuFactory.Create());
+        registryA.RegisterMotherboardDeviceFactory(
+            "test-device",
+            builder =>
+            {
+                invocations++;
+                return registryA.MotherboardDeviceFactories["prodos-clock"](builder);
+            });
+        var builderAfter = new MachineBuilder()
+            .RegisterAllDeviceFactories(registryA)
+            .WithCpuFactory(TestCpuFactory.Create());
+
+        using IMachine machineBefore = builderBefore.FromProfile(profile).Build();
+        using IMachine machineAfter = builderAfter.FromProfile(profile).Build();
+
+        Assert.That(invocations, Is.EqualTo(1));
+        Assert.That(machineBefore, Is.Not.Null);
+        Assert.That(machineAfter, Is.Not.Null);
+    }
+
+    /// <summary>
+    /// Each registry invokes only its own logger delegate when creating devices.
+    /// </summary>
+    [Test]
+    public void DeviceCreation_UsesOnlyThatRegistryLogger()
+    {
+        var requestedA = new List<Type>();
+        var requestedB = new List<Type>();
+        var registryA = new DeviceFactoryRegistry(type =>
+        {
+            requestedA.Add(type);
+            return Generator.Log().Object;
+        });
+        var registryB = new DeviceFactoryRegistry(type =>
+        {
+            requestedB.Add(type);
+            return Generator.Log().Object;
+        });
+
+        CreateLoggedDevices(registryA);
+        Assert.That(requestedA, Is.Not.Empty);
+        Assert.That(requestedB, Is.Empty);
+
+        int requestedACount = requestedA.Count;
+        CreateLoggedDevices(registryB);
+        Assert.That(requestedA, Has.Count.EqualTo(requestedACount));
+        Assert.That(requestedB, Is.Not.Empty);
+
+        CreateLoggedDevices(new DeviceFactoryRegistry());
+        CreateLoggedDevices(new DeviceFactoryRegistry(_ => null!));
+    }
+
+    /// <summary>
+    /// A logger callback does not hold the registry lock.
+    /// </summary>
+    [Test]
+    public void LoggerCallback_DoesNotHoldRegistryLock()
+    {
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        var registry = new DeviceFactoryRegistry(_ =>
+        {
+            entered.Set();
+            release.Wait();
+            return new LoggerConfiguration().CreateLogger();
+        });
+
         try
         {
-            var factory = DeviceFactoryRegistry.MotherboardDeviceFactories["speaker"];
-            using var device = factory(null!) as IDisposable;
+            Task createTask = Task.Run(() => registry.SlotCardFactories["disk-ii-compatible"](null!, null));
+            Assert.That(entered.Wait(timeout), Is.True, "The logger callback did not start.");
 
-            Assert.That(device, Is.InstanceOf<SpeakerController>());
-            Assert.That(requestedTypes, Does.Contain(typeof(SpeakerController)));
+            Task registerTask = Task.Run(() => registry.RegisterMotherboardDeviceFactory(
+                "late-device",
+                builder => registry.MotherboardDeviceFactories["speaker"](builder)));
+            Assert.That(registerTask.Wait(timeout), Is.True, "Registration blocked while the logger callback was running.");
+            Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("late-device"));
+            Assert.That(release.IsSet, Is.False);
+            Assert.That(createTask.IsCompleted, Is.False);
+
+            release.Set();
+            Assert.That(createTask.Wait(timeout), Is.True, "Device creation did not finish.");
         }
         finally
         {
-            DeviceFactoryRegistry.LoggerFactory = previous;
+            release.Set();
         }
+    }
+
+    private static void CreateLoggedDevices(DeviceFactoryRegistry registry)
+    {
+        using var speaker = registry.MotherboardDeviceFactories["speaker"](null!) as IDisposable;
+        _ = registry.SlotCardFactories["disk-ii-compatible"](null!, null);
+        _ = registry.SlotCardFactories["pocketwatch"](null!, null);
+        _ = registry.SlotCardFactories["pocketserial"](null!, null);
+        Assert.That(speaker, Is.Not.Null);
+    }
+
+    private static MachineProfile CreateDefaultTestProfile()
+    {
+        return new()
+        {
+            Name = "test-65c02",
+            DisplayName = "Test 65C02",
+            Cpu = new() { Type = "65C02" },
+            AddressSpace = 16,
+            Memory = new()
+            {
+                Physical =
+                [
+                    new()
+                    {
+                        Name = "main-ram-64k",
+                        Size = "0x10000",
+                        Fill = "0x00",
+                    },
+                ],
+                Regions =
+                [
+                    new()
+                    {
+                        Name = "main-ram",
+                        Type = "ram",
+                        Start = "0x0000",
+                        Size = "0x10000",
+                        Permissions = "rwx",
+                        Source = "main-ram-64k",
+                        SourceOffset = "0x0000",
+                    },
+                ],
+            },
+            Devices = new()
+            {
+                Motherboard =
+                [
+                    new()
+                    {
+                        Type = "test-device",
+                        Name = "Test",
+                        Enabled = true,
+                    },
+                ],
+            },
+        };
     }
 }

@@ -11,6 +11,7 @@ using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Systems;
 
 using Commands.DeviceCommands;
@@ -32,9 +33,40 @@ public class DebugConsoleModule : Module
     /// </summary>
     private const string DefaultProfileFileName = ".default-profile";
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DebugConsoleModule"/> class
+    /// that creates its own silent device factory registry.
+    /// </summary>
+    public DebugConsoleModule()
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DebugConsoleModule"/> class
+    /// that shares <paramref name="registry"/> with every machine and command it registers.
+    /// </summary>
+    /// <param name="registry">The device factory registry for this runtime.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="registry"/> is null.</exception>
+    public DebugConsoleModule(DeviceFactoryRegistry registry)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        this.Registry = registry;
+    }
+
+    private DeviceFactoryRegistry? Registry { get; }
+
     /// <inheritdoc/>
     protected override void Load(ContainerBuilder builder)
     {
+        if (this.Registry is not null)
+        {
+            builder.RegisterInstance(this.Registry).AsSelf().SingleInstance();
+        }
+        else
+        {
+            builder.Register(_ => new DeviceFactoryRegistry()).AsSelf().SingleInstance();
+        }
+
         // Register the command dispatcher as singleton
         builder.Register(ctx => new DebugOutputRenderer(ctx.ResolveOptional<EmudbgOptions>()))
             .As<IDebugOutputRenderer>()
@@ -204,15 +236,15 @@ public class DebugConsoleModule : Module
             .As<ICommandHandler>()
             .SingleInstance();
 
-        builder.RegisterType<DeviceTypesCommand>()
+        builder.Register(ctx => new DeviceTypesCommand(ctx.Resolve<DeviceFactoryRegistry>()))
             .As<ICommandHandler>()
             .SingleInstance();
 
-        builder.RegisterType<SlotCommand>()
+        builder.Register(ctx => new SlotCommand(ctx.Resolve<DeviceFactoryRegistry>()))
             .As<ICommandHandler>()
             .SingleInstance();
 
-        builder.RegisterType<ProfileCommand>()
+        builder.Register(ctx => new ProfileCommand(ctx.Resolve<IMachineProfileLoader>(), ctx.Resolve<DeviceFactoryRegistry>()))
             .As<ICommandHandler>()
             .SingleInstance();
 
@@ -304,7 +336,7 @@ public class DebugConsoleModule : Module
 
             // Create new machine with all debug components from profile
             (IMachine machine, IDisassembler disassembler, BadMango.Emulator.Core.Configuration.MachineInfo info) =
-                MachineFactory.CreateDebugSystem(profile, pathResolver);
+                MachineFactory.CreateDebugSystem(profile, pathResolver, ctx.Resolve<DeviceFactoryRegistry>());
 
             // Attach the full machine with all debug components. The context
             // wires the tracing listener (and watchpoint manager) onto the CPU

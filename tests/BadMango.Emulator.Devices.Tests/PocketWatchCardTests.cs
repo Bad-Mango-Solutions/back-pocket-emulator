@@ -308,11 +308,11 @@ public class PocketWatchCardTests
     [Test]
     public void Factory_FrozenConfig_UsesConfiguredTime()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
         using var document = JsonDocument.Parse(
             """{"timeSource":"frozen","frozenTime":"1986-06-15T10:30:00","timezoneOffset":-300}""");
 
-        var factory = DeviceFactoryRegistry.SlotCardFactories["pocketwatch"];
+        var factory = registry.SlotCardFactories["pocketwatch"];
         var card = (PocketWatchCard)factory(null!, document.RootElement);
 
         Assert.Multiple(() =>
@@ -332,9 +332,9 @@ public class PocketWatchCardTests
     [Test]
     public void Factory_NullConfig_KeepsHostDefault()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        var factory = DeviceFactoryRegistry.SlotCardFactories["pocketwatch"];
+        var factory = registry.SlotCardFactories["pocketwatch"];
         var card = (PocketWatchCard)factory(null!, null);
 
         Assert.That(card.UseHostTime, Is.True);
@@ -432,30 +432,21 @@ public class PocketWatchCardTests
     [Test]
     public void Factory_WrongTypedConfig_LogsWarningAndUsesDefaults()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
         var events = new List<LogEvent>();
         var logger = new LoggerConfiguration().WriteTo.Sink(new ListSink(events)).CreateLogger();
-        var previous = DeviceFactoryRegistry.LoggerFactory;
-        DeviceFactoryRegistry.LoggerFactory = _ => logger;
-        try
-        {
-            using var document = JsonDocument.Parse(
-                """{"timeSource":"frozen","timezoneOffset":"five"}""");
-            var factory = DeviceFactoryRegistry.SlotCardFactories["pocketwatch"];
-            var card = (PocketWatchCard)factory(null!, document.RootElement);
+        var registry = new DeviceFactoryRegistry(_ => logger);
+        using var document = JsonDocument.Parse(
+            """{"timeSource":"frozen","timezoneOffset":"five"}""");
+        var factory = registry.SlotCardFactories["pocketwatch"];
+        var card = (PocketWatchCard)factory(null!, document.RootElement);
 
-            Assert.Multiple(() =>
-            {
-                Assert.That(card.UseHostTime, Is.True);
-                Assert.That(events, Has.Count.EqualTo(1));
-                Assert.That(events[0].Level, Is.EqualTo(LogEventLevel.Warning));
-                Assert.That(events[0].Exception, Is.InstanceOf<JsonException>());
-            });
-        }
-        finally
+        Assert.Multiple(() =>
         {
-            DeviceFactoryRegistry.LoggerFactory = previous;
-        }
+            Assert.That(card.UseHostTime, Is.True);
+            Assert.That(events, Has.Count.EqualTo(1));
+            Assert.That(events[0].Level, Is.EqualTo(LogEventLevel.Warning));
+            Assert.That(events[0].Exception, Is.InstanceOf<JsonException>());
+        });
     }
 
     /// <summary>

@@ -371,7 +371,7 @@ public sealed class PocketSerialTransportTests
         IMachine machine = new MachineBuilder()
             .WithCpuFactory(_ => cpu.Object)
             .AddComponent(slotManager)
-            .RegisterStandardDeviceFactories()
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry())
             .FromProfile(profile)
             .Build();
 
@@ -467,7 +467,7 @@ public sealed class PocketSerialTransportTests
             .WithCpuFactory(_ => cpu.Object)
             .AddComponent(slotManager)
             .AddComponent(new SerialTransportFactory())
-            .RegisterStandardDeviceFactories()
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry())
             .FromProfile(Profile("local-ready"))
             .Build();
 
@@ -498,7 +498,7 @@ public sealed class PocketSerialTransportTests
         using IMachine machine = new MachineBuilder()
             .WithCpuFactory(_ => cpu.Object)
             .AddComponent(slotManager)
-            .RegisterStandardDeviceFactories()
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry())
             .FromProfile(Profile("local-ready"))
             .Build();
 

@@ -211,7 +211,7 @@ public class MachineFactoryTests
     }
 
     /// <summary>
-    /// Verifies that <see cref="MachineFactory.CreateMachine"/> also wires the trap registry.
+    /// Verifies that <see cref="MachineFactory.CreateMachine(MachineProfile, ProfilePathResolver?)"/> also wires the trap registry.
     /// </summary>
     [Test]
     public void CreateMachine_65C02_CpuHasFunctionalTrapRegistry()
@@ -244,38 +244,5 @@ public class MachineFactoryTests
     /// </summary>
     /// <returns>A machine profile for testing.</returns>
     private static MachineProfile CreateTestProfile()
-    {
-        return new()
-        {
-            Name = "test-65c02",
-            DisplayName = "Test 65C02",
-            Cpu = new() { Type = "65C02" },
-            AddressSpace = 16,
-            Memory = new()
-            {
-                Physical =
-                [
-                    new()
-                    {
-                        Name = "main-ram-64k",
-                        Size = "0x10000",
-                        Fill = "0x00",
-                    },
-                ],
-                Regions =
-                [
-                    new()
-                    {
-                        Name = "main-ram",
-                        Type = "ram",
-                        Start = "0x0000",
-                        Size = "0x10000",
-                        Permissions = "rwx",
-                        Source = "main-ram-64k",
-                        SourceOffset = "0x0000",
-                    },
-                ],
-            },
-        };
-    }
+        => DeviceFactoryRegistryTestSetup.CreateBaseTestProfile();
 }

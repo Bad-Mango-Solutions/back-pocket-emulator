@@ -15,6 +15,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Debug.UI.Services;
 using BadMango.Emulator.Debug.UI.Views;
+using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 
 /// <summary>
@@ -63,7 +64,7 @@ public sealed class VideoWindowProfileReloadTests
         var openWindows = (ConcurrentDictionary<string, Avalonia.Controls.Window>)openWindowsField.GetValue(windowManager)!;
         openWindows["Video"] = window;
 
-        var command = new ProfileCommand();
+        var command = new ProfileCommand(null, new DeviceFactoryRegistry());
         CommandResult result = command.Execute(context, ["load", "pocket2e-lite"]);
         Dispatcher.UIThread.RunJobs();
 

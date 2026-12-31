@@ -3278,7 +3278,7 @@ public sealed class SmartPortCardTests
         => new MachineBuilder()
             .WithCpuFactory(context => new Cpu65C02(context))
             .RegisterCompositeIOHandler()
-            .RegisterStandardDeviceFactories();
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry());
 
     private static ProfilePathResolver? Resolver(string? directory)
         => directory is null ? null : new ProfilePathResolver(null, Path.Join(directory, "profile.json"));
