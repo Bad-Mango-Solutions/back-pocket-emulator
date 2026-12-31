@@ -139,7 +139,9 @@ Guest-facing errors use the ProDOS form: carry set and a code in A on failure, c
 | Memory | `Copy(source, dest, length)`, `Fill(dest, length, value)`. | `memory.bulk` | No ROM trap resolves here today. A future fast-path trap and an `H.CALL` memory selector resolve here. |
 | Capabilities | `Query()` returns the granted set and a version. | Granted when the gateway is on. Detection and this query need no further grant ([#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870)). | `H.CALL IDENT` resolves here. |
 
-**Decision.** The catalog is the table above. Every C# host service runs on the partition thread, completes a blocking operation synchronously on that thread, and is allowed only by the named firmware grant.
+Firmware services 10–12 are not catalog rows. They are defined in [`PocketCore D64 Instruction Set.md`](PocketCore%20D64%20Instruction%20Set.md) §3.1, stay firmware-only, and may run on the calling firmware thread, including the firmware timer thread. Catalog services 1–9 stay on the partition thread.
+
+**Decision.** The catalog is the table above. Every C# host service runs on the partition thread, completes a blocking operation synchronously on that thread, and is allowed only by the named firmware grant. Firmware services 10–12 are outside this catalog and may run on the firmware timer thread.
 
 ## 5. Fast-path candidates
 

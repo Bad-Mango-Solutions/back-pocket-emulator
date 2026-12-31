@@ -92,9 +92,9 @@ The boot sequence, in order:
 1. Check the header copy at `0x00000040`. The firmware reads magic, format version, initial mode and load address. A mismatch takes the Fault vector with `FSC` = 1 and `FAR` equal to the header-copy address.
 2. Confirm `SP` is `0x000C0000`. Boot writes `SP` with a general-register instruction if the runtime value differs.
 3. Write `VBAR` to `0x00000000` if the stored value differs. The live vector table is already filled by the loader.
-4. Zero the partition-table header and every partition-table entry. The table count is 0. The lowest free index is 1.
+4. Zero the partition-table header and every partition-table entry. Then write header version 1, live count 0, and lowest free index 1.
 5. Zero timer state. No timer is armed.
-6. Query service 9 operation 0 with partition index 0. A failure takes the Fault vector with `FSC` = 1.
+6. Call service 12 operation 5 `QueryCatalog`. A failure takes the Fault vector with `FSC` = 1.
 7. Write the ready flag at `0x00000080` to 1.
 8. Call service 12 operation 0 `ReportReady`.
 9. Execute `HALT`.
@@ -103,13 +103,13 @@ The boot sequence, in order:
 
 The boot bound is 1,000,000,000 root ticks, one second of root time, measured from the Reset vector load. When `ReportReady` has not succeeded inside that bound, the host reports a non-booting image, starts no partitions, stops the boot thread, and leaves the process usable. A late `ReportReady` after the bound is ignored.
 
-**Decision.** Boot starts in D64 mode at `Hypervisor` with `VBAR` = `0x00000000`, `SP` = `0x000C0000` and `PC` loaded from the Reset entry. The timer thread runs the boot sequence, `ReportReady` must succeed within 1,000,000,000 root ticks, and a missed bound is a reported boot failure that starts no partitions.
+**Decision.** Boot starts in D64 mode at `Hypervisor` with `VBAR` = `0x00000000`, `SP` = `0x000C0000` and `PC` loaded from the Reset entry. Boot writes partition-table header version 1 and queries the catalog with service 12 `QueryCatalog`. The timer thread runs the boot sequence, `ReportReady` must succeed within 1,000,000,000 root ticks, and a missed bound is a reported boot failure that starts no partitions.
 
 ## 2. Firmware memory
 
-Every item below lies inside its host-architecture §11 range. No two items overlap. The firmware stack is full descending and grows down from the 8-byte-aligned top `0x000C0000`. `SP` starts at that top. A push that would move `SP` below `0x000B0000` is a firmware fault with `FSC` = 7.
+Every item below lies inside its host-architecture §11 range. No two items overlap. The firmware stack is full descending and grows down from the 8-byte-aligned top `0x000C0000`. `SP` starts at that top. A push that would move `SP` below `0x000B1000` is a firmware fault with `FSC` = 7. That fault does not push on the overflowed stack. The core sets `SP` to the emergency fault-stack top `0x000B1000` and then enters the Fault vector, which pushes on the emergency stack. If the emergency stack itself cannot accept those pushes, the runtime contains the fault without a further vector entry, records `FSC` = 7, and marks the host failed.
 
-The code range is write-protected after load, including against the firmware. A store into `0x00001000`–`0x0007FFFF` raises the Fault vector with `FSC` = 1.
+The code range is write-protected after load, including against the firmware. A store into `0x00001000`–`0x0007FFFF` raises the Fault vector with `FSC` = 1. In Milestone 1, a firmware access outside `0x00000000`–`0x000FFFFF` also raises that fault. After Milestone 1, firmware may read and write the architectural page-table region `0x00100000`–`0x080FFFFF` and the rest of the hypervisor allotment `0x00000000`–`0x1FFFFFFFF`. Partitions still cannot see those regions.
 
 ### Range `0x00000000`–`0x00000FFF`
 
@@ -122,7 +122,7 @@ The code range is write-protected after load, including against the firmware. A 
 
 The ready flag is an 8-byte little-endian integer. Value 0 means not ready. Value 1 means the firmware has finished boot setup. Section 1 states how the flag relates to `ReportReady`.
 
-Boot scratch holds the create-record scratch at `0x00000088`–`0x00000107` and the `HCALL` copy buffer at `0x00000108`–`0x00000507`. The rest of boot scratch, `0x00000508`–`0x00000FFF`, stays zero after boot and is reserved.
+Boot scratch holds the create-record scratch at `0x00000088`–`0x00000107`, the `HCALL` copy buffer at `0x00000108`–`0x00000507`, the fault scratch at `0x00000508`–`0x00000517`, the host-request record at `0x00000518`–`0x00000557`, and the profile-name scratch at `0x00000558`–`0x00000657`. The rest of boot scratch, `0x00000658`–`0x00000FFF`, stays zero after boot and is reserved.
 
 ### Range `0x00001000`–`0x0007FFFF`
 
@@ -142,7 +142,8 @@ The vector-table image is the first 64 payload bytes. The loader copies it to th
 | Exit-frame slot 16 | `0x00083100`–`0x0008340F` |
 | Timer state | `0x00083410`–`0x0008350F` |
 | Reserved | `0x00083510`–`0x000AFFFF` |
-| Firmware stack | `0x000B0000`–`0x000BFFFF` |
+| Emergency fault stack | `0x000B0000`–`0x000B0FFF` |
+| Firmware stack | `0x000B1000`–`0x000BFFFF` |
 
 Each exit-frame slot is 784 bytes. The exit-frame record occupies the first 780 bytes of the slot. The last 4 bytes of the slot are reserved and stay zero. Slot 0 belongs to the timer thread. Slot `n` belongs to partition index `n`.
 
@@ -182,7 +183,7 @@ The maximum live partition count is 16. `Create` returns `Busy` when 16 entries 
 
 After Milestone 1, the four firmware ranges stay fixed. Architectural page tables occupy `0x00100000`–`0x080FFFFF` and do not enter the firmware region. Milestone 1 map records stay in `0x000C6100`–`0x000C71FF`. A 24-bit, 32-bit or 64-bit map uses the architectural table region. The firmware region load address `0x00001000` stays the code start.
 
-**Decision.** Firmware memory is the item map above. The ready flag records boot setup, and `ReportReady` is the host handshake. The four §11 ranges stay fixed after Milestone 1, and architectural page tables stay outside them.
+**Decision.** Firmware memory is the item map above. The ready flag records boot setup, and `ReportReady` is the host handshake. A stack overflow switches to the emergency fault stack before Fault entry. Milestone 1 firmware accesses stay inside `0x00000000`–`0x000FFFFF`. After Milestone 1, firmware may access the hypervisor allotment, including the architectural page tables. The four §11 ranges stay fixed after Milestone 1.
 
 ## 3. Firmware image
 
@@ -360,7 +361,7 @@ The exit-frame record is 780 bytes. Reason values are:
 | 50 | 2 | Reserved |
 | 52 | 728 | Guest-state record saved at exit |
 
-The attempted-operation field holds the first eight bytes of the faulting instruction, little-endian, zero-padded. For `HostRequest`, the field holds the request code: 0 `Create`, 1 `Start`, 2 `Pause`, 3 `Reset`, 4 `Stop`, 5 `Destroy`, 6 `Resume`, 7 `PowerOn`, 8 `PowerOff`, 9 `ShutDown`. For `VirtualInterrupt`, the field holds the signal number: 0 IRQ, 1 NMI, 2 RESET. For `FirmwareIntercept`, the field holds the intercept key in the low 32 bits and the intercept kind in bits 39:32: 0 trap address, 1 `H.CALL` selector, 2 catalog service.
+The attempted-operation field holds the first eight bytes of the faulting instruction, little-endian, zero-padded. For `HostRequest`, the field holds the request code: 0 `Create`, 1 `Start`, 2 `Pause`, 3 `Reset`, 4 `Stop`, 5 `Destroy`, 6 `Resume`, 7 `PowerOn`, 8 `PowerOff`, 9 `ShutDown`. For `VirtualInterrupt`, bits 7:0 hold the signal number 0 IRQ, 1 NMI or 2 RESET, and bit 8 holds 1 when the runtime asserted the line and 0 when the runtime withdrew it. The C# runtime writes those bits when it writes the exit frame. The handler reads bit 8 as the `SetSignal` `R4` value. For `FirmwareIntercept`, bits 31:0 hold the intercept key, bits 39:32 hold the intercept kind (0 trap address, 1 `H.CALL` selector, 2 catalog service), bits 47:40 hold the return method, and bits 63:48 hold the redirect address. Return method 0 resumes at the following `PC`. Return method 1 is `TrapReturnMethod.Rts`. Return method 2 is `TrapReturnMethod.Rti`. Return method 3 is `TrapReturnMethod.None` with a redirect address. The C# runtime copies the trap result's return method and redirect address into those bits when a call trap takes a full exit.
 
 The saved guest-state record is the register file host-architecture §1 and §4 require. `ReadExitFrame` copies this record. `ReadGuestState` copies the live guest-state record, which the C# core also updates on exit.
 
@@ -459,11 +460,27 @@ A host request reaches the firmware in one of two ways:
 - When the target partition is `Running`, the C# runtime delivers `HostRequest` at the next instruction boundary. The partition exits. Firmware runs the HostRequest handler on that partition thread.
 - When no target partition is running, including `Create`, the C# runtime wakes halted firmware through the HostService vector on the timer thread.
 
-The HostService handler calls `ReadEvent`. Partition index 0 means the request is not bound to a live running partition. The handler reads the request code from the timer-thread exit-frame slot, which the C# runtime writes before the wake. The handler applies the request with service 11 and returns with `IRET`.
+The HostService handler calls `ReadEvent`. Partition index 0 means the request is not bound to a live running partition. Before the wake, the C# runtime writes the host-request record at `0x00000518`. The handler reads that record, applies the request with the service 11 operation in section 6, and returns with `IRET`.
 
-Firmware timers are armed with service 12 `ArmTimer` and cancelled with `CancelTimer`. The timer id is 1–16 and names the timer-state slot. The deadline is a root-time value from `ReadRootTime`. When the deadline arrives, the timer thread enters the Timer vector. The Timer handler calls `ReadEvent`, reads the matching timer slot, and delivers the result as a virtual interrupt or a host notice. Delivery uses section 8. A timer does not force a quantum exit. After delivery the handler marks the slot idle and returns with `IRET`. If firmware is halted, `IRET` continues at the instruction after `HALT`, and boot's idle path executes `HALT` again.
+The host-request record is 64 bytes:
 
-**Decision.** Firmware runs on the partition thread for exits and on the timer thread for boot, timers and unbound host requests. The hypervisor lock serializes the shared stack and table. The firmware has no time-sliced scheduler. #1167 owns the detailed threading design.
+| Offset | Width | Field |
+| --- | --- | --- |
+| 0 | 2 | Version = 1 |
+| 2 | 2 | Request code, the same values as the `HostRequest` attempted-operation field |
+| 4 | 2 | Target partition index. 0 only for `Create`. |
+| 6 | 2 | Reserved |
+| 8 | 8 | Firmware address of the create record. `0x00000088` for `Create`; otherwise 0. |
+| 16 | 8 | Firmware address of the UTF-8 profile name. `0x00000558` for `Create`; otherwise 0. |
+| 24 | 2 | Profile-name length. 0 when the request is not `Create`. |
+| 26 | 2 | Reserved |
+| 28 | 36 | Reserved |
+
+For `Create`, the runtime writes the create record at `0x00000088`, writes the profile-name bytes at `0x00000558`, and fills the host-request record before the HostService wake. For every other unbound request, the runtime writes the request code and the target partition index. The handler uses the target index from this record when `ReadEvent` returns partition index 0.
+
+Firmware timers are armed with service 12 `ArmTimer` and cancelled with `CancelTimer`. The timer id is 1–16 and names the timer-state slot. The deadline is a root-time value from `ReadRootTime`. When the deadline arrives, the timer thread enters the Timer vector. The Timer handler calls `ReadEvent`, reads the matching timer slot, and delivers the result as a virtual interrupt or a host notice. Virtual delivery uses section 8. Delivery 3 calls service 12 `ReportTimerNotice` with the timer id, the slot's partition index, and notice code 3. A timer does not force a quantum exit. After delivery the handler marks the slot idle and returns with `IRET`. If firmware is halted, `IRET` continues at the instruction after `HALT`, and boot's idle path executes `HALT` again.
+
+**Decision.** Firmware runs on the partition thread for exits and on the timer thread for boot, timers and unbound host requests. The host-request record carries the request code, target index, create record and profile name. The hypervisor lock serializes the shared stack and table. The firmware has no time-sliced scheduler. #1167 owns the detailed threading design.
 
 ## 6. Exit handling
 
@@ -479,17 +496,17 @@ Milestone 1 Pocket2e uses policy 1. Pocket2e software has no hypervisor instruct
 
 ### `MmuFault`
 
-The handler reads the faulting address, faulting `PC` and cycle stamp. It calls `ReportNotice`. Milestone 1 Pocket2e translation does not raise `MmuFault` for ordinary open-bus access. A non-canonical address or a failed translation marks the partition `Faulted` through the C# runtime, and the handler returns with `IRET`. The handler does not resume the partition.
+The handler reads the faulting address, faulting `PC` and cycle stamp. It calls `ReportNotice`. Milestone 1 Pocket2e translation does not raise `MmuFault` for ordinary open-bus access. A non-canonical address or a failed translation calls service 11 `Fault`, which sets the partition `Faulted` and stores the fault record. The handler then returns with `IRET`. The handler does not resume the partition.
 
 ### `FirmwareIntercept`
 
-The handler reads the intercept kind and key. It performs the intercept with catalog services 1–9 as the intercept requires, using the partition index from `ReadEvent`. Device models stay C# objects on the partition (host-architecture §15). When the intercept completes, the handler writes the following `PC` with `WriteGuestState` and resumes with `RETX`. When the intercept fails, the handler marks the partition `Faulted` and returns with `IRET`.
+The handler reads the intercept kind, key, return method and redirect address. It performs the intercept with catalog services 1–9 as the intercept requires, using the partition index from `ReadEvent`. Device models stay C# objects on the partition (host-architecture §15). When the intercept completes, the handler applies the return method and resumes with `RETX`. Return method 0 writes the following `PC`. Return method 1 performs the 65xx `RTS` return: it reads the guest stack with service 10 `Read`, writes the return `PC` plus 1, and matches `BlockDeviceRuntime.HandleProdos` and `Cpu65C02` `TrapReturnMethod.Rts`. Return method 2 performs the 65xx `RTI` return: it pulls guest `P`, then the return `PC`. Return method 3 writes the redirect address as `PC`. An instruction-shaped `H.CALL` or catalog-service intercept uses return method 0. When the intercept fails, the handler calls service 11 `Fault` and returns with `IRET`.
 
 Milestone 1 Pocket2e policy takes no `FirmwareIntercept` exit. `KCALL` and `COP` never produce this exit.
 
 ### `VirtualInterrupt`
 
-The handler reads the signal number. It calls service 11 `SetSignal` to assert or withdraw that signal as section 8 specifies, then resumes with `RETX` at the saved faulting `PC` so the guest samples the line. The handler uses no catalog service other than `SetSignal` and the exit-frame read.
+The handler reads the signal number and asserted bit from the attempted-operation field. It calls service 11 `SetSignal` with `R4` equal to that asserted bit, then resumes with `RETX` at the saved faulting `PC` so the guest samples the line. The handler uses no catalog service other than `SetSignal` and the exit-frame read.
 
 ### `GuestHalt`
 
@@ -505,9 +522,24 @@ The handler reads the faulting `PC`. It calls service 11 `Pause`, calls `ReportN
 
 ### `HostRequest`
 
-The handler reads the request code. It applies the matching service 11 operation, or the matching power transition the C# runtime carries out for that partition. `Start` and `Resume` write guest state and finish with `RETX` when the partition continues running. `Pause`, `Stop`, `Reset`, `Destroy`, `PowerOff` and `ShutDown` finish with `IRET` when the partition does not continue. `Create` is not delivered as a running-partition exit.
+The handler reads the request code and the target partition index. It applies one service 11 operation:
 
-**Decision.** Each of the eight exit reasons has the one handler above. `PrivilegeViolation` follows the policy record: recoverable skip and `RETX`, or fatal `Stopped` and `IRET`.
+| Request | Operation | Arguments | Resulting state |
+| --- | --- | --- | --- |
+| `Create` | `Create` | `R2` = create-record address from the host-request record | Power `Off`, run state `Created` |
+| `Start` | `Start` | `R2` = target index | Run state `Running` when the partition continues |
+| `Pause` | `Pause` | `R2` = target index | Run state `Paused` |
+| `Reset` | `Reset` | `R2` = target index | Host-architecture §2 reset result |
+| `Stop` | `Stop` | `R2` = target index | Power `On`, run state `Stopped` |
+| `Destroy` | `Destroy` | `R2` = target index | Run state `Destroyed` |
+| `Resume` | `Resume` | `R2` = target index | Run state `Running` |
+| `PowerOn` | `PowerOn` | `R2` = target index | Power `On`. Run state `Running`, or `Paused` when the partition was created start-paused. Allowed only from `Off`. |
+| `PowerOff` | `PowerOff` | `R2` = target index | Power `Off`, run state `Created`. Epoch advances. |
+| `ShutDown` | `ShutDown` | `R2` = target index | Power passes through `ShuttingDown`, then `Off`, run state `Created`. Epoch advances. |
+
+`Start` and `Resume` write guest state and finish with `RETX` when the partition continues running. `Pause`, `Stop`, `Reset`, `Destroy`, `PowerOff` and `ShutDown` finish with `IRET` when the partition does not continue. `Create` is not delivered as a running-partition exit. `PowerOn` finishes with `RETX` when the resulting run state is `Running`, and with `IRET` when the resulting run state is `Paused`.
+
+**Decision.** Each of the eight exit reasons has the one handler above. `PrivilegeViolation` follows the policy record: recoverable skip and `RETX`, or fatal `Stopped` and `IRET`. A full-exit call trap completes with the recorded RTS, RTI or redirect method. `MmuFault` and a failed intercept enter `Faulted` through service 11 `Fault`. Power requests use `PowerOn`, `PowerOff` and `ShutDown`.
 
 ## 7. Firmware-to-runtime interface
 
@@ -521,7 +553,7 @@ The handler reads the request code. It applies the matching service 11 operation
 | Partition unmap | 10 | `Unmap` |
 | Guest state | 10 | `ReadGuestState`, `WriteGuestState` |
 | Exit frames | 10 | `ReadExitFrame` |
-| Partition control | 11 | `Create`, `Start`, `Pause`, `Reset`, `Stop`, `Destroy` |
+| Partition control | 11 | `Create`, `Start`, `Pause`, `Reset`, `Stop`, `Destroy`, `Resume`, `Fault`, `PowerOn`, `PowerOff`, `ShutDown` |
 | Trap policy | 11 | `SetTrapPolicy` |
 | Grants | 11 | `SetGrants` |
 | Signals | 11 | `SetSignal` |
@@ -530,13 +562,15 @@ The handler reads the request code. It applies the matching service 11 operation
 | Root time | 12 | `ReadRootTime` |
 | Timers | 12 | `ArmTimer`, `CancelTimer` |
 | Event context | 12 | `ReadEvent` |
-| Catalog query at boot | 9 | `Query` with partition index 0 |
+| Catalog query at boot | 12 | `QueryCatalog` |
+| Timer notice | 12 | `ReportTimerNotice` |
+| Host failure | 12 | `ReportHostFailure` |
 
-The firmware reaches C# device models through those catalog operations and through the partition's own device objects. I/O pages, soft switches, disk controllers and serial stay C# objects on the partition. The firmware does not reimplement them. A Milestone 1 Pocket2e access stays on the C# fast path unless policy requires `FirmwareIntercept`. When firmware must complete a catalog operation for a partition, it issues `HCALL` with that partition index. Services 10–12 require `Hypervisor` privilege and no catalog grant.
+The firmware reaches C# device models through those catalog operations and through the partition's own device objects. I/O pages, soft switches, disk controllers and serial stay C# objects on the partition. The firmware does not reimplement them. A Milestone 1 Pocket2e access stays on the C# fast path unless policy requires `FirmwareIntercept`. When firmware must complete a catalog operation for a partition, it issues `HCALL` with that partition index. Catalog services 1–9 run on the partition thread. Services 10–12 require `Hypervisor` privilege, need no catalog grant, and run on the calling firmware thread, including the firmware timer thread.
 
 Guest `$42 $42` `H.CALL` stays the #870 encoding and resolves to services 1–9. Guest `H.CALL` cannot name services 10–12.
 
-**Decision.** `HCALL` is the only firmware-to-runtime path. Each firmware need maps to the service and operation in the table above. C# device models stay on the partition and are reached through that catalog and the partition bus.
+**Decision.** `HCALL` is the only firmware-to-runtime path. Each firmware need maps to the service and operation in the table above. Catalog services 1–9 run on the partition thread. Services 10–12 run on the calling firmware thread, including the timer thread. C# device models stay on the partition and are reached through that catalog and the partition bus.
 
 ## 8. Virtual interrupts
 
@@ -550,30 +584,30 @@ Milestone 1 Pocket2e uses the existing 65C02 signal bus and the 65C02 vectors at
 
 A later D64 `User` or `Kernel` partition takes IRQ and NMI from its partition-local vector table. A later D32 partition uses the vector contract in #1163. Both still receive the line through `SetSignal`. The firmware does not write a guest vector table except through partition-memory `Write` when a later partition's create path installs that table.
 
-A firmware timer that targets a partition delivers through this section. The Timer handler calls `SetSignal` for virtual IRQ or virtual NMI. Delivery 3 raises a host notice and does not touch a guest line.
+A firmware timer that targets a partition delivers through this section. The Timer handler calls `SetSignal` for virtual IRQ or virtual NMI. Delivery 3 calls `ReportTimerNotice` and does not touch a guest line.
 
-The firmware observes a line by reading the exit frame of a `VirtualInterrupt` exit and by the partition signal state the C# runtime reports through that exit. Withdrawal is `SetSignal` with `R4` = 0.
+The firmware observes a line by reading the `VirtualInterrupt` exit frame. Bits 7:0 of the attempted-operation field are the signal number. Bit 8 is 1 when the line was asserted and 0 when it was withdrawn. Withdrawal is `SetSignal` with `R4` = 0.
 
-**Decision.** The firmware raises, withdraws and observes virtual IRQ, NMI and RESET only through service 11 `SetSignal`, honors guest masking, and uses the same rule for Milestone 1 Pocket2e and for later D64 and D32 partitions.
+**Decision.** The firmware raises, withdraws and observes virtual IRQ, NMI and RESET only through service 11 `SetSignal`, honors guest masking, and uses the same rule for Milestone 1 Pocket2e and for later D64 and D32 partitions. A `VirtualInterrupt` frame records the signal number and whether the line was asserted or withdrawn. A timer host notice uses `ReportTimerNotice`.
 
 ## 9. Faults
 
 ### Firmware faults
 
-Only firmware at `Hypervisor` enters the host Fault vector. The Fault handler reads `FAR` and `FSC`, records them in boot scratch at `0x00000508`–`0x00000517`, and asks the C# runtime to mark the host failed. The handler does not resume firmware execution.
+Only firmware at `Hypervisor` enters the host Fault vector. The Fault handler reads `FAR` and `FSC`, records them in boot scratch at `0x00000508`–`0x00000517`, and calls service 12 `ReportHostFailure` with `R2` = `FAR` and `R3` = `FSC`. That call is terminal: the runtime marks the host failed, pauses already-built partitions, and does not return to the Fault handler. The handler does not resume firmware execution.
 
 The `FSC` values the firmware can see are:
 
 | `FSC` | Name | Source |
 | --- | --- | --- |
 | 0 | No fault | Reset state |
-| 1 | `FirmwareAddressFault` | Header-copy mismatch, boot catalog failure, non-canonical firmware address, access outside the firmware region, or a store into the write-protected code range |
+| 1 | `FirmwareAddressFault` | Header-copy mismatch, boot catalog failure, non-canonical firmware address, a Milestone 1 access outside the firmware region, a later access outside the hypervisor allotment, or a store into the write-protected code range |
 | 2 | `InvalidOpcode` | Instruction-set §6, including a failed `WRSYS` check |
 | 3 | `UnalignedPc` | Odd firmware `PC` at fetch |
 | 4 | `NoExitFrame` | `RETX` with no current exit frame |
 | 5 | `BadPartition` | `ENTERG` or `INVTC` with a bad partition index |
 | 6 | `UnexpectedVector` | IRQ, NMI or Privilege entry with no Milestone 1 source |
-| 7 | `StackOverflow` | Firmware stack would grow below `0x000B0000` |
+| 7 | `StackOverflow` | Firmware stack would grow below `0x000B1000` |
 
 Instruction-set §4 and §6 name the faults for `FSC` 2, 4 and 5. This spec assigns `FSC` 1, 3, 6 and 7 to the firmware faults those sections name without a number, and to the address and stack faults this design adds.
 
@@ -585,7 +619,7 @@ A `PartitionFault` exit runs the section 6 handler. The partition enters `Faulte
 
 Every fault is contained and reported. The process does not crash. A crash is P0.
 
-**Decision.** Firmware faults use the Fault vector and the `FSC` table above, fail the host in a defined readable state, and do not crash the process. Partition faults use `PartitionFault`, enter `Faulted`, and stay inside that partition. #1167 owns the detailed isolation design.
+**Decision.** Firmware faults use the Fault vector and the `FSC` table above, fail the host through terminal `ReportHostFailure`, and do not crash the process. Partition faults use `PartitionFault` or service 11 `Fault`, enter `Faulted`, and stay inside that partition. #1167 owns the detailed isolation design.
 
 ## 10. Later work
 
@@ -623,7 +657,7 @@ The stories that follow, each sized M or smaller, in dependency order. This task
 2. **M.** Firmware `HCALL` dispatcher and hypervisor services 10–12, as instruction-set §8 already lists. Depends on #1170. Blocks #1171.
 3. **M.** Firmware vector entry, `IRET`, `RETX` frame pop, `HALT` wake, nested event context, and `EI`/`DI`, as instruction-set §8 already lists. Depends on #1170. Blocks #1171.
 4. [#1171](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1171) carries the loader checks, the boot thread, the image pack step, the CI byte compare, the `ReportReady` bound, boot-failure reporting, and running the boot payload in D64 mode.
-5. **M.** C# implementations of the partition table, the four records, the Milestone 1 map record, and services 10 and 11 for create, guest state, exit frames, trap policy and grants. Depends on #1171. Blocks #1172.
+5. **M.** C# implementations of the partition table, the four records, the host-request record, the Milestone 1 map record, and services 10–12 for create, guest state, exit frames, trap policy, grants, fault, power, timer notice and host failure. Depends on #1171. Blocks #1172.
 6. [#1172](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1172) carries Pocket2e as a 65C02 partition: `ENTERG` and `RETX`, the eight exit handlers on the partition thread, Milestone 1 trap policy with trap checking on, and virtual-interrupt delivery on the existing Pocket2e signal bus.
 7. **M.** Firmware Fault handler, host-failed state, and readable diagnosis of `FAR`, `FSC` and paused partitions. Depends on #1171. #1167 owns the detailed isolation design.
 
@@ -634,3 +668,4 @@ The stories that follow, each sized M or smaller, in dependency order. This task
 - Use project-native identifiers (PocketCore, D64, D32, D16, D8, Pocket2e, PocketGS). Apple and other trademark names appear only in description text and documentation, to indicate compatibility.
 - Never ship third-party ROMs or disk images. The project's own ROMs and firmware, such as `pocket2-charset.rom`, `boot.rom` and the D64 hypervisor firmware, may ship.
 - This spec changes [`PocketCore D64 Host Architecture.md`](PocketCore%20D64%20Host%20Architecture.md) only in the §11 firmware-to-runtime sentence, which names `HCALL`.
+- This fix round adds firmware-only operations to [`PocketCore D64 Instruction Set.md`](PocketCore%20D64%20Instruction%20Set.md) §3.1 and records the timer-thread rule in [`Host Services Boundary.md`](Host%20Services%20Boundary.md). Services 10–12 stay firmware-only.
