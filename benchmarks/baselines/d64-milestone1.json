@@ -1,0 +1,944 @@
+{
+  "schemaVersion": 1,
+  "profile": "gate-v1",
+  "recordedAtUtc": "2026-12-31T05:41:31.9042830Z",
+  "commit": "78cc10e1041c8842ab16a24ea20f168501489de1",
+  "environment": {
+    "processorName": "Intel(R) Xeon(R) Processor",
+    "physicalCoreCount": 4,
+    "logicalCoreCount": 4,
+    "os": "Ubuntu 24.04.5 LTS",
+    "architecture": "X64",
+    "runtimeVersion": ".NET 11.0.0",
+    "sdkVersion": "11.0.100",
+    "benchmarkDotNetVersion": "0.16.0-preview.2",
+    "buildConfiguration": "Release",
+    "serverGc": true,
+    "concurrentGc": true
+  },
+  "settings": {
+    "launchCount": 1,
+    "warmupCount": 6,
+    "measuredIterationCount": 6,
+    "iterationTimeMs": 100
+  },
+  "results": [
+    {
+      "id": "BadMango.Emulator.Benchmarks.Bus.DevicePageLoopBenchmark.Loop",
+      "medianNs": 123.60239375,
+      "meanNs": 123.43006604166666,
+      "stddevNs": 0.4636279552648912,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        123.60239375,
+        122.636203125,
+        123.77982291666666,
+        123.70848020833333,
+        123.42343020833333
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Bus.MainBusAccessBenchmark.Read8|AddressSpaceBits=16",
+      "medianNs": 3.53417342112955,
+      "meanNs": 3.5342629145764604,
+      "stddevNs": 0.0015357408345833628,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        3.5337825341457005,
+        3.5345643081133993,
+        3.5361356801610535,
+        3.5336872640729227,
+        3.531832064387417,
+        3.5355756365782702
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Bus.MainBusAccessBenchmark.Read8|AddressSpaceBits=24",
+      "medianNs": 3.6199599532719473,
+      "meanNs": 3.6206486417218975,
+      "stddevNs": 0.0031926387195459834,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        3.6220619599401105,
+        3.62115113317119,
+        3.626121376363022,
+        3.617725101127444,
+        3.6187687733727043,
+        3.6180635063569127
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Bus.MainBusAccessBenchmark.Write8|AddressSpaceBits=16",
+      "medianNs": 2.902500631238118,
+      "meanNs": 2.9029249764214002,
+      "stddevNs": 0.001536887124674917,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        2.9054756599687352,
+        2.902500631238118,
+        2.902359269871005,
+        2.901362284961309,
+        2.9029270360678323
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Bus.MainBusAccessBenchmark.Write8|AddressSpaceBits=24",
+      "medianNs": 2.835758762288714,
+      "meanNs": 2.835457188489269,
+      "stddevNs": 0.0007207144954403847,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        2.8357912368490794,
+        2.835758762288714,
+        2.8343951710981066,
+        2.835097500825903,
+        2.8362432713845407
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Bus.PageRemapBenchmark.SelectSwapVariant",
+      "medianNs": 34.62415763121547,
+      "meanNs": 34.62416235036832,
+      "stddevNs": 0.08963463455718773,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        34.656332872928175,
+        34.59198238950276,
+        34.545989295580114,
+        34.508928522099446,
+        34.71906111878453,
+        34.72267990331492
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=CLC",
+      "medianNs": 11.978542193244486,
+      "meanNs": 11.982428357492084,
+      "stddevNs": 0.024484079890166908,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        12.018231201171876,
+        11.945824237898284,
+        11.97445894129136,
+        11.980574185240503,
+        11.976510201248468,
+        11.998971378102022
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=CLD",
+      "medianNs": 13.552610009117465,
+      "meanNs": 13.548316662993756,
+      "stddevNs": 0.09846088835204973,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        13.598361800202227,
+        13.506858218032702,
+        13.418838365943031,
+        13.653671264648438,
+        13.64626413531008,
+        13.46590619382605
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=CLI",
+      "medianNs": 12.346933180286038,
+      "meanNs": 12.34606672717679,
+      "stddevNs": 0.008865363099616694,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        12.346933180286038,
+        12.342360465757308,
+        12.355050486903037,
+        12.332987016247165,
+        12.353002486690398
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=CLV",
+      "medianNs": 12.411195894566978,
+      "meanNs": 12.40268938845089,
+      "stddevNs": 0.054465344785826125,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        12.41119273115949,
+        12.440758185658028,
+        12.403797428782394,
+        12.411199057974466,
+        12.450944109660822,
+        12.298244817470147
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=SEC",
+      "medianNs": 13.302907133307068,
+      "meanNs": 13.213291217329163,
+      "stddevNs": 0.3209210212231431,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        13.420796668580673,
+        13.435256368612526,
+        13.161803413358369,
+        13.185017598033463,
+        13.461535801703326,
+        12.615337453686628
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=SED",
+      "medianNs": 13.35415222967556,
+      "meanNs": 13.332351373619735,
+      "stddevNs": 0.050924904301334444,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        13.248370308022311,
+        13.293451434139602,
+        13.344623815544828,
+        13.364054850615789,
+        13.379927189589587,
+        13.36368064380629
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=SEI",
+      "medianNs": 12.224844310930383,
+      "meanNs": 12.215695297508908,
+      "stddevNs": 0.09628896080226995,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        12.159934348905617,
+        12.067769039015056,
+        12.265217275272015,
+        12.212872956928454,
+        12.236815664932312,
+        12.3515625
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=TAX",
+      "medianNs": 13.324188297352894,
+      "meanNs": 13.308448737394725,
+      "stddevNs": 0.2082726132764457,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        13.38772738842254,
+        13.096897466131981,
+        13.260649206283246,
+        13.049534314744015,
+        13.518660784782247,
+        13.537223264004322
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=TAY",
+      "medianNs": 12.963891276907415,
+      "meanNs": 12.96357727050781,
+      "stddevNs": 0.03765310360613699,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        12.928548480094747,
+        12.92151813912899,
+        12.987394422165892,
+        12.996117644614362,
+        13.007496805393949,
+        12.940388131648936
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=TSX",
+      "medianNs": 13.24558195842694,
+      "meanNs": 13.239757816167348,
+      "stddevNs": 0.10334204730530261,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        13.346622450668924,
+        13.348705242631773,
+        13.09315719931934,
+        13.158898087530178,
+        13.277287037075846,
+        13.21387687977803
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=TXA",
+      "medianNs": 13.378321818389226,
+      "meanNs": 13.381377551926969,
+      "stddevNs": 0.01403299836571604,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        13.37556584120838,
+        13.390445226144582,
+        13.381077795570073,
+        13.363455959803153,
+        13.403614427324987,
+        13.374106061510645
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=TXS",
+      "medianNs": 11.586396304043857,
+      "meanNs": 11.587290076053504,
+      "stddevNs": 0.009388079901328358,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        11.600572643858014,
+        11.58892822265625,
+        11.586396304043857,
+        11.586369947953658,
+        11.57418326175574
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute|Opcode=TYA",
+      "medianNs": 12.950634907867949,
+      "meanNs": 12.95210748877229,
+      "stddevNs": 0.027835701459809237,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        12.930529448945643,
+        12.939319416628045,
+        12.979333263332562,
+        12.916092048257084,
+        12.961950399107852,
+        12.985420356362553
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDA #",
+      "medianNs": 16.159240481728002,
+      "meanNs": 16.164004623680782,
+      "stddevNs": 0.05634242454510744,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        16.11847518117804,
+        16.134106766550165,
+        16.187809191252057,
+        16.104015149568255,
+        16.255247256630344,
+        16.18437419690584
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDA (zp)",
+      "medianNs": 20.78327735694679,
+      "meanNs": 20.768219818940036,
+      "stddevNs": 0.11047903120343154,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        20.646219201990075,
+        20.662731479954076,
+        20.87125417348501,
+        20.87761688232422,
+        20.78327735694679
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDA (zp),Y",
+      "medianNs": 21.52769513197348,
+      "meanNs": 21.52347979478433,
+      "stddevNs": 0.02459591557100486,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        21.496457167074713,
+        21.52769513197348,
+        21.538416472958847,
+        21.50079023334342,
+        21.554039968571193
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDA (zp,X)",
+      "medianNs": 20.576392302642,
+      "meanNs": 20.579073210020322,
+      "stddevNs": 0.03772151883921545,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        20.54242232039168,
+        20.559349060058594,
+        20.5934355452254,
+        20.597204259923988,
+        20.543253924395586,
+        20.63877415012669
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDA abs",
+      "medianNs": 18.071428545783547,
+      "meanNs": 18.07396394617417,
+      "stddevNs": 0.021613859674704024,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        18.097420187557447,
+        18.0584716796875,
+        18.04825762580423,
+        18.071428545783547,
+        18.094241692038143
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDA abs,X",
+      "medianNs": 18.645031183416194,
+      "meanNs": 18.655929534603853,
+      "stddevNs": 0.11619259976394493,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        18.5781074292732,
+        18.69160507664536,
+        18.814515269886364,
+        18.74888694069602,
+        18.598457290187028,
+        18.504005200935133
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDA abs,Y",
+      "medianNs": 18.636731403629955,
+      "meanNs": 18.648820427375114,
+      "stddevNs": 0.08511293640954191,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        18.7101596739234,
+        18.664784873404155,
+        18.565881496522486,
+        18.608677933855756,
+        18.778164933367474,
+        18.5652536531774
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDA zp",
+      "medianNs": 17.521111886160714,
+      "meanNs": 17.53884207589286,
+      "stddevNs": 0.036174953420033955,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        17.521111886160714,
+        17.52019252232143,
+        17.5973583984375,
+        17.506523263113838,
+        17.549024309430802
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDA zp,X",
+      "medianNs": 17.612899078719916,
+      "meanNs": 17.608651768476115,
+      "stddevNs": 0.026047539726936665,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        17.636186446266613,
+        17.61608956874102,
+        17.612899078719916,
+        17.612635119207972,
+        17.565448629445044
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDX #",
+      "medianNs": 16.015511717471778,
+      "meanNs": 16.01389799267834,
+      "stddevNs": 0.014983022058126152,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        16.021405125163614,
+        16.015511717471778,
+        15.990618960395533,
+        16.011055831509736,
+        16.03089832885103
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDX abs",
+      "medianNs": 18.24186986437916,
+      "meanNs": 18.252691957372182,
+      "stddevNs": 0.04429160024860976,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        18.25974395571376,
+        18.203797831337834,
+        18.223995773044564,
+        18.219493075940736,
+        18.298991728111133,
+        18.31012938008506
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDX abs,Y",
+      "medianNs": 19.30862194978738,
+      "meanNs": 19.32915255389636,
+      "stddevNs": 0.0406714081516843,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        19.29759737811511,
+        19.385923168327235,
+        19.30862194978738,
+        19.29546095449713,
+        19.358159318754943
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDX zp",
+      "medianNs": 17.484865635463173,
+      "meanNs": 17.490370774042038,
+      "stddevNs": 0.01988893843559412,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        17.49908761160714,
+        17.48132777622768,
+        17.474600481305803,
+        17.488403494698662,
+        17.525901402064733,
+        17.472903878348216
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDX zp,Y",
+      "medianNs": 17.645716496285676,
+      "meanNs": 17.653720886583272,
+      "stddevNs": 0.06061977400906772,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        17.645716496285676,
+        17.59807044233201,
+        17.64718028162256,
+        17.75601796056494,
+        17.62161925211118
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDY #",
+      "medianNs": 15.879407971634148,
+      "meanNs": 15.890795613817598,
+      "stddevNs": 0.04834263333105958,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        15.879407971634148,
+        15.856666209166532,
+        15.851105052572457,
+        15.971135589125243,
+        15.89566324658962
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDY abs",
+      "medianNs": 18.16884572407198,
+      "meanNs": 18.185606375248472,
+      "stddevNs": 0.05942446769362508,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        18.28498018704928,
+        18.158946562095508,
+        18.134895279562684,
+        18.178744886048445,
+        18.131467920788648,
+        18.224603415946284
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDY abs,X",
+      "medianNs": 18.50791772011599,
+      "meanNs": 18.516963167717122,
+      "stddevNs": 0.03417081199788101,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        18.480214499257094,
+        18.570681144854774,
+        18.500326893812307,
+        18.50791772011599,
+        18.525675580545435
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDY zp",
+      "medianNs": 17.503248552594865,
+      "meanNs": 17.514595424107142,
+      "stddevNs": 0.033485756772237245,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        17.486959054129464,
+        17.569027797154018,
+        17.50652151925223,
+        17.540762067522323,
+        17.4999755859375,
+        17.484326520647322
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=LDY zp,X",
+      "medianNs": 22.11784752616047,
+      "meanNs": 22.11740758297217,
+      "stddevNs": 0.0100191919129258,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        22.12849415131729,
+        22.104057590456776,
+        22.125338811944,
+        22.11784752616047,
+        22.111299834982322
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STA (zp)",
+      "medianNs": 19.232915722349155,
+      "meanNs": 19.22982615344929,
+      "stddevNs": 0.06345260780886805,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        19.274768949304736,
+        19.232915722349155,
+        19.30698073285181,
+        19.179208047734868,
+        19.155257315005898
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STA (zp),Y",
+      "medianNs": 24.973238565088288,
+      "meanNs": 24.96626141142393,
+      "stddevNs": 0.1240609618194945,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        25.07208251953125,
+        24.904385946630462,
+        24.826704568010037,
+        25.11125766164888,
+        25.042091183546113,
+        24.84104658917683
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STA (zp,X)",
+      "medianNs": 19.653209392841045,
+      "meanNs": 19.655287326910557,
+      "stddevNs": 0.039337030189061276,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        19.644377879607372,
+        19.70453585111178,
+        19.64704816769331,
+        19.590636424529247,
+        19.65937061798878,
+        19.685755020532852
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STA abs",
+      "medianNs": 16.174157795153167,
+      "meanNs": 16.187030323764734,
+      "stddevNs": 0.08949102203426312,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        16.229950593647203,
+        16.332758371453536,
+        16.215124832956416,
+        16.107536396227385,
+        16.103620990953946,
+        16.13319075734992
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STA abs,X",
+      "medianNs": 16.0193165883968,
+      "meanNs": 16.015374601407405,
+      "stddevNs": 0.025199821777380886,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        16.016356303429728,
+        15.969658816672121,
+        16.040161292590398,
+        16.022276873363875,
+        16.00891352948094,
+        16.034880792907394
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STA abs,Y",
+      "medianNs": 16.154747372581845,
+      "meanNs": 16.153896378882138,
+      "stddevNs": 0.01814472519591113,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        16.160776774088543,
+        16.13148183671255,
+        16.17988142386946,
+        16.165052625868057,
+        16.137467641679066,
+        16.14871797107515
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STA zp",
+      "medianNs": 15.759037135802593,
+      "meanNs": 15.766205620519893,
+      "stddevNs": 0.021555155447618206,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        15.754150076010793,
+        15.763924195594395,
+        15.75246626077239,
+        15.780000509675016,
+        15.80242841268323,
+        15.744264268383537
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STA zp,X",
+      "medianNs": 16.262615366184967,
+      "meanNs": 16.232371012369793,
+      "stddevNs": 0.10665729205816835,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        16.342669872527427,
+        16.180854959690823,
+        16.243063419423205,
+        16.2999207516934,
+        16.282167312946726,
+        16.045549757937167
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STX abs",
+      "medianNs": 16.014137467788775,
+      "meanNs": 16.032229342635386,
+      "stddevNs": 0.06912364024715449,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        16.152354295341134,
+        15.97522292212042,
+        16.016482048633836,
+        16.002949979292783,
+        16.014137467788775
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STX zp",
+      "medianNs": 16.180309154369212,
+      "meanNs": 16.161382701409558,
+      "stddevNs": 0.06496866822185789,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        16.08168796761326,
+        16.10698025819486,
+        16.180309154369212,
+        16.20190235925099,
+        16.23603376761946
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STX zp,Y",
+      "medianNs": 15.927039623260498,
+      "meanNs": 15.92827075322469,
+      "stddevNs": 0.013360715453757152,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        15.910935401916504,
+        15.933192412058512,
+        15.947231769561768,
+        15.922954559326172,
+        15.927039623260498
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STY abs",
+      "medianNs": 20.619955114416175,
+      "meanNs": 20.619792216532936,
+      "stddevNs": 0.003664582668087688,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        20.615483876821155,
+        20.617022746318096,
+        20.62191731220967,
+        20.619955114416175,
+        20.6245820328996
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STY zp",
+      "medianNs": 16.012936417344978,
+      "meanNs": 16.01690440552397,
+      "stddevNs": 0.031660914200313583,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        15.987984063113547,
+        16.012936417344978,
+        16.0234493235643,
+        15.992875982953615,
+        16.067276240643405
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STY zp,X",
+      "medianNs": 16.373059918803555,
+      "meanNs": 16.35703564715642,
+      "stddevNs": 0.1546118442166721,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        16.379470825195312,
+        16.227634881132392,
+        16.471574024487566,
+        16.137590633925573,
+        16.55929450578587,
+        16.366649012411795
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STZ abs",
+      "medianNs": 15.275528869628907,
+      "meanNs": 15.280144195556641,
+      "stddevNs": 0.01685090961092927,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        15.275528869628907,
+        15.258585968017577,
+        15.304087829589843,
+        15.287340698242188,
+        15.275177612304688
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STZ abs,X",
+      "medianNs": 15.46919358378709,
+      "meanNs": 15.460040992197364,
+      "stddevNs": 0.020775025691135936,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        15.44627210828993,
+        15.47134738498264,
+        15.46919358378709,
+        15.482218886866715,
+        15.431172997060449
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STZ zp",
+      "medianNs": 15.501972237018624,
+      "meanNs": 15.499861206671206,
+      "stddevNs": 0.02304502620445962,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        15.494712136008523,
+        15.509232338028724,
+        15.522133721245659,
+        15.522574530707466,
+        15.48787404069997,
+        15.462640473336885
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute|Opcode=STZ zp,X",
+      "medianNs": 15.089780008851601,
+      "meanNs": 15.08986347367611,
+      "stddevNs": 0.0022101446029436653,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        15.089780008851601,
+        15.087673694629387,
+        15.088428967104758,
+        15.093421071620998,
+        15.0900136261738
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.TrapCheckBenchmark.CallHit",
+      "medianNs": 24.682857266865078,
+      "meanNs": 24.669095692791004,
+      "stddevNs": 0.03424082318380097,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        24.691900297619046,
+        24.663379464285715,
+        24.602551339285714,
+        24.686134672619048,
+        24.67957986111111,
+        24.691028521825398
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.TrapCheckBenchmark.CallMiss",
+      "medianNs": 17.7158621875,
+      "meanNs": 17.7024253125,
+      "stddevNs": 0.052699178649988465,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        17.7158621875,
+        17.73946984375,
+        17.6126146875,
+        17.70316078125,
+        17.7410190625
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.TrapCheckBenchmark.DataMiss",
+      "medianNs": 17.384472656249997,
+      "meanNs": 17.387179244791668,
+      "stddevNs": 0.09051391767353564,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        17.3249621875,
+        17.3483434375,
+        17.42615859375,
+        17.420601875,
+        17.27395515625,
+        17.52905421875
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.WorkloadMhzDispatchBenchmark.FlagsTransfer",
+      "medianNs": 12.09045619419643,
+      "meanNs": 12.083427501860118,
+      "stddevNs": 0.019374196834852992,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        12.106489839099702,
+        12.091767229352678,
+        12.05672374906994,
+        12.09045619419643,
+        12.071700497581846
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.WorkloadMhzDispatchBenchmark.LoadStore",
+      "medianNs": 22.102673114546192,
+      "meanNs": 22.10074873205266,
+      "stddevNs": 0.034895001784409976,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        22.14933541317114,
+        22.092438153772544,
+        22.11290807531984,
+        22.07393118839136,
+        22.052844156354865,
+        22.123035405306208
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.WorkloadMhzDispatchBenchmark.Mix",
+      "medianNs": 16.79731421875,
+      "meanNs": 16.785816906250002,
+      "stddevNs": 0.044820765570608274,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        16.7600975,
+        16.79731421875,
+        16.84017,
+        16.80747921875,
+        16.72402359375
+      ]
+    },
+    {
+      "id": "BadMango.Emulator.Benchmarks.Cpu.WorkloadMhzDispatchBenchmark.Ram",
+      "medianNs": 13.819945624999999,
+      "meanNs": 13.829389288194443,
+      "stddevNs": 0.029653131849920186,
+      "allocatedBytesPerOperation": 0,
+      "samplesNs": [
+        13.874384895833334,
+        13.807470208333333,
+        13.799870625,
+        13.85471875,
+        13.829950416666666,
+        13.809940833333334
+      ]
+    }
+  ]
+}

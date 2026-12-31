@@ -110,4 +110,70 @@ CI builds the benchmark project and runs the correctness tests. CI does not exec
 
 Case IDs are `FullTypeName.Method`, plus `|Name=Value` parameters in declaration order.
 
-The recorded baseline table is added after the harness commit is recorded.
+The checked-in baseline was recorded at commit `78cc10e1041c8842ab16a24ea20f168501489de1` on a cloud VM (`Intel(R) Xeon(R) Processor`, 4 physical / 4 logical cores, Ubuntu 24.04.5 LTS, .NET 11.0.0, SDK 11.0.100). Josh may want to re-record it on his own hardware. Absolute times are machine-specific; later gates record a fresh reference on the same machine.
+
+| Case | Median (ns) | Mean (ns) | StdDev (ns) | Allocated (B) |
+| --- | ---: | ---: | ---: | ---: |
+| `BadMango.Emulator.Benchmarks.Bus.DevicePageLoopBenchmark.Loop` | 123.6024 | 123.4301 | 0.4636 | 0 |
+| `BadMango.Emulator.Benchmarks.Bus.MainBusAccessBenchmark.Read8\|AddressSpaceBits=16` | 3.5342 | 3.5343 | 0.0015 | 0 |
+| `BadMango.Emulator.Benchmarks.Bus.MainBusAccessBenchmark.Read8\|AddressSpaceBits=24` | 3.6200 | 3.6206 | 0.0032 | 0 |
+| `BadMango.Emulator.Benchmarks.Bus.MainBusAccessBenchmark.Write8\|AddressSpaceBits=16` | 2.9025 | 2.9029 | 0.0015 | 0 |
+| `BadMango.Emulator.Benchmarks.Bus.MainBusAccessBenchmark.Write8\|AddressSpaceBits=24` | 2.8358 | 2.8355 | 0.0007 | 0 |
+| `BadMango.Emulator.Benchmarks.Bus.PageRemapBenchmark.SelectSwapVariant` | 34.6242 | 34.6242 | 0.0896 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=CLC` | 11.9785 | 11.9824 | 0.0245 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=CLD` | 13.5526 | 13.5483 | 0.0985 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=CLI` | 12.3469 | 12.3461 | 0.0089 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=CLV` | 12.4112 | 12.4027 | 0.0545 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=SEC` | 13.3029 | 13.2133 | 0.3209 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=SED` | 13.3542 | 13.3324 | 0.0509 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=SEI` | 12.2248 | 12.2157 | 0.0963 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=TAX` | 13.3242 | 13.3084 | 0.2083 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=TAY` | 12.9639 | 12.9636 | 0.0377 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=TSX` | 13.2456 | 13.2398 | 0.1033 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=TXA` | 13.3783 | 13.3814 | 0.0140 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=TXS` | 11.5864 | 11.5873 | 0.0094 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.FlagsTransferDispatchBenchmark.Execute\|Opcode=TYA` | 12.9506 | 12.9521 | 0.0278 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDA #` | 16.1592 | 16.1640 | 0.0563 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDA (zp)` | 20.7833 | 20.7682 | 0.1105 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDA (zp),Y` | 21.5277 | 21.5235 | 0.0246 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDA (zp,X)` | 20.5764 | 20.5791 | 0.0377 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDA abs` | 18.0714 | 18.0740 | 0.0216 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDA abs,X` | 18.6450 | 18.6559 | 0.1162 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDA abs,Y` | 18.6367 | 18.6488 | 0.0851 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDA zp` | 17.5211 | 17.5388 | 0.0362 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDA zp,X` | 17.6129 | 17.6087 | 0.0260 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDX #` | 16.0155 | 16.0139 | 0.0150 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDX abs` | 18.2419 | 18.2527 | 0.0443 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDX abs,Y` | 19.3086 | 19.3292 | 0.0407 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDX zp` | 17.4849 | 17.4904 | 0.0199 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDX zp,Y` | 17.6457 | 17.6537 | 0.0606 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDY #` | 15.8794 | 15.8908 | 0.0483 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDY abs` | 18.1688 | 18.1856 | 0.0594 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDY abs,X` | 18.5079 | 18.5170 | 0.0342 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDY zp` | 17.5032 | 17.5146 | 0.0335 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=LDY zp,X` | 22.1178 | 22.1174 | 0.0100 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STA (zp)` | 19.2329 | 19.2298 | 0.0635 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STA (zp),Y` | 24.9732 | 24.9663 | 0.1241 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STA (zp,X)` | 19.6532 | 19.6553 | 0.0393 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STA abs` | 16.1742 | 16.1870 | 0.0895 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STA abs,X` | 16.0193 | 16.0154 | 0.0252 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STA abs,Y` | 16.1547 | 16.1539 | 0.0181 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STA zp` | 15.7590 | 15.7662 | 0.0216 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STA zp,X` | 16.2626 | 16.2324 | 0.1067 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STX abs` | 16.0141 | 16.0322 | 0.0691 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STX zp` | 16.1803 | 16.1614 | 0.0650 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STX zp,Y` | 15.9270 | 15.9283 | 0.0134 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STY abs` | 20.6200 | 20.6198 | 0.0037 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STY zp` | 16.0129 | 16.0169 | 0.0317 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STY zp,X` | 16.3731 | 16.3570 | 0.1546 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STZ abs` | 15.2755 | 15.2801 | 0.0169 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STZ abs,X` | 15.4692 | 15.4600 | 0.0208 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STZ zp` | 15.5020 | 15.4999 | 0.0230 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.LoadStoreDispatchBenchmark.Execute\|Opcode=STZ zp,X` | 15.0898 | 15.0899 | 0.0022 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.TrapCheckBenchmark.CallHit` | 24.6829 | 24.6691 | 0.0342 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.TrapCheckBenchmark.CallMiss` | 17.7159 | 17.7024 | 0.0527 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.TrapCheckBenchmark.DataMiss` | 17.3845 | 17.3872 | 0.0905 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.WorkloadMhzDispatchBenchmark.FlagsTransfer` | 12.0905 | 12.0834 | 0.0194 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.WorkloadMhzDispatchBenchmark.LoadStore` | 22.1027 | 22.1007 | 0.0349 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.WorkloadMhzDispatchBenchmark.Mix` | 16.7973 | 16.7858 | 0.0448 | 0 |
+| `BadMango.Emulator.Benchmarks.Cpu.WorkloadMhzDispatchBenchmark.Ram` | 13.8199 | 13.8294 | 0.0297 | 0 |
