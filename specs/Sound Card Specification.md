@@ -531,7 +531,7 @@ The suite already uses all four, for different jobs. Sound tests follow that spl
 - **`Assert.That`** is the behavior under test. A miss is a product bug. Register values, IRQ level, hashes, and "the recording is empty while unthrottled" are asserts.
 - **`Assume.That`** is a precondition the arrange step just established, in a multi-step test. `ResetSignalMachineTests` and `KeyboardInputTests` do this. Example: after programming T1, `Assume.That(via.IrqAsserted, Is.True)` before the step that clears IFR and checks the bus. If the assume fails, NUnit reports the test inconclusive: the clear-step never had a flag to clear, and a hard assert there would point at the wrong line. Assume is not used for the fact the test claims to prove.
 - **`Assert.Inconclusive`** means the environment cannot run this test and that is not a product failure. `BitsyByeBootHarnessTests` does this for a missing fixture. Sound goldens do not use it. The fixtures are produced by the test or checked in as hashes. A missing hash file is a broken tree, so it is an assert failure.
-- **`Assert.Ignore`** is the disk spec's opt-in for a user-supplied Apple disk or ROM. Sound tests MUST NOT need those files. There is no Ignore path in this epic.
+- **Optional preconditions.** A test that needs a user-supplied disk or ROM is NUnit `[Explicit]` and reports the missing file as Inconclusive with `Assume.That` or `Assert.Inconclusive`, never `Assert.Ignore`. Sound tests MUST NOT need those files.
 
 `OpenAlNativeLibraryTests` uses `Assume.That` when the bundled library file is absent. New sound tests do not link OpenAL, so they do not grow that assumption.
 

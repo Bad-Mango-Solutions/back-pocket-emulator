@@ -52,7 +52,7 @@ A handled trap adds `TrapResult.CyclesConsumed` to the CPU's cycle count. `TrapR
 
 **Headless disk I/O is not on main.** PR #435 adds `IMachineIoSession.MountDisk`, `EjectDisk`, and `ListDisks` on `MachineDebugSession`. `MountDisk` only accepts an `I525Media`. `EjectDisk` is documented there as Disk II unmount: flush, release, leave the drive empty. Eject signaling is explicitly not part of that operation. `ListDisks` returns `DiskControllerSnapshot` / `DiskDriveSnapshot` with Disk II fields (phase, quarter-track, motor). Calls are synchronous on the caller's thread; `DiskIIController` then posts mount and eject onto the machine thread and defers the swap by one cycle while the motor is on.
 
-**Boot tests that need Apple media do not run in CI.** `42540b7` removed the ROMs and the disk images. `KeyboardMachineTests` and `ResetSignalMachineTests` call `Assert.Ignore` when `roms/` is absent. `ResetSignalMachineTests` also ignores a missing `disks/dos33-master.dsk`. `BitsyByeBootHarnessTests` is `[Explicit]` and calls `Assert.Inconclusive` when `disks/prodos243-master.po` is missing. New opt-in tests follow the `Assert.Ignore` pattern, not `Inconclusive`.
+**Boot tests that need Apple media do not run in CI.** `42540b7` removed the ROMs and the disk images. `KeyboardMachineTests` and `ResetSignalMachineTests` still call `Assert.Ignore` when `roms/` is absent, and `ResetSignalMachineTests` also does so for a missing `disks/dos33-master.dsk`; #1154 replaces those calls. `BitsyByeBootHarnessTests` is `[Explicit]` and calls `Assert.Inconclusive` when `disks/prodos243-master.po` is missing. Opt-in tests are NUnit `[Explicit]` so CI never runs them, and report a missing file as Inconclusive with `Assume.That` or `Assert.Inconclusive`, never `Assert.Ignore`.
 
 **#195, the old PRD, and `specs/os/SmartPort Specification.md` disagree with each other** about `$CnFF`, about which entry point is which, and about how a trap returns. Section 22 lists the corrections. This file is the contract for new work.
 
@@ -129,7 +129,7 @@ These bind every implementation issue in Appendix A.
 - No empty `catch`, and no `catch (Exception)` except a filtered clause that lists the types the callee is documented to throw. Log with an injected `Serilog.ILogger`. Best-effort teardown in `Dispose` logs and continues.
 - Do not use `unsafe` for the block copy. A loop of `ICpu.Write8` / `Read8` over 512 bytes is the intended implementation. The Disk II hot path already avoids per-cycle allocation; block traps are not that path, and they still MUST NOT allocate on the success path after the first call (reuse a pooled or owner-held 512-byte buffer).
 - Public types get XML docs. StyleCop stays clean. `dotnet build BackPocketEmulator.slnx -c Release -warnaserror` is the CI bar from `.github/copilot-instructions.md`.
-- Tests are NUnit. They MUST pass under `dotnet test` and under the ReSharper runner: no `async void` tests, no tests that depend on static mutable fixtures, no `Assert.Inconclusive` for a missing optional file. A missing user-supplied ROM or disk image is `Assert.Ignore` with a message that names the missing path, matching `ResetSignalMachineTests` after `42540b7`.
+- Tests are NUnit. They MUST pass under `dotnet test` and under the ReSharper runner: no `async void` tests, no tests that depend on static mutable fixtures, no `Assert.Inconclusive` for a missing optional file, except opt-in tests. An opt-in test that needs a user-supplied ROM or disk image is NUnit `[Explicit]` so CI never runs it, and reports a missing file as Inconclusive with `Assume.That` or `Assert.Inconclusive`, with a message that names the missing path, never `Assert.Ignore`.
 - The product is unreleased. Changing `IDiskController` consumers, `IMachineIoSession`, or profile JSON is allowed. The three checked-in profiles that still say `drive1` / `drive2` are updated in the same change that starts enforcing `drives[]`.
 - Log at mount, eject, profile failure, and the first ignored register-level access. Do not log per block on the success path.
 
@@ -540,7 +540,7 @@ public sealed class WorkstationCard : ISlotCard, IBlockDeviceController { }
 
 Each constructs a `BlockFirmwareImage` for its slot, installs it as the slot ROM, and registers the two traps when `ExposesSmartPort` is true. SCSI and Workstation expose the SmartPort entry as well as the ProDOS entry, so one guest path reaches every card. `ExposesSmartPort` is true for all three in v1.
 
-Convention, not a hard rule: Disk II in slot 6, SmartPort or SCSI hard disk in slot 7, a second SmartPort with a 3.5" unit in slot 5 when slot 7 is the hard disk, Workstation in any free slot (slot 2 is the example). The enhanced IIe autostart scan lives in the user-supplied system ROM. We do not reimplement it. Synthetic tests `JMP` to the `$Cn00` of the card they are testing. An opt-in test MAY assert that a user-supplied ROM prefers slot 7 over slot 6, and MUST `Assert.Ignore` when that ROM is absent.
+Convention, not a hard rule: Disk II in slot 6, SmartPort or SCSI hard disk in slot 7, a second SmartPort with a 3.5" unit in slot 5 when slot 7 is the hard disk, Workstation in any free slot (slot 2 is the example). The enhanced IIe autostart scan lives in the user-supplied system ROM. We do not reimplement it. Synthetic tests `JMP` to the `$Cn00` of the card they are testing. An opt-in test MAY assert that a user-supplied ROM prefers slot 7 over slot 6, and, when that ROM is absent, MUST be NUnit `[Explicit]` and report it as Inconclusive with `Assume.That` or `Assert.Inconclusive`, never `Assert.Ignore`.
 
 ## 14. SmartPort, SCSI, 3.5", and RAM
 
@@ -691,7 +691,7 @@ P4, and not a blocker for any goal in §4 except G8. `.dsk` images, including co
 
 **LSS engine.** A pure type takes a bitstream, a cycle count, and the current sequencer state, and returns the next data-latch value and state. It is the bit-cell path (about 4 CPU cycles per bit) for weak bits and timing-sensitive loaders. It has no bus, no scheduler, and no file I/O. Sector-backed images do not use it.
 
-**Integration.** `DiskIIController` selects the LSS path when the mounted media is WOZ-backed and the nibble path otherwise. Writes return a clear read-only failure and do not modify the file. Quarter-tracks follow the WOZ TMAP, including several quarter-tracks sharing a block and unformatted holes. A synthetic fixture, built in the test, is the acceptance test. A user-supplied commercial WOZ MAY be an `Assert.Ignore` opt-in and is not the CI test.
+**Integration.** `DiskIIController` selects the LSS path when the mounted media is WOZ-backed and the nibble path otherwise. Writes return a clear read-only failure and do not modify the file. Quarter-tracks follow the WOZ TMAP, including several quarter-tracks sharing a block and unformatted holes. A synthetic fixture, built in the test, is the acceptance test. A user-supplied commercial WOZ MAY be an `[Explicit]` opt-in that reports a missing file as Inconclusive with `Assume.That` or `Assert.Inconclusive`, never `Assert.Ignore`, and is not the CI test.
 
 The P6 PROM is not required for the LSS engine. A cycle-accurate PROM model is a possible later replacement behind the same engine interface, and it is not scheduled here.
 
@@ -741,7 +741,7 @@ This is safe because the product is unreleased and nothing outside the repo can 
 
 ## 21. Testing
 
-Synthetic means the bytes are produced in the test process. No test adds a file under `roms/` or `disks/`. A test that wants a user-supplied ROM or a commercial image checks `File.Exists` and calls `Assert.Ignore`.
+Synthetic means the bytes are produced in the test process. No test adds a file under `roms/` or `disks/`. A test that wants a user-supplied ROM or a commercial image is NUnit `[Explicit]`, checks `File.Exists`, and reports a missing file as Inconclusive with `Assume.That` or `Assert.Inconclusive`, never `Assert.Ignore`.
 
 | Test | Asserts |
 |---|---|
@@ -762,7 +762,7 @@ Synthetic means the bytes are produced in the test process. No test adds a file 
 | Eject | Soft eject refused while the busy flag is held (call `Eject` from a test hook the handler exposes, or set the flag through an internal test seam). Force eject drops the media anyway. Disk II force-eject matches eject, including flush failure. Non-removable eject throws. |
 | Session | `MountDisk` of a block image, `ListDisks` JSON kind and block count for Floppy35 and Floppy525, and `EjectDisk` with `Force`. Disk II rows stay `kind: floppy525` with a null block size. The commands and the session share one implementation. The headless boot suite that uses this API stays in D10. |
 | DOS 3.3 regression | A synthetic 35-track image from `disk create` or the nibblizer, mounted by the profile. A guest loop that mimics a sector read (or the existing controller nibble test) sees the address field and the data bytes. It does not call RWTS in the Apple ROM. |
-| Opt-in | User P5A plus a user disk image, `Assert.Ignore` when either file is absent. Not required for CI. |
+| Opt-in | User P5A plus a user disk image, `[Explicit]`, Inconclusive via `Assume.That` or `Assert.Inconclusive` when either file is absent, never `Assert.Ignore`. Not required for CI. |
 | WOZ | Parser vectors and an LSS vector from bytes the test builds. Integration test uses that fixture. |
 | Filesystems | Catalog and read against images the test builds. One test per bug named in §19. |
 | ReSharper | The new fixtures do not use `Assert.Inconclusive`. Ignored opt-in tests show as skipped. |
@@ -812,7 +812,7 @@ G1, §5, and FR-D6 used to forbid every RWTS trap and send all DOS 3.3 speed wor
 6. **Disk II eject is unmount.** 3.5" adds soft and force. Force on Disk II is unmount.
 7. **Orphan `Devices.Interfaces` storage types are deleted.**
 8. **SmartPort unit-0 STATUS is the full 8-byte host status list, not a one-byte shortcut.** The one-byte wording is superseded because published SmartPort callers read interrupt/vendor/version bytes and rely on X/Y transferred-byte counts.
-9. **Synthetic CI, `Assert.Ignore` for user media.**
+9. **Synthetic CI; user media only in `[Explicit]` opt-in tests, Inconclusive via `Assume.That` or `Assert.Inconclusive`, never `Assert.Ignore`.**
 10. **Disk II DOS 3.3 speed is #443.** Accepted 2026-12-07. `DiskIIController` remains trap-free and does not gain an RWTS trap. DrivePort `floppy525` sector mode (#931) is an opt-in exception: it traps stock RWTS only when that code is recognized, and it falls back to the nibble path. See G1, §5, and FR-D6.
 11. **`$CnFE` is the ProDOS status byte** from Technical Note #3, with bits 5–4 holding the volume count minus one (Technical Note #21). One non-removable unit is `$0F`. One removable unit is `$8F`. Bits 0 and 1 stay set.
 12. **Network boot v1 is a Workstation-Card-shaped block device over an image.** AppleTalk, the SCC, and AFP are a later epic. Josh, 2026-11-17.
@@ -872,7 +872,7 @@ For epic #219. "Rewrites" means the existing issue's acceptance criteria are rep
 | D20 | Pure LSS bit engine over a caller-supplied bitstream | Splits #216 | — (D21 is what joins it to D19) | L | P4 |
 | D21 | Wire the LSS into `DiskIIController`, read-only, synthetic fixture | Splits #216 | D19, D20 | M | P4 |
 
-#374 remains the parent of D14–D18. #195 is closed by D3 and D4 together, not by D3 alone. #216 is closed by D19–D21 together. #213's old "user-supplied ProDOS 2.4.3 image autoboots" check becomes an `Assert.Ignore` opt-in beside D9, not the acceptance test. D10 is the headless regression suite for Disk II (synthetic sector read), SmartPort, SCSI, RAM, and 3.5" once those cards exist; D9 lands the first boot test earlier so D3 does not wait for the session API.
+#374 remains the parent of D14–D18. #195 is closed by D3 and D4 together, not by D3 alone. #216 is closed by D19–D21 together. #213's old "user-supplied ProDOS 2.4.3 image autoboots" check becomes an `[Explicit]` opt-in beside D9 that reports a missing image as Inconclusive with `Assume.That` or `Assert.Inconclusive`, never `Assert.Ignore`, not the acceptance test. D10 is the headless regression suite for Disk II (synthetic sector read), SmartPort, SCSI, RAM, and 3.5" once those cards exist; D9 lands the first boot test earlier so D3 does not wait for the session API.
 
 Closed issues #203, #208, #209, #194, #210, #211, and #212 stay closed.
 
