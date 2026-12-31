@@ -157,8 +157,11 @@ public sealed record HostSnapshot(
 
 ```csharp
 // Proposed default member on the existing IHostControl.
+// Existing implementations keep compiling. The default reports Stop as unsupported.
+// The D64 session overrides it.
 
-Task StopAsync(MachineId machineId, CancellationToken cancellationToken = default);
+Task StopAsync(MachineId machineId, CancellationToken cancellationToken = default) =>
+    Task.FromException(new NotSupportedException("Stop is unavailable on this host."));
 ```
 
 The public contract that returns the host snapshot, lists partitions and performs every host architecture §2 lifecycle operation is `IHostRuntime`, exposed by the session. Create, start, pause, resume, reset, stop and destroy reuse `IHostControl` where a member exists. `Start` is `PowerOnAsync`. `Destroy` is `RemoveInstance`.
@@ -240,6 +243,8 @@ public sealed record HostTrapCheckingNotice(MachineId MachineId, HostTrapCheckin
 
 public sealed record HostEpochNotice(MachineId MachineId, ulong Epoch);
 
+public sealed record HostBreakpointHitNotice(MachineId MachineId, ulong Address, ulong Epoch);
+
 public sealed record HostWatchHitNotice(MachineId MachineId, ulong Address, HostWatchAccess Access, ulong Epoch);
 
 public sealed record HostTraceNotice(MachineId MachineId, string Text, ulong Epoch);
@@ -262,6 +267,8 @@ void OnTrapCheckingChanged(HostTrapCheckingNotice notice) { }
 
 void OnEpochChanged(HostEpochNotice notice) { }
 
+void OnBreakpointHit64(HostBreakpointHitNotice notice) { }
+
 void OnWatchHit(HostWatchHitNotice notice) { }
 
 void OnTraceOutput(HostTraceNotice notice) { }
@@ -269,7 +276,7 @@ void OnTraceOutput(HostTraceNotice notice) { }
 void OnEventsDropped(HostEventsDroppedNotice notice) { }
 ```
 
-Creation still raises `OnInstanceAdded`. Destruction still raises `OnInstanceRemoved`. A run-state change that `HostRunState` can name still raises `OnStateChanged`. Reset still raises `OnReset`. Attach and detach still raise `OnDebuggerAttachmentChanged`. A breakpoint hit still raises `OnBreakpointHit`; the D64 session also fills epoch on the event stream through the lifecycle notice that follows the pause.
+Creation still raises `OnInstanceAdded`. Destruction still raises `OnInstanceRemoved`. A run-state change that `HostRunState` can name still raises `OnStateChanged`. Reset still raises `OnReset`. Attach and detach still raise `OnDebuggerAttachmentChanged`. A breakpoint hit still raises the legacy `OnBreakpointHit` with `HostBreakpointNotice`, whose address is `uint` and which carries no epoch. The D64 session also raises `OnBreakpointHit64` with `HostBreakpointHitNotice`, which carries a 64-bit address and the partition epoch of that hit. Clients discard a queued hit whose epoch is older than the partition snapshot.
 
 Firmware `ReportNotice` becomes `OnFirmwareNotice`. A privilege violation names the partition.
 
@@ -282,7 +289,7 @@ Firmware `ReportNotice` becomes `OnFirmwareNotice`. A privilege violation names 
 - The host snapshot is `HostSnapshot`.
 - Each current control operation maps as the table above. Reset from `Stopped` or `Faulted` leaves the partition `Stopped`. Sleep maps to `Paused` with `Sleeping` true. Hard Reset power-cycles that partition.
 - Presentation and input stay on `IHostPresentation` and `IHostInput`, addressed by `MachineId`. Each partition has its own video and audio stream. Closing a window does not stop the partition.
-- The event stream reuses `IHostNotificationSink` and adds the default members above for host state, partition lifecycle, faults, firmware notices, trap checking, epoch, watch hits, trace output and dropped events.
+- The event stream reuses `IHostNotificationSink` and adds the default members above for host state, partition lifecycle, faults, firmware notices, trap checking, epoch, 64-bit epoch-stamped breakpoint hits, watch hits, trace output and dropped events. The legacy `OnBreakpointHit` stays.
 
 ## 3. Debugger console contract
 
@@ -402,8 +409,10 @@ Every command registered with `CommandDispatcher` today, including device comman
 | `disk-check` | Broadcast | Inspection |
 | `disk-fsinfo` | Broadcast | Inspection |
 | `disk-cat` | Broadcast | Inspection |
-| `bp` | Broadcast | Breakpoint |
-| `watch` | Broadcast | Watch |
+| `bp` | Broadcast | Breakpoint, except `save` |
+| `bp save` | Single-partition only | Writes a host file |
+| `watch` | Broadcast | Watch, except `save` |
+| `watch save` | Single-partition only | Writes a host file |
 | `pause` | Broadcast | Pause |
 | `resume` | Broadcast | Resume |
 | `reset` | Broadcast | Reset |
@@ -493,13 +502,13 @@ result:   AllSucceeded=true
           [{ Source: "p-aaa", Status: Success, Epoch: 3, Output: "A=00 ..." }]
 ```
 
-Selected set, one partition fails. `poke` is a debug write, allowed only while `Paused`, `Stopped` or `Faulted`. `p-bbb` is `Running`, so that target fails. `p-aaa` succeeds. The success is not undone.
+Selected set, one partition fails. `resume` is broadcast. `p-aaa` is `Paused`, so Resume succeeds. `p-bbb` is `Running`, so Resume fails. The success is not undone.
 
 ```text
-request:  { target: SelectedSet[p-aaa, p-bbb], line: "poke $0300 $EA" }
+request:  { target: SelectedSet[p-aaa, p-bbb], line: "resume" }
 result:   AllSucceeded=false
-          [{ Source: "p-aaa", Status: Success, Epoch: 3, Output: "[p-aaa] poked 1 byte" },
-           { Source: "p-bbb", Status: Failure, Epoch: 7, Error: "Debug writes require Paused, Stopped or Faulted." }]
+          [{ Source: "p-aaa", Status: Success, Epoch: 3, Output: "[p-aaa] resumed" },
+           { Source: "p-bbb", Status: Failure, Epoch: 7, Error: "Cannot resume while Running." }]
 ```
 
 `@all` with the same two partitions, inspection:
@@ -526,7 +535,7 @@ result:   AllSucceeded=true
 - Text syntax is the table above. Each console holds one current target, changed by the local `target` command. A leading target token applies to that request only.
 - Tab and headless defaults are the four rules above. A destroyed target errors on the next request and does not switch the tab.
 - Targets resolve once at accept. `@all` is every partition then on the host, in creation order, excluding `@host`. An empty, unknown or malformed target executes nothing. One unknown id in a selected set rejects the whole request.
-- Every existing `CommandDispatcher` command has the class in the table. Broadcast commands run independently per partition. Host-file writes are single-partition only. An unsupported command on any resolved target rejects the whole request.
+- Every existing `CommandDispatcher` command has the class in the table. `bp save` and `watch save` are single-partition only. Other `bp` and `watch` operations stay broadcast. Broadcast commands run independently per partition. Host-file writes are single-partition only. An unsupported command on any resolved target rejects the whole request.
 - `@host` commands are `host`, `partitions`, `firmware`, `ptable`, `firmware-regs` and `firmware-mem`. None of them change host state.
 - The result is one entry per resolved target, in target order, with source, status, output, error and partition epoch. One failure does not prevent or undo the others. `AllSucceeded` records whether every target succeeded.
 - Labels follow the prefix rules above.
@@ -542,7 +551,7 @@ The single `bpui` debugger console window has tabs. Each tab has its own history
 
 `emudbg` folds into `bpui --headless` (#1179, #1181). Headless input and scripts select targets with the same syntax as section 3. `--target` sets the starting current target. The default is `@host`. `--exec` and `--file` keep today's meaning. A script line may start with a target token.
 
-Exit code: 0 when every executed request succeeded, 1 when the last request failed or the script file is missing, 2 on a usage error. A multi-target request that is not `AllSucceeded` is a failure.
+Headless exit codes follow `DebugRepl.ExecuteBatch`: the process returns the last command's result, and an empty batch succeeds. Exit 0 is success, exit 1 is a failed last request or a missing script file, and exit 2 is a usage error. When the last request is multi-target, that request fails unless `AllSucceeded` is true. An earlier failed request does not change the exit code when the last request succeeds.
 
 `bpui --headless` starts on Linux with `DISPLAY` unset and does not load Avalonia. `Program.Main` reads `--headless` before any Avalonia type is touched. The headless path never calls `BuildAvaloniaApp`. Avalonia assemblies load only when a type from those assemblies is used, matching today's `emudbg` headless branch, which never calls `InteractiveUiRegistration.Register`. The UI project may keep its Avalonia package references. The headless path does not construct Debug.UI windows.
 
@@ -559,7 +568,7 @@ When MCP runs over stdio, stdout carries only MCP protocol messages. Logs stay o
 ### Decisions
 
 - The console window, `bpui --headless` and the MCP server share one router and `IHostDebugConsole`. No client copies a parser or a handler.
-- Headless targets use the section 3 syntax. `--target` sets the start target. The default is `@host`. Exit codes are 0, 1 and 2 as above.
+- Headless targets use the section 3 syntax. `--target` sets the start target. The default is `@host`. Exit codes follow `DebugRepl.ExecuteBatch`: the last command's result, and an empty batch succeeds. A multi-target last request fails unless `AllSucceeded` is true.
 - `bpui --headless` skips every Avalonia type, so Avalonia stays unloaded when `DISPLAY` is unset.
 - MCP shares the serving process runtime. Existing tools keep names, arguments, receipts and budgets and target the first partition in creation order. `console_execute` is the console tool. Stdio stdout is protocol only.
 
@@ -595,6 +604,13 @@ public sealed record HostDebugView(
 
 public sealed record HostMemoryRead(HostAddress Address, ReadOnlyMemory<byte> Data, ulong? Epoch);
 
+public sealed record HostDisassemblyResult(
+    HostAddress Address,
+    int Length,
+    string Bytes,
+    string Mnemonic,
+    string? Operand);
+
 public interface IHostDebugAccess
 {
     HostDebugView GetDebugView(MachineId machineId);
@@ -605,11 +621,11 @@ public interface IHostDebugAccess
 
     void WriteMemory(MachineId machineId, HostAddress address, ReadOnlyMemory<byte> data);
 
-    IReadOnlyList<HostDisassemblyLine> Disassemble(MachineId machineId, HostAddress address, int count);
+    IReadOnlyList<HostDisassemblyResult> Disassemble(MachineId machineId, HostAddress address, int count);
 
     HostMemoryRead ReadHostMemory(HostAddress address, int length);
 
-    IReadOnlyList<HostDisassemblyLine> DisassembleHost(HostAddress address, int count);
+    IReadOnlyList<HostDisassemblyResult> DisassembleHost(HostAddress address, int count);
 }
 ```
 
@@ -628,7 +644,7 @@ Kernel-layer memory of a partition (#1207) is inspected as part of that partitio
 ### Decisions
 
 - Debug access uses `AccessIntent.DebugRead`, `AccessIntent.DebugWrite`, `Peek8` and `Poke8`. Clients receive data only.
-- `IHostDebugger` stays. Wider access is `IHostDebugAccess` and `HostDebugView`.
+- `IHostDebugger` stays, including `HostDisassemblyLine`. Wider access is `IHostDebugAccess` and `HostDebugView`. Both new disassembly methods return `HostDisassemblyResult`, whose address is `HostAddress`.
 - The debug view carries `MODE`, protection level, privilege, 64-bit addresses with address space, `R0`–`R15`, aliases, and the host architecture §3 system registers.
 - `@host` is `Hypervisor` and disassembles as D64. `@host` exposes firmware state, partition table mapping, translation tables, trap policy and grants, and fault records.
 - Debugger access installs no firmware traps. `@host` firmware memory is read-only. Partition debug writes require `Paused`, `Stopped` or `Faulted`.
@@ -644,7 +660,7 @@ The D64 host singleton owns firmware, the partition table mapping and the root t
 
 Client threads call the host API and never block the UI thread. Lifecycle methods return `Task`. Console execute returns `Task`. The UI thread awaits those tasks.
 
-Console commands that change the same partition run in arrival order. The host assigns each accepted request a monotonic sequence number. Each partition has one FIFO of mutating commands. A request that touches several partitions enqueues on each of those FIFOs. Different clients share that FIFO, so arrival order is the accept order on the host. Read-only inspection may run beside a mutating command only when the partition is quiescent; while `Running`, inspection also posts and takes its place in the same FIFO so a read cannot tear a write.
+Console commands that change the same partition run in arrival order. The host assigns each accepted request a monotonic sequence number. Each partition has one FIFO of commands that touch that partition, including inspection. A request that touches several partitions enqueues on each of those FIFOs. Different clients share that FIFO, so arrival order is the accept order on the host. While `Running`, the command posts and runs on the partition thread. While the partition is quiescent, inspection and mutation both use `IMachineDispatcher.Post`, which claims the exclusive quiescent ownership in `Machine.Post` (`src/BadMango.Emulator.Core/Machine.cs` lines 289–318). Inspection does not run beside a mutating command.
 
 A lifecycle task completes when the firmware has applied the request and the C# runtime has carried it out, and the partition snapshot shows the resulting state. Cancelling before that apply leaves state unchanged and completes the task as cancelled. Cancelling after the apply does not roll the change back. The task completes with the applied state.
 
@@ -664,7 +680,7 @@ Events are delivered after releasing locks, off the partition thread, in order p
 - `executingMachine` stays thread-static as host architecture §7 defines it.
 - The D64 host owns firmware, the partition table mapping and the root timebase. Shared hypervisor state uses the one hypervisor `Lock`. No runtime lock is held while waiting for a partition or invoking a client callback.
 - Client threads call the host API asynchronously and do not block the UI thread.
-- Mutating console commands on one partition run in host accept order, including commands from different clients.
+- Console commands on one partition, including inspection, run in host accept order, including commands from different clients. Quiescent inspection takes the exclusive ownership `Machine.Post` already claims.
 - A lifecycle task completes when the snapshot shows the applied state. Cancel before apply changes nothing. Cancel after apply does not roll back.
 - Events leave after locks are released, off the partition thread, in order per subscriber. The queue bound is 256. A slow subscriber drops the oldest event and receives `OnEventsDropped`.
 - Start, stop, host reset, session dispose and failure follow the rules above. A disposed session throws `ObjectDisposedException`.
@@ -714,7 +730,7 @@ A partition remains the only debugger target below `@host`. `HostDebugView.Privi
 | #1170 | `HostPartitionSnapshot.Mode`, `HostDebugView` |
 | #1175 | `IHostSession`, `IHostControl`, `IHostRuntime`, `IHostPresentation`, `HostPartitionSnapshot`, `HostSnapshot`, `StopAsync`, `OnPartitionFaulted` |
 | #1176 | `IHostInput` |
-| #1177 | `IHostDebugger`, `IHostDebugAccess`, `IHostControl.AttachDebuggerAsync`, `DetachDebuggerAsync`, `@host` inspection |
+| #1177 | `IHostDebugger`, `IHostDebugAccess`, `HostDisassemblyResult`, `OnBreakpointHit64`, `IHostControl.AttachDebuggerAsync`, `DetachDebuggerAsync`, `@host` inspection |
 | #1178 | `IHostDebugConsole.ExecuteAsync`, `CompleteAsync`, `HostConsoleRequest`, `HostConsoleResult` |
 | #1179 | `IHostDebugConsole`, headless target syntax, exit codes |
 | #1180 | `IHostSession`, existing MCP tools, `console_execute` |
