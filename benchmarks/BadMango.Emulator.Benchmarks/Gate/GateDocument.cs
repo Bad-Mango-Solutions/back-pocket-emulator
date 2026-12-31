@@ -10,12 +10,12 @@ namespace BadMango.Emulator.Benchmarks.Gate;
 public sealed class GateDocument
 {
     /// <summary>
-    /// Gets or sets the schema version. The current version is 1.
+    /// Gets or sets the schema version. The current version is 2.
     /// </summary>
     public required int SchemaVersion { get; set; }
 
     /// <summary>
-    /// Gets or sets the profile name. The current profile is <c>gate-v1</c>.
+    /// Gets or sets the profile name. The current profile is <c>gate-v2</c>.
     /// </summary>
     public required string Profile { get; set; }
 

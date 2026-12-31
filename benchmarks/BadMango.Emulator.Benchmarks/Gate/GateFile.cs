@@ -83,6 +83,16 @@ internal static class GateFile
             RequireTime(result.MeanNs, path, result.Id, "meanNs");
             RequireNonNegative(result.StddevNs, path, result.Id, "stddevNs");
             RequireNonNegative(result.AllocatedBytesPerOperation, path, result.Id, "allocatedBytesPerOperation");
+            if (result.LaunchMediansNs is null || result.LaunchMediansNs.Count != GateConstants.LaunchCount)
+            {
+                throw new InvalidOperationException($"Gate file {path} case {result.Id} has an invalid launchMediansNs.");
+            }
+
+            foreach (double launchMedian in result.LaunchMediansNs)
+            {
+                RequireTime(launchMedian, path, result.Id, "launchMediansNs");
+            }
+
             if (result.SamplesNs is null || result.SamplesNs.Count == 0)
             {
                 throw new InvalidOperationException($"Gate file {path} case {result.Id} is missing samplesNs.");
@@ -128,19 +138,11 @@ internal static class GateFile
             return false;
         }
 
-        foreach (char character in commit)
-        {
-            bool hex = character is (>= '0' and <= '9')
-                or (>= 'a' and <= 'f')
-                or (>= 'A' and <= 'F');
-            if (!hex)
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return commit.Select(IsHexDigit).All(isHex => isHex);
     }
+
+    private static bool IsHexDigit(char character) =>
+        character is (>= '0' and <= '9') or (>= 'a' and <= 'f') or (>= 'A' and <= 'F');
 
     private static void RequireTime(double value, string path, string id, string field)
     {

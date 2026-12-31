@@ -78,7 +78,7 @@ internal static class GateRecorder
             .WithIterationCount(GateConstants.MeasuredIterationCount)
             .WithIterationTime(TimeInterval.FromMilliseconds(GateConstants.IterationTimeMs))
             .WithStrategy(RunStrategy.Throughput)
-            .WithAffinity((nint)1);
+            .WithAffinity(GateConstants.AffinityMask);
         ManualConfig config = ManualConfig.Create(DefaultConfig.Instance)
             .AddJob(job)
             .WithArtifactsPath(artifactsPath);
@@ -112,19 +112,35 @@ internal static class GateRecorder
                     $"Gate case {GateCaseId.FromBenchmarkCase(report.BenchmarkCase)} did not report allocations.");
             }
 
-            var samples = new List<double>();
-            foreach (Measurement measurement in report.GetResultRuns())
+            List<Measurement> measurements =
+            [
+                .. report.GetResultRuns()
+                    .OrderBy(measurement => measurement.LaunchIndex)
+                    .ThenBy(measurement => measurement.IterationIndex),
+            ];
+            var samples = measurements
+                .Select(measurement => measurement.Nanoseconds / measurement.Operations)
+                .ToList();
+            var launchMedians = measurements
+                .GroupBy(measurement => measurement.LaunchIndex)
+                .OrderBy(group => group.Key)
+                .Select(group => GateStatistics.Median(
+                    group.Select(measurement => measurement.Nanoseconds / measurement.Operations).ToList()))
+                .ToList();
+            if (launchMedians.Count != GateConstants.LaunchCount)
             {
-                samples.Add(measurement.Nanoseconds / measurement.Operations);
+                throw new InvalidOperationException(
+                    $"Gate case {GateCaseId.FromBenchmarkCase(report.BenchmarkCase)} produced {launchMedians.Count} launch medians.");
             }
 
             results.Add(new GateCaseResult
             {
                 Id = GateCaseId.FromBenchmarkCase(report.BenchmarkCase),
-                MedianNs = report.ResultStatistics.Median,
-                MeanNs = report.ResultStatistics.Mean,
-                StddevNs = report.ResultStatistics.StandardDeviation,
+                MedianNs = GateStatistics.Median(launchMedians),
+                MeanNs = GateStatistics.Mean(samples),
+                StddevNs = GateStatistics.SampleStandardDeviation(samples),
                 AllocatedBytesPerOperation = allocated.Value,
+                LaunchMediansNs = launchMedians,
                 SamplesNs = samples,
             });
         }

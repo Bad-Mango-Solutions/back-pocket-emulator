@@ -24,6 +24,9 @@ public sealed class GateCaseResult
     /// <summary>Gets or sets the allocated bytes per operation.</summary>
     public required double AllocatedBytesPerOperation { get; set; }
 
-    /// <summary>Gets or sets the measured samples in nanoseconds per operation.</summary>
+    /// <summary>Gets or sets the median of each launch's measured samples, in launch order.</summary>
+    public required List<double> LaunchMediansNs { get; set; }
+
+    /// <summary>Gets or sets every measured sample in nanoseconds per operation, in launch order.</summary>
     public required List<double> SamplesNs { get; set; }
 }

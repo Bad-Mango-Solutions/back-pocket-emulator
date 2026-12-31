@@ -248,6 +248,26 @@ public sealed class GateCompareTests
     }
 
     /// <summary>
+    /// A launch-median list whose length is not the launch count is invalid input.
+    /// </summary>
+    [Test]
+    public void WrongLaunchMedianCount_ReturnsTwo()
+    {
+        Assert.That(
+            CompareMutatedCandidate(node => node["results"]![0]!["launchMediansNs"] = new JsonArray(10, 10, 10, 10)),
+            Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// A schema 1 file is invalid input.
+    /// </summary>
+    [Test]
+    public void Schema1_ReturnsTwo()
+    {
+        Assert.That(CompareMutatedCandidate(node => node["schemaVersion"] = 1), Is.EqualTo(2));
+    }
+
+    /// <summary>
     /// Cpu and partition stages reject a reference whose commit is not the expected baseline commit.
     /// </summary>
     [Test]
@@ -292,8 +312,8 @@ public sealed class GateCompareTests
     {
         var document = new GateDocument
         {
-            SchemaVersion = 1,
-            Profile = "gate-v1",
+            SchemaVersion = 2,
+            Profile = "gate-v2",
             RecordedAtUtc = "2026-12-31T00:00:00.0000000Z",
             Commit = commit,
             Results = [],
@@ -313,7 +333,7 @@ public sealed class GateCompareTests
             },
             Settings = new GateSettings
             {
-                LaunchCount = 1,
+                LaunchCount = 5,
                 WarmupCount = 6,
                 MeasuredIterationCount = 6,
                 IterationTimeMs = 100,
@@ -329,6 +349,7 @@ public sealed class GateCompareTests
                 MeanNs = 10,
                 StddevNs = 0.1,
                 AllocatedBytesPerOperation = 0,
+                LaunchMediansNs = [10, 10, 10, 10, 10],
                 SamplesNs = [10, 10, 10, 10, 10, 10],
             });
         }

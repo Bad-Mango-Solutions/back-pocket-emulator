@@ -48,14 +48,12 @@ public static class GateComparer
         IReadOnlyList<string> original = GateCatalog.OriginalIds(assembly);
         RequireExactIds(reference, original, "reference");
 
-        if (stage is "cpu" or "partition")
+        if (stage is "cpu" or "partition"
+            && (string.IsNullOrEmpty(expectedBaselineCommit)
+                || !string.Equals(reference.Commit, expectedBaselineCommit, StringComparison.Ordinal)))
         {
-            if (string.IsNullOrEmpty(expectedBaselineCommit)
-                || !string.Equals(reference.Commit, expectedBaselineCommit, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    "The reference commit must equal the checked-in baseline commit.");
-            }
+            throw new InvalidOperationException(
+                "The reference commit must equal the checked-in baseline commit.");
         }
 
         IReadOnlyList<string> requiredCandidate = GateCatalog.RequiredCandidateIds(assembly, stage);

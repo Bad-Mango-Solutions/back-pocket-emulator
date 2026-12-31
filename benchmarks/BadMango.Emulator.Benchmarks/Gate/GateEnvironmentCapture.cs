@@ -129,16 +129,13 @@ internal static class GateEnvironmentCapture
     {
         if (File.Exists("/proc/cpuinfo"))
         {
-            foreach (string line in File.ReadLines("/proc/cpuinfo"))
+            string? model = File.ReadLines("/proc/cpuinfo")
+                .Where(line => line.StartsWith("model name", StringComparison.OrdinalIgnoreCase))
+                .Select(ValueAfterColon)
+                .FirstOrDefault(value => value.Length > 0);
+            if (model is not null)
             {
-                if (line.StartsWith("model name", StringComparison.OrdinalIgnoreCase))
-                {
-                    int separator = line.IndexOf(':');
-                    if (separator >= 0)
-                    {
-                        return line[(separator + 1)..].Trim();
-                    }
-                }
+                return model;
             }
         }
 

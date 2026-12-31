@@ -107,13 +107,7 @@ public static class GateCatalog
         }
 
         var required = new List<string>(original);
-        foreach (string id in original)
-        {
-            if (IsCpuStageVariantSource(id))
-            {
-                required.Add(GateConstants.CpuD64Prefix + id);
-            }
-        }
+        required.AddRange(original.Where(IsCpuStageVariantSource).Select(id => GateConstants.CpuD64Prefix + id));
 
         if (string.Equals(stage, "cpu", StringComparison.Ordinal))
         {
@@ -126,13 +120,7 @@ public static class GateCatalog
             throw new ArgumentOutOfRangeException(nameof(stage), stage, "Stage must be baseline, cpu, or partition.");
         }
 
-        foreach (string id in original)
-        {
-            if (IsPartitionVariantSource(id))
-            {
-                required.Add(GateConstants.PartitionPrefix + id);
-            }
-        }
+        required.AddRange(original.Where(IsPartitionVariantSource).Select(id => GateConstants.PartitionPrefix + id));
 
         required.Sort(StringComparer.Ordinal);
         return required;

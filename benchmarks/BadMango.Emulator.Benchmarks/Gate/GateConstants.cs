@@ -10,13 +10,13 @@ namespace BadMango.Emulator.Benchmarks.Gate;
 internal static class GateConstants
 {
     /// <summary>The baseline schema version written by <c>gate record</c>.</summary>
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
 
     /// <summary>The baseline profile name written by <c>gate record</c>.</summary>
-    public const string Profile = "gate-v1";
+    public const string Profile = "gate-v2";
 
     /// <summary>Launch count of the fixed gate job.</summary>
-    public const int LaunchCount = 1;
+    public const int LaunchCount = 5;
 
     /// <summary>Warmup iteration count of the fixed gate job.</summary>
     public const int WarmupCount = 6;
@@ -32,6 +32,15 @@ internal static class GateConstants
 
     /// <summary>A candidate fails on time when it is slower than this factor.</summary>
     public const double TimingLimit = 1.05;
+
+    /// <summary>Logical CPU index that gate benchmark processes are pinned to.</summary>
+    public const int AffinityCpuIndex = 2;
+
+    /// <summary>Affinity mask that pins a process to <see cref="AffinityCpuIndex"/>.</summary>
+    public const nint AffinityMask = 1 << AffinityCpuIndex;
+
+    /// <summary>Minimum logical CPU count required to record the gate.</summary>
+    public const int MinimumLogicalProcessors = 3;
 
     /// <summary>Checked-in baseline path relative to the repository root.</summary>
     public const string BaselineRelativePath = "benchmarks/baselines/d64-milestone1.json";

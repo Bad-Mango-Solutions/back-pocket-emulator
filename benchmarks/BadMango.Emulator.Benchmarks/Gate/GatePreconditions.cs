@@ -38,6 +38,8 @@ internal static class GatePreconditions
             throw new InvalidOperationException("gate record requires a Release build.");
         }
 
+        RequireLogicalProcessors(Environment.ProcessorCount);
+
         string cwd = Path.GetFullPath(Environment.CurrentDirectory);
         if (!File.Exists(Path.Join(cwd, GateConstants.SolutionFileName)))
         {
@@ -67,6 +69,20 @@ internal static class GatePreconditions
             {
                 throw new InvalidOperationException($"Environment variable {name} must not be set.");
             }
+        }
+    }
+
+    /// <summary>
+    /// Throws when <paramref name="processorCount"/> is too small to pin the gate job to CPU 2.
+    /// </summary>
+    /// <param name="processorCount">The logical processor count to check.</param>
+    /// <exception cref="InvalidOperationException">Thrown when fewer than 3 logical CPUs are available.</exception>
+    public static void RequireLogicalProcessors(int processorCount)
+    {
+        if (processorCount < GateConstants.MinimumLogicalProcessors)
+        {
+            throw new InvalidOperationException(
+                $"gate record requires at least {GateConstants.MinimumLogicalProcessors} logical CPUs so the job can be pinned to CPU {GateConstants.AffinityCpuIndex}.");
         }
     }
 }

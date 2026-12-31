@@ -32,9 +32,10 @@ Recording is rejected before any benchmark starts when:
 - the working directory is not the repository root
 - `git status --porcelain` reports any tracked or untracked change
 - the output file already exists
+- the machine has fewer than 3 logical CPUs
 - any of these environment variables is set: `DOTNET_TieredCompilation`, `DOTNET_TieredPGO`, `DOTNET_ReadyToRun`, `DOTNET_gcServer`, `DOTNET_GCServer`, and the same names with the `COMPlus_` prefix
 
-The job is fixed: default out-of-process BenchmarkDotNet toolchain, throughput strategy, 1 launch, 6 warmup iterations, 6 measured iterations, 100 ms iteration time, BenchmarkDotNet's normal JIT stage, default tiered compilation and PGO, and CPU affinity that pins each benchmark child process to CPU 0.
+The job is fixed: default out-of-process BenchmarkDotNet toolchain, throughput strategy, 5 launches, 6 warmup iterations, 6 measured iterations, 100 ms iteration time, BenchmarkDotNet's normal JIT stage, default tiered compilation and PGO, and CPU affinity that pins each benchmark child process to CPU 2.
 
 The recorder runs every benchmark class in `BadMango.Emulator.Benchmarks.Cpu` and `BadMango.Emulator.Benchmarks.Bus`, plus every class marked with `[GateVariant]`. The `Coding/` classes are excluded.
 
