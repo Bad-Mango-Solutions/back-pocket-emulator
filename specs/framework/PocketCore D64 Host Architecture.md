@@ -125,16 +125,24 @@ A partition is one guest machine. Its identity is the existing host-API `Machine
 
 The firmware owns the partition table. The C# runtime holds the matching `Machine`, bus, devices and thread. Creation, start, pause, reset, stop and destruction are host requests. The firmware applies them. The C# runtime carries them out on the partition thread.
 
-| State | Meaning |
+Power and run state are separate axes. `Stopped` is not `Off`.
+
+| Power state | Meaning |
 | --- | --- |
-| `Created` | The partition exists, its machine is built, and it is not executing. |
-| `Running` | The partition thread is executing the guest. |
-| `Paused` | Execution is stopped at an instruction boundary. Guest state is kept. |
-| `Stopped` | Power is on and the guest CPU is not executing, including after guest `STP`. |
-| `Faulted` | A fault in this partition was contained. The partition is not executing. |
+| `Off` | Power is off. Slot changes and fixed-storage attach or detach are allowed only in this state. |
+| `On` | Power is on. The run state names whether the guest is executing. |
+| `ShuttingDown` | Shut Down has been accepted and power is not off yet. |
+
+| Run state | Meaning |
+| --- | --- |
+| `Created` | The partition exists, its machine is built, power is `Off`, and it is not executing. |
+| `Running` | Power is `On` and the partition thread is executing the guest. |
+| `Paused` | Power is `On`. Execution is stopped at an instruction boundary. Guest state is kept. |
+| `Stopped` | Power is `On` and the guest CPU is not executing, including after guest `STP`. |
+| `Faulted` | A fault in this partition was contained. Power stays `On`. The partition is not executing. |
 | `Destroyed` | The partition is gone. Its `MachineId` is released. |
 
-Creation builds the guest machine from its profile, sizes the bus map by section 5, installs the firmware's trap policy, and leaves the partition `Created`. Start moves `Created`, `Paused` or `Stopped` to `Running` and starts the partition thread. Pause moves `Running` to `Paused` at the next instruction boundary. Reset pulses the guest RESET line, advances that partition's epoch (section 7), and leaves the run state unchanged except from `Stopped` or `Faulted`, where reset clears the halt or the fault and the partition becomes `Stopped` until start. Stop moves `Running` or `Paused` to `Stopped`. Destruction stops the thread if it is running, releases devices and memory, and removes the table entry.
+Creation builds the guest machine from its profile, sizes the bus map by section 5, installs the firmware's trap policy, and leaves the partition power `Off` and run state `Created`. Power On is allowed only from `Off`. It moves power to `On` and starts the guest, or leaves it `Paused` when the partition was created with start-paused. Pause moves `Running` to `Paused` at the next instruction boundary. Resume moves `Paused` or `Stopped` to `Running`. From `Stopped`, Resume warm-resets first. Reset is allowed only while power is `On`. It pulses the guest RESET line, advances that partition's epoch (section 7), and leaves the run state unchanged except from `Stopped` or `Faulted`, where reset clears the halt or the fault and the partition becomes `Stopped` until start or resume. Stop moves `Running` or `Paused` to `Stopped` and leaves power `On`. Shut Down is the soft-power path: power passes through `ShuttingDown`, then `Off`. Power Off cuts power with no shutting-down step. Both power-off paths advance that partition's epoch. Destruction is allowed from `Off` or after a stop; it stops the thread if it is running, releases devices and memory, and removes the table entry.
 
 Several partitions run side by side under one D64 host (decision 7, decision 12). Each has its own `Machine`, bus map, cycle clock, trap registry and thread. They share the one firmware, the one root timebase and the hypervisor lock.
 
@@ -151,7 +159,8 @@ Reset from `Faulted` rebuilds the guest CPU and device reset state, clears the f
 ### Decisions
 
 - A partition is one guest machine, identified by `MachineId`.
-- Lifecycle states are `Created`, `Running`, `Paused`, `Stopped`, `Faulted` and `Destroyed`.
+- Power states are `Off`, `On` and `ShuttingDown`. Run states are `Created`, `Running`, `Paused`, `Stopped`, `Faulted` and `Destroyed`. `Stopped` means power is on and the CPU is not executing.
+- Power On is allowed only from `Off`. Slot and fixed-storage changes are allowed only while `Off`. Shut Down and Power Off both end in `Off` and advance the partition epoch.
 - `Faulted` keeps guest state and media, is reported with its cause, is cleared by reset to `Stopped`, and is released by destruction.
 - A fault in one partition does not crash the host or other partitions.
 
@@ -171,6 +180,7 @@ D64 native mode is the 64-bit mode of the processor. Its architectural state is:
 | `P` | 16-bit | Status flags. |
 | `SR` | 16-bit | Privilege in bits 1:0; other bits reserved and read as zero. |
 | `PTBR` | 64-bit | Root of the architectural translation tree. |
+| `ASID` | 16-bit | Address-space id of the current translation. |
 | `VBAR` | 64-bit | Base of the vector table. 4 KB aligned. |
 | `FAR` | 64-bit | Faulting address. |
 | `FSC` | 64-bit | Fault status. |
@@ -178,7 +188,9 @@ D64 native mode is the 64-bit mode of the processor. Its architectural state is:
 
 `P` bits are `C` (0), `Z` (1), `I` (2), `D` (3), `B` (4), `V` (6) and `N` (7). Bit 5 and bits 8–15 are reserved and read as zero. `N` and `Z` follow the width of the result the instruction writes. `I` masks IRQ. Reset sets `I` and clears the other defined flags.
 
-The vector table at `VBAR` holds 64-bit entries, in this order: Reset, IRQ, NMI, Exit, Fault, Privilege, Timer, HostService. Reset loads `PC` from the Reset entry after the C# runtime has loaded the firmware image (section 11). IRQ and NMI are taken only when the firmware is running; a guest interrupt is a virtual interrupt (section 6) and does not use this table unless the exit reason is an interrupt the firmware must deliver.
+The host vector table at the firmware's `VBAR` holds 64-bit entries, in this order: Reset, IRQ, NMI, Exit, Fault, Privilege, Timer, HostService. Reset loads `PC` from the Reset entry after the C# runtime has loaded the firmware image (section 11). That host `VBAR` is used only while the firmware is running.
+
+A D64 `User` or `Kernel` partition has its own partition-local vector table, named by a partition `VBAR` that is separate from the host `VBAR`. That table holds 64-bit IRQ and NMI entries, 4 KB aligned, in the partition's own memory. A virtual IRQ or NMI delivered to a D64 partition (section 6) loads `PC` from the partition-local table. The partition cannot read or write the host `VBAR`. A D32 partition uses the vector contract in #1163, which is likewise partition-local and separate from the host `VBAR`.
 
 D64 native mode addresses 48 virtual address bits (section 5). Instruction encodings, operand forms and assembly syntax belong to #1162. This section is the mode's behavior and contract.
 
@@ -200,7 +212,7 @@ The 65C02 guest uses today's register state: 8-bit `A`, `X`, `Y`, `SP` in page 1
 
 ### 65816 guest mode
 
-The 65816 guest uses `A`, `X`, `Y`, `D`, `SP`, `PC`, `P`, `E`, `DBR` and `PBR`. Emulation mode (`E=1`) is 65C02-compatible. Native mode uses `M` and `X` for accumulator and index width. Vectors are the 65816 emulation or native vectors. This mode is designed in from the start and fast-follows the 65C02 (decision 3). The 65816 core design is [#464](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/464).
+The 65816 guest uses `A`, `X`, `Y`, `D`, `SP`, `PC`, `P`, `E`, `DBR` and `PBR`. Emulation mode (`E=1`) is 65C02-compatible in registers and stack only: 8-bit accumulator and index, stack in page 1, and a 16-bit program counter. It uses its own opcode table. `$02` is `COP` and `$C2` is `REP` in that table, per #1145 section 10. The 65C02 table is never reused for 65816 emulation mode. Native mode uses `M` and `X` for accumulator and index width, and uses one table per `M`/`X` combination. Vectors are the 65816 emulation or native vectors. This mode is designed in from the start and fast-follows the 65C02 (decision 3). The 65816 core design is [#464](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/464).
 
 ### Bernie-compatible WDC 65832 guest mode
 
@@ -217,9 +229,10 @@ On guest entry the firmware writes the guest register file for that mode, sets `
 ### Decisions
 
 - D64 native mode has the 64-bit register state, flags and vectors defined above. Encodings belong to #1162.
+- A D64 `User` or `Kernel` partition takes IRQ and NMI from its own partition-local vector table, separate from the host `VBAR`.
 - A D32 partition presents a 32-bit guest address. D64/D32 switches and hypervisor/guest switches are firmware-controlled.
 - D32 reuses the D64's 65C02 and 65816 states.
-- 65C02, 65816 and Bernie-compatible WDC 65832 are guest modes of `CpuD64`. The WDC 65832 follows #1158, including the 16-frame interrupt restore.
+- 65C02, 65816 and Bernie-compatible WDC 65832 are guest modes of `CpuD64`. 65816 emulation mode uses its own opcode table. The WDC 65832 follows #1158, including the 16-frame interrupt restore.
 - Guest entry and exit save and restore the guest register file through the partition exit frame.
 
 ## 4. Exit reasons and trap-and-emulate
@@ -231,7 +244,6 @@ Only privileged events take a full exit to the firmware (decision 4, decision 16
 | `PrivilegeViolation` | A partition attempts a hypervisor-level operation (section 1). |
 | `MmuFault` | Guest-stage or host-stage translation fails, including a non-canonical address. |
 | `FirmwareIntercept` | The firmware's trap policy marks this ROM trap, host call or device access as a full exit. |
-| `QuantumExpired` | The partition has consumed its time quantum and must synchronize to the root timebase (section 7). |
 | `VirtualInterrupt` | The firmware must inject or complete a virtual IRQ, NMI or RESET that the C# guest path cannot finish alone. |
 | `GuestHalt` | The guest executed `STP`, or `WAI` with no wake source the firmware still owes. |
 | `PartitionFault` | The partition run loop or a device on that thread failed (section 16). |
@@ -240,13 +252,15 @@ Only privileged events take a full exit to the firmware (decision 4, decision 16
 
 I/O, soft switches, ordinary ROM traps, `H.CALL` and #1159 services do not exit when the firmware policy leaves them on the C# fast path. Milestone 1 Pocket2e uses that default, so its I/O page, soft switches, disk controller, serial and ProDOS block-read trap stay on the current C# path.
 
+A time quantum is not an exit reason. The C# runtime synchronizes quanta on the partition's own thread, at the existing slice and attention boundary, against the root timebase (section 7). Firmware timers reach a partition as virtual interrupts or signals, not as forced exits.
+
 An exit transfers control by writing the exit frame, restoring firmware state, and running the firmware exit handler on the partition thread. The firmware reads the reason and does one of: emulate the access and resume; inject a guest interrupt and resume; stop or fault the partition; or apply a host request. Resume restores guest state and continues at the saved program counter, or at the next instruction when the firmware completed the faulting operation.
 
 #1165 owns the detailed exit handlers. This section is the contract those handlers satisfy.
 
 ### Decisions
 
-- The exit reasons are the nine names in the table above.
+- The exit reasons are the eight names in the table above. A time quantum is not an exit reason.
 - I/O, soft switches and policy-approved traps stay on the C# fast path and do not exit.
 - Every exit writes the partition exit frame, runs firmware on the partition thread, and resumes or stops that partition only.
 
@@ -254,7 +268,7 @@ An exit transfers control by writing the exit frame, restoring firmware state, a
 
 Address translation has exactly two stages (decision 12): guest address to partition physical address, then partition physical address to host physical address. Each partition has its own memory map.
 
-For a 65C02 Pocket2e partition the guest stage is identity: the guest address is the partition physical address. The existing [`MainBus`](../../src/BadMango.Emulator.Core/MainBus.cs) page table is that guest stage. `address >> 12` selects a [`PageEntry`](../../src/BadMango.Emulator.Core/PageEntry.cs), and `address & 0xFFF` selects the offset in the 4 KB page. Language-card and auxiliary remaps stay `MainBus` remaps. The host stage for Milestone 1 is identity into that partition's own RAM and devices.
+For a 65C02 Pocket2e partition the guest stage is the existing [`MainBus`](../../src/BadMango.Emulator.Core/MainBus.cs) page table. `address >> 12` selects a [`PageEntry`](../../src/BadMango.Emulator.Core/PageEntry.cs), and `address & 0xFFF` selects the offset in the 4 KB page. Each guest page maps to a target and a `PhysicalBase`. Bank remaps, including the language card at `$D000`, replace those `PageEntry` values. The Milestone 1 host stage is identity: the partition physical address is the host physical address of that partition's own RAM and devices.
 
 A D32 or D64 partition with paging enabled uses its architectural guest stage, then the host stage. A 65816 partition uses a 24-bit guest address. Bernie's 32-bit addresses, when that guest is built, use the 32-bit map.
 
@@ -272,15 +286,23 @@ A partition that can switch modes is built for the widest mode it is allowed to 
 
 ### Translation cache
 
-A 64-entry, 4-way set-associative cache of recent translations sits in front of the radix tree. Each entry is tagged with the partition identity, the guest page number and the access kind. A hit is a flat lookup. The cache is invalidated on remap, on partition reset, and on state load. A 16-bit or 24-bit partition does not consult this cache: its flat `MainBus` table is already the hot-path lookup.
+Two named layers sit in front of a 32-bit or 64-bit map.
+
+The translation TLB is 64 entries, 4-way set-associative. It holds recent translations. A hit is a flat lookup.
+
+The derived lookup cache holds at most 4,096 `PageEntry` values per partition. Those values are derived from the architectural tables. They cannot live in guest memory (decision 18). A TLB miss consults this cache. A cache miss walks the architectural tables and fills both layers.
+
+Each TLB entry and each derived-cache entry is tagged with the partition identity, the guest page-table root, the address-space id, the guest page number and the access kind. A 16-bit or 24-bit partition does not consult either layer: its flat `MainBus` table is already the hot-path lookup.
+
+Both layers are invalidated on remap, on partition reset, on state load, and on a guest page-table root or address-space id change. A D32 or D64 partition never reuses a translation tagged with a previous root.
 
 ### Page tables in hypervisor memory
 
-Decision 18 applies. The hypervisor memory allotment after Milestone 1 is 8 GB, reserved lazily so only touched pages consume real RAM. The architectural page tables occupy a reserved firmware-owned region at the base of that allotment. The reserved region's size is 1/64 of the allotment, which is 128 MB for an 8 GB hypervisor. Partitions cannot see that region. Translation cannot exceed the reserved region: a table build that would exceed it fails, and the firmware reports the failure without starting the partition.
+Decision 18 applies. The hypervisor memory allotment after Milestone 1 is 8 GB, host-physical addresses `0x00000000`–`0x1FFFFFFFF`, reserved lazily so only touched pages consume real RAM. The Milestone 1 firmware region occupies `0x00000000`–`0x000FFFFF` (section 11). The architectural page tables occupy the reserved firmware-owned region immediately after that firmware region: `0x00100000`–`0x080FFFFF`. That reserved region is 128 MB, which is 1/64 of the 8 GB allotment. The remaining allotment, `0x08100000`–`0x1FFFFFFFF`, holds hypervisor data and lazily reserved pages. Partitions cannot see the reserved table region. Translation cannot exceed it: a table build that would exceed `0x080FFFFF` fails, and the firmware reports the failure without starting the partition.
 
-The firmware builds and edits the tables. The C# runtime walks them only to fill the derived lookup cache. `PageEntry` values live in that cache, not in guest memory and not in the architectural tables. The cache holds at most 4,096 derived entries per partition. When the firmware changes a mapping, the C# runtime invalidates the affected cache entries before the next guest access.
+The firmware builds and edits the tables. The C# runtime walks them only to fill the derived lookup cache. `PageEntry` values live in that cache, not in guest memory and not in the architectural tables. When the firmware changes a mapping, or a guest changes its page-table root, the C# runtime invalidates the affected TLB and derived-cache entries before the next guest access.
 
-Milestone 1 firmware uses the small dedicated region in section 11. The 8 GB allotment and the reserved table region follow Milestone 1, with the sparse map.
+Milestone 1 firmware uses the small dedicated region in section 11. The 8 GB allotment and the reserved table region follow Milestone 1, with the sparse map. Milestone 1 map records stay in the firmware region at `0x000C0000`–`0x000FFFFF` and do not occupy the later table region.
 
 ### Architectural translation
 
@@ -292,16 +314,35 @@ A D64 address is canonical when bits 63:48 are the sign extension of bit 47. A n
 
 The path for extending the implemented width is to add one radix level and raise the canonical check, first to 57 bits. Page size, two-stage translation, the reserved-region rule and the derived-cache rule stay fixed. #1162 and #1163 must not encode a different page size.
 
-The architectural page-table entry holds the next-level or page address, present, read, write, execute, user, large-block and reserved bits. The detailed bit layout of the D32 guest stage belongs to #1163. The host-stage layout is the same 4 KB, 48-bit, four-level scheme.
+The host-stage page-table entry is 8 bytes, little-endian. Its bit layout is:
+
+| Bits | Field |
+| --- | --- |
+| 0 | Present |
+| 1 | Read |
+| 2 | Write |
+| 3 | Execute |
+| 4 | User |
+| 5 | Large-block |
+| 6 | Accessed |
+| 7 | Dirty |
+| 11:8 | Reserved, read as zero |
+| 47:12 | Next-level table address or mapped page address, 4 KB aligned |
+| 63:48 | Reserved, read as zero |
+
+The four host-stage levels are L4 (bits 47:39), L3 (bits 38:30), L2 (bits 29:21) and L1 (bits 20:12). L3 may hold a 1 GB large-block entry, aligned to 1 GB. L2 may hold a 2 MB large-block entry, aligned to 2 MB. L4 and L1 do not hold large-block entries. Every table is 4 KB aligned.
+
+The detailed bit layout of the D32 guest stage belongs to #1163. The host-stage layout above is the contract #1163 and #1173 use for the second translation stage.
 
 #1146 section 9 owns the bus-framework statement of these maps. #1173 implements them.
 
 ### Decisions
 
-- Translation has exactly two stages. `MainBus` is the 65C02 guest stage.
+- Translation has exactly two stages. The 65C02 guest stage is the `MainBus` page table, including bank remaps. The Milestone 1 host stage is identity.
 - A 16-bit map has 16 entries. A 24-bit map has 4,096 entries. The widest-mode rule applies.
-- 32-bit and 64-bit maps are a sparse radix tree with a 64-entry, 4-way, partition-tagged cache.
-- Architectural tables live in a reserved region of 1/64 of the hypervisor allotment. The derived cache holds at most 4,096 entries per partition.
+- 32-bit and 64-bit maps are a sparse radix tree. The translation TLB is 64 entries, 4-way. The derived lookup cache holds at most 4,096 `PageEntry` values per partition. Both layers are tagged with the guest page-table root and address-space id, and both are invalidated when that root changes.
+- Architectural tables live in `0x00100000`–`0x080FFFFF`, immediately after the Milestone 1 firmware region.
+- Host-stage entries are 8-byte little-endian values with the bit layout above. L3 may hold 1 GB large blocks. L2 may hold 2 MB large blocks.
 - Architectural pages are 4 KB. D64 implements 48 virtual address bits. Non-canonical addresses fault. Extension adds a radix level.
 
 ## 6. Virtual interrupts
@@ -312,6 +353,10 @@ A guest's interrupt masking is honored. A 65C02 or 65816 IRQ is taken only when 
 
 When the guest path can take the interrupt itself, delivery stays on the C# fast path and does not exit. The firmware exits with `VirtualInterrupt` only when it must change a line, complete a delivery the guest path cannot see, or observe a reset the host requested.
 
+Firmware timers run on the firmware timer thread (section 7). When a timer fires for a partition, the firmware asks the C# runtime to assert a virtual interrupt or signal on that partition. That delivery uses this section's rules. It is not a forced quantum exit.
+
+A D64 `User` or `Kernel` partition takes IRQ and NMI from its partition-local vector table (section 3). A 65C02, 65816 or WDC 65832 guest takes IRQ, NMI and RESET from that guest mode's own vectors.
+
 WDC 65832 interrupt entry uses the 65816 native vectors and the 16-frame restore in section 3. That restore is guest-mode behavior, not a hypervisor exit, unless the restore itself faults.
 
 ### Decisions
@@ -319,12 +364,19 @@ WDC 65832 interrupt entry uses the 65816 native vectors and the 16-frame restore
 - Virtual IRQ, NMI and RESET are the partition's existing signal lines, asserted on the partition thread.
 - Guest interrupt masking is honored. Masked IRQ stays pending.
 - Ordinary guest interrupt delivery stays on the C# fast path.
+- Firmware timers reach a partition as virtual interrupts or signals. A D64 partition uses its partition-local vector table.
 
 ## 7. Nested timebases, scheduling and threading
 
 Each partition keeps its own cycle clock: the `Scheduler.Now` of that partition's `Machine`. Guest cycles advance that clock as they do today.
 
-The root timebase is a 64-bit count of root ticks owned by the D64 host. One root tick is one nanosecond of root time. A partition cycle maps onto the root timebase by that partition's emulated clock: `root_ticks = guest_cycles * 1_000_000_000 / ProfileCpuClockHz`. The throttle (`Machine.ClockSpeedHz`) does not change that conversion.
+The root timebase is a 64-bit count of root ticks owned by the D64 host. One root tick is one nanosecond of root time. The throttle (`Machine.ClockSpeedHz`) does not change root time.
+
+Each partition holds one anchor: a pair of root time and guest cycle. Conversion uses only the change since that anchor:
+
+`root_time = anchor_root + (guest_cycle - anchor_guest) * 1_000_000_000 / ProfileCpuClockHz`
+
+The runtime rewrites the anchor, using the current root time and the current guest cycle, on creation, pause, resume, reset, power-off, state load, media change, and any other discontinuity that advances the partition epoch or jumps guest time. After a rewrite, later conversions start from the new pair. A pause freezes guest cycles; resume writes a new anchor so paused wall time is not charged to the guest.
 
 No epoch type exists in `src` yet. #1144 defines the machine epoch and the discontinuity marker. This spec requires #1144 to meet these per-partition rules:
 
@@ -333,6 +385,7 @@ No epoch type exists in `src` yet. #1144 defines the machine epoch and the disco
 - A discontinuity marker is carried on that partition's stamped data when its epoch changes or its time jumps.
 - The root timebase does not rewind when a partition epoch advances.
 - `Scheduler.Reset` is not required to run on an ordinary partition reset; a hard reset may rewind that partition's scheduler.
+- Each epoch advance or time jump rewrites that partition's timebase anchor.
 
 ### Threading
 
@@ -342,16 +395,18 @@ Decision 17 applies. Each running partition owns one host thread. That thread ow
 
 When a partition exits, the firmware runs on that same partition thread. Shared hypervisor state is guarded by one hypervisor lock. The lock is taken only for the exit or the host request, never on the 65C02 hot path.
 
-One additional host thread runs the firmware's own timers on the root timebase. Partitions synchronize to it in time quanta of 10,000 guest cycles, matching `CyclePacer.UnthrottledSliceCycles`. At the end of a quantum the partition takes a `QuantumExpired` exit, the firmware accounts root time, and the guest resumes. Pacing and throttle stay per partition. The root timebase is the shared reference, not a shared guest clock.
+One additional host thread runs the firmware's own timers on the root timebase (decision 17). Those timers reach a partition as virtual interrupts or signals (section 6). They do not force a full exit.
+
+The C# runtime synchronizes each partition to the root timebase in time quanta of 10,000 guest cycles, matching `CyclePacer.UnthrottledSliceCycles`. That synchronization runs on the partition's own thread, at the existing slice and attention boundary. It does not take a full exit to the firmware. Pacing and throttle stay per partition. The root timebase is the shared reference, not a shared guest clock.
 
 #1167 owns the detailed threading design. This section is the contract that design satisfies.
 
 ### Decisions
 
-- Each partition keeps its own cycle clock. Guest cycles convert to root ticks by the partition's emulated clock.
+- Each partition keeps its own cycle clock and a timebase anchor of root time and guest cycle. Conversion uses the change since that anchor. The anchor is rewritten on creation, pause, resume, reset, power-off, state load, media change and other discontinuities.
 - #1144 must provide a per-partition epoch and discontinuity marker that do not rewind the root timebase.
 - One host thread owns each running partition. `executingMachine` remains thread-static and names that partition while its thread runs.
-- The quantum is 10,000 guest cycles. One timer thread runs firmware timers on the root timebase.
+- The quantum is 10,000 guest cycles, synchronized in the C# runtime on the partition thread at the slice and attention boundary. One timer thread runs firmware timers on the root timebase. Those timers reach partitions as virtual interrupts or signals.
 
 ## 8. Device virtualization and passthrough
 
@@ -389,7 +444,9 @@ The C# runtime maps onto this architecture as follows. One DI-registered D64 hos
 
 `CpuD64` executes every mode from per-state opcode tables compiled from one definition per opcode (#1145 section 10). Dispatch is `tables[state][opcode]`. `CpuD64` has D64, D32 and 65C02 states, plus the 65816 and WDC 65832 guest states. The 65C02 state reuses today's `Cpu65C02OpcodeTableBuilder` table unchanged.
 
-The 65C02 guest hot path keeps the shape of `Cpu65C02.Step`: the attention check, the call-trap check, and direct dispatch through the active table. It gains no interpreter layer, no new virtual calls and no allocations, and is no slower than today (decision 4, decision 5). The benchmark gate is #1169.
+The 65C02 guest hot path keeps the shape of `Cpu65C02.Step`: the attention check, the call-trap check, and direct dispatch through the active table. It gains no interpreter layer, no new virtual calls and no allocations, and is no slower than today (decision 4, decision 5). Quantum synchronization uses that existing attention boundary and adds no full exit.
+
+The #1169 gate rule is: a benchmark case fails if it is more than 5% slower than the recorded baseline, or if it allocates. That rule applies to every hot-path statement in this spec.
 
 Each partition wraps today's `Machine`: its `MainBus`, scheduler, signal bus, `TrapRegistry`, slot manager and devices. #1172 builds that wrap for Pocket2e.
 
@@ -400,6 +457,7 @@ Each partition wraps today's `Machine`: its `MainBus`, scheduler, signal bus, `T
 - One DI-registered D64 host singleton owns firmware, partitions, the root timebase and the hypervisor lock.
 - `CpuD64` dispatches from per-state tables compiled from one definition per opcode. The 65C02 table is reused unchanged.
 - The 65C02 hot path gains no interpreter layer, no new virtual calls and no allocations.
+- The #1169 gate fails a case that is more than 5% slower than the recorded baseline, or that allocates.
 
 ## 11. Hypervisor implementation
 
@@ -421,6 +479,8 @@ Decision 15 applies. The Milestone 1 firmware region is 1 MB, host-physical addr
 | `0x000C0000`–`0x000FFFFF` | Partition table, trap-policy records and Milestone 1 map records. |
 
 The firmware reaches partition memory through host-service calls that the C# runtime carries out: read, write, map and unmap of a named partition. The firmware does not receive a raw pointer into a partition.
+
+After Milestone 1, architectural page tables occupy `0x00100000`–`0x080FFFFF`, immediately after this firmware region (section 5). They do not overlap the firmware load address `0x00001000`.
 
 ### Firmware image
 
@@ -516,14 +576,14 @@ A future extension does not add a second hypervisor, a third translation stage, 
 
 Milestone 1 is: the D64 host boots its hypervisor firmware, in D32 mode at first, and that firmware runs the existing Pocket2e machine unchanged as a 65C02 guest partition.
 
-The slice is filed as #1170, #1171 and #1172. #1169 records the baseline and the gate threshold. The full test suite passes. The benchmark gate is in place: no measurable hot-path regression against the current `Cpu65C02` and its `MainBus` accesses (decision 5).
+The slice is filed as #1170, #1171 and #1172. #1169 records the baseline. The full test suite passes. The #1169 gate rule applies: a case fails if it is more than 5% slower than the recorded baseline, or if it allocates. That gate is the Milestone 1 measure of decision 5 against the current `Cpu65C02` and its `MainBus` accesses.
 
 D64 mode implementation follows Milestone 1 (#1174). The 65816 and Bernie-compatible WDC 65832 guest modes are fast-followers (decision 3).
 
 ### Decisions
 
 - Milestone 1 is the D32-mode firmware running Pocket2e unchanged as a 65C02 partition.
-- The slice is #1170, #1171 and #1172, gated by #1169.
+- The slice is #1170, #1171 and #1172. The #1169 gate fails a case that is more than 5% slower than the recorded baseline, or that allocates.
 - D64 mode follows as #1174. 65816 and WDC 65832 fast-follow.
 
 ## 15. Firmware execution and trap handling
@@ -623,7 +683,7 @@ The stories that follow, each sized M or smaller, in dependency order:
 
 These gaps are named. This spec does not file or move issues.
 
-- Section 9 has no filed story in #1162–#1183. Foreign-CPU coprocessors wait on #869 and #1145.
+- Section 9 has no filed story in #1162–#1183. Foreign-CPU coprocessors are covered by #869 and #1145.
 - The 65816 guest-mode implementation stories are not filed. #464 produces them.
 - The Bernie-compatible WDC 65832 implementation stories are not filed. #1158 stays an idea until it is split.
 - No filed story implements virtual-interrupt delivery as its own item. #1165 designs it and #1172 carries Pocket2e's existing interrupt path.
