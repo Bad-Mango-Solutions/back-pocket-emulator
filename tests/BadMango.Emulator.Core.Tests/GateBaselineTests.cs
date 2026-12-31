@@ -30,13 +30,15 @@ public sealed class GateBaselineTests
 
         IReadOnlyList<string> expected = GateCatalog.OriginalIds(typeof(Program).Assembly);
         Assert.That(expected, Has.Count.EqualTo(63));
-        Assert.That(document.SchemaVersion, Is.EqualTo(1));
-        Assert.That(document.Profile, Is.EqualTo("gate-v1"));
+        Assert.That(document.SchemaVersion, Is.EqualTo(2));
+        Assert.That(document.Profile, Is.EqualTo("gate-v2"));
         Assert.That(document.Commit, Has.Length.EqualTo(40));
+        Assert.That(document.Settings.LaunchCount, Is.EqualTo(5));
         Assert.That(document.Results.Select(result => result.Id), Is.EqualTo(expected));
         foreach (GateCaseResult result in document.Results)
         {
             Assert.That(result.AllocatedBytesPerOperation, Is.Zero, result.Id);
+            Assert.That(result.LaunchMediansNs, Has.Count.EqualTo(5), result.Id);
         }
     }
 
