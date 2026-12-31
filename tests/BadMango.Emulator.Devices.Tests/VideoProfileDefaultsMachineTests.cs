@@ -8,9 +8,9 @@ using System.Text.Json.Nodes;
 
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
-using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Machine registration of <see cref="VideoProfileDefaults"/> from shipped and mutated profiles.

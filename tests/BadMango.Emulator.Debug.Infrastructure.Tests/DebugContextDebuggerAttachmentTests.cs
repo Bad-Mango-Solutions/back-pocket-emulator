@@ -8,6 +8,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Debugger;
 using BadMango.Emulator.Core.Interfaces.Debugging;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Verifies that <see cref="DebugContext"/> attaches its composite step listener to

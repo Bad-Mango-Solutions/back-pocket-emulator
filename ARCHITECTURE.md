@@ -47,6 +47,7 @@ graph TD
   RendAv --> Rendering
   Systems --> Core
   Systems --> Devices
+  Systems --> Rendering
   UI --> Core
   DbgInfra --> Core
   DbgInfra --> Devices
@@ -65,6 +66,7 @@ graph TD
   Mcp --> DbgInfra
   Host --> HostApi
   Host --> Core
+  Host --> Systems
   Host --> DbgInfra
 ```
 
@@ -75,7 +77,7 @@ graph TD
 | `BadMango.Emulator.Storage` | disk/file-system/media support | none |
 | `BadMango.Emulator.Rendering` | frame providers, Display Surfaces, and presenters; no Avalonia reference | `BadMango.Emulator.Core`, `BadMango.Emulator.Devices` |
 | `BadMango.Emulator.Rendering.Avalonia` | Avalonia bitmap presenters | `BadMango.Emulator.Rendering` |
-| `BadMango.Emulator.Systems` | machine/profile composition helpers | `BadMango.Emulator.Core`, `BadMango.Emulator.Devices` |
+| `BadMango.Emulator.Systems` | machine/profile composition helpers | `BadMango.Emulator.Core`, `BadMango.Emulator.Devices`, `BadMango.Emulator.Rendering` |
 | `BadMango.Emulator.UI` (`bpui`) | UI host shell (absorbs Configuration/Infrastructure/UI.Abstractions) | `BadMango.Emulator.Core` |
 | `BadMango.Emulator.TextEditor` | reusable Avalonia text editor | none |
 | `BadMango.Emulator.Debug.Infrastructure` | debugger contracts + command/session infrastructure (absorbs Debug.Abstractions) | `BadMango.Emulator.Core`, `BadMango.Emulator.Devices`, `BadMango.Emulator.Rendering`, `BadMango.Emulator.Storage`, `BadMango.Emulator.Systems` |
@@ -83,7 +85,7 @@ graph TD
 | `BadMango.Emulator.Debug` (`emudbg`) | debug console executable host | `BadMango.Emulator.Core`, `BadMango.Emulator.Debug.Infrastructure`, `BadMango.Emulator.Debug.UI` |
 | `BadMango.Emulator.Debug.Mcp` (`emudbg-mcp`) | MCP stdio host | `BadMango.Emulator.Debug.Infrastructure` only |
 | `BadMango.Emulator.Host.Contracts` | Host API leaf (control, presentation, input). Added by #734. Not a #478 fold target. The stub loopback is test support. | none |
-| `BadMango.Emulator.Host` | Real in-process host transport that binds Host.Contracts to live machines. | `BadMango.Emulator.Host.Contracts`, `BadMango.Emulator.Core`, `BadMango.Emulator.Debug.Infrastructure` |
+| `BadMango.Emulator.Host` | Real in-process host transport that binds Host.Contracts to live machines. | `BadMango.Emulator.Host.Contracts`, `BadMango.Emulator.Core`, `BadMango.Emulator.Systems`, `BadMango.Emulator.Debug.Infrastructure` |
 
 > **Current location (until #561):** `src/BadMango.Emulator.TextEditor`; target: `src/BadMango.Emulator.Debug.UI` (namespace `BadMango.Emulator.TextEditor` unchanged).
 

@@ -17,6 +17,7 @@ using BadMango.Emulator.Debug.Infrastructure.Status;
 using BadMango.Emulator.Debug.Mcp;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.GuestOs;
+using BadMango.Emulator.Systems;
 
 using ModelContextProtocol.Protocol;
 
