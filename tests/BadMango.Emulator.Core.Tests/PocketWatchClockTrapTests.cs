@@ -11,9 +11,9 @@ using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Interfaces.Cpu;
-using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Systems;
 using BadMango.Unit.Components;
 
 /// <summary>

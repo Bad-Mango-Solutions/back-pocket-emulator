@@ -8,6 +8,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Devices;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Shows and manages machine profiles.

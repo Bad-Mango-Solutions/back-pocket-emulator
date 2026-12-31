@@ -12,6 +12,7 @@ using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices;
+using BadMango.Emulator.Systems;
 
 using Commands.DeviceCommands;
 

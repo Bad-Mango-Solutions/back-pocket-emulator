@@ -16,6 +16,7 @@ using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices.Interfaces;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Opt-in ProLine 3.0 acceptance over the Hayes transport.

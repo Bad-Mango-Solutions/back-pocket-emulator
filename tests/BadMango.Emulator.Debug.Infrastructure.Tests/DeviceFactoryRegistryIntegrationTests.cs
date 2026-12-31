@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Debug.Infrastructure.Tests;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Devices;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Machine construction uses the supplied <see cref="DeviceFactoryRegistry"/>.

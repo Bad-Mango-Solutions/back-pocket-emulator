@@ -2,12 +2,13 @@
 // Copyright (c) Bad Mango Solutions. All rights reserved.
 // </copyright>
 
-namespace BadMango.Emulator.Debug.Infrastructure.Tests;
+namespace BadMango.Emulator.Tests;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Systems;
 
 using Core.Cpu;
 

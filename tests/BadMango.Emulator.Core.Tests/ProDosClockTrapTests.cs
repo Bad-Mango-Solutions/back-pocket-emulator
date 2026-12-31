@@ -12,9 +12,9 @@ using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
-using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.GuestOs;
+using BadMango.Emulator.Systems;
 using BadMango.Unit.Components;
 
 using Serilog;
