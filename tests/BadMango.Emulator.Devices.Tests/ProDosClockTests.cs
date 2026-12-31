@@ -124,11 +124,11 @@ public class ProDosClockTests
     [Test]
     public void Factory_DiscoversProDosClock()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
 
-        Assert.That(DeviceFactoryRegistry.MotherboardDeviceFactories, Does.ContainKey("prodos-clock"));
+        Assert.That(registry.MotherboardDeviceFactories, Does.ContainKey("prodos-clock"));
         Assert.That(
-            DeviceFactoryRegistry.SkippedDeviceTypes.Values,
+            registry.SkippedDeviceTypes.Values,
             Does.Not.Contain("prodos-clock"));
     }
 }

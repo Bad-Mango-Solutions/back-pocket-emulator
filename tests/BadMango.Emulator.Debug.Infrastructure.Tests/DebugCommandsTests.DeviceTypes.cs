@@ -17,7 +17,7 @@ public partial class DebugCommandsTests
     [Test]
     public void DeviceTypesCommand_HasCorrectName()
     {
-        var command = new DeviceTypesCommand();
+        var command = new DeviceTypesCommand(new DeviceFactoryRegistry());
         Assert.That(command.Name, Is.EqualTo("devicetypes"));
     }
 
@@ -27,7 +27,7 @@ public partial class DebugCommandsTests
     [Test]
     public void DeviceTypesCommand_HasCorrectAliases()
     {
-        var command = new DeviceTypesCommand();
+        var command = new DeviceTypesCommand(new DeviceFactoryRegistry());
         Assert.That(command.Aliases, Is.EquivalentTo(new[] { "devtypes", "devicecatalog" }));
     }
 
@@ -40,10 +40,7 @@ public partial class DebugCommandsTests
     [Test]
     public void DeviceTypesCommand_ListsAvailableTypes()
     {
-        // Make sure the registry has been populated so the command sees the well-known ids.
-        DeviceFactoryRegistry.EnsureInitialized();
-
-        var command = new DeviceTypesCommand();
+        var command = new DeviceTypesCommand(new DeviceFactoryRegistry());
         var result = command.Execute(debugContext, []);
         var output = outputWriter.ToString();
 

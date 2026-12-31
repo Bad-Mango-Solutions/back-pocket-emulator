@@ -718,7 +718,7 @@ public sealed class ScsiCardTests
         MachineBuilder builder = new MachineBuilder()
             .WithCpuFactory(context => new Cpu65C02(context))
             .RegisterCompositeIOHandler()
-            .RegisterStandardDeviceFactories();
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry());
 
         if (logger is not null)
         {

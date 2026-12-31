@@ -492,7 +492,7 @@ public sealed class PocketSerialDipCableFirmwareTests
         return new MachineBuilder()
             .WithCpuFactory(context => new Cpu65C02(context))
             .AddComponent(slotManager)
-            .RegisterStandardDeviceFactories()
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry())
             .FromProfile(profile)
             .Build();
     }

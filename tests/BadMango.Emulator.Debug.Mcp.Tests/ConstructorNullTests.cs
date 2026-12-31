@@ -5,6 +5,7 @@
 namespace BadMango.Emulator.Debug.Mcp.Tests;
 
 using BadMango.Emulator.Debug.Mcp;
+using BadMango.Emulator.Devices;
 
 /// <summary>
 /// Constructor guards for the MCP host services.
@@ -50,7 +51,7 @@ public sealed class ConstructorNullTests
     [Test]
     public void ProfileLoader_NullContext_Throws()
     {
-        var exception = Assert.Throws<ArgumentNullException>(() => new DebugMcpProfileLoader(null!, null!, null!, null!));
+        var exception = Assert.Throws<ArgumentNullException>(() => new DebugMcpProfileLoader(null!, null!, null!, null!, new DeviceFactoryRegistry()));
 
         Assert.That(exception!.ParamName, Is.EqualTo("context"));
     }

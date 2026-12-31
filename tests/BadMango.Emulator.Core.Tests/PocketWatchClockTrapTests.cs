@@ -94,7 +94,7 @@ public class PocketWatchClockTrapTests
         using var configDocument = JsonDocument.Parse(FrozenConfigJson());
         using var machine = new MachineBuilder()
             .RegisterCompositeIOHandler()
-            .RegisterPocketWatchCardFactory()
+            .RegisterPocketWatchCardFactory(new DeviceFactoryRegistry())
             .FromProfile(CreateProfile(configDocument.RootElement, includeExtended80: false))
             .WithCpuFactory(context => new Cpu65C02(context))
             .Build();

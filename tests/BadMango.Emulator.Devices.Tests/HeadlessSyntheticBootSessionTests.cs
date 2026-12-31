@@ -398,7 +398,7 @@ public sealed class HeadlessSyntheticBootSessionTests
         => new MachineBuilder()
             .WithCpuFactory(context => new Cpu65C02(context))
             .RegisterCompositeIOHandler()
-            .RegisterStandardDeviceFactories()
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry())
             .FromProfile(Profile(card), new ProfilePathResolver(null, Path.Join(directory, "profile.json")))
             .Build();
 

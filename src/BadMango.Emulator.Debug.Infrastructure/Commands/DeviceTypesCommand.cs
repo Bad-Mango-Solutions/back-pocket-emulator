@@ -34,9 +34,13 @@ public sealed class DeviceTypesCommand : CommandHandlerBase, ICommandHelp
     /// <summary>
     /// Initializes a new instance of the <see cref="DeviceTypesCommand"/> class.
     /// </summary>
-    public DeviceTypesCommand()
+    /// <param name="registry">The device factory registry whose types are listed.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="registry"/> is null.</exception>
+    public DeviceTypesCommand(DeviceFactoryRegistry registry)
         : base("devicetypes", "List all auto-discovered device types available for profiles")
     {
+        ArgumentNullException.ThrowIfNull(registry);
+        this.Registry = registry;
     }
 
     /// <inheritdoc/>
@@ -73,19 +77,19 @@ public sealed class DeviceTypesCommand : CommandHandlerBase, ICommandHelp
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } = ["devicemap", "profile"];
 
+    private DeviceFactoryRegistry Registry { get; }
+
     /// <inheritdoc/>
     public override CommandResult Execute(ICommandContext context, string[] args)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        DeviceFactoryRegistry.EnsureInitialized();
-
         var output = context.Output;
 
-        var motherboard = DeviceFactoryRegistry.MotherboardDeviceFactories.Keys
+        var motherboard = this.Registry.MotherboardDeviceFactories.Keys
             .OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
-        var slotCards = GetSortedSlotCardTypeIds();
-        var skipped = DeviceFactoryRegistry.SkippedDeviceTypes
+        var slotCards = GetSortedSlotCardTypeIds(this.Registry);
+        var skipped = this.Registry.SkippedDeviceTypes
             .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).ToList();
 
         output.WriteLine("Available Device Types:");
@@ -139,11 +143,12 @@ public sealed class DeviceTypesCommand : CommandHandlerBase, ICommandHelp
     /// <summary>
     /// Gets the discovered slot-card type identifiers sorted case-insensitively.
     /// </summary>
-    /// <returns>The sorted slot-card type IDs from <see cref="DeviceFactoryRegistry"/>.</returns>
-    internal static IReadOnlyList<string> GetSortedSlotCardTypeIds()
+    /// <param name="registry">The device factory registry whose slot-card types are listed.</param>
+    /// <returns>The sorted slot-card type IDs from <paramref name="registry"/>.</returns>
+    internal static IReadOnlyList<string> GetSortedSlotCardTypeIds(DeviceFactoryRegistry registry)
     {
-        DeviceFactoryRegistry.EnsureInitialized();
-        return DeviceFactoryRegistry.SlotCardFactories.Keys
+        ArgumentNullException.ThrowIfNull(registry);
+        return registry.SlotCardFactories.Keys
             .OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }

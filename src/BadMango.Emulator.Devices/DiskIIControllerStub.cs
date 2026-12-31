@@ -29,8 +29,8 @@ using BadMango.Emulator.Bus.Interfaces;
 /// longer auto-discovered as a slot card factory: the canonical
 /// <c>disk-ii-compatible</c> registration is owned by the full
 /// <see cref="DiskIIController"/>, which the registry constructs by resolving its
-/// constructor dependencies (notably <see cref="Serilog.ILogger"/> via
-/// <see cref="DeviceFactoryRegistry.LoggerFactory"/>).
+/// constructor dependencies (notably <see cref="Serilog.ILogger"/> via the
+/// <see cref="DeviceFactoryRegistry.LoggerFactory"/> supplied to the registry constructor).
 /// </para>
 /// </remarks>
 public sealed class DiskIIControllerStub : ISlotCard

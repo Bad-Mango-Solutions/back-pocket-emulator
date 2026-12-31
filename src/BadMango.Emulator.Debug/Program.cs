@@ -47,10 +47,6 @@ Log.Logger = new LoggerConfiguration()
         restrictedToMinimumLevel: LogEventLevel.Warning)
     .CreateLogger();
 
-// Give devices built by the device factory registry (speaker, Disk II, ...) a logger scoped
-// to their type, so device diagnostics such as audio-backend failures reach the log.
-DeviceFactoryRegistry.LoggerFactory = deviceType => Log.Logger.ForContext(deviceType);
-
 try
 {
     if (options.ShowHelp)
@@ -84,7 +80,7 @@ try
         .ConfigureContainer<ContainerBuilder>(builder =>
         {
             builder.RegisterInstance(options).AsSelf().SingleInstance();
-            builder.RegisterModule<DebugConsoleModule>();
+            builder.RegisterModule(new DebugConsoleModule(new DeviceFactoryRegistry(deviceType => Log.Logger.ForContext(deviceType))));
             if (!options.Headless)
             {
                 InteractiveUiRegistration.Register(builder);

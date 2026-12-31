@@ -11,7 +11,7 @@ using BadMango.Emulator.Storage.Media;
 using BadMango.Emulator.Systems;
 
 /// <summary>
-/// Loads every shipped profile through <see cref="MachineFactory.CreateMachine"/>.
+/// Loads every shipped profile through <see cref="MachineFactory.CreateMachine(MachineProfile, ProfilePathResolver?)"/>.
 /// </summary>
 [TestFixture]
 public sealed class ShippedProfileLoadTests

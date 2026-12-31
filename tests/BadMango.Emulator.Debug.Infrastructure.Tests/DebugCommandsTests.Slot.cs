@@ -4,7 +4,6 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Tests;
 
-using System.Reflection;
 using System.Text.Json;
 
 using BadMango.Emulator.Bus;
@@ -26,7 +25,7 @@ public partial class DebugCommandsTests
     [Test]
     public void SlotCommand_HasCorrectName()
     {
-        var command = new SlotCommand();
+        var command = new SlotCommand(new DeviceFactoryRegistry());
         Assert.That(command.Name, Is.EqualTo("slot"));
     }
 
@@ -36,7 +35,7 @@ public partial class DebugCommandsTests
     [Test]
     public void SlotCommand_List_ShowsAllSlots()
     {
-        var command = new SlotCommand();
+        var command = new SlotCommand(new DeviceFactoryRegistry());
         var machine = new Mock<IMachine>();
         var slotManager = new Mock<ISlotManager>();
         var slot4 = new Mock<ISlotCard>();
@@ -71,7 +70,7 @@ public partial class DebugCommandsTests
     [Test]
     public void SlotCommand_List_ShowsActiveSetStatus()
     {
-        var command = new SlotCommand();
+        var command = new SlotCommand(new DeviceFactoryRegistry());
         var machine = new Mock<IMachine>();
         var slotManager = new Mock<ISlotManager>();
         var runtimeState = new SlotSetRuntimeState(
@@ -104,9 +103,9 @@ public partial class DebugCommandsTests
         var machine = new Mock<IMachine>();
         debugContext.AttachMachine(machine.Object);
 
-        var result = new SlotCommand().Execute(debugContext, ["types"]);
+        var result = new SlotCommand(new DeviceFactoryRegistry()).Execute(debugContext, ["types"]);
         var output = outputWriter.ToString();
-        var expected = DeviceTypesCommand.GetSortedSlotCardTypeIds();
+        var expected = DeviceTypesCommand.GetSortedSlotCardTypeIds(new DeviceFactoryRegistry());
 
         Assert.Multiple(() =>
         {
@@ -136,7 +135,7 @@ public partial class DebugCommandsTests
                 "game"));
         debugContext.AttachMachine(machine.Object);
 
-        var result = new SlotCommand().Execute(debugContext, ["sets"]);
+        var result = new SlotCommand(new DeviceFactoryRegistry()).Execute(debugContext, ["sets"]);
         var output = outputWriter.ToString();
 
         Assert.Multiple(() =>
@@ -154,9 +153,10 @@ public partial class DebugCommandsTests
     [Test]
     public void SlotCommand_Use_OffStateSwitchesSetsAndKeepsUnchangedCardInstances()
     {
-        using var baseFactory = RegisterTemporarySlotCardFactory("set-base-card", (_, _) => new TestConfigSlotCard { TypeId = "set-base-card" });
-        using var gameFactory = RegisterTemporarySlotCardFactory("set-game-card", (_, _) => new TestConfigSlotCard { TypeId = "set-game-card" });
-        using var workFactory = RegisterTemporarySlotCardFactory("set-work-card", (_, _) => new TestConfigSlotCard { TypeId = "set-work-card" });
+        var registry = new DeviceFactoryRegistry();
+        registry.RegisterSlotCardFactory("set-base-card", (_, _) => new TestConfigSlotCard { TypeId = "set-base-card" });
+        registry.RegisterSlotCardFactory("set-game-card", (_, _) => new TestConfigSlotCard { TypeId = "set-game-card" });
+        registry.RegisterSlotCardFactory("set-work-card", (_, _) => new TestConfigSlotCard { TypeId = "set-work-card" });
         var slotManager = new SlotManager(new IOPageDispatcher());
         var runtimeState = new SlotSetRuntimeState(
             new Dictionary<string, SlotSetRuntimeDefinition>(StringComparer.OrdinalIgnoreCase)
@@ -188,7 +188,7 @@ public partial class DebugCommandsTests
         var slot6Before = slotManager.GetCard(6);
         debugContext.AttachMachine(machine);
 
-        var result = new SlotCommand().Execute(debugContext, ["use", "workstation"]);
+        var result = new SlotCommand(registry).Execute(debugContext, ["use", "workstation"]);
         var slot6After = slotManager.GetCard(6);
 
         Assert.Multiple(() =>
@@ -212,7 +212,8 @@ public partial class DebugCommandsTests
         JsonElement sharedConfig = CloneJson("{\"mode\":\"shared\"}");
         JsonElement gameConfig = CloneJson("{\"mode\":\"game\"}");
         JsonElement workConfig = CloneJson("{\"mode\":\"work\"}");
-        using var factory = RegisterTemporarySlotCardFactory(
+        var registry = new DeviceFactoryRegistry();
+        registry.RegisterSlotCardFactory(
             "set-config-card",
             (_, config) => new TestConfigSlotCard
             {
@@ -257,7 +258,7 @@ public partial class DebugCommandsTests
         Assume.That(machine.State, Is.EqualTo(MachineState.Off));
         Assume.That(runtimeState.IsModified, Is.False);
 
-        var result = new SlotCommand().Execute(debugContext, ["use", "workstation"]);
+        var result = new SlotCommand(registry).Execute(debugContext, ["use", "workstation"]);
         var slot4After = slotManager.GetCard(4) as TestConfigSlotCard;
         var slot5After = slotManager.GetCard(5);
         var slot6After = slotManager.GetCard(6);
@@ -293,7 +294,7 @@ public partial class DebugCommandsTests
         runningMachine.SetupGet(m => m.State).Returns(MachineState.Running);
         runningMachine.Setup(m => m.GetComponent<SlotSetRuntimeState>()).Returns(runtimeState);
         debugContext.AttachMachine(runningMachine.Object);
-        var command = new SlotCommand();
+        var command = new SlotCommand(new DeviceFactoryRegistry());
         var runningResult = command.Execute(debugContext, ["use", "game"]);
 
         var offMachine = new Mock<IMachine>();
@@ -325,7 +326,8 @@ public partial class DebugCommandsTests
         machine.Setup(m => m.InsertSlotCard(5, It.IsAny<ISlotCard>()));
         debugContext.AttachMachine(machine.Object);
 
-        using var _ = RegisterTemporarySlotCardFactory(
+        var registry = new DeviceFactoryRegistry();
+        registry.RegisterSlotCardFactory(
             testType,
             (_, cfg) =>
             {
@@ -333,7 +335,7 @@ public partial class DebugCommandsTests
                 return insertedCard;
             });
 
-        var result = new SlotCommand().Execute(
+        var result = new SlotCommand(registry).Execute(
             debugContext,
             ["insert", "5", testType, "enabled=true", "drives=2", "name=driveA", "latency=1.5", "rom=null"]);
 
@@ -363,7 +365,7 @@ public partial class DebugCommandsTests
         machine.SetupGet(m => m.State).Returns(state);
         debugContext.AttachMachine(machine.Object);
 
-        var command = new SlotCommand();
+        var command = new SlotCommand(new DeviceFactoryRegistry());
         var insert = command.Execute(debugContext, ["insert", "5", "pocketwatch"]);
         var remove = command.Execute(debugContext, ["remove", "5"]);
 
@@ -387,7 +389,7 @@ public partial class DebugCommandsTests
         var machine = new Mock<IMachine>();
         machine.SetupGet(m => m.State).Returns(MachineState.Off);
         debugContext.AttachMachine(machine.Object);
-        var command = new SlotCommand();
+        var command = new SlotCommand(new DeviceFactoryRegistry());
 
         var nonNumeric = command.Execute(debugContext, ["insert", "x", "pocketwatch"]);
         var outOfRange = command.Execute(debugContext, ["insert", "8", "pocketwatch"]);
@@ -431,7 +433,7 @@ public partial class DebugCommandsTests
             Assume.That(machine.State, Is.EqualTo(MachineState.Off));
             Assume.That(File.ReadAllBytes(profilePath), Is.EqualTo(before));
 
-            var command = new SlotCommand();
+            var command = new SlotCommand(new DeviceFactoryRegistry());
             var insert = command.Execute(debugContext, ["insert", "5", "pocketwatch"]);
             var remove = command.Execute(debugContext, ["remove", "5"]);
             byte[] after = File.ReadAllBytes(profilePath);
@@ -459,7 +461,8 @@ public partial class DebugCommandsTests
     [Test]
     public void SlotCommand_Use_IdCaseOnly_KeepsTheCard()
     {
-        using var factory = RegisterTemporarySlotCardFactory(
+        var registry = new DeviceFactoryRegistry();
+        registry.RegisterSlotCardFactory(
             "set-id-card",
             (_, _) => new TestConfigSlotCard { TypeId = "set-id-card" });
         var slotManager = new SlotManager(new IOPageDispatcher());
@@ -494,7 +497,7 @@ public partial class DebugCommandsTests
         machine.InsertSlotCard(5, differentAlias);
         debugContext.AttachMachine(machine);
 
-        var result = new SlotCommand().Execute(debugContext, ["use", "workstation"]);
+        var result = new SlotCommand(registry).Execute(debugContext, ["use", "workstation"]);
 
         Assert.Multiple(() =>
         {
@@ -509,37 +512,6 @@ public partial class DebugCommandsTests
     {
         using JsonDocument document = JsonDocument.Parse(json);
         return document.RootElement.Clone();
-    }
-
-    private static IDisposable RegisterTemporarySlotCardFactory(
-        string typeId,
-        Func<MachineBuilder, JsonElement?, ISlotCard> factory)
-    {
-        FieldInfo field = typeof(DeviceFactoryRegistry).GetField(
-            "slotCardFactories",
-            BindingFlags.Static | BindingFlags.NonPublic)!;
-        var dictionary = (Dictionary<string, Func<MachineBuilder, JsonElement?, ISlotCard>>)field.GetValue(null)!;
-        dictionary[typeId] = factory;
-        return new TemporaryFactoryRegistration(dictionary, typeId);
-    }
-
-    private sealed class TemporaryFactoryRegistration : IDisposable
-    {
-        private readonly Dictionary<string, Func<MachineBuilder, JsonElement?, ISlotCard>> dictionary;
-        private readonly string typeId;
-
-        public TemporaryFactoryRegistration(
-            Dictionary<string, Func<MachineBuilder, JsonElement?, ISlotCard>> dictionary,
-            string typeId)
-        {
-            this.dictionary = dictionary;
-            this.typeId = typeId;
-        }
-
-        public void Dispose()
-        {
-            dictionary.Remove(typeId);
-        }
     }
 
     private sealed class TestConfigSlotCard : ISlotCard

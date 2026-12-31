@@ -22,9 +22,13 @@ public sealed class SlotCommand : CommandHandlerBase, ICommandHelp
     /// <summary>
     /// Initializes a new instance of the <see cref="SlotCommand"/> class.
     /// </summary>
-    public SlotCommand()
+    /// <param name="registry">The device factory registry used to list and create slot cards.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="registry"/> is null.</exception>
+    public SlotCommand(DeviceFactoryRegistry registry)
         : base("slot", "List, inspect sets, insert, remove, or switch slot-card assignments")
     {
+        ArgumentNullException.ThrowIfNull(registry);
+        this.Registry = registry;
     }
 
     /// <inheritdoc/>
@@ -62,6 +66,8 @@ public sealed class SlotCommand : CommandHandlerBase, ICommandHelp
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } = ["devicetypes", "devicemap", "power"];
 
+    private DeviceFactoryRegistry Registry { get; }
+
     /// <inheritdoc/>
     public override CommandResult Execute(ICommandContext context, string[] args)
     {
@@ -87,9 +93,9 @@ public sealed class SlotCommand : CommandHandlerBase, ICommandHelp
         {
             "list" => ExecuteList(debugContext),
             "sets" => ExecuteSets(machine, debugContext),
-            "types" => ExecuteTypes(debugContext),
-            "use" => ExecuteUse(debugContext, machine, args),
-            "insert" => ExecuteInsert(debugContext, machine, args),
+            "types" => this.ExecuteTypes(debugContext),
+            "use" => this.ExecuteUse(debugContext, machine, args),
+            "insert" => this.ExecuteInsert(debugContext, machine, args),
             "remove" => ExecuteRemove(machine, args),
             _ => CommandResult.UsageError(
                 $"Unknown 'slot' subcommand '{args[0]}'. Use list, sets, types, use, insert, or remove."),
@@ -152,153 +158,6 @@ public sealed class SlotCommand : CommandHandlerBase, ICommandHelp
         }
 
         return CommandResult.Ok();
-    }
-
-    private static CommandResult ExecuteTypes(IDebugContext context)
-    {
-        var slotCards = DeviceTypesCommand.GetSortedSlotCardTypeIds();
-
-        context.Output.WriteLine($"Slot cards ({slotCards.Count}):");
-        if (slotCards.Count == 0)
-        {
-            context.Output.WriteLine("  (none)");
-            return CommandResult.Ok();
-        }
-
-        foreach (var typeId in slotCards)
-        {
-            context.Output.WriteLine($"  {typeId}");
-        }
-
-        return CommandResult.Ok();
-    }
-
-    private static CommandResult ExecuteInsert(IDebugContext context, IMachine machine, string[] args)
-    {
-        if (args.Length < 3)
-        {
-            return CommandResult.UsageError("Usage: slot insert <slot> <type> [key=value ...].");
-        }
-
-        if (!TryParseSlot(args[1], out int slot))
-        {
-            return CommandResult.UsageError(
-                $"Slot must be an integer in {PeripheralSlots.Minimum}..{PeripheralSlots.Maximum}; got '{args[1]}'.");
-        }
-
-        if (machine.State != MachineState.Off)
-        {
-            return CommandResult.Error("Slot changes require the machine to be off. Use 'power --off' first.");
-        }
-
-        string cardType = args[2];
-        JsonElement? config;
-        try
-        {
-            config = BuildConfig(args.AsSpan(3));
-        }
-        catch (FormatException ex)
-        {
-            return CommandResult.UsageError(ex.Message);
-        }
-
-        DeviceFactoryRegistry.EnsureInitialized();
-        var builder = new MachineBuilder();
-        if (!SlotCardFactory.TryCreate(
-            builder,
-            DeviceFactoryRegistry.SlotCardFactories,
-            cardType,
-            config,
-            out var card))
-        {
-            var validTypes = string.Join(", ", DeviceTypesCommand.GetSortedSlotCardTypeIds());
-            return CommandResult.Error(
-                $"Unknown slot-card type '{cardType}'. Valid types: {validTypes}.");
-        }
-
-        try
-        {
-            machine.InsertSlotCard(slot, card);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return CommandResult.Error(ex.Message);
-        }
-
-        machine.GetComponent<SlotSetRuntimeState>()?.MarkModified();
-        return CommandResult.Ok($"Inserted {card.DeviceType} into slot {slot}.");
-    }
-
-    private static CommandResult ExecuteUse(IDebugContext context, IMachine machine, string[] args)
-    {
-        if (args.Length != 2)
-        {
-            return CommandResult.UsageError("Usage: slot use <name>.");
-        }
-
-        if (machine.State != MachineState.Off)
-        {
-            return CommandResult.Error("Slot changes require the machine to be off. Use 'power --off' first.");
-        }
-
-        var runtimeState = machine.GetComponent<SlotSetRuntimeState>();
-        if (runtimeState is null || runtimeState.Sets.Count == 0)
-        {
-            return CommandResult.Error("No named slot sets are configured for this machine.");
-        }
-
-        if (!runtimeState.Sets.TryGetValue(args[1], out var target))
-        {
-            return CommandResult.Error($"Unknown slot set '{args[1]}'.");
-        }
-
-        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out var slotManager, out var error))
-        {
-            return CommandResult.Error(error!);
-        }
-
-        var desiredBySlot = target.Cards.ToDictionary(card => card.Slot);
-        var warnings = new List<string>();
-
-        for (int slot = PeripheralSlots.Minimum; slot <= PeripheralSlots.Maximum; slot++)
-        {
-            desiredBySlot.TryGetValue(slot, out var targetCard);
-            var existing = slotManager!.GetCard(slot);
-            if (!NeedsReplacement(runtimeState, slot, targetCard, existing))
-            {
-                continue;
-            }
-
-            if (existing is not null)
-            {
-                machine.RemoveSlotCard(slot);
-            }
-
-            if (targetCard is null)
-            {
-                continue;
-            }
-
-            var built = TryCreateSlotCard(targetCard);
-            if (built is null)
-            {
-                warnings.Add($"Skipped slot {slot}: unknown slot-card type '{targetCard.Type}'.");
-                continue;
-            }
-
-            machine.InsertSlotCard(slot, built);
-        }
-
-        runtimeState.MarkActiveSet(target.Name);
-
-        foreach (var warning in warnings)
-        {
-            context.Output.WriteLine($"Warning: {warning}");
-        }
-
-        return warnings.Count == 0
-            ? CommandResult.Ok($"Applied slot set '{target.Name}'.")
-            : CommandResult.Ok($"Applied slot set '{target.Name}' with {warnings.Count} warning(s).");
     }
 
     private static CommandResult ExecuteRemove(IMachine machine, string[] args)
@@ -398,26 +257,6 @@ public sealed class SlotCommand : CommandHandlerBase, ICommandHelp
         return left.Value.GetRawText() == right.Value.GetRawText();
     }
 
-    private static ISlotCard? TryCreateSlotCard(SlotCardProfile cardProfile)
-    {
-        DeviceFactoryRegistry.EnsureInitialized();
-        var builder = new MachineBuilder();
-
-        bool created = SlotCardFactory.TryCreate(
-            builder,
-            DeviceFactoryRegistry.SlotCardFactories,
-            cardProfile.Type,
-            cardProfile.Config,
-            out var card);
-        if (!created)
-        {
-            return null;
-        }
-
-        ProfileIdentity.Apply(card, cardProfile.Id);
-        return card;
-    }
-
     private static bool TryParseSlot(string token, out int slot)
     {
         return int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out slot)
@@ -484,5 +323,170 @@ public sealed class SlotCommand : CommandHandlerBase, ICommandHelp
         }
 
         writer.WriteStringValue(value);
+    }
+
+    private CommandResult ExecuteTypes(IDebugContext context)
+    {
+        var slotCards = DeviceTypesCommand.GetSortedSlotCardTypeIds(this.Registry);
+
+        context.Output.WriteLine($"Slot cards ({slotCards.Count}):");
+        if (slotCards.Count == 0)
+        {
+            context.Output.WriteLine("  (none)");
+            return CommandResult.Ok();
+        }
+
+        foreach (var typeId in slotCards)
+        {
+            context.Output.WriteLine($"  {typeId}");
+        }
+
+        return CommandResult.Ok();
+    }
+
+    private CommandResult ExecuteInsert(IDebugContext context, IMachine machine, string[] args)
+    {
+        if (args.Length < 3)
+        {
+            return CommandResult.UsageError("Usage: slot insert <slot> <type> [key=value ...].");
+        }
+
+        if (!TryParseSlot(args[1], out int slot))
+        {
+            return CommandResult.UsageError(
+                $"Slot must be an integer in {PeripheralSlots.Minimum}..{PeripheralSlots.Maximum}; got '{args[1]}'.");
+        }
+
+        if (machine.State != MachineState.Off)
+        {
+            return CommandResult.Error("Slot changes require the machine to be off. Use 'power --off' first.");
+        }
+
+        string cardType = args[2];
+        JsonElement? config;
+        try
+        {
+            config = BuildConfig(args.AsSpan(3));
+        }
+        catch (FormatException ex)
+        {
+            return CommandResult.UsageError(ex.Message);
+        }
+
+        var builder = new MachineBuilder();
+        if (!SlotCardFactory.TryCreate(
+            builder,
+            this.Registry.SlotCardFactories,
+            cardType,
+            config,
+            out var card))
+        {
+            var validTypes = string.Join(", ", DeviceTypesCommand.GetSortedSlotCardTypeIds(this.Registry));
+            return CommandResult.Error(
+                $"Unknown slot-card type '{cardType}'. Valid types: {validTypes}.");
+        }
+
+        try
+        {
+            machine.InsertSlotCard(slot, card);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return CommandResult.Error(ex.Message);
+        }
+
+        machine.GetComponent<SlotSetRuntimeState>()?.MarkModified();
+        return CommandResult.Ok($"Inserted {card.DeviceType} into slot {slot}.");
+    }
+
+    private CommandResult ExecuteUse(IDebugContext context, IMachine machine, string[] args)
+    {
+        if (args.Length != 2)
+        {
+            return CommandResult.UsageError("Usage: slot use <name>.");
+        }
+
+        if (machine.State != MachineState.Off)
+        {
+            return CommandResult.Error("Slot changes require the machine to be off. Use 'power --off' first.");
+        }
+
+        var runtimeState = machine.GetComponent<SlotSetRuntimeState>();
+        if (runtimeState is null || runtimeState.Sets.Count == 0)
+        {
+            return CommandResult.Error("No named slot sets are configured for this machine.");
+        }
+
+        if (!runtimeState.Sets.TryGetValue(args[1], out var target))
+        {
+            return CommandResult.Error($"Unknown slot set '{args[1]}'.");
+        }
+
+        if (!DiskRuntimeHelpers.TryGetSlotManager(context, out var slotManager, out var error))
+        {
+            return CommandResult.Error(error!);
+        }
+
+        var desiredBySlot = target.Cards.ToDictionary(card => card.Slot);
+        var warnings = new List<string>();
+
+        for (int slot = PeripheralSlots.Minimum; slot <= PeripheralSlots.Maximum; slot++)
+        {
+            desiredBySlot.TryGetValue(slot, out var targetCard);
+            var existing = slotManager!.GetCard(slot);
+            if (!NeedsReplacement(runtimeState, slot, targetCard, existing))
+            {
+                continue;
+            }
+
+            if (existing is not null)
+            {
+                machine.RemoveSlotCard(slot);
+            }
+
+            if (targetCard is null)
+            {
+                continue;
+            }
+
+            var built = this.TryCreateSlotCard(targetCard);
+            if (built is null)
+            {
+                warnings.Add($"Skipped slot {slot}: unknown slot-card type '{targetCard.Type}'.");
+                continue;
+            }
+
+            machine.InsertSlotCard(slot, built);
+        }
+
+        runtimeState.MarkActiveSet(target.Name);
+
+        foreach (var warning in warnings)
+        {
+            context.Output.WriteLine($"Warning: {warning}");
+        }
+
+        return warnings.Count == 0
+            ? CommandResult.Ok($"Applied slot set '{target.Name}'.")
+            : CommandResult.Ok($"Applied slot set '{target.Name}' with {warnings.Count} warning(s).");
+    }
+
+    private ISlotCard? TryCreateSlotCard(SlotCardProfile cardProfile)
+    {
+        var builder = new MachineBuilder();
+
+        bool created = SlotCardFactory.TryCreate(
+            builder,
+            this.Registry.SlotCardFactories,
+            cardProfile.Type,
+            cardProfile.Config,
+            out var card);
+        if (!created)
+        {
+            return null;
+        }
+
+        ProfileIdentity.Apply(card, cardProfile.Id);
+        return card;
     }
 }

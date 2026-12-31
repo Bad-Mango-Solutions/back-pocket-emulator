@@ -19,9 +19,9 @@ using BadMango.Emulator.Devices.Speaker;
 /// are created when the profile is loaded.
 /// </para>
 /// <para>
-/// The preferred approach is to use <see cref="DeviceFactoryRegistry.RegisterAllDeviceFactories"/>
-/// which auto-discovers all devices marked with <see cref="DeviceTypeAttribute"/>. The manual
-/// registration methods are retained for backward compatibility and special cases.
+/// The preferred approach is to use <see cref="RegisterAllDeviceFactories"/>
+/// which copies every factory from a <see cref="DeviceFactoryRegistry"/> onto the builder.
+/// The manual registration methods are retained for backward compatibility and special cases.
 /// </para>
 /// </remarks>
 public static class DeviceFactoryExtensions
@@ -32,8 +32,25 @@ public static class DeviceFactoryExtensions
     extension(MachineBuilder builder)
     {
         /// <summary>
+        /// Registers all discovered device factories from <paramref name="registry"/> with the machine builder.
+        /// </summary>
+        /// <param name="registry">The registry whose factories are copied onto the builder.</param>
+        /// <returns>The builder for method chaining.</returns>
+        /// <remarks>
+        /// This method copies the registry snapshot and registers both motherboard devices
+        /// and slot cards with the builder.
+        /// </remarks>
+        public MachineBuilder RegisterAllDeviceFactories(DeviceFactoryRegistry registry)
+        {
+            ArgumentNullException.ThrowIfNull(builder);
+            ArgumentNullException.ThrowIfNull(registry);
+            return registry.CopyTo(builder);
+        }
+
+        /// <summary>
         /// Registers the speaker device factory for profile-based loading.
         /// </summary>
+        /// <param name="registry">The registry that owns the speaker factory.</param>
         /// <returns>This builder instance for method chaining.</returns>
         /// <remarks>
         /// <para>
@@ -43,7 +60,7 @@ public static class DeviceFactoryExtensions
         /// </para>
         /// <para>
         /// The speaker controller handles the $C030 soft switch and records toggle events
-        /// for audio synthesis. It receives the logger from
+        /// for audio synthesis. It receives the logger from the registry constructor's
         /// <see cref="DeviceFactoryRegistry.LoggerFactory"/> (or a sink-less logger when none is
         /// configured) so host audio failures and the silent-output fallback are reported.
         /// </para>
@@ -52,16 +69,19 @@ public static class DeviceFactoryExtensions
         /// known device factories automatically.
         /// </para>
         /// </remarks>
-        public MachineBuilder RegisterSpeakerDeviceFactory()
+        public MachineBuilder RegisterSpeakerDeviceFactory(DeviceFactoryRegistry registry)
         {
+            ArgumentNullException.ThrowIfNull(builder);
+            ArgumentNullException.ThrowIfNull(registry);
             return builder.RegisterMotherboardDeviceFactory(
                 "speaker",
-                _ => new SpeakerController(DeviceFactoryRegistry.ResolveLogger(typeof(SpeakerController))));
+                registry.MotherboardDeviceFactories["speaker"]);
         }
 
         /// <summary>
         /// Registers the PocketWatch slot card factory for profile-based loading.
         /// </summary>
+        /// <param name="registry">The registry that owns the PocketWatch factory.</param>
         /// <returns>This builder instance for method chaining.</returns>
         /// <remarks>
         /// <para>
@@ -69,53 +89,52 @@ public static class DeviceFactoryExtensions
         /// includes a PocketWatch card in its <c>devices.slots.cards</c> section, this factory
         /// creates a <see cref="PocketWatchCard"/> from that card's <c>config</c> object.
         /// A null, missing, or unreadable config keeps the card defaults. A read failure is logged
-        /// when <see cref="DeviceFactoryRegistry.LoggerFactory"/> is configured.
+        /// when the registry constructor supplied a <see cref="DeviceFactoryRegistry.LoggerFactory"/>.
         /// </para>
         /// <para>
         /// Prefer using <see cref="RegisterStandardDeviceFactories"/> which registers all
         /// known device factories automatically. That path deserializes the same config.
         /// </para>
         /// </remarks>
-        public MachineBuilder RegisterPocketWatchCardFactory()
+        public MachineBuilder RegisterPocketWatchCardFactory(DeviceFactoryRegistry registry)
         {
+            ArgumentNullException.ThrowIfNull(builder);
+            ArgumentNullException.ThrowIfNull(registry);
             return builder.RegisterSlotCardFactory(
                 "pocketwatch",
-                (_, cardConfig) => PocketWatchCard.FromProfileConfig(
-                    cardConfig,
-                    DeviceFactoryRegistry.ResolveLogger(typeof(PocketWatchCard))));
+                registry.SlotCardFactories["pocketwatch"]);
         }
 
         /// <summary>
         /// Registers the PocketSerial slot card factory for profile-based loading.
         /// </summary>
+        /// <param name="registry">The registry that owns the PocketSerial factory.</param>
         /// <returns>This builder instance for method chaining.</returns>
         /// <remarks>
         /// This method registers the "pocketserial" slot card factory. When a profile
         /// includes a PocketSerial card in its <c>devices.slots.cards</c> section, this factory
         /// creates a <see cref="PocketSerialCard"/> from that card's <c>config</c> object.
         /// A null, missing, or unreadable config keeps the card defaults. A read failure is logged
-        /// when <see cref="DeviceFactoryRegistry.LoggerFactory"/> is configured.
+        /// when the registry constructor supplied a <see cref="DeviceFactoryRegistry.LoggerFactory"/>.
         /// </remarks>
-        public MachineBuilder RegisterPocketSerialCardFactory()
+        public MachineBuilder RegisterPocketSerialCardFactory(DeviceFactoryRegistry registry)
         {
+            ArgumentNullException.ThrowIfNull(builder);
+            ArgumentNullException.ThrowIfNull(registry);
             return builder.RegisterSlotCardFactory(
                 "pocketserial",
-                (machineBuilder, cardConfig) => PocketSerialCard.FromProfileConfig(
-                    cardConfig,
-                    DeviceFactoryRegistry.ResolveLogger(typeof(PocketSerialCard)),
-                    factory: null,
-                    machineBuilder?.ProfileCpuClockHz ?? PocketSerialCard.DefaultCpuClockHz));
+                registry.SlotCardFactories["pocketserial"]);
         }
 
         /// <summary>
         /// Registers all standard device factories for profile-based loading using auto-discovery.
         /// </summary>
+        /// <param name="registry">The registry whose factories are copied onto the builder.</param>
         /// <returns>This builder instance for method chaining.</returns>
         /// <remarks>
         /// <para>
-        /// This method uses reflection to discover all device types marked with
-        /// <see cref="DeviceTypeAttribute"/> and registers their factories automatically.
-        /// This includes both motherboard devices and slot cards.
+        /// This method copies every factory from <paramref name="registry"/> and registers
+        /// their factories automatically. This includes both motherboard devices and slot cards.
         /// </para>
         /// <para>
         /// Additionally, this method registers device factories that require special
@@ -137,10 +156,13 @@ public static class DeviceFactoryExtensions
         /// the <see cref="DeviceTypeAttribute"/>.
         /// </para>
         /// </remarks>
-        public MachineBuilder RegisterStandardDeviceFactories()
+        public MachineBuilder RegisterStandardDeviceFactories(DeviceFactoryRegistry registry)
         {
+            ArgumentNullException.ThrowIfNull(builder);
+            ArgumentNullException.ThrowIfNull(registry);
+
             // Register auto-discovered device factories (simple devices with parameterless constructors)
-            builder.RegisterAllDeviceFactories();
+            builder.RegisterAllDeviceFactories(registry);
 
             // Register devices that require special memory configuration.
             // The Language Card needs memory layers and swap groups configured, which can't
