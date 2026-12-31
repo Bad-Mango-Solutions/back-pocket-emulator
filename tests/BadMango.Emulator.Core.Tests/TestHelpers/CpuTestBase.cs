@@ -14,6 +14,30 @@ using BadMango.Emulator.Emulation.Cpu;
 /// </summary>
 public abstract class CpuTestBase
 {
+    private CpuD64? cpuD64;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CpuTestBase"/> class with a standalone 65C02.
+    /// </summary>
+    protected CpuTestBase()
+        : this(CpuTestCpuKind.Standalone)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CpuTestBase"/> class.
+    /// </summary>
+    /// <param name="cpuKind">Whether the CPU is standalone or created by <see cref="CpuD64.CreateCpu65C02State"/>.</param>
+    protected CpuTestBase(CpuTestCpuKind cpuKind)
+    {
+        CpuKind = cpuKind;
+    }
+
+    /// <summary>
+    /// Gets how this fixture constructs the 65C02.
+    /// </summary>
+    protected CpuTestCpuKind CpuKind { get; }
+
     /// <summary>
     /// Gets the memory bus.
     /// </summary>
@@ -65,7 +89,25 @@ public abstract class CpuTestBase
         Scheduler = new Scheduler();
         Signals = new SignalBus();
         var eventContext = new EventContext(Scheduler, Signals, mainBus);
-        Cpu = new(eventContext);
+        if (CpuKind == CpuTestCpuKind.CpuD64)
+        {
+            cpuD64 = new CpuD64(new D64FirmwareMemory());
+            Cpu = cpuD64.CreateCpu65C02State(eventContext).Cpu;
+        }
+        else
+        {
+            Cpu = new(eventContext);
+        }
+    }
+
+    /// <summary>
+    /// Releases a <see cref="CpuD64"/> created for the 65C02-state fixture.
+    /// </summary>
+    [TearDown]
+    public void TearDownCpuD64()
+    {
+        cpuD64?.Dispose();
+        cpuD64 = null;
     }
 
     /// <summary>

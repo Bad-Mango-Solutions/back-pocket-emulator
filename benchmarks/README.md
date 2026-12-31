@@ -92,7 +92,7 @@ A `[GateVariant(prefix, original)]` class uses the same method names and paramet
 
 Each stage requires exactly its listed candidate cases. The reference file for every stage must contain exactly the 63 original cases.
 
-- **#1170 (stage `cpu`):** pass all 63 original cases, plus a `CpuD64/` variant of every CPU case (54), every trap case (3), and the device-page case (1), with `CpuD64` executing in its 65C02 state. Reuse the existing workloads and fixtures.
+- **#1219 (stage `cpu`):** pass all 63 original cases, plus a `CpuD64/` variant of every CPU case (54), every trap case (3), and the device-page case (1), with `CpuD64` executing in its 65C02 state. Reuse the existing workloads and fixtures.
 - **#1171 (stage `cpu`):** pass the same `cpu` stage.
 - **#1172 (stage `partition`):** pass everything in `cpu`, plus a `Partition/` variant of the four `WorkloadMhzDispatchBenchmark` cases, the three trap cases, and the device-page case. Each partition variant runs the same guest program on `CpuD64` inside a partition under the D64 host created and entered by the firmware; host and firmware startup stay outside the timed region.
 

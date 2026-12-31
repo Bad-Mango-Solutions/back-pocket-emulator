@@ -72,8 +72,32 @@ public static class D64Constants
     /// <summary>Stored <c>MODE</c> value for D32.</summary>
     public const byte ModeD32 = 1;
 
+    /// <summary>Stored <c>MODE</c> value for 65C02.</summary>
+    public const byte Mode65C02 = 2;
+
     /// <summary>Highest legal stored <c>MODE</c> value.</summary>
     public const byte ModeWdc65832 = 4;
+
+    /// <summary>Firmware §4 guest-state record size in bytes.</summary>
+    public const int GuestStateRecordSize = 728;
+
+    /// <summary>Guest-state record offset of <c>PC</c>.</summary>
+    public const int GuestStatePcOffset = 8;
+
+    /// <summary>Guest-state record offset of 65xx <c>A</c>.</summary>
+    public const int GuestState65AOffset = 188;
+
+    /// <summary>Guest-state record offset of 65xx <c>X</c>.</summary>
+    public const int GuestState65XOffset = 192;
+
+    /// <summary>Guest-state record offset of 65xx <c>Y</c>.</summary>
+    public const int GuestState65YOffset = 196;
+
+    /// <summary>Guest-state record offset of 65xx <c>S</c>.</summary>
+    public const int GuestState65SOffset = 202;
+
+    /// <summary>Guest-state record offset of 65xx <c>P</c>.</summary>
+    public const int GuestState65POffset = 204;
 
     /// <summary>Defined <c>P</c> bits: C, Z, I, D, B, V and N.</summary>
     public const ushort DefinedStatusMask = 0b0000_0000_1101_1111;

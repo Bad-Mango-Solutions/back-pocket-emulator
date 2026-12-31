@@ -17,6 +17,7 @@ public sealed partial class CpuD64 : IDisposable
     private readonly ulong[] registers = new ulong[16];
     private readonly ConcurrentQueue<Action> postedWork = new();
     private readonly List<D64FirmwareEventContext> nestedEventContexts = [];
+    private readonly List<D64Cpu65C02> cpu65C02States = [];
     private readonly D64OpcodeTableEntry[] d64Table;
     private D64OpcodeTableEntry[] activeTable;
     private bool disposed;
@@ -259,6 +260,7 @@ public sealed partial class CpuD64 : IDisposable
         postedWork.Clear();
 
         nestedEventContexts.Clear();
+        cpu65C02States.Clear();
         EventContext = default;
         failed = false;
         halted = false;

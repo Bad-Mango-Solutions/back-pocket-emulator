@@ -11,9 +11,19 @@ using TestHelpers;
 /// <summary>
 /// Tests for Rockwell/WDC bit manipulation instructions (RMB, SMB, BBR, BBS).
 /// </summary>
-[TestFixture]
+[TestFixture(CpuTestCpuKind.Standalone)]
+[TestFixture(CpuTestCpuKind.CpuD64)]
 public class Cpu65C02BitOpcodesTests : CpuTestBase
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="Cpu65C02BitOpcodesTests"/> class.
+    /// </summary>
+    /// <param name="cpuKind">Whether the CPU is standalone or a <c>CpuD64</c> 65C02 state.</param>
+    public Cpu65C02BitOpcodesTests(CpuTestCpuKind cpuKind)
+        : base(cpuKind)
+    {
+    }
+
     /// <summary>
     /// Sets up test environment.
     /// </summary>
