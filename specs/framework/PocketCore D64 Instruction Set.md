@@ -329,7 +329,7 @@ Guest `H.CALL IDENT` (`$42 $42 $EA`) resolves to service 9 operation 0 (`Capabil
 | `R8`–`R14` | Preserved | Preserved | Preserved |
 | `R15` (`SP`) | Preserved | Preserved | Preserved |
 
-Unused argument registers are 0. A successful call clears `C` and sets `Z`. A failed call sets `C` and clears `Z`. `N`, `V`, `D`, `B` and `I` stay unchanged. Completion is the return of `HCALL`. Catalog operations run synchronously on the calling thread. The firmware timer thread does not run catalog operations. Structured data transferred by a host call uses the little-endian rule in §1.
+Unused argument registers are 0. A successful call clears `C` and sets `Z`. A failed call sets `C` and clears `Z`. `N`, `V`, `D`, `B` and `I` stay unchanged. Completion is the return of `HCALL`. Catalog operations run synchronously on the calling thread. The firmware timer thread does not run catalog operations 1–9. Firmware services 10–12 run on the calling firmware thread, including the firmware timer thread. Structured data transferred by a host call uses the little-endian rule in §1.
 
 Error codes:
 
@@ -339,7 +339,7 @@ Error codes:
 | 2 | `BadOperation` | `R1` is not a defined operation of that service. |
 | 3 | `CapabilityDenied` | The grant for that operation is absent. No side effects. |
 | 4 | `BadArgument` | An argument is out of range. A pointer is unusable. A reserved field is nonzero. A guest privilege is outside `User` and `Kernel`. A grant mask contains an undefined bit. |
-| 5 | `NotFound` | The named partition does not exist. Partition index 0 on a partition-specific call other than `Capabilities.Query` and `ReadEvent`. The named unit does not exist. The named slot does not exist. The named path does not exist. |
+| 5 | `NotFound` | The named partition does not exist. Partition index 0 on a partition-specific call other than `Capabilities.Query`, `ReadEvent` and `ReportTimerNotice`. The named unit does not exist. The named slot does not exist. The named path does not exist. |
 | 6 | `Busy` | The target is in a state that rejects the operation. |
 | 7 | `Failed` | The host operation failed after the arguments were accepted. |
 
@@ -347,7 +347,7 @@ A denied guest `H.CALL` keeps the catalog rule: carry set, documented error code
 
 #### Partition index 0
 
-Service 11 `Create` returns partition indices starting at 1. Index 0 is never a partition. Index 0 means all partitions for `INVTC`. Index 0 means the firmware itself for `Capabilities.Query` and for `ReadEvent`. Every other partition-specific call with index 0 returns `NotFound`.
+Service 11 `Create` returns partition indices starting at 1. Index 0 is never a partition. Index 0 means all partitions for `INVTC`. Index 0 means the firmware itself for `Capabilities.Query` and for `ReadEvent`. Index 0 means no partition for `ReportTimerNotice`. Every other partition-specific call with index 0 returns `NotFound`.
 
 #### Catalog map
 
@@ -400,17 +400,29 @@ Pointer arguments from firmware are firmware-region addresses. Pointer arguments
 | Partition control | 11 | `SetGrants` | 7 | `R2` partition index, `R3` grant mask | none | Firmware only |
 | Partition control | 11 | `SetSignal` | 8 | `R2` partition index, `R3` signal, `R4` 1 to assert and 0 to withdraw | none | Firmware only |
 | Partition control | 11 | `ReportNotice` | 9 | `R2` partition index | none | Firmware only |
+| Partition control | 11 | `Fault` | 10 | `R2` partition index | none | Firmware only |
+| Partition control | 11 | `PowerOn` | 11 | `R2` partition index | none | Firmware only |
+| Partition control | 11 | `PowerOff` | 12 | `R2` partition index | none | Firmware only |
+| Partition control | 11 | `ShutDown` | 13 | `R2` partition index | none | Firmware only |
+| Partition control | 11 | `Resume` | 14 | `R2` partition index | none | Firmware only |
 | Host control | 12 | `ReportReady` | 0 | none | none | Firmware only |
 | Host control | 12 | `ReadRootTime` | 1 | none | `R1` root-time nanoseconds | Firmware only |
 | Host control | 12 | `ArmTimer` | 2 | `R2` timer id, `R3` root-time deadline | none | Firmware only |
 | Host control | 12 | `CancelTimer` | 3 | `R2` timer id | none | Firmware only |
 | Host control | 12 | `ReadEvent` | 4 | none | `R1` vector index, `R2` partition index, `R3` timer id | Firmware only |
+| Host control | 12 | `QueryCatalog` | 5 | none | `R1` catalog version = 1, `R2` firmware grant mask | Firmware only |
+| Host control | 12 | `ReportTimerNotice` | 6 | `R2` timer id, `R3` partition index, `R4` notice code | none | Firmware only |
+| Host control | 12 | `ReportHostFailure` | 7 | `R2` `FAR`, `R3` `FSC` | none; the call is terminal | Firmware only |
 
 Grant mask bits, low bit first: `block.read`, `block.write`, `clock.read`, `serial.read`, `serial.write`, `media.mount`, `display.present`, `audio.out`, `input.inject`, `memory.bulk`. `SetGrants` rejects any other bit with `BadArgument` and no side effects. Firmware services 10–12 require `Hypervisor` privilege and no catalog grant.
 
 `Clock.Now` returns that partition's configured calendar time from its existing [`IClockSource.CurrentTime`](../../src/BadMango.Emulator.Devices/Interfaces/IClockSource.cs): host time, frozen time, and offset time. `R1` is `DateTime.Ticks`, 100-nanosecond units since 0001-01-01 00:00:00. The returned calendar fields are preserved. No time-zone conversion is applied. `$BF06`, PocketWatch, and the guest clock selector resolve to the same partition clock and keep their existing guest-visible formats. Root-time scheduling uses service 12 `ReadRootTime`.
 
 `SetSignal` uses signal 0 for IRQ, signal 1 for NMI, and signal 2 for RESET, following host-architecture §6. `ReportNotice` reads that partition's saved exit frame and reports its exit reason and faulting `PC` as a partition notice. Firmware uses `ReportNotice` to report a privilege violation.
+
+`Fault` sets the named partition to run state `Faulted`, leaves power `On`, and stores the fault record from that partition's saved exit frame. `PowerOn` is allowed only from power `Off`. It sets power `On` and run state `Running`, or run state `Paused` when the partition was created start-paused. `PowerOff` sets power `Off` and run state `Created` and advances that partition's epoch. `ShutDown` moves power through `ShuttingDown` to `Off`, sets run state `Created`, and advances that partition's epoch. `Resume` moves `Paused` or `Stopped` to `Running`. From `Stopped`, `Resume` warm-resets first.
+
+`QueryCatalog` returns the catalog version and the firmware grant mask. Boot uses `QueryCatalog` on the firmware timer thread. `ReportTimerNotice` reports a timer notice. `R3` may be 0 when the timer has no partition. `ReportHostFailure` marks the host failed with the supplied `FAR` and `FSC`, pauses already-built partitions, and does not return to firmware.
 
 `ReadEvent` returns partition index 0 when the current entry has no partition. It returns timer id 0 when the current entry is not a Timer event.
 
@@ -599,7 +611,7 @@ Existing stories, in dependency order:
 Extra stories, sized M, in dependency order. This task does not file them.
 
 4. **M.** D64 indexed addressing, LEA, indirect jumps, MOVE/FILL. Implements form 3, `LEA`, memory-indirect `JMP` and `CALL`, absolute branches, `MOVE`, and `FILL`. Depends on #1170.
-5. **M.** Implement the firmware `HCALL` dispatcher and hypervisor services 10–12, including `ReportReady`, `ReadEvent`, `SetGrants`, `SetSignal`, `ReportNotice`, partition-memory copy, guest-state records and exit-frame reads. Depends on #1170. Blocks #1171, because boot reports ready through `HCALL`.
+5. **M.** Implement the firmware `HCALL` dispatcher and hypervisor services 10–12, including `ReportReady`, `ReadEvent`, `QueryCatalog`, `SetGrants`, `SetSignal`, `ReportNotice`, `Fault`, `PowerOn`, `PowerOff`, `ShutDown`, `Resume`, `ReportTimerNotice`, `ReportHostFailure`, partition-memory copy, guest-state records and exit-frame reads. Depends on #1170. Blocks #1171, because boot reports ready through `HCALL`.
 6. **M.** Implement firmware vector entry, `IRET`, `RETX` frame pop, `HALT` wake through the Timer and HostService vectors, nested event-context save and restore, and `EI`/`DI`. Depends on #1170. Blocks #1171.
 
 #1172 remains the Milestone 1C story that runs Pocket2e as a 65C02 partition. `ENTERG` and `RETX` land in #1170 as instruction handlers and are exercised by #1172. #1172 also carries D64 guest `PartitionFault` exits for invalid guest instructions.

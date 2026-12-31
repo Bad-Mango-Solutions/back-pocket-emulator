@@ -498,7 +498,7 @@ A fault in the firmware itself stops new partition starts, marks the host failed
 
 ### Firmware-to-runtime interface
 
-The firmware requests hardware services and host calls through a fixed host-service window in the firmware region. The C# runtime executes those services. Guest ROM traps and guest `H.CALL` stay on the C# fast path unless policy requires an exit (section 15).
+The firmware requests hardware services and host calls through the `HCALL` instruction. The C# runtime executes those services. Guest ROM traps and guest `H.CALL` stay on the C# fast path unless policy requires an exit (section 15).
 
 The firmware creates a partition by writing a table entry and asking the runtime to build the machine. It enters a partition by writing guest state and returning to the C# guest state. It handles an exit by reading the exit frame. It stops a partition by asking the runtime to stop that partition's thread.
 
