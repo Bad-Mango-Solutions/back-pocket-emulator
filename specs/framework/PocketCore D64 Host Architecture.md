@@ -68,7 +68,7 @@ The following eighteen decisions are restated unchanged. This spec applies them.
 7. Multi-instance (#973) and the host/client split (#733) become partitions under one D64.
 8. **D32 supersedes the advanced 832 (Josh, Dec 30, 2026, 8:44 PM).** D32 gets a fully net-new CPU design spec (`CpuD32`), filed as its own Design issue. It salvages whatever is useful from `specs/architecture/cpu-65832.md`, which is marked superseded once the D32 spec merges. The Bernie-compatible WDC 65832 (#1158) is a separate, distinct mode.
 9. The hypervisor is native firmware from day one. There is no C# hypervisor first.
-10. The D64 mode is fully specified in this design. The Milestone 1 firmware starts in D32 mode, and the implementation of D64 mode follows Milestone 1.
+10. **D64-native firmware from day one (Josh, Dec 30, 2026, 9:54 PM).** The D64 mode is fully specified in this design, and the hypervisor firmware is D64-native from day one: Milestone 1 boots it in D64 mode. D32 is not on the Milestone 1 path. It stays a D64 execution mode for later guest partitions, defined by #1163.
 11. Each partition's bus map is sized as defined in section 5.
 12. **One hypervisor per runtime.** The D64 hypervisor is the only hypervisor that ever runs. There is no nested virtualization: a partition, including a D64 or D32 partition, cannot run its own hypervisor, so address translation has exactly two stages (guest to host), every exit goes to the D64 firmware, and one root timebase drives every partition clock. There is one D64 host per runtime, held as a DI-registered singleton, not static state, so tests can still create isolated hosts. Splitting partitions into separate OS processes later makes them partition runners under the same hypervisor, not separate hypervisors.
 13. **D32 privilege inside a partition (Josh, Dec 30, 2026, 8:39 PM).** A D32 partition runs at User and Kernel privilege only. There is no Hypervisor privilege inside a partition: any hypervisor-level operation a D32 guest attempts traps to the D64 firmware, consistent with decision 12.
@@ -84,7 +84,7 @@ The PocketCore D64 Processor uses the existing [`PrivilegeLevel`](../../src/BadM
 
 | Level | Who runs here |
 | --- | --- |
-| `Hypervisor` | Only the D64 hypervisor firmware, on the host D64. The firmware holds this level in D32 mode during Milestone 1 and in D64 native mode after #1174. |
+| `Hypervisor` | Only the D64 hypervisor firmware, on the host D64. The firmware holds this level in D64 mode from Milestone 1. |
 | `Kernel` | A D32 partition's kernel, and a D64 partition's kernel. Firmware never drops a partition into `Hypervisor`. |
 | `User` | A D32 or D64 partition's user code. |
 
@@ -198,9 +198,9 @@ D64 native mode addresses 48 virtual address bits (section 5). Instruction encod
 
 D32 is the 32-bit execution mode of the same processor (decision 1, decision 8). A D32 partition presents a 32-bit guest address. The D32 register model, including the 32-bit view of the 64-bit registers, belongs to #1163.
 
-The processor switches between D64 and D32 only under firmware control. A partition cannot make that switch. The firmware switches the host processor from D32 to D64 after Milestone 1 (#1174) by changing `MODE` and repointing the active opcode table. Switching between the hypervisor and a guest saves the firmware register file, loads the guest state, sets `MODE` to the guest mode, and runs the guest on the C# core. An exit reverses that sequence.
+The firmware always runs in D64 mode. There is no D32-to-D64 firmware switch. A partition cannot switch the host processor into D32. Entering a D32 guest partition, after Milestone 1, saves the firmware register file, loads the guest state, sets `MODE` to D32, and runs the guest on the C# core. An exit reverses that sequence and returns the firmware to D64 mode.
 
-A D32 partition starts when the firmware creates it, loads its initial `Kernel` state, installs its map and trap policy, and enters it. Milestone 1 firmware itself starts in D32 mode (decision 10) at `Hypervisor` privilege. That firmware run is the host, not a partition.
+A D32 partition starts when the firmware creates it, loads its initial `Kernel` state, installs its map and trap policy, and enters it. D32 guest partitions come after Milestone 1 (decision 10). D32 privilege stays User and Kernel only (decision 13).
 
 D32 reuses the D64's own 65C02 and 65816 states. It does not define separate 65C02 or 65816 states. One definition per opcode (#1145 section 10) serves every mode that uses that opcode.
 
@@ -230,7 +230,7 @@ On guest entry the firmware writes the guest register file for that mode, sets `
 
 - D64 native mode has the 64-bit register state, flags and vectors defined above. Encodings belong to #1162.
 - A D64 `User` or `Kernel` partition takes IRQ and NMI from its own partition-local vector table, separate from the host `VBAR`.
-- A D32 partition presents a 32-bit guest address. D64/D32 switches and hypervisor/guest switches are firmware-controlled.
+- A D32 partition presents a 32-bit guest address. The firmware always runs in D64 mode. Hypervisor/guest switches are firmware-controlled. D32 guest partitions come after Milestone 1.
 - D32 reuses the D64's 65C02 and 65816 states.
 - 65C02, 65816 and Bernie-compatible WDC 65832 are guest modes of `CpuD64`. 65816 emulation mode uses its own opcode table. The WDC 65832 follows #1158, including the 16-frame interrupt restore.
 - Guest entry and exit save and restore the guest register file through the partition exit frame.
@@ -442,7 +442,7 @@ The C# runtime executes an allowed foreign-CPU call on the guest fast path when 
 
 The C# runtime maps onto this architecture as follows. One DI-registered D64 host singleton owns the firmware, the partition table, the root timebase and the hypervisor lock. Tests create an isolated host by constructing that singleton in their own container (decision 12). There is no static mutable host state.
 
-`CpuD64` executes every mode from per-state opcode tables compiled from one definition per opcode (#1145 section 10). Dispatch is `tables[state][opcode]`. `CpuD64` has D64, D32 and 65C02 states, plus the 65816 and WDC 65832 guest states. The 65C02 state reuses today's `Cpu65C02OpcodeTableBuilder` table unchanged.
+`CpuD64` executes every mode from per-state opcode tables compiled from one definition per opcode (#1145 section 10). Dispatch is `tables[state][opcode]`. For Milestone 1, `CpuD64` has D64 and 65C02 states. D32, 65816 and WDC 65832 states come later. The 65C02 state reuses today's `Cpu65C02OpcodeTableBuilder` table unchanged.
 
 The 65C02 guest hot path keeps the shape of `Cpu65C02.Step`: the attention check, the call-trap check, and direct dispatch through the active table. It gains no interpreter layer, no new virtual calls and no allocations, and is no slower than today (decision 4, decision 5). Quantum synchronization uses that existing attention boundary and adds no full exit.
 
@@ -465,7 +465,7 @@ The hypervisor is the PocketCore D64 Processor's own native firmware from day on
 
 ### Boot and reset path
 
-The C# runtime loads the firmware image into the dedicated memory region, sets the host processor to D32 mode at `Hypervisor` privilege for Milestone 1, sets `PC` to the firmware entry, and starts the firmware. The firmware initializes the partition table, the timer state and the host-service interface, then reports ready. After #1174 the same image, rebuilt for D64 encodings, starts in D64 native mode. #1165 owns the detailed boot sequence.
+The C# runtime loads the firmware image into the dedicated memory region, sets the host processor to D64 mode at `Hypervisor` privilege, sets `PC` to the firmware entry, and starts the firmware. The firmware initializes the partition table, the timer state and the host-service interface, then reports ready. Milestone 1 boots this D64-native firmware (decision 10). #1165 owns the detailed boot sequence.
 
 ### Firmware memory
 
@@ -486,7 +486,7 @@ After Milestone 1, architectural page tables occupy `0x00100000`–`0x080FFFFF`,
 
 The image lives at `src/BadMango.Emulator.Devices/Resources/d64-hypervisor.fw`, next to `boot.rom`, and is embedded from that folder. The project's own hypervisor firmware may ship. User-supplied firmware stays in `~/.backpocket/roms`. Third-party ROMs and disk images never ship.
 
-The image format is a 64-byte header followed by the raw firmware bytes. The header holds the magic `PCD64FW1`, a format version, the initial mode (`D32` for Milestone 1), the load address `0x00001000`, the payload length, and a CRC-32 of the payload. The load address is the start of the code range above.
+The image format is a 64-byte header followed by the raw firmware bytes. The header holds the magic `PCD64FW1`, a format version, the initial mode (`D64`), the load address `0x00001000`, the payload length, and a CRC-32 of the payload. The load address is the start of the code range above.
 
 The source lives under `firmware/d64-hypervisor/`. The minimal firmware assembler (#1164, decision 14) assembles that source to the image. The same source produces byte-identical output. CI rebuilds the image and fails when the committed bytes differ.
 
@@ -504,7 +504,7 @@ The firmware creates a partition by writing a table entry and asking the runtime
 
 ### Decisions
 
-- The hypervisor is native firmware. Milestone 1 starts it in D32 mode at `Hypervisor` privilege.
+- The hypervisor is native firmware. Milestone 1 starts it in D64 mode at `Hypervisor` privilege.
 - Milestone 1 firmware memory is 1 MB at `0x00000000`–`0x000FFFFF`, with the layout above.
 - The image is `src/BadMango.Emulator.Devices/Resources/d64-hypervisor.fw`, header plus payload, built reproducibly, checked in CI.
 - A missing, corrupt or non-booting image is reported, starts no partitions, and leaves the host usable.
@@ -515,7 +515,8 @@ The firmware creates a partition by writing a table entry and asking the runtime
 #1162 must meet these requirements:
 
 - D64 instructions can encode 64-bit immediates and 64-bit addresses.
-- D32 mode encoding is a mode of the same processor, with narrower immediates and addresses.
+- The Milestone 1 firmware subset is encoded in D64.
+- D32 mode encoding is a mode of the same processor, with narrower immediates and addresses, for later guest partitions.
 - The two encodings are modes of one instruction set. A D32 encoding is the D64 encoding with the narrower immediate and address forms selected by `MODE`.
 - Each mode dispatches through the per-state tables in section 10. A mode change only repoints the active table.
 
@@ -523,13 +524,12 @@ The encodings themselves belong to #1162.
 
 The minimum instruction set the hypervisor firmware needs, named by function, is:
 
-- load and store of 8-, 16-, 32- and 64-bit values, including 64-bit addresses in D64 mode and 32-bit addresses in D32 mode;
+- load and store of 8-, 16-, 32- and 64-bit values, including 64-bit addresses in D64 mode;
 - move between registers, and load of 32-bit and 64-bit immediates;
 - add, subtract, bitwise and, or, xor, and compare;
 - conditional and unconditional branch, call and return;
 - stack push and pop;
 - read and write of `SR`, `PTBR`, `VBAR`, `FAR`, `FSC` and `MODE`;
-- switch between D32 and D64 mode;
 - enter a guest and return from a guest exit;
 - invalidate the derived translation cache;
 - enable and disable firmware interrupts, and return from a firmware interrupt;
@@ -540,7 +540,7 @@ The minimum instruction set the hypervisor firmware needs, named by function, is
 
 ### Decisions
 
-- D64 encodes 64-bit immediates and addresses. D32 is the same processor with narrower forms.
+- D64 encodes 64-bit immediates and addresses. The Milestone 1 firmware subset is encoded in D64. D32 is the same processor with narrower forms, for later guest partitions.
 - The minimum firmware instruction set is the function list above.
 - Every mode dispatches through the per-state tables. Encodings belong to #1162.
 
@@ -561,8 +561,7 @@ A future extension may:
 
 - raise implemented virtual address bits by adding one radix level, first from 48 to 57;
 - add an execution mode by adding per-state tables compiled from the same opcode definitions;
-- grow the firmware assembler into #439;
-- move the firmware from D32 mode to D64 mode (#1174).
+- grow the firmware assembler into #439.
 
 A future extension does not add a second hypervisor, a third translation stage, or a nested interpreter on the 65C02 hot path.
 
@@ -574,17 +573,17 @@ A future extension does not add a second hypervisor, a third translation stage, 
 
 ## 14. First vertical slice
 
-Milestone 1 is: the D64 host boots its hypervisor firmware, in D32 mode at first, and that firmware runs the existing Pocket2e machine unchanged as a 65C02 guest partition.
+Milestone 1 is: the D64 host boots its hypervisor firmware in D64 mode, and that firmware runs the existing Pocket2e machine unchanged as a 65C02 guest partition.
 
-The slice is filed as #1170, #1171 and #1172. #1169 records the baseline. The full test suite passes. The #1169 gate rule applies: a case fails if it is more than 5% slower than the recorded baseline, or if it allocates. That gate is the Milestone 1 measure of decision 5 against the current `Cpu65C02` and its `MainBus` accesses.
+The slice is filed as #1170, #1171 and #1172. #1162 and #1164 are on the Milestone 1 path. #1163 is not. #1169 records the baseline. The full test suite passes. The #1169 gate rule applies: a case fails if it is more than 5% slower than the recorded baseline, or if it allocates. That gate is the Milestone 1 measure of decision 5 against the current `Cpu65C02` and its `MainBus` accesses.
 
-D64 mode implementation follows Milestone 1 (#1174). The 65816 and Bernie-compatible WDC 65832 guest modes are fast-followers (decision 3).
+D32 guest partitions come after Milestone 1. The 65816 and Bernie-compatible WDC 65832 guest modes are fast-followers (decision 3).
 
 ### Decisions
 
-- Milestone 1 is the D32-mode firmware running Pocket2e unchanged as a 65C02 partition.
+- Milestone 1 is the D64-mode firmware running Pocket2e unchanged as a 65C02 partition.
 - The slice is #1170, #1171 and #1172. The #1169 gate fails a case that is more than 5% slower than the recorded baseline, or that allocates.
-- D64 mode follows as #1174. 65816 and WDC 65832 fast-follow.
+- D32 guest partitions come after Milestone 1. 65816 and WDC 65832 fast-follow.
 
 ## 15. Firmware execution and trap handling
 
@@ -633,17 +632,17 @@ The stories that follow, each sized M or smaller, in dependency order:
 2. [#1161](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1161) Move MachineFactory out of Debug.Infrastructure into Systems
 3. [#1162](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1162) Design: PocketCore D64 instruction set and encoding
 4. [#1169](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1169) Record the baseline CPU and bus benchmarks and the Milestone 1 gate threshold
-5. [#1163](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1163) Design: net-new CpuD32 spec
-6. [#1164](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1164) Minimal firmware assembler for the D64 and D32 firmware instruction subset
-7. [#1165](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1165) Design: D64 hypervisor firmware
-8. [#1166](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1166) Design: runtime layers above the D64 host and the multi-target debugger console contract
-9. [#1170](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1170) Milestone 1A: CpuD64 with its D32 state and a 65C02 state
-10. [#1167](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1167) Design: partition threading and crash isolation per partition
-11. [#1168](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1168) Design: host devices shared across partitions and save states per partition and for the host
-12. [#1171](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1171) Milestone 1B: the D64 host loads and boots its firmware in D32 mode
-13. [#1172](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1172) Milestone 1C: the firmware runs Pocket2e unchanged as a 65C02 partition
-14. [#1173](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1173) Partition maps sized to the widest allowed mode, with a sparse radix tree and translation cache
-15. [#1174](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1174) D64 native mode, with the firmware running in D64 mode
+5. [#1164](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1164) Minimal firmware assembler, targeting D64 encodings
+6. [#1165](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1165) Design: D64 hypervisor firmware
+7. [#1166](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1166) Design: runtime layers above the D64 host and the multi-target debugger console contract
+8. [#1170](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1170) Milestone 1A: CpuD64 with its D64 state and a 65C02 state
+9. [#1167](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1167) Design: partition threading and crash isolation per partition
+10. [#1168](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1168) Design: host devices shared across partitions and save states per partition and for the host
+11. [#1171](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1171) Milestone 1B: the D64 host loads and boots its firmware in D64 mode
+12. [#1172](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1172) Milestone 1C: the firmware runs Pocket2e unchanged as a 65C02 partition
+13. [#1173](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1173) Partition maps sized to the widest allowed mode, with a sparse radix tree and translation cache
+14. [#1163](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1163) Design: net-new CpuD32 spec, for D32 guest partitions after Milestone 1
+15. [#1174](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1174) D64 native mode work folded into #1170 and #1171
 16. [#1175](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1175) Back InProcessHostSession with the D64 host, including presentation and per-partition audio
 17. [#1177](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1177) Debugger plane on the D64 host session, including the host target
 18. [#1176](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1176) Input plane on the D64 host session, with keyboard focus routed to one partition
@@ -662,7 +661,7 @@ The stories that follow, each sized M or smaller, in dependency order:
 | --- | --- |
 | 1. Privilege levels | #1162, #1163, #1165, #1170 |
 | 2. Partitions and lifecycle | #1165, #1167, #1172, #1175 |
-| 3. Execution modes | #1162, #1163, #1170, #1174 |
+| 3. Execution modes | #1162, #1170; #1163 after Milestone 1 |
 | 4. Exit reasons and trap-and-emulate | #1165, #1172 |
 | 5. Two-stage address translation and bus map sizing | #1173 |
 | 6. Virtual interrupts | #1165, #1172 |
@@ -670,12 +669,14 @@ The stories that follow, each sized M or smaller, in dependency order:
 | 8. Device virtualization and passthrough | #1168, #1172 |
 | 9. Foreign CPUs | none in #1162–#1183 |
 | 10. Host-side C# runtime | #1170, #1171, #1172 |
-| 11. Hypervisor implementation | #1164, #1165, #1171, #1174 |
+| 11. Hypervisor implementation | #1164, #1165, #1171 |
 | 12. D64 ISA scope | #1162, #1164 |
-| 13. Growth beyond the initial design | #1174 |
-| 14. First vertical slice | #1169, #1170, #1171, #1172 |
+| 13. Growth beyond the initial design | #1170, #1171 |
+| 14. First vertical slice | #1162, #1164, #1169, #1170, #1171, #1172 |
 | 15. Firmware execution and trap handling | #1165, #1170, #1172 |
 | 16. Crash isolation per partition | #1167, #1175 |
+
+Milestone 1 is #1170, #1171 and #1172. #1170 implements `CpuD64` with its D64 state and a 65C02 state. #1171 boots the firmware in D64 mode. #1174's work folds into #1170 and #1171. #1162 and #1164 are on the Milestone 1 path. #1163 is not: D32 guest partitions come after Milestone 1.
 
 #1175–#1183 carry the host session, input, debugger, headless console, MCP fold, `emudbg` retirement, bpui design-doc update and debugger console window. They implement the client surfaces of sections 2, 7, 8 and 16. They do not replace the Milestone 1 slice.
 
@@ -687,7 +688,7 @@ These gaps are named. This spec does not file or move issues.
 - The 65816 guest-mode implementation stories are not filed. #464 produces them.
 - The Bernie-compatible WDC 65832 implementation stories are not filed. #1158 stays an idea until it is split.
 - No filed story implements virtual-interrupt delivery as its own item. #1165 designs it and #1172 carries Pocket2e's existing interrupt path.
-- No filed story implements a D32 or D64 guest partition. Milestone 1 runs only the 65C02 Pocket2e partition.
+- No filed story implements a D32 or D64 guest partition. Milestone 1 runs only the 65C02 Pocket2e partition. D32 guest partitions come after Milestone 1 and are defined by #1163.
 
 ## Issues that build on this spec
 
