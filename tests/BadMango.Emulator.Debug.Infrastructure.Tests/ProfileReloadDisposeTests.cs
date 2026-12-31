@@ -11,6 +11,7 @@ using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Debug.Mcp;
 using BadMango.Emulator.Emulation.Debugging;
+using BadMango.Emulator.Systems;
 
 using Microsoft.Extensions.Options;
 

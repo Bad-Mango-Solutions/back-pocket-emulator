@@ -95,9 +95,9 @@ Profile types already live in `BadMango.Emulator.Core.Configuration`:
   and [`SlotSetCardProfile`](../../src/BadMango.Emulator.Core/Configuration/SlotSetCardProfile.cs)
 - [`BootProfile`](../../src/BadMango.Emulator.Core/Configuration/BootProfile.cs)
 
-The debugger host turns a profile into a machine with
-[`MachineFactory`](../../src/BadMango.Emulator.Debug.Infrastructure/MachineFactory.cs)
-in the surviving `BadMango.Emulator.Debug.Infrastructure` assembly. That factory
+The host and debugger turn a profile into a machine with
+[`MachineFactory`](../../src/BadMango.Emulator.Systems/MachineFactory.cs)
+in the `BadMango.Emulator.Systems` assembly. That factory
 is the profile entry point. It is not `bpui`.
 
 Language-card and auxiliary-memory devices used by the layout:

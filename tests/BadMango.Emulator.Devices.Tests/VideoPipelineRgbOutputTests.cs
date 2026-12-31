@@ -14,6 +14,7 @@ using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Multiple live outputs and profile registration for the RGB card.
