@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Benchmarks;
 
+using BadMango.Emulator.Benchmarks.Gate;
+
 using BenchmarkDotNet.Reports;
 using BenchmarkDotNet.Running;
 
@@ -13,12 +15,22 @@ using BenchmarkDotNet.Running;
 public static class Program
 {
     /// <summary>
-    /// Runs the benchmarks selected by the command line.
+    /// Runs the Milestone 1 gate when the first argument is <c>gate</c>; otherwise
+    /// runs the benchmarks selected by the command line.
     /// </summary>
-    /// <param name="args">BenchmarkDotNet arguments, including <c>--filter</c>.</param>
-    /// <returns>Zero when every selected benchmark completed, otherwise one.</returns>
+    /// <param name="args">
+    /// <c>gate</c> subcommand arguments, or BenchmarkDotNet arguments including <c>--filter</c>.
+    /// </param>
+    /// <returns>
+    /// The gate exit code, zero when every selected benchmark completed, otherwise one.
+    /// </returns>
     public static int Main(string[] args)
     {
+        if (args.Length > 0 && string.Equals(args[0], "gate", StringComparison.Ordinal))
+        {
+            return Gate.GateCli.Run(args);
+        }
+
         foreach (Summary summary in BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args))
         {
             if (summary.HasCriticalValidationErrors)

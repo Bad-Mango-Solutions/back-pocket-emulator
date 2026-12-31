@@ -3,6 +3,10 @@
 **Epic:** #493 · **Design issue:** #494 · **First slice:** #495
 **Status:** Draft
 
+## Milestone 1 gate
+
+The Milestone 1 performance gate is defined by `benchmarks/README.md`. That file lists the recorded cases, the `gate record` and `gate compare` commands, the 5% median threshold, the allocation rule, and how #1170–#1172 apply the gate. The remaining unimplemented work in this specification (#504–#506) is unchanged.
+
 ## 1. Purpose
 
 Benchmarks are noisy and expensive, but they're required whenever a change touches how instructions execute. This spec defines a permanent, extensible benchmarking setup so that changes to CPU dispatch, addressing modes, the bus, video or disk I/O come with evidence that performance didn't get worse.

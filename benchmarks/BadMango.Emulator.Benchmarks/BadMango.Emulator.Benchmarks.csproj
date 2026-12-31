@@ -20,4 +20,8 @@
     <ProjectReference Include="..\..\src\BadMango.Emulator.Systems\BadMango.Emulator.Systems.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="BadMango.Emulator.Core.Tests" />
+  </ItemGroup>
+
 </Project>
