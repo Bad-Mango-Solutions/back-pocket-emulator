@@ -340,6 +340,21 @@ internal sealed class D64Parser
 
     private D64Operand ParseMemory(D64Token start)
     {
+        if (Is(D64TokenKind.Identifier) && Current.Text.Equals("PC", StringComparison.OrdinalIgnoreCase))
+        {
+            Advance();
+            if (!Is(D64TokenKind.Plus) && !Is(D64TokenKind.Minus))
+            {
+                Error(Current, "Expected '+' or '-' after PC.");
+                SkipMemoryRemainder();
+                return new D64MemoryOperand(D64MemoryKind.PcRelative, 0, new D64LiteralExpression(0, start.Line, start.Column), start.Line, start.Column);
+            }
+
+            D64Expression pcDisplacement = ParseExpression(allowByteSelectors: false);
+            Expect(D64TokenKind.RightBracket, "Expected ']' after the memory operand.");
+            return new D64MemoryOperand(D64MemoryKind.PcRelative, 0, pcDisplacement, start.Line, start.Column);
+        }
+
         if (Is(D64TokenKind.Identifier) && TryParseRegister(Current.Text, out byte baseRegister))
         {
             Advance();
@@ -350,8 +365,14 @@ internal sealed class D64Parser
 
             if (Is(D64TokenKind.Plus) || Is(D64TokenKind.Minus))
             {
-                if (Peek(1).Kind == D64TokenKind.Identifier && TryParseRegister(Peek(1).Text, out _))
+                if (Is(D64TokenKind.Plus) && Peek(1).Kind == D64TokenKind.Identifier && TryParseRegister(Peek(1).Text, out byte indexRegister))
                 {
+                    return ParseIndexedMemory(start, baseRegister, indexRegister);
+                }
+
+                if (Is(D64TokenKind.Minus) && Peek(1).Kind == D64TokenKind.Identifier && TryParseRegister(Peek(1).Text, out _))
+                {
+                    Error(Current, "Indexed memory requires '+' before the index register.");
                     SkipMemoryRemainder();
                     return new D64MemoryOperand(D64MemoryKind.Indexed, baseRegister, null, start.Line, start.Column);
                 }
@@ -369,6 +390,26 @@ internal sealed class D64Parser
         D64Expression address = ParseExpression(allowByteSelectors: false);
         Expect(D64TokenKind.RightBracket, "Expected ']' after the memory operand.");
         return new D64MemoryOperand(D64MemoryKind.Absolute, 0, address, start.Line, start.Column);
+    }
+
+    private D64MemoryOperand ParseIndexedMemory(D64Token start, byte baseRegister, byte indexRegister)
+    {
+        Advance();
+        Advance();
+        D64Expression? scale = null;
+        if (Match(D64TokenKind.Star))
+        {
+            scale = ParseUnary(allowByteSelectors: false);
+        }
+
+        D64Expression? displacement = null;
+        if (Is(D64TokenKind.Plus) || Is(D64TokenKind.Minus))
+        {
+            displacement = ParseExpression(allowByteSelectors: false);
+        }
+
+        Expect(D64TokenKind.RightBracket, "Expected ']' after the memory operand.");
+        return new D64MemoryOperand(D64MemoryKind.Indexed, baseRegister, displacement, start.Line, start.Column, indexRegister, scale);
     }
 
     private D64Expression ParseExpression(bool allowByteSelectors)

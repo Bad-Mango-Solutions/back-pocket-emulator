@@ -160,9 +160,8 @@ public class D64AssemblerTests
     [Test]
     public void ReviewRegressions_MatchSpecifiedBehavior()
     {
-        D64AssemblyResult constantBranch = Assemble(".CPU \"D64\"\nDEST = $1000\nBNE DEST\n");
-        Assert.That(constantBranch.Succeeded, Is.False);
-        Assert.That(constantBranch.Diagnostics[0].Message, Does.Contain("absolute branch"));
+        byte[] constantBranch = AssembleOk(".CPU \"D64\"\nDEST = $1000\nBNE DEST\n");
+        Assert.That(constantBranch, Is.EqualTo(new byte[] { 0x00, 0x6A, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }));
 
         byte[] star = AssembleOk(".CPU \"D64\"\n.QUAD HERE\nHERE = *\n");
         Assert.That(star, Is.EqualTo(new byte[] { 0x08, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }));
@@ -186,17 +185,13 @@ public class D64AssemblerTests
     }
 
     /// <summary>
-    /// Forms owned by later stories produce an unsupported diagnostic.
+    /// Indexed addressing, LEA, indirect control flow, absolute branches, MOVE and FILL assemble.
     /// </summary>
     [Test]
-    public void LaterStoryForms_AreUnsupported()
+    public void ExtendedForms_AssembleSuccessfully()
     {
-        AssertUnsupported(".CPU \"D64\"\nLD8 A, [D+X]\n", "indexed");
-        AssertUnsupported(".CPU \"D64\"\n    LEA R0, START\nSTART:\nNOP\n", "LEA");
-        AssertUnsupported(".CPU \"D64\"\nJMP [R5]\n", "memory-indirect");
-        AssertUnsupported(".CPU \"D64\"\nBNE $1000\n", "absolute branch");
-        AssertUnsupported(".CPU \"D64\"\n    MOVE [R4], [R5], R6\n", "MOVE");
-        AssertUnsupported(".CPU \"D64\"\n    FILL [R4], R5, R6\n", "FILL");
+        D64AssemblyResult result = Assemble(".CPU \"D64\"\nLD8 A, [D+X]\nLEA R0, START\nJMP [R5]\nBNE $1000\nMOVE [R4], [R5], R6\nFILL [R4], R5, R6\nSTART:\nNOP\n");
+        Assert.That(result.Succeeded, Is.True, string.Join('\n', result.Diagnostics));
     }
 
     /// <summary>
@@ -221,13 +216,6 @@ public class D64AssemblerTests
         Assert.That(movi64.TryGetForm(1, out D64FormDefinition form), Is.True);
         Assert.That(form.GetLength(D64DecodingMode.D64), Is.EqualTo(10));
         Assert.That(form.D32Legal, Is.False);
-    }
-
-    private static void AssertUnsupported(string source, string fragment)
-    {
-        D64AssemblyResult result = Assemble(source);
-        Assert.That(result.Succeeded, Is.False);
-        Assert.That(result.Diagnostics[0].Message, Does.Contain(fragment).IgnoreCase);
     }
 
     private static byte[] AssembleOk(string source)

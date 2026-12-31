@@ -62,6 +62,13 @@ public class D64AssemblerCliTests
     [TestCase(".CPU \"D64\"\nBNE *+1\n")]
     [TestCase(".CPU \"D64\"\nNOP\n.ORG $1000\n")]
     [TestCase(".CPU \"D64\"\nSTART FOOBAR\n")]
+    [TestCase(".CPU \"D64\"\nLD8 A, [D+X*3]\n")]
+    [TestCase(".CPU \"D64\"\nMOVE [R4+R1], [R5], R6\n")]
+    [TestCase(".CPU \"D64\"\nBNE $1001\n")]
+    [TestCase(".CPU \"D64\"\nLD8 A, [D+X+$80000000]\n")]
+    [TestCase(".CPU \"D64\"\nLEA R4, [$1000]\n")]
+    [TestCase(".CPU \"D64\"\nMOVE [R4], [R5], R4\n")]
+    [TestCase(".CPU \"D64\"\nFILL [R4], R4, R6\n")]
     public void SourceError_LeavesExistingOutputsUnchanged(string source)
     {
         string input = Path.Join(directory, "in.asm");

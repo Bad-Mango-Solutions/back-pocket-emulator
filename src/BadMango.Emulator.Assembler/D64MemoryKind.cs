@@ -16,6 +16,9 @@ internal enum D64MemoryKind
     /// <summary>Form 2, <c>[address]</c>.</summary>
     Absolute,
 
-    /// <summary>Form 3 indexed memory, unsupported in this story.</summary>
+    /// <summary>Form 3 indexed memory.</summary>
     Indexed,
+
+    /// <summary>PC-relative <c>[PC+disp]</c> or <c>[PC-disp]</c>.</summary>
+    PcRelative,
 }
