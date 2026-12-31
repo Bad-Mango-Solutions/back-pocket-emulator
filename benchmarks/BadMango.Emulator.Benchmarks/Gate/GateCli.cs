@@ -77,19 +77,14 @@ public static class GateCli
             expectedCommit = GateFile.Load(baselinePath).Commit;
         }
 
-        GateCompareResult result;
-        if (args.Length == 5)
-        {
-            result = GateComparer.Compare(
+        GateCompareResult result = args.Length == 5
+            ? GateComparer.Compare(
                 reference,
                 candidate,
                 stage,
                 expectedCommit,
-                typeof(GateCli).Assembly);
-        }
-        else
-        {
-            result = GateComparer.CompareRerun(
+                typeof(GateCli).Assembly)
+            : GateComparer.CompareRerun(
                 reference,
                 candidate,
                 GateFile.Load(args[4]),
@@ -97,7 +92,6 @@ public static class GateCli
                 stage,
                 expectedCommit,
                 typeof(GateCli).Assembly);
-        }
 
         Console.Out.Write(result.Report);
         return result.ExitCode;

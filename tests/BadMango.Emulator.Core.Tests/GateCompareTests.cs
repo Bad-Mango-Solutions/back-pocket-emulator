@@ -138,6 +138,31 @@ public sealed class GateCompareTests
     }
 
     /// <summary>
+    /// An allocation that appears only on the rerun candidate returns 3 and is shown in the table.
+    /// </summary>
+    [Test]
+    public void AllocationOnlyOnRerunCandidate_ReturnsThreeAndShowsAllocation()
+    {
+        GateDocument rerunCandidate = CreateOriginal(CandidateCommit);
+        rerunCandidate.Results[0].AllocatedBytesPerOperation = 8;
+        Assert.That(
+            CompareRerunFiles(CreateOriginal(), CreateOriginal(CandidateCommit), CreateOriginal(), rerunCandidate),
+            Is.EqualTo(3));
+
+        GateCompareResult result = GateComparer.CompareRerun(
+            CreateOriginal(),
+            CreateOriginal(CandidateCommit),
+            CreateOriginal(),
+            rerunCandidate,
+            "baseline",
+            expectedBaselineCommit: null,
+            BenchmarkAssembly());
+        Assert.That(result.ExitCode, Is.EqualTo(3));
+        Assert.That(result.Report, Does.Contain("Rerun candidate alloc (B)"));
+        Assert.That(result.Report, Does.Contain("| 0 | 0 | 8 | fail |"));
+    }
+
+    /// <summary>
     /// A rerun reference whose commit differs from the first reference is invalid input.
     /// </summary>
     [Test]
@@ -444,39 +469,28 @@ public sealed class GateCompareTests
         return document;
     }
 
-    private int CompareFiles(GateDocument reference, GateDocument candidate, string stage)
-    {
-        string referencePath = Path.Join(directory, "reference.json");
-        string candidatePath = Path.Join(directory, "candidate.json");
-        Write(referencePath, reference);
-        Write(candidatePath, candidate);
-        return GateCli.Run(["gate", "compare", referencePath, candidatePath, stage]);
-    }
+    private int CompareFiles(GateDocument reference, GateDocument candidate, string stage) =>
+        CompareDocuments(stage, reference, candidate);
 
     private int CompareRerunFiles(
         GateDocument reference,
         GateDocument candidate,
         GateDocument rerunReference,
-        GateDocument rerunCandidate)
+        GateDocument rerunCandidate) =>
+        CompareDocuments("baseline", reference, candidate, rerunReference, rerunCandidate);
+
+    private int CompareDocuments(string stage, params GateDocument[] documents)
     {
-        string referencePath = Path.Join(directory, "reference.json");
-        string candidatePath = Path.Join(directory, "candidate.json");
-        string rerunReferencePath = Path.Join(directory, "rerun-reference.json");
-        string rerunCandidatePath = Path.Join(directory, "rerun-candidate.json");
-        Write(referencePath, reference);
-        Write(candidatePath, candidate);
-        Write(rerunReferencePath, rerunReference);
-        Write(rerunCandidatePath, rerunCandidate);
-        return GateCli.Run(
-        [
-            "gate",
-            "compare",
-            referencePath,
-            candidatePath,
-            rerunReferencePath,
-            rerunCandidatePath,
-            "baseline",
-        ]);
+        var args = new List<string> { "gate", "compare" };
+        for (int index = 0; index < documents.Length; index++)
+        {
+            string path = Path.Join(directory, "compare-" + index.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".json");
+            Write(path, documents[index]);
+            args.Add(path);
+        }
+
+        args.Add(stage);
+        return GateCli.Run([.. args]);
     }
 
     private int CompareMutatedCandidate(Action<JsonObject> mutate)

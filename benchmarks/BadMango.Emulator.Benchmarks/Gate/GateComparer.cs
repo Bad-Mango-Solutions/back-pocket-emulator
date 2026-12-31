@@ -80,6 +80,7 @@ public static class GateComparer
             rows.Add(firstRow with
             {
                 RerunChangePercent = rerunRow.ChangePercent,
+                RerunCandidateAllocated = rerunRow.CandidateAllocated,
                 Result = allocationFail || timingFail ? "fail" : "pass",
             });
         }
@@ -297,31 +298,37 @@ public static class GateComparer
         }
 
         builder.AppendLine();
-        if (rerun is null)
+        List<(string Header, string Align, Func<GateCompareRow, string> Cell)> columns =
+        [
+            ("Case", "---", row => $"`{row.Id}`"),
+            ("Reference median (ns)", "---:", row => row.ReferenceMedianNs.ToString("F4", CultureInfo.InvariantCulture)),
+            ("Candidate median (ns)", "---:", row => row.CandidateMedianNs.ToString("F4", CultureInfo.InvariantCulture)),
+            ("Change (%)", "---:", row => row.ChangePercent.ToString("F2", CultureInfo.InvariantCulture)),
+        ];
+        if (rerun is not null)
         {
-            builder.AppendLine("| Case | Reference median (ns) | Candidate median (ns) | Change (%) | Reference alloc (B) | Candidate alloc (B) | Result |");
-            builder.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: | --- |");
-        }
-        else
-        {
-            builder.AppendLine("| Case | Reference median (ns) | Candidate median (ns) | Change (%) | Rerun change (%) | Reference alloc (B) | Candidate alloc (B) | Result |");
-            builder.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
+            columns.Add(("Rerun change (%)", "---:", row => (row.RerunChangePercent ?? 0).ToString("F2", CultureInfo.InvariantCulture)));
         }
 
+        columns.Add(("Reference alloc (B)", "---:", row => row.ReferenceAllocated.ToString("F0", CultureInfo.InvariantCulture)));
+        columns.Add(("Candidate alloc (B)", "---:", row => row.CandidateAllocated.ToString("F0", CultureInfo.InvariantCulture)));
+        if (rerun is not null)
+        {
+            columns.Add(("Rerun candidate alloc (B)", "---:", row => (row.RerunCandidateAllocated ?? 0).ToString("F0", CultureInfo.InvariantCulture)));
+        }
+
+        columns.Add(("Result", "---", row => row.Result));
+        builder.Append("| ");
+        builder.Append(string.Join(" | ", columns.Select(column => column.Header)));
+        builder.AppendLine(" |");
+        builder.Append("| ");
+        builder.Append(string.Join(" | ", columns.Select(column => column.Align)));
+        builder.AppendLine(" |");
         foreach (GateCompareRow row in pair.Rows)
         {
-            if (rerun is null)
-            {
-                builder.AppendLine(
-                    CultureInfo.InvariantCulture,
-                    $"| `{row.Id}` | {row.ReferenceMedianNs:F4} | {row.CandidateMedianNs:F4} | {row.ChangePercent:F2} | {row.ReferenceAllocated:F0} | {row.CandidateAllocated:F0} | {row.Result} |");
-            }
-            else
-            {
-                builder.AppendLine(
-                    CultureInfo.InvariantCulture,
-                    $"| `{row.Id}` | {row.ReferenceMedianNs:F4} | {row.CandidateMedianNs:F4} | {row.ChangePercent:F2} | {row.RerunChangePercent:F2} | {row.ReferenceAllocated:F0} | {row.CandidateAllocated:F0} | {row.Result} |");
-            }
+            builder.Append("| ");
+            builder.Append(string.Join(" | ", columns.Select(column => column.Cell(row))));
+            builder.AppendLine(" |");
         }
 
         builder.AppendLine();
