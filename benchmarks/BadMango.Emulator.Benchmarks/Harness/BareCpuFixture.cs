@@ -24,20 +24,10 @@ public sealed class BareCpuFixture
     /// </summary>
     public BareCpuFixture()
     {
-        var memory = new PhysicalMemory(0x10000, "bare-ram");
-        var target = new RamTarget(memory.Slice(0, 0x10000), "bare-ram");
         var bus = new MainBus(16);
-        bus.MapPageRange(
-            startPage: 0,
-            pageCount: 16,
-            deviceId: 0,
-            regionTag: RegionTag.Ram,
-            perms: PagePerms.All,
-            caps: target.Capabilities,
-            target: target,
-            physicalBase: 0);
-
+        var memory = MapRam(bus, virtualBase: 0, size: 0x10000, name: "bare-ram");
         var context = new EventContext(new Scheduler(), new SignalBus(), bus);
+        Bus = bus;
         Ram = memory;
         Cpu = new Cpu65C02(context);
 
@@ -50,6 +40,11 @@ public sealed class BareCpuFixture
     /// Gets the CPU under test.
     /// </summary>
     public Cpu65C02 Cpu { get; }
+
+    /// <summary>
+    /// Gets the 16-bit bus that owns the flat RAM image.
+    /// </summary>
+    public MainBus Bus { get; }
 
     /// <summary>
     /// Gets the flat RAM image. Writes are visible to the CPU on the next step.
@@ -84,5 +79,31 @@ public sealed class BareCpuFixture
         memory[start + count] = 0x4C;
         memory[start + count + 1] = (byte)address;
         memory[start + count + 2] = (byte)(address >> 8);
+    }
+
+    /// <summary>
+    /// Creates RAM and maps it onto <paramref name="bus"/> with device ID 0,
+    /// <see cref="RegionTag.Ram"/>, <see cref="PagePerms.All"/>, and physical base 0.
+    /// </summary>
+    /// <param name="bus">The bus that receives the mapping.</param>
+    /// <param name="virtualBase">The page-aligned virtual address of the first mapped byte.</param>
+    /// <param name="size">The mapped size in bytes. Must be a multiple of the 4 KB page size.</param>
+    /// <param name="name">The physical-memory and RAM-target name.</param>
+    /// <returns>The physical memory that backs the mapped RAM.</returns>
+    internal static PhysicalMemory MapRam(MainBus bus, Addr virtualBase, uint size, string name)
+    {
+        ArgumentNullException.ThrowIfNull(bus);
+        var memory = new PhysicalMemory(size, name);
+        var target = new RamTarget(memory.Slice(0, size), name);
+        bus.MapRegion(
+            virtualBase,
+            size,
+            deviceId: 0,
+            regionTag: RegionTag.Ram,
+            perms: PagePerms.All,
+            caps: target.Capabilities,
+            target: target,
+            physicalBase: 0);
+        return memory;
     }
 }

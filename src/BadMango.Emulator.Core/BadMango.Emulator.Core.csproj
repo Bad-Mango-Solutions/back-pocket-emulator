@@ -27,6 +27,7 @@
     <InternalsVisibleTo Include="BadMango.Emulator.Core.Tests" />
     <InternalsVisibleTo Include="BadMango.Emulator.Devices" />
     <InternalsVisibleTo Include="BadMango.Emulator.Devices.Tests" />
+    <InternalsVisibleTo Include="BadMango.Emulator.Benchmarks" />
   </ItemGroup>
 
   <ItemGroup>
