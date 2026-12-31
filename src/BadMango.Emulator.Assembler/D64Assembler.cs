@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Assembler;
 
+using System.Text;
+
 using BadMango.Emulator.Emulation.Cpu;
 
 /// <summary>
@@ -48,6 +50,7 @@ public static class D64Assembler
         private readonly Dictionary<string, SymbolEntry> symbols = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<byte> payload = [];
         private readonly HashSet<string> includeStack = new(StringComparer.Ordinal);
+        private readonly HashSet<string> constantNames = new(StringComparer.OrdinalIgnoreCase);
         private ulong location = DefaultOrigin;
         private string? currentGlobal;
         private bool passFailed;
@@ -65,6 +68,12 @@ public static class D64Assembler
             includeStack.Add(Path.GetFullPath(rootPath));
             List<D64Statement>? statements = ParseFile(sourceText, DisplayPath(rootPath), isRoot: true);
             if (diagnostics.Count > 0 || statements is null)
+            {
+                return Fail();
+            }
+
+            CollectConstantNames(statements, includeDepth: 0);
+            if (diagnostics.Count > 0)
             {
                 return Fail();
             }
@@ -137,6 +146,46 @@ public static class D64Assembler
         private static bool IsMemory(string mnemonic)
         {
             return mnemonic is "LD8" or "LD16" or "LD32" or "LD64" or "ST8" or "ST16" or "ST32" or "ST64";
+        }
+
+        private void CollectConstantNames(List<D64Statement> statements, int includeDepth)
+        {
+            foreach (D64Statement statement in statements)
+            {
+                if (statement.Kind == D64StatementKind.Equate && statement.Label is not null)
+                {
+                    constantNames.Add(statement.Label.Name);
+                }
+
+                if (statement.Kind == D64StatementKind.Directive
+                    && statement.Operator.Equals(".INCLUDE", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (statement.IncludedStatements is null && !TryLoadInclude(statement, includeDepth))
+                    {
+                        continue;
+                    }
+
+                    if (statement.IncludedStatements is not null)
+                    {
+                        CollectConstantNames(statement.IncludedStatements, includeDepth + 1);
+                    }
+                }
+            }
+        }
+
+        private bool ExpressionContainsLabel(D64Expression expression)
+        {
+            switch (expression)
+            {
+                case D64SymbolExpression symbol:
+                    return symbol.LocalNumber != 0 || !constantNames.Contains(symbol.Name);
+                case D64UnaryExpression unary:
+                    return ExpressionContainsLabel(unary.Operand);
+                case D64BinaryExpression binary:
+                    return ExpressionContainsLabel(binary.Left) || ExpressionContainsLabel(binary.Right);
+                default:
+                    return false;
+            }
         }
 
         private List<D64Statement>? ParseFile(string sourceText, string displayPath, bool isRoot)
@@ -274,7 +323,13 @@ public static class D64Assembler
                     return;
                 }
 
-                symbols[statement.Label.Name] = new SymbolEntry(statement.Label.Name, D64SymbolKind.Constant, null, statement.EquateExpression);
+                symbols[statement.Label.Name] = new SymbolEntry(
+                    statement.Label.Name,
+                    D64SymbolKind.Constant,
+                    null,
+                    statement.EquateExpression,
+                    location,
+                    currentGlobal);
                 return;
             }
 
@@ -426,9 +481,18 @@ public static class D64Assembler
                 return false;
             }
 
-            if (!sourceReader.TryRead(resolved, out string text) && !sourceReader.TryRead(canonical, out text) && !sourceReader.TryRead(includePath, out text))
+            string text;
+            try
             {
-                AddError(statement.File, statement.Line, statement.Column, "Included file was not found.");
+                if (!sourceReader.TryRead(resolved, out text) && !sourceReader.TryRead(canonical, out text))
+                {
+                    AddError(statement.File, statement.Line, statement.Column, "Included file was not found.");
+                    return false;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException or ArgumentException)
+            {
+                AddError(statement.File, statement.Line, statement.Column, "Included file could not be read: " + ex.Message);
                 return false;
             }
 
@@ -660,9 +724,10 @@ public static class D64Assembler
                     return false;
                 }
 
-                bool containsLabel = false;
+                bool containsLabel = ExpressionContainsLabel(expression.Expression);
+                bool ignoredLabel = false;
                 bool containsCurrent = false;
-                expression.Expression.InspectReferences(ref containsLabel, ref containsCurrent);
+                expression.Expression.InspectReferences(ref ignoredLabel, ref containsCurrent);
                 if (!containsLabel && !containsCurrent)
                 {
                     AddError(statement.File, expression.Line, expression.Column, "Unsupported operand: absolute branch.");
@@ -806,6 +871,13 @@ public static class D64Assembler
                 if (displacement < int.MinValue || displacement > int.MaxValue)
                 {
                     AddError(statement.File, expression.Line, expression.Column, "Branch displacement is out of range.");
+                    location += (ulong)length;
+                    return;
+                }
+
+                if ((displacement & 1) != 0)
+                {
+                    AddError(statement.File, expression.Line, expression.Column, "Branch displacement must be even.");
                     location += (ulong)length;
                     return;
                 }
@@ -1087,7 +1159,10 @@ public static class D64Assembler
                 throw new EvalException(symbol.Line, symbol.Column, "Constant cycle detected.");
             }
 
-            Int128 resolved = Evaluate(entry.Expression, statement, lineAddress, firstPassOnly: false, resolving);
+            string? savedGlobal = currentGlobal;
+            currentGlobal = entry.DefinitionScope;
+            Int128 resolved = Evaluate(entry.Expression, statement, entry.DefinitionAddress, firstPassOnly: false, resolving);
+            currentGlobal = savedGlobal;
             resolving.Remove(key);
             entry.Value = resolved;
             return resolved;
@@ -1249,12 +1324,20 @@ public static class D64Assembler
 
     private sealed class SymbolEntry
     {
-        public SymbolEntry(string outputName, D64SymbolKind kind, Int128? value, D64Expression? expression)
+        public SymbolEntry(
+            string outputName,
+            D64SymbolKind kind,
+            Int128? value,
+            D64Expression? expression,
+            ulong definitionAddress = 0,
+            string? definitionScope = null)
         {
             OutputName = outputName;
             Kind = kind;
             Value = value;
             Expression = expression;
+            DefinitionAddress = definitionAddress;
+            DefinitionScope = definitionScope;
         }
 
         public string OutputName { get; }
@@ -1264,6 +1347,10 @@ public static class D64Assembler
         public Int128? Value { get; set; }
 
         public D64Expression? Expression { get; }
+
+        public ulong DefinitionAddress { get; }
+
+        public string? DefinitionScope { get; }
     }
 
     private sealed class EvalException : Exception

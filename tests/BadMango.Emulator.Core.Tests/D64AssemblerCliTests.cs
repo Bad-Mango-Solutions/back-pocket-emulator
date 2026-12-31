@@ -98,6 +98,21 @@ public class D64AssemblerCliTests
     }
 
     /// <summary>
+    /// Coincident payload and symbol paths exit 1 without writing.
+    /// </summary>
+    [Test]
+    public void CoincidentOutputPaths_ExitOne()
+    {
+        string input = Path.Join(directory, "in.asm");
+        string output = Path.Join(directory, "out.sym");
+        File.WriteAllText(input, ".CPU \"D64\"\nNOP\n");
+        using StringWriter error = new();
+        int exit = D64AsmCli.Run([input, "-o", output], error);
+        Assert.That(exit, Is.EqualTo(1));
+        Assert.That(File.Exists(output), Is.False);
+    }
+
+    /// <summary>
     /// Missing arguments exit 1.
     /// </summary>
     [Test]

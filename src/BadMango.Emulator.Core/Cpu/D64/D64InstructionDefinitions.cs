@@ -21,7 +21,7 @@ public static class D64InstructionDefinitions
     /// <summary>
     /// Gets every defined opcode, indexed by opcode number. Undefined slots are <see langword="null"/>.
     /// </summary>
-    public static IReadOnlyList<D64InstructionDefinition?> ByOpcode { get; } = DefinitionsByOpcode;
+    public static IReadOnlyList<D64InstructionDefinition?> ByOpcode { get; } = Array.AsReadOnly(DefinitionsByOpcode);
 
     /// <summary>
     /// Attempts to get the definition for an opcode.
@@ -52,7 +52,7 @@ public static class D64InstructionDefinitions
         ArgumentNullException.ThrowIfNull(mnemonic);
         if (DefinitionsByMnemonic.TryGetValue(mnemonic, out D64InstructionDefinition[]? found))
         {
-            definitions = found;
+            definitions = Array.AsReadOnly(found);
             return true;
         }
 

@@ -32,10 +32,11 @@ public sealed class D64InstructionDefinition
         Mnemonic = mnemonic;
         Opcode = opcode;
         Privilege = privilege;
-        Forms = forms;
+        D64FormMetadata[] snapshot = [.. forms];
+        Forms = snapshot;
         formsByNumber = new D64FormMetadata?[4];
         D64LegalForms legalForms = D64LegalForms.None;
-        foreach (D64FormMetadata form in forms)
+        foreach (D64FormMetadata form in snapshot)
         {
             formsByNumber[form.Form] = form;
             legalForms |= (D64LegalForms)(1 << form.Form);

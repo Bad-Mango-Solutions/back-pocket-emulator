@@ -350,20 +350,13 @@ internal sealed class D64Parser
 
             if (Is(D64TokenKind.Plus) || Is(D64TokenKind.Minus))
             {
-                bool negative = Is(D64TokenKind.Minus);
-                Advance();
-                if (Is(D64TokenKind.Identifier) && TryParseRegister(Current.Text, out _))
+                if (Peek(1).Kind == D64TokenKind.Identifier && TryParseRegister(Peek(1).Text, out _))
                 {
                     SkipMemoryRemainder();
                     return new D64MemoryOperand(D64MemoryKind.Indexed, baseRegister, null, start.Line, start.Column);
                 }
 
                 D64Expression displacement = ParseExpression(allowByteSelectors: false);
-                if (negative)
-                {
-                    displacement = new D64UnaryExpression(D64UnaryOperator.Minus, displacement, start.Line, start.Column);
-                }
-
                 Expect(D64TokenKind.RightBracket, "Expected ']' after the memory operand.");
                 return new D64MemoryOperand(D64MemoryKind.Displacement, baseRegister, displacement, start.Line, start.Column);
             }

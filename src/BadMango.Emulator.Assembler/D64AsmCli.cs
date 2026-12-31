@@ -123,6 +123,20 @@ public static class D64AsmCli
         }
 
         symbolPath = symbolsOption ?? Path.ChangeExtension(outputPath, ".sym");
+        if (string.IsNullOrWhiteSpace(outputPath) || string.IsNullOrWhiteSpace(symbolPath))
+        {
+            error.WriteLine("Output paths must be nonempty.");
+            return false;
+        }
+
+        string payloadFullPath = Path.GetFullPath(outputPath);
+        string symbolFullPath = Path.GetFullPath(symbolPath);
+        if (string.Equals(payloadFullPath, symbolFullPath, StringComparison.Ordinal))
+        {
+            error.WriteLine("The payload and symbol output paths must be distinct.");
+            return false;
+        }
+
         return true;
     }
 }

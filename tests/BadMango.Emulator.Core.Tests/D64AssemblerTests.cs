@@ -155,6 +155,26 @@ public class D64AssemblerTests
     }
 
     /// <summary>
+    /// Review regressions: constant branches, definition-time <c>*</c>, displacement precedence and OR.
+    /// </summary>
+    [Test]
+    public void ReviewRegressions_MatchSpecifiedBehavior()
+    {
+        D64AssemblyResult constantBranch = Assemble(".CPU \"D64\"\nDEST = $1000\nBNE DEST\n");
+        Assert.That(constantBranch.Succeeded, Is.False);
+        Assert.That(constantBranch.Diagnostics[0].Message, Does.Contain("absolute branch"));
+
+        byte[] star = AssembleOk(".CPU \"D64\"\n.QUAD HERE\nHERE = *\n");
+        Assert.That(star, Is.EqualTo(new byte[] { 0x08, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }));
+
+        byte[] displacement = AssembleOk(".CPU \"D64\"\nLD8 R1, [R2-4+2]\n");
+        Assert.That(displacement[^4..], Is.EqualTo(new byte[] { 0xFE, 0xFF, 0xFF, 0xFF }));
+
+        byte[] orValue = AssembleOk(".CPU \"D64\"\nFLAGS = $0F\nMASK = $F0\n.LONG FLAGS.MASK\n");
+        Assert.That(orValue, Is.EqualTo(new byte[] { 0xFF, 0x00, 0x00, 0x00 }));
+    }
+
+    /// <summary>
     /// The old HCALL spelling is rejected.
     /// </summary>
     [Test]

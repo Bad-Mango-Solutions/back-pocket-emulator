@@ -81,6 +81,11 @@ internal sealed class D64Lexer
         return tokens;
     }
 
+    private static bool IsExpressionValueChar(char value)
+    {
+        return IsIdentifierPart(value) || value is ')' or ']' or '*' or '$' or '\'' or '"';
+    }
+
     private static bool IsIdentifierStart(char value) => char.IsAsciiLetter(value) || value == '_';
 
     private static bool IsIdentifierPart(char value) => char.IsAsciiLetterOrDigit(value) || value == '_';
@@ -281,6 +286,11 @@ internal sealed class D64Lexer
         while (index < source.Length && source[index] != '"' && source[index] is not '\r' and not '\n')
         {
             builder.Append(source[index]);
+            if (char.IsHighSurrogate(source[index]) && index + 1 < source.Length && char.IsLowSurrogate(source[index + 1]))
+            {
+                builder.Append(source[index + 1]);
+            }
+
             Advance();
         }
 
@@ -296,7 +306,8 @@ internal sealed class D64Lexer
 
     private D64Token ReadDot(int startLine, int startColumn)
     {
-        if (index + 1 < source.Length && IsIdentifierStart(source[index + 1]))
+        bool precededByValue = index > 0 && IsExpressionValueChar(source[index - 1]);
+        if (!precededByValue && index + 1 < source.Length && IsIdentifierStart(source[index + 1]))
         {
             int start = index;
             Advance();
