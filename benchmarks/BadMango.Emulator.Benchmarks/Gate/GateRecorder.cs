@@ -114,24 +114,31 @@ internal static class GateRecorder
 
             List<Measurement> measurements =
             [
-                .. report.GetResultRuns()
+                .. report.AllMeasurements
+                    .Where(measurement =>
+                        measurement.IterationMode == IterationMode.Workload
+                        && measurement.IterationStage == IterationStage.Actual)
                     .OrderBy(measurement => measurement.LaunchIndex)
                     .ThenBy(measurement => measurement.IterationIndex),
             ];
             var samples = measurements
                 .Select(measurement => measurement.Nanoseconds / measurement.Operations)
                 .ToList();
-            var launchMedians = measurements
+            var launchGroups = measurements
                 .GroupBy(measurement => measurement.LaunchIndex)
                 .OrderBy(group => group.Key)
+                .ToList();
+            if (launchGroups.Count != GateConstants.LaunchCount
+                || launchGroups.Any(group => group.Count() != GateConstants.MeasuredIterationCount))
+            {
+                throw new InvalidOperationException(
+                    $"Gate case {GateCaseId.FromBenchmarkCase(report.BenchmarkCase)} did not produce {GateConstants.MeasuredIterationCount} measured samples for each of {GateConstants.LaunchCount} launches.");
+            }
+
+            var launchMedians = launchGroups
                 .Select(group => GateStatistics.Median(
                     group.Select(measurement => measurement.Nanoseconds / measurement.Operations).ToList()))
                 .ToList();
-            if (launchMedians.Count != GateConstants.LaunchCount)
-            {
-                throw new InvalidOperationException(
-                    $"Gate case {GateCaseId.FromBenchmarkCase(report.BenchmarkCase)} produced {launchMedians.Count} launch medians.");
-            }
 
             results.Add(new GateCaseResult
             {
