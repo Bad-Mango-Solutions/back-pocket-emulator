@@ -113,7 +113,7 @@ CI builds the benchmark project and runs the correctness tests. CI does not exec
 
 Case IDs are `FullTypeName.Method`, plus `|Name=Value` parameters in declaration order.
 
-The checked-in baseline is provisional. It was recorded at commit `ffaa83d1868a025bc9dbea3161486c39c15a0623` on a cloud VM (`Intel(R) Xeon(R) Processor`, 4 physical / 4 logical cores, Ubuntu 24.04.5 LTS, .NET 11.0.0, SDK 11.0.100) with 5 launches and CPU 2 affinity. The official baseline will be recorded on Josh's Windows PC, followed by a second `gate record` and `gate compare ... baseline` on that PC. Absolute times are machine-specific; later gates record a fresh reference on the same machine.
+The checked-in baseline was recorded at commit `ffaa83d1868a025bc9dbea3161486c39c15a0623` on a cloud VM (`Intel(R) Xeon(R) Processor`, 4 physical / 4 logical cores, Ubuntu 24.04.5 LTS, .NET 11.0.0, SDK 11.0.100) with 5 launches and CPU 2 affinity. Josh accepted it as the Milestone 1 baseline on 2026-12-31. Both same-machine verification compares on that VM failed on timing only: the first failed 2 cases and the final retry failed 4 (largest +9.67%), with a median per-case change of about +0.1% and no allocations. Single-launch recordings on a desktop i9-13900K swung by about ±20%, so a desktop recording would not have been steadier. Making same-machine compares pass reliably is tracked in #1199. Absolute times are machine-specific; later gates record a fresh reference on the same machine.
 
 | Case | Median (ns) | Mean (ns) | StdDev (ns) | Allocated (B) |
 | --- | ---: | ---: | ---: | ---: |
