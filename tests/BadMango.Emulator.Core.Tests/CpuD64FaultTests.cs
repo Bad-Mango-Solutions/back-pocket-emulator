@@ -169,6 +169,69 @@ public sealed class CpuD64FaultTests
     }
 
     /// <summary>
+    /// Firmware stack pointer at <c>0xB1000</c> still switches to the emergency stack on Fault entry.
+    /// </summary>
+    [Test]
+    public void FaultEntry_AtFirmwareStackBottom_UsesEmergencyStack()
+    {
+        byte[] code = CpuD64TestContext.Concat(
+            CpuD64TestContext.Form1(2, 0, 0, 0xB1000),
+            CpuD64TestContext.Form0(1, 15, 0),
+            CpuD64TestContext.Form0(53));
+        using var context = new CpuD64TestContext(code);
+        context.Cpu.Step();
+        context.Cpu.Step();
+        ulong faultingPc = context.Cpu.PC;
+        context.Cpu.Step();
+        Assert.Multiple(() =>
+        {
+            Assert.That(context.Cpu.IsFailed, Is.False);
+            Assert.That(context.Cpu.FSC, Is.EqualTo(D64Constants.StackOverflow));
+            Assert.That(context.Cpu.PC, Is.EqualTo(0x3400UL));
+            Assert.That(context.Cpu.SP, Is.EqualTo(D64Constants.EmergencyStackTop - 16));
+            Assert.That(context.Peek64(context.Cpu.SP), Is.EqualTo(faultingPc));
+        });
+    }
+
+    /// <summary>
+    /// An unimplemented handler is rejected before a payload that crosses the firmware region is fetched.
+    /// </summary>
+    [Test]
+    public void UnimplementedLea_RejectsBeforePayloadFetch()
+    {
+        var code = new byte[0xFFFE - 0x1040 + 2];
+        CpuD64TestContext.Form2(33, 0, 0xFFFE).CopyTo(code, 0);
+        using var context = new CpuD64TestContext(code);
+        context.Poke(0xFFFE, CpuD64TestContext.Form2(50, 0, 0)[..2]);
+        context.Cpu.Step();
+        ulong faultingPc = context.Cpu.PC;
+        context.Cpu.Step();
+        Assert.Multiple(() =>
+        {
+            Assert.That(context.Cpu.FSC, Is.EqualTo(D64Constants.InvalidOpcode));
+            Assert.That(context.Cpu.FAR, Is.EqualTo(faultingPc));
+            Assert.That(faultingPc, Is.EqualTo(0xFFFEUL));
+        });
+    }
+
+    /// <summary>
+    /// A firmware fetch outside the region charges the faulting-access cost plus Fault entry.
+    /// </summary>
+    [Test]
+    public void FetchOutsideRegion_ChargesFaultingMemoryTicks()
+    {
+        using var context = new CpuD64TestContext(CpuD64TestContext.Form2(33, 0, 0x100000));
+        context.Cpu.Step();
+        CpuStepResult fault = context.Cpu.Step();
+        Assert.Multiple(() =>
+        {
+            Assert.That(context.Cpu.FSC, Is.EqualTo(D64Constants.FirmwareAddressFault));
+            Assert.That(context.Cpu.FAR, Is.EqualTo(0x100000UL));
+            Assert.That(fault.CyclesConsumed.Value, Is.EqualTo(13));
+        });
+    }
+
+    /// <summary>
     /// A failed <c>WRSYS</c> check raises Fault with <c>FSC</c> = 2 and leaves <c>SR</c> unchanged.
     /// </summary>
     [Test]

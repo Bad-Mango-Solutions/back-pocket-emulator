@@ -101,7 +101,7 @@ public sealed class CpuD64LifecycleTests
     {
         var nops = new byte[32];
         using var context = new CpuD64TestContext(nops);
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; i < 10000; i++)
         {
             context.Cpu.Step();
         }

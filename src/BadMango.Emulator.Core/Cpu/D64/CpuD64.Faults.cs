@@ -178,7 +178,7 @@ public sealed partial class CpuD64
 
         if (WouldOverflow(secondSlot) || WouldOverflow(firstSlot))
         {
-            if (usingEmergencyStack || SP <= D64Constants.EmergencyStackTop)
+            if (usingEmergencyStack)
             {
                 FSC = D64Constants.StackOverflow;
                 FAR = secondSlot;

@@ -69,4 +69,25 @@ public sealed class D64InstructionDefinitionsTests
             Assert.That(form3.D32Length, Is.EqualTo(6));
         });
     }
+
+    /// <summary>
+    /// Mutating the constructor array does not change the stored forms or legal-form mask.
+    /// </summary>
+    [Test]
+    public void Constructor_CopiesFormsArray()
+    {
+        D64FormDefinition[] forms =
+        [
+            new(0, D64RegisterFieldRole.Unused, D64RegisterFieldRole.Unused, 2, 2, 0, 0, false, false, true),
+        ];
+        var definition = new D64InstructionDefinition("NOP", 0, PrivilegeLevel.User, forms);
+        forms[0] = new(1, D64RegisterFieldRole.General, D64RegisterFieldRole.Unused, 6, 4, 4, 2, false, false, true);
+        Assert.Multiple(() =>
+        {
+            Assert.That(definition.LegalFormsMask, Is.EqualTo(0b0001));
+            Assert.That(definition.IsLegalForm(0), Is.True);
+            Assert.That(definition.IsLegalForm(1), Is.False);
+            Assert.That(definition.TryGetForm(0, out _), Is.True);
+        });
+    }
 }

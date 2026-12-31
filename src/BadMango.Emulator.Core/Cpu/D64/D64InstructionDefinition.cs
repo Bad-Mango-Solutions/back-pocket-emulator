@@ -29,9 +29,9 @@ public sealed class D64InstructionDefinition
         Mnemonic = mnemonic;
         Opcode = opcode;
         Privilege = privilege;
-        this.forms = forms;
+        this.forms = [.. forms];
         byte mask = 0;
-        foreach (D64FormDefinition form in forms)
+        foreach (D64FormDefinition form in this.forms)
         {
             mask |= (byte)(1 << form.Form);
         }

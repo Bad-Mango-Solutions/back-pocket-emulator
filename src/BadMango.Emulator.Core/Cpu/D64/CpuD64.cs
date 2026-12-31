@@ -155,6 +155,11 @@ public sealed partial class CpuD64 : IDisposable
         {
             if (decodeFault != 0)
             {
+                if (decodeFault == D64Constants.FirmwareAddressFault)
+                {
+                    AddTicks(D64Constants.FaultingMemoryTicks);
+                }
+
                 RaiseFault(decodeFault, decodeFar);
             }
 

@@ -95,6 +95,13 @@ public sealed partial class CpuD64
             return false;
         }
 
+        if (entry.Handler == UnimplementedDispatch)
+        {
+            faultStatus = D64Constants.InvalidOpcode;
+            faultAddress = address;
+            return false;
+        }
+
         if (!entry.Definition.TryGetForm(form, out D64FormDefinition formDefinition))
         {
             faultStatus = D64Constants.InvalidOpcode;
