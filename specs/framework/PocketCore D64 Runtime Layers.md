@@ -45,6 +45,7 @@ Allowed dependency direction, after the stories in section 8:
 | `BadMango.Emulator.Host.Contracts` | none |
 | `BadMango.Emulator.Storage` | none |
 | `BadMango.Emulator.Core` | Storage |
+| `BadMango.Emulator.Assembler` | Core |
 | `BadMango.Emulator.Devices` | Core, Storage |
 | `BadMango.Emulator.Rendering` | Core, Devices, Host.Contracts |
 | `BadMango.Emulator.Rendering.Avalonia` | Rendering |
