@@ -100,11 +100,41 @@ internal sealed class PocketSerialLiveCard : IDisposable
             timeout,
             signals,
             sockets,
-            cards);
+            [.. cards.Select(card => (card.Context, card.Card))],
+            jumpIdleEvents: true);
     }
 
     /// <summary>
-    /// Waits until <paramref name="condition"/> is true while pumping posted work only.
+    /// Pumps posted work and advances one receive frame when a byte is still in flight.
+    /// </summary>
+    /// <param name="context">The test context to pump.</param>
+    public static void PumpAndAdvanceReceive(PocketSerialTestContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.AttachedCard is not { } card)
+        {
+            context.Pump();
+            return;
+        }
+
+        context.Pump();
+        if ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
+        {
+            return;
+        }
+
+        if (card.ReceiveFifoCount == 0 && !card.ReceiveShifterBusy)
+        {
+            return;
+        }
+
+        ulong frame = (ulong)Math.Max(card.TransmitCyclesPerFrame, card.ReceiveCyclesPerFrame);
+        context.Advance(frame);
+        context.Pump();
+    }
+
+    /// <summary>
+    /// Waits until <paramref name="condition"/> is true while pumping posted work and receive pacing.
     /// </summary>
     /// <param name="condition">The condition to observe on the machine thread.</param>
     /// <param name="context">The test context whose posted work is pumped.</param>
@@ -119,7 +149,15 @@ internal sealed class PocketSerialLiveCard : IDisposable
         params Socket[] sockets)
     {
         ArgumentNullException.ThrowIfNull(context);
-        WaitUntilCore(condition, context.Pump, [context], timeout, signals, sockets);
+        WaitUntilCore(
+            condition,
+            () => PumpAndAdvanceReceive(context),
+            [context],
+            timeout,
+            signals,
+            sockets,
+            context.AttachedCard is { } card ? [(context, card)] : null,
+            jumpIdleEvents: false);
     }
 
     /// <inheritdoc />
@@ -132,7 +170,8 @@ internal sealed class PocketSerialLiveCard : IDisposable
         TimeSpan? timeout,
         ManualResetEventSlim[]? signals,
         Socket[] sockets,
-        IReadOnlyList<PocketSerialLiveCard>? liveCards = null)
+        IReadOnlyList<(PocketSerialTestContext Context, PocketSerialCard Card)>? contextCards = null,
+        bool jumpIdleEvents = false)
     {
         ArgumentNullException.ThrowIfNull(condition);
         DateTime deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
@@ -153,7 +192,7 @@ internal sealed class PocketSerialLiveCard : IDisposable
                     return;
                 }
 
-                if (TryAdvanceLiveTime(liveCards, contexts))
+                if (TryAdvanceLiveTime(contextCards, contexts, jumpIdleEvents))
                 {
                     continue;
                 }
@@ -214,10 +253,11 @@ internal sealed class PocketSerialLiveCard : IDisposable
     }
 
     private static bool TryAdvanceLiveTime(
-        IReadOnlyList<PocketSerialLiveCard>? liveCards,
-        IReadOnlyList<PocketSerialTestContext> contexts)
+        IReadOnlyList<(PocketSerialTestContext Context, PocketSerialCard Card)>? contextCards,
+        IReadOnlyList<PocketSerialTestContext> contexts,
+        bool jumpIdleEvents)
     {
-        if (liveCards is null)
+        if (contextCards is null)
         {
             return false;
         }
@@ -231,28 +271,26 @@ internal sealed class PocketSerialLiveCard : IDisposable
         }
 
         bool advanced = false;
-        foreach (PocketSerialLiveCard live in liveCards)
+        foreach ((PocketSerialTestContext context, PocketSerialCard card) in contextCards)
         {
-            if (!live.Context.HasPendingEvent)
+            if ((card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
             {
                 continue;
             }
 
-            if ((live.Card.Acia.PeekStatus() & Acia6551.StatusRdrf) != 0)
+            bool receiveBusy = card.ReceiveFifoCount > 0 || card.ReceiveShifterBusy;
+            if (receiveBusy)
             {
+                PumpAndAdvanceReceive(context);
+                advanced = true;
                 continue;
             }
 
-            if (live.Card.ReceiveFifoCount == 0 && !live.Card.ReceiveShifterBusy)
+            if (jumpIdleEvents && context.HasPendingEvent)
             {
-                live.Context.JumpToNextEventAndDispatch();
+                context.JumpToNextEventAndDispatch();
+                advanced = true;
             }
-            else
-            {
-                live.Context.PumpLive(live.Card);
-            }
-
-            advanced = true;
         }
 
         return advanced;

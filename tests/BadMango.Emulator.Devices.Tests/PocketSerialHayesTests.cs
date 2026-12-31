@@ -763,10 +763,10 @@ public sealed class PocketSerialHayesTests
         using var harness = new EscapeHarness(this);
         harness.GoOnline();
         harness.EnterOnlineCommandMode();
-        harness.SendAtExpect("ATH0", "OK");
         Assert.That(
             PocketSerialTestHelpers.ReadPeerBytes(harness.Context, harness.Caller!.GetStream(), 3),
             Is.EqualTo(new byte[] { (byte)'+', (byte)'+', (byte)'+' }));
+        harness.SendAtExpect("ATH0", "OK");
         PocketSerialTestHelpers.AssertPeerClosed(harness.Caller);
     }
 
@@ -995,7 +995,7 @@ public sealed class PocketSerialHayesTests
     {
         var builder = new StringBuilder(pendingGuest.ToString());
         pendingGuest.Clear();
-        if (builder.ToString().Contains(token, StringComparison.Ordinal))
+        if (PocketSerialTestHelpers.HayesResultComplete(builder.ToString(), token, PocketSerialTestHelpers.ReceiveIdle(card)))
         {
             return builder.ToString();
         }
@@ -1004,10 +1004,18 @@ public sealed class PocketSerialHayesTests
             () =>
             {
                 DrainGuest(card, builder);
-                return builder.ToString().Contains(token, StringComparison.Ordinal);
+                bool idle = PocketSerialTestHelpers.ReceiveIdle(card);
+                return PocketSerialTestHelpers.HayesResultComplete(builder.ToString(), token, idle);
             },
             live!);
-        return builder.ToString();
+        string received = builder.ToString();
+        int end = PocketSerialTestHelpers.HayesResultEnd(received, token);
+        if (end < received.Length)
+        {
+            pendingGuest.Append(received[end..]);
+        }
+
+        return received;
     }
 
     private string ReadAvailableGuestText(PocketSerialCard card)
@@ -1030,19 +1038,30 @@ public sealed class PocketSerialHayesTests
     {
         while (true)
         {
-            live?.Context.Pump();
-            if (!TryDrainGuestByte(card, builder))
+            if (live is not null)
             {
-                if (card.ReceiveFifoCount == 0 && !card.ReceiveShifterBusy)
-                {
-                    return;
-                }
+                PocketSerialLiveCard.PumpAndAdvanceReceive(live.Context);
+            }
 
-                live?.Context.PumpLive(card);
-                if (!TryDrainGuestByte(card, builder))
-                {
-                    return;
-                }
+            if (TryDrainGuestByte(card, builder))
+            {
+                continue;
+            }
+
+            if (card.ReceiveFifoCount == 0 && !card.ReceiveShifterBusy)
+            {
+                return;
+            }
+
+            if (live is not null)
+            {
+                PocketSerialLiveCard.PumpAndAdvanceReceive(live.Context);
+            }
+
+            if (!TryDrainGuestByte(card, builder)
+                && (card.ReceiveFifoCount > 0 || card.ReceiveShifterBusy))
+            {
+                return;
             }
         }
     }
@@ -1158,6 +1177,21 @@ public sealed class PocketSerialHayesTests
         public string ReadGuest(double milliseconds, string? token = null)
         {
             var builder = new StringBuilder();
+            if (token is not null)
+            {
+                PocketSerialLiveCard.WaitUntil(
+                    () =>
+                    {
+                        DrainAvailable(builder);
+                        return PocketSerialTestHelpers.HayesResultComplete(
+                            builder.ToString(),
+                            token,
+                            PocketSerialTestHelpers.ReceiveIdle(Card));
+                    },
+                    Context);
+                return builder.ToString();
+            }
+
             int steps = Math.Max(1, (int)Math.Ceiling(milliseconds / 0.05));
             ulong stepCycles = fixture.EscapeStepCycles();
             for (int i = 0; i < steps; i++)
@@ -1165,10 +1199,6 @@ public sealed class PocketSerialHayesTests
                 Context.Advance(stepCycles);
                 Context.Pump();
                 DrainAvailable(builder);
-                if (token is not null && builder.ToString().Contains(token, StringComparison.Ordinal))
-                {
-                    return builder.ToString();
-                }
             }
 
             return builder.ToString();
@@ -1176,16 +1206,18 @@ public sealed class PocketSerialHayesTests
 
         public string WaitGuest(string token, Func<bool>? ready = null)
         {
-            string received = string.Empty;
+            var builder = new StringBuilder();
             PocketSerialLiveCard.WaitUntil(
                 () =>
                 {
-                    received += ReadGuest(40);
+                    DrainAvailable(builder);
+                    bool idle = PocketSerialTestHelpers.ReceiveIdle(Card);
                     return (ready is null || ready())
-                        && received.Contains(token, StringComparison.Ordinal);
+                        && builder.ToString().Contains(token, StringComparison.Ordinal)
+                        && idle;
                 },
                 Context);
-            return received;
+            return builder.ToString();
         }
 
         public string WaitPeerClose()
@@ -1195,8 +1227,20 @@ public sealed class PocketSerialHayesTests
         {
             while (true)
             {
-                Context.Pump();
-                if (!fixture.TryDrainGuestByte(Card, builder))
+                PocketSerialLiveCard.PumpAndAdvanceReceive(Context);
+                if (fixture.TryDrainGuestByte(Card, builder))
+                {
+                    continue;
+                }
+
+                if (Card.ReceiveFifoCount == 0 && !Card.ReceiveShifterBusy)
+                {
+                    return;
+                }
+
+                PocketSerialLiveCard.PumpAndAdvanceReceive(Context);
+                if (!fixture.TryDrainGuestByte(Card, builder)
+                    && (Card.ReceiveFifoCount > 0 || Card.ReceiveShifterBusy))
                 {
                     return;
                 }

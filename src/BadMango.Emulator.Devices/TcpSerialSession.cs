@@ -99,48 +99,56 @@ internal sealed class TcpSerialSession
     /// </summary>
     public void ReadLoop()
     {
-        byte[] buffer = new byte[ReadBufferBytes];
-        CancellationToken token = Token;
-        while (!token.IsCancellationRequested)
+        try
         {
-            if (!WaitUntilReadable(token))
+            byte[] buffer = new byte[ReadBufferBytes];
+            CancellationToken token = Token;
+            while (!token.IsCancellationRequested)
             {
-                return;
-            }
+                if (!WaitUntilReadable(token))
+                {
+                    return;
+                }
 
-            if (!manager.IsCurrentSession(this))
-            {
-                return;
-            }
+                if (!manager.IsCurrentSession(this))
+                {
+                    return;
+                }
 
-            int read;
-            try
-            {
-                read = Stream.Read(buffer, 0, buffer.Length);
-            }
-            catch (IOException)
-            {
-                manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
-                return;
-            }
-            catch (ObjectDisposedException)
-            {
-                manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
-                return;
-            }
-            catch (SocketException)
-            {
-                manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
-                return;
-            }
+                int read;
+                try
+                {
+                    read = Stream.Read(buffer, 0, buffer.Length);
+                }
+                catch (IOException)
+                {
+                    manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
+                    return;
+                }
+                catch (SocketException)
+                {
+                    manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
+                    return;
+                }
 
-            if (read <= 0)
-            {
-                manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "peer-closed");
-                return;
-            }
+                if (read <= 0)
+                {
+                    manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "peer-closed");
+                    return;
+                }
 
-            ProcessInbound(buffer.AsSpan(0, read));
+                ProcessInbound(buffer.AsSpan(0, read));
+            }
+        }
+        catch (Exception)
+        {
+            // A background read fault must close the session instead of tearing down the process.
+            manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-loop-fault");
         }
     }
 

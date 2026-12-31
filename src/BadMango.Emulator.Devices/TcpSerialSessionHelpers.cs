@@ -51,8 +51,9 @@ internal static class TcpSerialSessionHelpers
     {
         try
         {
-            Socket socket = client.Client;
-            return socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0;
+            Socket? socket = client.Client;
+            return socket is null
+                || (socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0);
         }
         catch (SocketException)
         {
@@ -60,6 +61,11 @@ internal static class TcpSerialSessionHelpers
         }
         catch (ObjectDisposedException)
         {
+            return true;
+        }
+        catch (NullReferenceException)
+        {
+            // Dispose can null Client between the read and Poll.
             return true;
         }
     }
