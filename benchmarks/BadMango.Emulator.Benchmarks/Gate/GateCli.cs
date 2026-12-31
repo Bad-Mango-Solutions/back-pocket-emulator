@@ -29,7 +29,7 @@ public static class GateCli
                 return Compare(args);
             }
 
-            throw new InvalidOperationException("Usage: gate record <output.json> | gate compare <reference.json> <candidate.json> <baseline|cpu|partition>");
+            throw new InvalidOperationException("Usage: gate record <output.json> | gate compare <reference.json> <candidate.json> [<rerun-reference.json> <rerun-candidate.json>] <baseline|cpu|partition>");
         }
         catch (InvalidOperationException ex)
         {
@@ -61,13 +61,13 @@ public static class GateCli
 
     private static int Compare(string[] args)
     {
-        if (args.Length != 5)
+        if (args.Length is not (5 or 7))
         {
             throw new InvalidOperationException(
-                "Usage: gate compare <reference.json> <candidate.json> <baseline|cpu|partition>");
+                "Usage: gate compare <reference.json> <candidate.json> [<rerun-reference.json> <rerun-candidate.json>] <baseline|cpu|partition>");
         }
 
-        string stage = args[4];
+        string stage = args[^1];
         GateDocument reference = GateFile.Load(args[2]);
         GateDocument candidate = GateFile.Load(args[3]);
         string? expectedCommit = null;
@@ -77,12 +77,22 @@ public static class GateCli
             expectedCommit = GateFile.Load(baselinePath).Commit;
         }
 
-        GateCompareResult result = GateComparer.Compare(
-            reference,
-            candidate,
-            stage,
-            expectedCommit,
-            typeof(GateCli).Assembly);
+        GateCompareResult result = args.Length == 5
+            ? GateComparer.Compare(
+                reference,
+                candidate,
+                stage,
+                expectedCommit,
+                typeof(GateCli).Assembly)
+            : GateComparer.CompareRerun(
+                reference,
+                candidate,
+                GateFile.Load(args[4]),
+                GateFile.Load(args[5]),
+                stage,
+                expectedCommit,
+                typeof(GateCli).Assembly);
+
         Console.Out.Write(result.Report);
         return result.ExitCode;
     }

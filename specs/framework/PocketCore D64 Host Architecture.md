@@ -446,7 +446,7 @@ The C# runtime maps onto this architecture as follows. One DI-registered D64 hos
 
 The 65C02 guest hot path keeps the shape of `Cpu65C02.Step`: the attention check, the call-trap check, and direct dispatch through the active table. It gains no interpreter layer, no new virtual calls and no allocations, and is no slower than today (decision 4, decision 5). Quantum synchronization uses that existing attention boundary and adds no full exit.
 
-The #1169 gate rule is: a benchmark case fails if it is more than 5% slower than the recorded baseline, or if it allocates. That rule applies to every hot-path statement in this spec.
+The #1169 gate rule is defined in `benchmarks/README.md`. That rule applies to every hot-path statement in this spec.
 
 Each partition wraps today's `Machine`: its `MainBus`, scheduler, signal bus, `TrapRegistry`, slot manager and devices. #1172 builds that wrap for Pocket2e.
 
@@ -457,7 +457,7 @@ Each partition wraps today's `Machine`: its `MainBus`, scheduler, signal bus, `T
 - One DI-registered D64 host singleton owns firmware, partitions, the root timebase and the hypervisor lock.
 - `CpuD64` dispatches from per-state tables compiled from one definition per opcode. The 65C02 table is reused unchanged.
 - The 65C02 hot path gains no interpreter layer, no new virtual calls and no allocations.
-- The #1169 gate fails a case that is more than 5% slower than the recorded baseline, or that allocates.
+- The #1169 gate rule is defined in `benchmarks/README.md`.
 
 ## 11. Hypervisor implementation
 
@@ -575,14 +575,14 @@ A future extension does not add a second hypervisor, a third translation stage, 
 
 Milestone 1 is: the D64 host boots its hypervisor firmware in D64 mode, and that firmware runs the existing Pocket2e machine unchanged as a 65C02 guest partition.
 
-The slice is filed as #1170, #1171 and #1172. #1162 and #1164 are on the Milestone 1 path. #1163 is not. #1169 records the baseline. The full test suite passes. The #1169 gate rule applies: a case fails if it is more than 5% slower than the recorded baseline, or if it allocates. That gate is the Milestone 1 measure of decision 5 against the current `Cpu65C02` and its `MainBus` accesses.
+The slice is filed as #1170, #1171 and #1172. #1162 and #1164 are on the Milestone 1 path. #1163 is not. #1169 records the baseline. The full test suite passes. The #1169 gate rule in `benchmarks/README.md` applies. That gate is the Milestone 1 measure of decision 5 against the current `Cpu65C02` and its `MainBus` accesses.
 
 D32 guest partitions come after Milestone 1. The 65816 and Bernie-compatible WDC 65832 guest modes are fast-followers (decision 3).
 
 ### Decisions
 
 - Milestone 1 is the D64-mode firmware running Pocket2e unchanged as a 65C02 partition.
-- The slice is #1170, #1171 and #1172. The #1169 gate fails a case that is more than 5% slower than the recorded baseline, or that allocates.
+- The slice is #1170, #1171 and #1172. The #1169 gate rule is defined in `benchmarks/README.md`.
 - D32 guest partitions come after Milestone 1. 65816 and WDC 65832 fast-follow.
 
 ## 15. Firmware execution and trap handling

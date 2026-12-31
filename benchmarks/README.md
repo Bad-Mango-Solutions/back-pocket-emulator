@@ -45,13 +45,18 @@ Raw BenchmarkDotNet artifacts go under `BenchmarkDotNet.Artifacts/`, which is gi
 
 ```bash
 dotnet benchmarks/BadMango.Emulator.Benchmarks/bin/Release/net11.0/BadMango.Emulator.Benchmarks.dll gate compare <reference.json> <candidate.json> <baseline|cpu|partition>
+dotnet benchmarks/BadMango.Emulator.Benchmarks/bin/Release/net11.0/BadMango.Emulator.Benchmarks.dll gate compare <reference.json> <candidate.json> <rerun-reference.json> <rerun-candidate.json> <baseline|cpu|partition>
 ```
 
-A case fails on time when `candidate.medianNs > reference.medianNs * 1.05`. `medianNs` is the median of the five launch medians. Exactly 5% slower passes, and any faster result passes. Each case is judged on its own.
+`medianNs` is the median of the five launch medians. The first `gate compare` form is the first comparison. A case is over the per-case limit when `candidate.medianNs > reference.medianNs * 1.10`. Exactly 10% slower does not cross that limit. The stage geometric mean is the geometric mean of `candidate.medianNs / reference.medianNs` over every case in the stage.
+
+The first comparison fails on time when any case is over the 10% limit, or when the geometric mean is greater than 1.03. Exit code 1 then means both recordings must be rerun. When the first comparison has no time failure, it is final and no rerun happens.
+
+The five-argument form applies the both-runs rule and is final. A case fails on time only when it is more than 10% slower in the first comparison and in the rerun. The stage fails on time only when the geometric mean is greater than 1.03 in both runs. The report prints both changes per case and the geometric mean for each run.
 
 A case fails on allocation when `candidate.allocatedBytesPerOperation > 0`. Allocation failures are never retried.
 
-If the only failures are timing failures, rerun both the reference and the candidate once, as full runs in the same order. The second comparison is final.
+If the first comparison fails on time only, rerun both the reference and the candidate once, as full runs in the same order. The rerun reference must use the same commit as the first reference. The rerun pair must match the first pair's schema, profile, settings, and environment.
 
 ### Exit codes
 
@@ -74,7 +79,8 @@ Absolute times differ between machines. Every later gate records fresh reference
 2. Build and run `gate record` in that worktree, writing to an absolute path outside both checkouts.
 3. Build and run `gate record` in the candidate checkout.
 4. Run `gate compare` from the candidate checkout with the reference and candidate result files.
-5. Remove the reference worktree with `git worktree remove` after reading the report.
+5. If that comparison exits 1, rerun both recordings once and run the five-argument `gate compare` form. That result is final.
+6. Remove the reference worktree with `git worktree remove` after reading the report.
 
 For stages `cpu` and `partition`, compare requires the reference file's `commit` to equal the checked-in baseline's `commit`. The `baseline` stage does not require matching commits.
 

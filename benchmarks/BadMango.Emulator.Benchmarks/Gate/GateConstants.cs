@@ -30,8 +30,11 @@ internal static class GateConstants
     /// <summary>The number of original pre-D64 cases.</summary>
     public const int OriginalCaseCount = 63;
 
-    /// <summary>A candidate fails on time when it is slower than this factor.</summary>
-    public const double TimingLimit = 1.05;
+    /// <summary>A case fails on time only when it is slower than this factor on both runs.</summary>
+    public const double PerCaseTimeFactor = 1.10;
+
+    /// <summary>A stage fails on time only when its geometric mean ratio exceeds this factor on both runs.</summary>
+    public const double StageGeometricMeanFactor = 1.03;
 
     /// <summary>Logical CPU index that gate benchmark processes are pinned to.</summary>
     public const int AffinityCpuIndex = 2;

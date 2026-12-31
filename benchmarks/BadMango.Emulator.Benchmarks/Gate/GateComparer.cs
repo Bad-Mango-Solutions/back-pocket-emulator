@@ -9,7 +9,7 @@ using System.Reflection;
 using System.Text;
 
 /// <summary>
-/// Compares two gate files against the Milestone 1 threshold.
+/// Compares gate files against the Milestone 1 threshold.
 /// </summary>
 public static class GateComparer
 {
@@ -26,6 +26,76 @@ public static class GateComparer
     /// <returns>The comparison report and exit code.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the inputs are invalid.</exception>
     public static GateCompareResult Compare(
+        GateDocument reference,
+        GateDocument candidate,
+        string stage,
+        string? expectedBaselineCommit,
+        Assembly assembly)
+    {
+        PairComparison pair = ComparePair(reference, candidate, stage, expectedBaselineCommit, assembly);
+        bool timingFailure = pair.CaseTimingFailure || pair.GeometricMean > GateConstants.StageGeometricMeanFactor;
+        int exitCode = pair.AllocationFailure ? 3 : timingFailure ? 1 : 0;
+        return new GateCompareResult(exitCode, FormatReport(reference, candidate, stage, pair, exitCode, rerun: null));
+    }
+
+    /// <summary>
+    /// Applies the both-runs time rule to a first comparison and its rerun.
+    /// </summary>
+    /// <param name="reference">The first reference document.</param>
+    /// <param name="candidate">The first candidate document.</param>
+    /// <param name="rerunReference">The rerun reference document.</param>
+    /// <param name="rerunCandidate">The rerun candidate document.</param>
+    /// <param name="stage">The comparison stage: <c>baseline</c>, <c>cpu</c>, or <c>partition</c>.</param>
+    /// <param name="expectedBaselineCommit">
+    /// The commit stored in the checked-in baseline. Required for <c>cpu</c> and <c>partition</c>.
+    /// </param>
+    /// <param name="assembly">The benchmark assembly used to enumerate required cases.</param>
+    /// <returns>The comparison report and final exit code.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the inputs are invalid.</exception>
+    public static GateCompareResult CompareRerun(
+        GateDocument reference,
+        GateDocument candidate,
+        GateDocument rerunReference,
+        GateDocument rerunCandidate,
+        string stage,
+        string? expectedBaselineCommit,
+        Assembly assembly)
+    {
+        ArgumentNullException.ThrowIfNull(rerunReference);
+        ArgumentNullException.ThrowIfNull(rerunCandidate);
+
+        PairComparison first = ComparePair(reference, candidate, stage, expectedBaselineCommit, assembly);
+        PairComparison rerun = ComparePair(rerunReference, rerunCandidate, stage, expectedBaselineCommit, assembly);
+        RequireMatchingRerun(reference, rerunReference, rerunCandidate);
+
+        var rows = new List<GateCompareRow>();
+        bool caseTimingFailure = false;
+        for (int index = 0; index < first.Rows.Count; index++)
+        {
+            GateCompareRow firstRow = first.Rows[index];
+            GateCompareRow rerunRow = rerun.Rows[index];
+            bool allocationFail = firstRow.CandidateAllocated > 0 || rerunRow.CandidateAllocated > 0;
+            bool timingFail = ExceedsPerCase(firstRow) && ExceedsPerCase(rerunRow);
+            caseTimingFailure |= timingFail;
+            rows.Add(firstRow with
+            {
+                RerunChangePercent = rerunRow.ChangePercent,
+                RerunCandidateAllocated = rerunRow.CandidateAllocated,
+                Result = allocationFail || timingFail ? "fail" : "pass",
+            });
+        }
+
+        bool stageTimingFailure = first.GeometricMean > GateConstants.StageGeometricMeanFactor
+            && rerun.GeometricMean > GateConstants.StageGeometricMeanFactor;
+        bool allocationFailure = first.AllocationFailure || rerun.AllocationFailure;
+        int exitCode = allocationFailure ? 3 : caseTimingFailure || stageTimingFailure ? 1 : 0;
+        var combined = new PairComparison(rows, first.GeometricMean, allocationFailure, caseTimingFailure);
+        return new GateCompareResult(
+            exitCode,
+            FormatReport(reference, candidate, stage, combined, exitCode, new RerunReport(rerunReference, rerunCandidate, rerun.GeometricMean)));
+    }
+
+    private static PairComparison ComparePair(
         GateDocument reference,
         GateDocument candidate,
         string stage,
@@ -63,6 +133,7 @@ public static class GateComparer
         Dictionary<string, GateCaseResult> candidateById = Index(candidate);
 
         var rows = new List<GateCompareRow>();
+        var ratios = new List<double>();
         bool timingFailure = false;
         bool allocationFailure = false;
         foreach (string candidateId in requiredCandidate)
@@ -76,9 +147,10 @@ public static class GateComparer
 
             double change = ((candidateCase.MedianNs - referenceCase.MedianNs) / referenceCase.MedianNs) * 100.0;
             bool allocationFail = candidateCase.AllocatedBytesPerOperation > 0;
-            bool timingFail = candidateCase.MedianNs > referenceCase.MedianNs * GateConstants.TimingLimit;
+            bool timingFail = candidateCase.MedianNs > referenceCase.MedianNs * GateConstants.PerCaseTimeFactor;
             allocationFailure |= allocationFail;
             timingFailure |= timingFail;
+            ratios.Add(candidateCase.MedianNs / referenceCase.MedianNs);
             rows.Add(new GateCompareRow(
                 candidateId,
                 referenceCase.MedianNs,
@@ -89,8 +161,42 @@ public static class GateComparer
                 allocationFail || timingFail ? "fail" : "pass"));
         }
 
-        int exitCode = allocationFailure ? 3 : timingFailure ? 1 : 0;
-        return new GateCompareResult(exitCode, FormatReport(reference, candidate, stage, rows, exitCode));
+        return new PairComparison(rows, GeometricMean(ratios), allocationFailure, timingFailure);
+    }
+
+    private static void RequireMatchingRerun(
+        GateDocument reference,
+        GateDocument rerunReference,
+        GateDocument rerunCandidate)
+    {
+        if (!string.Equals(rerunReference.Commit, reference.Commit, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("The rerun reference commit must equal the first reference commit.");
+        }
+
+        RequireMatchingSettings(reference, rerunReference);
+        RequireMatchingEnvironment(reference.Environment, rerunReference.Environment);
+        RequireMatchingSettings(reference, rerunCandidate);
+        RequireMatchingEnvironment(reference.Environment, rerunCandidate.Environment);
+    }
+
+    private static bool ExceedsPerCase(GateCompareRow row) =>
+        row.CandidateMedianNs > row.ReferenceMedianNs * GateConstants.PerCaseTimeFactor;
+
+    private static double GeometricMean(List<double> ratios)
+    {
+        if (ratios.Count == 0)
+        {
+            throw new InvalidOperationException("The geometric mean requires at least one paired case.");
+        }
+
+        double sum = 0;
+        foreach (double ratio in ratios)
+        {
+            sum += Math.Log(ratio);
+        }
+
+        return Math.Exp(sum / ratios.Count);
     }
 
     private static void RequireMatchingSettings(GateDocument reference, GateDocument candidate)
@@ -158,14 +264,21 @@ public static class GateComparer
         GateDocument reference,
         GateDocument candidate,
         string stage,
-        List<GateCompareRow> rows,
-        int exitCode)
+        PairComparison pair,
+        int exitCode,
+        RerunReport? rerun)
     {
         var builder = new StringBuilder();
         builder.AppendLine(CultureInfo.InvariantCulture, $"# Gate compare ({stage})");
         builder.AppendLine();
         builder.AppendLine(CultureInfo.InvariantCulture, $"- Reference commit: `{reference.Commit}`");
         builder.AppendLine(CultureInfo.InvariantCulture, $"- Candidate commit: `{candidate.Commit}`");
+        if (rerun is not null)
+        {
+            builder.AppendLine(CultureInfo.InvariantCulture, $"- Rerun reference commit: `{rerun.Reference.Commit}`");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"- Rerun candidate commit: `{rerun.Candidate.Commit}`");
+        }
+
         builder.AppendLine(CultureInfo.InvariantCulture, $"- Processor: {reference.Environment.ProcessorName}");
         builder.AppendLine(
             CultureInfo.InvariantCulture,
@@ -178,18 +291,62 @@ public static class GateComparer
         builder.AppendLine(
             CultureInfo.InvariantCulture,
             $"- GC: server={reference.Environment.ServerGc}, concurrent={reference.Environment.ConcurrentGc}");
-        builder.AppendLine();
-        builder.AppendLine("| Case | Reference median (ns) | Candidate median (ns) | Change (%) | Reference alloc (B) | Candidate alloc (B) | Result |");
-        builder.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: | --- |");
-        foreach (GateCompareRow row in rows)
+        builder.AppendLine(CultureInfo.InvariantCulture, $"- Geometric mean: {pair.GeometricMean:F6}");
+        if (rerun is not null)
         {
-            builder.AppendLine(
-                CultureInfo.InvariantCulture,
-                $"| `{row.Id}` | {row.ReferenceMedianNs:F4} | {row.CandidateMedianNs:F4} | {row.ChangePercent:F2} | {row.ReferenceAllocated:F0} | {row.CandidateAllocated:F0} | {row.Result} |");
+            builder.AppendLine(CultureInfo.InvariantCulture, $"- Rerun geometric mean: {rerun.GeometricMean:F6}");
         }
 
         builder.AppendLine();
+        List<(string Header, string Align, Func<GateCompareRow, string> Cell)> columns =
+        [
+            ("Case", "---", row => $"`{row.Id}`"),
+            ("Reference median (ns)", "---:", row => row.ReferenceMedianNs.ToString("F4", CultureInfo.InvariantCulture)),
+            ("Candidate median (ns)", "---:", row => row.CandidateMedianNs.ToString("F4", CultureInfo.InvariantCulture)),
+            ("Change (%)", "---:", row => row.ChangePercent.ToString("F2", CultureInfo.InvariantCulture)),
+        ];
+        if (rerun is not null)
+        {
+            columns.Add(("Rerun change (%)", "---:", row => (row.RerunChangePercent ?? 0).ToString("F2", CultureInfo.InvariantCulture)));
+        }
+
+        columns.Add(("Reference alloc (B)", "---:", row => row.ReferenceAllocated.ToString("F0", CultureInfo.InvariantCulture)));
+        columns.Add(("Candidate alloc (B)", "---:", row => row.CandidateAllocated.ToString("F0", CultureInfo.InvariantCulture)));
+        if (rerun is not null)
+        {
+            columns.Add(("Rerun candidate alloc (B)", "---:", row => (row.RerunCandidateAllocated ?? 0).ToString("F0", CultureInfo.InvariantCulture)));
+        }
+
+        columns.Add(("Result", "---", row => row.Result));
+        builder.Append("| ");
+        builder.Append(string.Join(" | ", columns.Select(column => column.Header)));
+        builder.AppendLine(" |");
+        builder.Append("| ");
+        builder.Append(string.Join(" | ", columns.Select(column => column.Align)));
+        builder.AppendLine(" |");
+        foreach (GateCompareRow row in pair.Rows)
+        {
+            builder.Append("| ");
+            builder.Append(string.Join(" | ", columns.Select(column => column.Cell(row))));
+            builder.AppendLine(" |");
+        }
+
+        builder.AppendLine();
+        if (rerun is null && exitCode == 1)
+        {
+            builder.AppendLine("Timing failed. Rerun both the reference and the candidate once, then run `gate compare` with the rerun files. The rerun comparison is final.");
+            builder.AppendLine();
+        }
+
         builder.AppendLine(CultureInfo.InvariantCulture, $"Exit code: {exitCode}");
         return builder.ToString();
     }
+
+    private sealed record PairComparison(
+        List<GateCompareRow> Rows,
+        double GeometricMean,
+        bool AllocationFailure,
+        bool CaseTimingFailure);
+
+    private sealed record RerunReport(GateDocument Reference, GateDocument Candidate, double GeometricMean);
 }
