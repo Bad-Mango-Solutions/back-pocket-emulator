@@ -128,18 +128,15 @@ public sealed partial class CpuD64
         ulong payload = 0;
         byte indexRegister = 0;
         byte scale = 1;
-        if (payloadWidth > 0)
+        if (payloadWidth > 0 && !TryReadPayload(address + 2, form, decodingMode, formDefinition, out payload, out indexRegister, out scale, out faultAddress))
         {
-            if (!TryReadPayload(address + 2, form, decodingMode, formDefinition, out payload, out indexRegister, out scale, out faultAddress))
+            faultStatus = faultAddress == address ? D64Constants.InvalidOpcode : D64Constants.FirmwareAddressFault;
+            if (faultStatus == D64Constants.InvalidOpcode)
             {
-                faultStatus = faultAddress == address ? D64Constants.InvalidOpcode : D64Constants.FirmwareAddressFault;
-                if (faultStatus == D64Constants.InvalidOpcode)
-                {
-                    faultAddress = address;
-                }
-
-                return false;
+                faultAddress = address;
             }
+
+            return false;
         }
 
         instruction = new(

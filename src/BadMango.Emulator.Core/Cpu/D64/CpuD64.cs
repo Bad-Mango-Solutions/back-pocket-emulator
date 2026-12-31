@@ -256,9 +256,7 @@ public sealed partial class CpuD64 : IDisposable
     /// </summary>
     internal void CleanupTransientState()
     {
-        while (postedWork.TryDequeue(out _))
-        {
-        }
+        postedWork.Clear();
 
         nestedEventContexts.Clear();
         EventContext = default;
