@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Interfaces;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Shows and manages machine profiles.

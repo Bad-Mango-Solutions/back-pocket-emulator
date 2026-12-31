@@ -11,6 +11,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Synthetic 65C02 machine with optional PocketSerial cards for guest-program tests.

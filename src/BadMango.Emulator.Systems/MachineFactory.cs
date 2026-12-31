@@ -2,7 +2,7 @@
 // Copyright (c) Bad Mango Solutions. All rights reserved.
 // </copyright>
 
-namespace BadMango.Emulator.Debug.Infrastructure;
+namespace BadMango.Emulator.Systems;
 
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;

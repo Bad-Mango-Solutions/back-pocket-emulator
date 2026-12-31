@@ -94,7 +94,7 @@ namespace. Pocket2e builder extensions stay in `BadMango.Emulator.Systems`.
   and
   [`DiskIIExpansionRomStub`](../../src/BadMango.Emulator.Devices/DiskIIExpansionRomStub.cs)
   are card ROM targets.
-- [`MachineFactory`](../../src/BadMango.Emulator.Debug.Infrastructure/MachineFactory.cs)
+- [`MachineFactory`](../../src/BadMango.Emulator.Systems/MachineFactory.cs)
   assigns the component onto `Cpu65C02`.
   [`BreakpointManager`](../../src/BadMango.Emulator.Debug.Infrastructure/BreakpointManager.cs)
   can register debugger call traps after the machine exists.
@@ -590,9 +590,9 @@ Coverage of the component `Build` installs, fetch-time execution, and
 - [`TrapRegistryIntegrationTests`](../../tests/BadMango.Emulator.Core.Tests/TrapRegistryIntegrationTests.cs)
 - [`TrapRegistryComprehensiveIntegrationTests`](../../tests/BadMango.Emulator.Core.Tests/TrapRegistryComprehensiveIntegrationTests.cs)
 
-[`MachineFactoryTests`](../../tests/BadMango.Emulator.Debug.Infrastructure.Tests/MachineFactoryTests.cs)
-covers assigning the component onto `Cpu65C02`. That test project is already
-`BadMango.Emulator.Debug.Infrastructure.Tests`.
+[`MachineFactoryTests`](../../tests/BadMango.Emulator.Core.Tests/MachineFactoryTests.cs)
+covers assigning the component onto `Cpu65C02`. That test project is
+`BadMango.Emulator.Core.Tests`.
 
 ## Source of truth
 

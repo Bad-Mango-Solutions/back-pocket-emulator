@@ -10,6 +10,7 @@ using BadMango.Emulator.Core.Interfaces;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
+using BadMango.Emulator.Systems;
 
 using SessionMachineInfo = BadMango.Emulator.Debug.Abstractions.MachineInfo;
 

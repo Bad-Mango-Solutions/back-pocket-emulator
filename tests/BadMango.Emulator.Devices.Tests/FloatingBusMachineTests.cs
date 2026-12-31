@@ -8,7 +8,7 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces.Cpu;
-using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Machine-level floating-bus checks for the profile composite path and soft-switch side effects.

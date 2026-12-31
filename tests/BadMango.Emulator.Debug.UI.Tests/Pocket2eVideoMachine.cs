@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Builds a Pocket2 machine with a video pipeline and blank library ROMs.
