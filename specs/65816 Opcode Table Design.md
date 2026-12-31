@@ -16,7 +16,7 @@ Each CPU instance holds the active table in an instance field. `Step` loads that
 the existing 2-byte NOP and a stock 65816 remains WDM. When a host-call,
 protected, or extended profile is enabled, that slot is the `$42 xx` prefix
 and dispatches a second table regardless of `CP`. `$42 $42 <selector>` is
-H.CALL on all three CPU families, not a deeper opcode bank. `$42 $F0`–`$42
+VMCALL on all three CPU families, not a deeper opcode bank. `$42 $F0`–`$42
 $FF` is the protected system group.
 
 The alternative — one table, with `GetAccumulatorSize` / `GetIndexSize` left inside the handlers — is compared below. It is the smaller change and the easier one to keep consistent. It leaves a width test, a variable-length immediate, and a variable base cycle count on the common path. The five tables exist so those three are constants, which is the same reason #288 closes handlers over a concrete CPU.
@@ -284,9 +284,9 @@ prefix form. The protected 65816 and 65832 M1/M2 forms share this rule with
 | CPU | Slot `$42` | Behavior |
 | --- | --- | --- |
 | 65C02, profile off | `Instructions.WdmDispatch` → `DispatchWdm` → `OpWdm` | 2-byte, 2-cycle NOP. Metadata mnemonic is `NOP`. |
-| 65C02, host-call profile | That profile's `DispatchWdm` | `$42 $42 <selector>` dispatches H.CALL; other unassigned bytes are NOP. |
+| 65C02, host-call profile | That profile's `DispatchWdm` | `$42 $42 <selector>` dispatches VMCALL; other unassigned bytes are NOP. |
 | 65816, stock profile | That CPU's `DispatchWdm`, one `static readonly OpcodeDispatch` shared by all five tables | WDM. Fetch the signature byte and change no flags. |
-| 65816, protected profile | That profile's `DispatchWdm` | Extended-opcode prefix. `$42 $42` is H.CALL and `$42 $F0`–`$42 $FF` is the protected system group. |
+| 65816, protected profile | That profile's `DispatchWdm` | Extended-opcode prefix. `$42 $42` is VMCALL and `$42 $F0`–`$42 $FF` is the protected system group. |
 | 65832 | The selected profile's `DispatchWdm` | Prefix when the extension profile is enabled, including M1 and M2. Otherwise WDM. |
 
 The stock 65C02 table stays the NOP. A profile-enabled table replaces the slot
@@ -324,7 +324,7 @@ add one to `TCU`. That is one fetched byte and one cycle, matching the way
 the primary table uses. Unassigned second-level slots start on a NOP delegate
 that consumes the prefix and the second byte.
 
-`$42 $42` is H.CALL, whose handler consumes the selector byte. The `$42` slot
+`$42 $42` is VMCALL, whose handler consumes the selector byte. The `$42` slot
 of `Bank42` dispatches that call. There is no deeper opcode bank under it
 and no third opcode table. Unassigned `$42 xx` stays a NOP. The system group
 `$42 $F0`–`$42 $FF` is reserved when the protected table is built.
@@ -364,7 +364,7 @@ These change the shape of the tables or the prefix. The recommendations above ar
 5. **Which prefix map is binding?** *Decided (Josh, 2026-11-18 and
    2026-12-07):* `$42` is the only primary-map prefix. It decodes when a
    profile enables it, independently of `CP`; otherwise it is stock WDM.
-   `$42 $42 <selector>` is H.CALL, and there is no deeper opcode bank under it.
+   `$42 $42 <selector>` is VMCALL, and there is no deeper opcode bank under it.
    `$42 $F0`–`$42 $FF` is the protected system group. `$43` remains
    `EOR d,S`, `$44` remains `MVP`, and neither is a prefix.
 

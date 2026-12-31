@@ -17,7 +17,7 @@ Future deliverables named here, and not yet in the repository, are:
 - [`specs/framework/Host Services Boundary.md`](Host%20Services%20Boundary.md) §4
 - [`specs/coding/PocketASM Assembly Language Source Format Specification.md`](../coding/PocketASM%20Assembly%20Language%20Source%20Format%20Specification.md)
 - [`src/BadMango.Emulator.Devices/Interfaces/IClockSource.cs`](../../src/BadMango.Emulator.Devices/Interfaces/IClockSource.cs)
-- [#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870) (`$42 $42` `H.CALL`)
+- [#870](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/870) (`$42 $42` `VMCALL`)
 - [#1164](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1164), [#1170](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1170), [#1171](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1171)
 - Decisions already made: firmware is never trapped and reaches the C# host only through an explicit host-call instruction (Josh, 2026-12-31, #1165); firmware never modifies its own code (#1197); instruction length is determinable from the first opcode unit; instruction meaning depends on no mutable state other than `MODE` and privilege (#1196, #1198)
 
@@ -103,7 +103,7 @@ The D64 opcode space is separate from the 65C02 opcode space, the 65816 opcode s
 - A decoder requires the decoding mode. A disassembler requires the decoding mode. An assembler requires the decoding mode. A byte stream is not self-describing.
 - The 65C02 state keeps today's `Cpu65C02OpcodeTableBuilder` table unchanged.
 - D64 dispatch indexes a table compiled from the definitions in this spec. It does not share slots with 65xx opcodes.
-- Guest `$42 $42` `H.CALL` exists only in 65xx states. D64 firmware uses `HCALL`.
+- Guest `$42 $42` `VMCALL` exists only in 65xx states. D64 firmware uses `HVCALL`.
 
 ### Decisions
 
@@ -197,7 +197,7 @@ A non-canonical D64 address raises `MmuFault` as host-architecture §5 states. L
 | `MOVE` | op 51, form 1 | `[Rd]`, `[Rs]`, `Rc` | Copy the byte count in register `Rc` from the address in `Rs` to the address in `Rd`, correct for overlapping ranges. | - | Any | 2 + mem per chunk read and per chunk write |
 | `FILL` | op 52, form 1 | `[Rd]`, `Rs`, `Rc` | Store the low byte of `Rs` into the byte count in register `Rc`, starting at the address in `Rd`. | - | Any | 2 + mem per chunk write |
 
-Firmware reaches partition memory through `HCALL` (host-architecture §11). A firmware load uses the firmware translation of the decoding mode. A firmware store uses that same translation. Milestone 1 firmware translation is identity over the firmware region `0x00000000`–`0x000FFFFF`.
+Firmware reaches partition memory through `HVCALL` (host-architecture §11). A firmware load uses the firmware translation of the decoding mode. A firmware store uses that same translation. Milestone 1 firmware translation is identity over the firmware region `0x00000000`–`0x000FFFFF`.
 
 `MOVE` and `FILL` name the count register `Rc`. The payload holds that register number in bits 3:0 of the first payload byte. Every other payload bit must be 0, or the instruction takes the invalid-opcode path in §6. Both instructions are restartable. Each step transfers one chunk of at most 8 bytes, then advances `Rd` and, for `MOVE`, `Rs`, and counts the `Rc` register down. The count lives in `Rc`, not in the instruction bytes. An interrupt or exit can land between chunks. `PC` stays on the instruction until `Rc` is 0, so a resume continues the operation. Each `MOVE` chunk copies from a snapshot of the remaining range, which keeps the overlap rule. A starting `Rc` of 0 completes without a memory access.
 
@@ -271,7 +271,7 @@ Host-architecture §12 names read and write of `SR`, `PTBR`, `VBAR`, `FAR`, `FSC
 | `EI` | op 43, form 0 | none | Clear `P.I`. | I ← 0 | Hypervisor | 1 |
 | `DI` | op 44, form 0 | none | Set `P.I`. | I ← 1 | Hypervisor | 1 |
 | `IRET` | op 45, form 0 | none | Pop `PC`, then pop `P`. | Restored from the stacked `P` | Hypervisor | 4 + 2 × mem |
-| `HCALL` | op 46, form 0 | none | Issue the host-service call in §3.1. | C,Z as §3.1 | Hypervisor | 8 |
+| `HVCALL` | op 46, form 0 | none | Issue the host-service call in §3.1. | C,Z as §3.1 | Hypervisor | 8 |
 | `HALT` | op 47, form 0 | none | Stop firmware fetch. A timer wakes the firmware. A host request wakes the firmware. | - | Hypervisor | 1 |
 
 #### `ENTERG` and `RETX`
@@ -306,13 +306,15 @@ A D64 partition takes IRQ and NMI from its partition-local vector table. Those 6
 
 ### 3.1 Host-service call
 
-`HCALL` is the only path from firmware to the C# host. The firmware is never a trap target. Guest `$42 $42` `H.CALL` stays the #870 encoding. This section maps both encodings onto the catalog in [`Host Services Boundary.md`](Host%20Services%20Boundary.md).
+`HVCALL` is the only path from firmware to the C# host. The firmware is never a trap target. Guest `$42 $42` `VMCALL` stays the #870 encoding. This section maps both encodings onto the catalog in [`Host Services Boundary.md`](Host%20Services%20Boundary.md).
+
+`HVCALL` was formerly `HCALL`.
 
 #### Naming
 
 Firmware names the service in `R0` and the operation in `R1`. Both are unsigned 16-bit values in the low bits. High bits of `R0` and `R1` are ignored.
 
-Guest `H.CALL IDENT` (`$42 $42 $EA`) resolves to service 9 operation 0 (`Capabilities.Query`). Every other guest selector that #870 assigns resolves to exactly one `(service, operation)` pair in the tables below. #870 owns the selector bytes. This spec owns the pair those selectors resolve to.
+Guest `VMCALL IDENT` (`$42 $42 $EA`) resolves to service 9 operation 0 (`Capabilities.Query`). Every other guest selector that #870 assigns resolves to exactly one `(service, operation)` pair in the tables below. #870 owns the selector bytes. This spec owns the pair those selectors resolve to.
 
 #### Argument and result registers
 
@@ -329,7 +331,7 @@ Guest `H.CALL IDENT` (`$42 $42 $EA`) resolves to service 9 operation 0 (`Capabil
 | `R8`–`R14` | Preserved | Preserved | Preserved |
 | `R15` (`SP`) | Preserved | Preserved | Preserved |
 
-Unused argument registers are 0. A successful call clears `C` and sets `Z`. A failed call sets `C` and clears `Z`. `N`, `V`, `D`, `B` and `I` stay unchanged. Completion is the return of `HCALL`. Catalog operations run synchronously on the calling thread. The firmware timer thread does not run catalog operations 1–9. Firmware services 10–12 run on the calling firmware thread, including the firmware timer thread. Structured data transferred by a host call uses the little-endian rule in §1.
+Unused argument registers are 0. A successful call clears `C` and sets `Z`. A failed call sets `C` and clears `Z`. `N`, `V`, `D`, `B` and `I` stay unchanged. Completion is the return of `HVCALL`. Catalog operations run synchronously on the calling thread. The firmware timer thread does not run catalog operations 1–9. Firmware services 10–12 run on the calling firmware thread, including the firmware timer thread. Structured data transferred by a host call uses the little-endian rule in §1.
 
 Error codes:
 
@@ -343,7 +345,7 @@ Error codes:
 | 6 | `Busy` | The target is in a state that rejects the operation. |
 | 7 | `Failed` | The host operation failed after the arguments were accepted. |
 
-A denied guest `H.CALL` keeps the catalog rule: carry set, documented error code, no side effects. Guest error codes stay the #870 set. Firmware `HCALL` uses the table above.
+A denied guest `VMCALL` keeps the catalog rule: carry set, documented error code, no side effects. Guest error codes stay the #870 set. Firmware `HVCALL` uses the table above.
 
 #### Partition index 0
 
@@ -351,9 +353,9 @@ Service 11 `Create` returns partition indices starting at 1. Index 0 is never a 
 
 #### Catalog map
 
-Service ids 1–9 are the Host Services Boundary catalog. Service ids 10–12 are hypervisor operations the firmware needs to boot, reach partition memory, and report ready. Guest `H.CALL` cannot name services 10–12. A guest selector that resolved to those ids would be a #870 bad selector.
+Service ids 1–9 are the Host Services Boundary catalog. Service ids 10–12 are hypervisor operations the firmware needs to boot, reach partition memory, and report ready. Guest `VMCALL` cannot name services 10–12. A guest selector that resolved to those ids would be a #870 bad selector.
 
-Pointer arguments from firmware are firmware-region addresses. Pointer arguments from a guest `H.CALL` are guest addresses. The C# runtime copies through the catalog. The firmware never receives a host pointer.
+Pointer arguments from firmware are firmware-region addresses. Pointer arguments from a guest `VMCALL` are guest addresses. The C# runtime copies through the catalog. The firmware never receives a host pointer.
 
 | Service | Id | Operation | Id | Firmware arguments | Firmware results | Guest resolution |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -382,7 +384,7 @@ Pointer arguments from firmware are firmware-region addresses. Pointer arguments
 | Input | 7 | `TypeKeys` | 6 | `R2` partition index, `R3` firmware address of UTF-8 text, `R4` length | `R1` receipt code | `IMachineIoSession.TypeKeys` |
 | Memory | 8 | `Copy` | 0 | `R2` partition index, `R3` source guest address, `R4` dest guest address, `R5` length | none | Future fast-path trap and #870 memory selector |
 | Memory | 8 | `Fill` | 1 | `R2` partition index, `R3` dest guest address, `R4` length, `R5` byte value | none | same |
-| Capabilities | 9 | `Query` | 0 | `R2` partition index, 0 for the firmware itself | `R1` catalog version = 1, `R2` grant mask | `H.CALL IDENT` |
+| Capabilities | 9 | `Query` | 0 | `R2` partition index, 0 for the firmware itself | `R1` catalog version = 1, `R2` grant mask | `VMCALL IDENT` |
 | Partition memory | 10 | `Read` | 0 | `R2` partition index, `R3` guest address, `R4` firmware dest, `R5` length | bytes copied into firmware memory | Firmware only |
 | Partition memory | 10 | `Write` | 1 | `R2` partition index, `R3` guest address, `R4` firmware source, `R5` length | none | Firmware only |
 | Partition memory | 10 | `Map` | 2 | `R2` partition index, `R3` guest page, `R4` host physical page, `R5` permission bits | none | Firmware only |
@@ -430,20 +432,20 @@ Grant mask bits, low bit first: `block.read`, `block.write`, `clock.read`, `seri
 
 `ReportReady` is the boot handshake in host-architecture §11. The C# runtime treats a missing ready report as a boot failure.
 
-Firmware `HCALL` has no mouse operation and no capture operation. Those host-session members stay on the C# host-session API. Milestone 1 Pocket2e input stays on the current C# path.
+Firmware `HVCALL` has no mouse operation and no capture operation. Those host-session members stay on the C# host-session API. Milestone 1 Pocket2e input stays on the current C# path.
 
 ### Decisions
 
 - The minimum firmware instruction set is the rows in this section. Every host-architecture §12 function maps to at least one row with mnemonic, encoding, operands, semantics, flags, privilege and cycles filled in.
-- `HCALL` names service in `R0` and operation in `R1`, takes arguments in `R2`–`R7`, returns status in `R0` and results in `R1`–`R5`, reports success with `C` clear and failure with `C` set, and completes on return.
-- Guest `$42 $42` `H.CALL` and firmware `HCALL` resolve to the same catalog services 1–9. Services 10–12 are firmware-only.
+- `HVCALL` names service in `R0` and operation in `R1`, takes arguments in `R2`–`R7`, returns status in `R0` and results in `R1`–`R5`, reports success with `C` clear and failure with `C` set, and completes on return.
+- Guest `$42 $42` `VMCALL` and firmware `HVCALL` resolve to the same catalog services 1–9. Services 10–12 are firmware-only.
 - `ENTERG` and `RETX` implement guest entry and resume. `INVTC` invalidates the derived translation cache. `HALT` waits for a timer. `HALT` waits for a host request.
 - Partition index 0 is never a partition. `Create` returns indices starting at 1.
 - `SP` is `R15`. Form 3, `LEA`, memory-indirect `JMP` and `CALL`, `MOVE`, and `FILL` are part of the minimum set.
 
 ## 4. Privilege and exits
 
-Hypervisor-only instructions are `RDSYS`, `WRSYS`, `ENTERG`, `RETX`, `INVTC`, `EI`, `DI`, `IRET`, `HCALL` and `HALT`. Every remaining instruction in §3 runs at `User`, at `Kernel`, and at `Hypervisor`, subject to translation.
+Hypervisor-only instructions are `RDSYS`, `WRSYS`, `ENTERG`, `RETX`, `INVTC`, `EI`, `DI`, `IRET`, `HVCALL` and `HALT`. Every remaining instruction in §3 runs at `User`, at `Kernel`, and at `Hypervisor`, subject to translation.
 
 Privilege is checked before a privileged instruction's operand values are validated. At `Kernel`, a hypervisor-only instruction does not execute. At `User`, a hypervisor-only instruction does not execute. The C# core takes a full exit with reason `PrivilegeViolation` (host-architecture decisions 4, 12 and 13, and §4). The exit saves the partition identity, the execution mode, the running privilege level, the guest register file, the faulting program counter, the attempted operation, the guest cycle stamp, and the interrupt-mask state. The firmware records the violation and reports it with service 11 `ReportNotice`. When the partition policy treats a privilege violation as recoverable, the firmware writes the following `PC` with service 10 `WriteGuestState` and resumes with `RETX`, with a guest-visible fault. When the partition policy treats a privilege violation as fatal, the firmware leaves the partition `Stopped` and returns with `IRET`.
 
@@ -453,9 +455,9 @@ Firmware execution stays at `Hypervisor`. Only firmware at `Hypervisor` enters t
 
 For a D64 guest at `Kernel` and at `User`, an invalid opcode, a reserved opcode, and an odd `PC` do not execute. The C# core saves the guest state and the faulting `PC` into that partition's exit frame, restores firmware state with `MODE` = 0 at `Hypervisor`, and enters firmware through the Exit vector. The exit reason is `PartitionFault`. Firmware marks only that partition `Faulted` and does not resume it. Host-architecture §4 describes `PartitionFault` as a run-loop failure and as a device failure. This spec uses that existing reason for a D64 guest invalid instruction so that no ninth exit reason is added.
 
-D32 `Kernel` execution of firmware `HCALL` exits with `PrivilegeViolation`. D32 `User` execution of firmware `HCALL` exits with `PrivilegeViolation`. The D32 guest-facing host-call instruction belongs to #1163. That instruction preserves the policy in host-architecture §1: a D32 `User` call is a privilege violation; a permitted D32 `Kernel` call uses the C# fast path unless policy requires an exit. That instruction maps to services 1–9. A D32 guest never uses the host `VBAR`.
+D32 `Kernel` execution of firmware `HVCALL` exits with `PrivilegeViolation`. D32 `User` execution of firmware `HVCALL` exits with `PrivilegeViolation`. The D32 guest-facing host-call instruction belongs to #1163. That instruction preserves the policy in host-architecture §1: a D32 `User` call is a privilege violation; a permitted D32 `Kernel` call uses the C# fast path unless policy requires an exit. That instruction maps to services 1–9. A D32 guest never uses the host `VBAR`.
 
-Guest `$42 $42` `H.CALL` from a 65C02 guest stays on the C# fast path when the profile enables the gateway, unless trap policy marks that selector as a full exit. Guest `$42 $42` `H.CALL` from a 65816 guest stays on the C# fast path when the profile enables the gateway, unless trap policy marks that selector as a full exit. Guest `$42 $42` `H.CALL` from a WDC 65832 guest stays on that same 65xx gateway path.
+Guest `$42 $42` `VMCALL` from a 65C02 guest stays on the C# fast path when the profile enables the gateway, unless trap policy marks that selector as a full exit. Guest `$42 $42` `VMCALL` from a 65816 guest stays on the C# fast path when the profile enables the gateway, unless trap policy marks that selector as a full exit. Guest `$42 $42` `VMCALL` from a WDC 65832 guest stays on that same 65xx gateway path.
 
 ### Decisions
 
@@ -463,7 +465,7 @@ Guest `$42 $42` `H.CALL` from a 65C02 guest stays on the C# fast path when the p
 - At `Kernel` each of those instructions exits with `PrivilegeViolation` and the saved state listed above. At `User` each of those instructions exits with `PrivilegeViolation` and the saved state listed above.
 - Firmware faults use the firmware Fault vector. Partition privilege failures use exit reason `PrivilegeViolation` and `ReportNotice`.
 - A D64 guest invalid instruction exits with `PartitionFault`, marks that partition `Faulted`, and does not resume it.
-- D32 guest-facing host calls belong to #1163. Firmware `HCALL` at D32 `Kernel` and at D32 `User` exits with `PrivilegeViolation`.
+- D32 guest-facing host calls belong to #1163. Firmware `HVCALL` at D32 `Kernel` and at D32 `User` exits with `PrivilegeViolation`.
 
 ## 5. Cycle rules
 
@@ -476,7 +478,7 @@ Firmware instruction costs are counted in root ticks on the root timebase. One n
 | Unaligned extra | 1 when the access address is not aligned to the access width. For an 8-byte stack access, 1 when `R15` is not aligned to 8 bytes. |
 | Form 3 | 1 base root tick more than the form-1 version of the same instruction |
 | `taken` | 1 when a conditional branch is taken, and 1 for every `B` |
-| Host service | 0 extra firmware cycles. `HCALL` costs 8. The service runs synchronously inside that instruction. |
+| Host service | 0 extra firmware cycles. `HVCALL` costs 8. The service runs synchronously inside that instruction. |
 
 `CALL`, `RET`, `PUSH`, `POP`, `IRET` and `RETX` add `mem` once per 8-byte stack access, plus the unaligned extra for that access when `R15` is not aligned to 8 bytes. A memory-indirect `JMP` or `CALL` adds `mem` for the pointer read on top of the direct cost.
 
@@ -556,7 +558,7 @@ Mnemonics are the §3 names, case-insensitive. Operands are comma-separated.
 | Block move | `[Rd], [Rs], Rc` | `MOVE [R4], [R5], R6` |
 | Block fill | `[Rd], Rs, Rc` | `FILL [R4], R5, R6` |
 
-`HCALL`, `RET`, `RETX`, `EI`, `DI`, `IRET`, `HALT`, `NOP` take no operands.
+`HVCALL`, `RET`, `RETX`, `EI`, `DI`, `IRET`, `HALT`, `NOP` take no operands.
 
 The assembler and this spec accept these fixed aliases. An alias is a name only. It has no width and no behavior of its own. Any register can be a base or an index. D64 and D32 both accept the aliases. The disassembler prints `R0`–`R14` and `SP`.
 
@@ -611,7 +613,7 @@ Existing stories, in dependency order:
 Extra stories, sized M, in dependency order. This task does not file them.
 
 4. **M.** D64 indexed addressing, LEA, indirect jumps, MOVE/FILL. Implements form 3, `LEA`, memory-indirect `JMP` and `CALL`, absolute branches, `MOVE`, and `FILL`. Depends on #1170.
-5. **M.** Implement the firmware `HCALL` dispatcher and hypervisor services 10–12, including `ReportReady`, `ReadEvent`, `QueryCatalog`, `SetGrants`, `SetSignal`, `ReportNotice`, `Fault`, `PowerOn`, `PowerOff`, `ShutDown`, `Resume`, `ReportTimerNotice`, `ReportHostFailure`, partition-memory copy, guest-state records and exit-frame reads. Depends on #1170. Blocks #1171, because boot reports ready through `HCALL`.
+5. **M.** Implement the firmware `HVCALL` dispatcher and hypervisor services 10–12, including `ReportReady`, `ReadEvent`, `QueryCatalog`, `SetGrants`, `SetSignal`, `ReportNotice`, `Fault`, `PowerOn`, `PowerOff`, `ShutDown`, `Resume`, `ReportTimerNotice`, `ReportHostFailure`, partition-memory copy, guest-state records and exit-frame reads. Depends on #1170. Blocks #1171, because boot reports ready through `HVCALL`.
 6. **M.** Implement firmware vector entry, `IRET`, `RETX` frame pop, `HALT` wake through the Timer and HostService vectors, nested event-context save and restore, and `EI`/`DI`. Depends on #1170. Blocks #1171.
 
 #1172 remains the Milestone 1C story that runs Pocket2e as a 65C02 partition. `ENTERG` and `RETX` land in #1170 as instruction handlers and are exercised by #1172. #1172 also carries D64 guest `PartitionFault` exits for invalid guest instructions.

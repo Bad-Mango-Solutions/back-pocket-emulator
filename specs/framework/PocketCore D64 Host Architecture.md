@@ -74,7 +74,7 @@ The following eighteen decisions are restated unchanged. This spec applies them.
 13. **D32 privilege inside a partition (Josh, Dec 30, 2026, 8:39 PM).** A D32 partition runs at User and Kernel privilege only. There is no Hypervisor privilege inside a partition: any hypervisor-level operation a D32 guest attempts traps to the D64 firmware, consistent with decision 12.
 14. **First firmware build (Josh, Dec 30, 2026, 8:39 PM).** The first firmware is built with a minimal assembler for the firmware's instruction subset. That assembler is grown into the full assembler and linker (#439) later.
 15. **Milestone 1 firmware memory (Josh, Dec 30, 2026, 8:39 PM).** The Milestone 1 firmware uses a small dedicated memory region, so the sparse radix map for 32-bit and 64-bit spaces can follow Milestone 1.
-16. **ROM traps and host calls (Josh, Dec 30, 2026, 8:45 PM).** The firmware owns trap policy and C# carries traps out. The firmware decides which ROM traps and host calls each partition gets; the C# runtime executes them on the guest's fast path as today (the `TrapRegistry` handlers, #869 `H.CALL`, #1159 services). Only privileged events take a full exit to the firmware (decision 4). This keeps Pocket2e and its traps, such as the ProDOS block-read trap, unchanged for Milestone 1.
+16. **ROM traps and host calls (Josh, Dec 30, 2026, 8:45 PM).** The firmware owns trap policy and C# carries traps out. The firmware decides which ROM traps and host calls each partition gets; the C# runtime executes them on the guest's fast path as today (the `TrapRegistry` handlers, #869 `VMCALL`, #1159 services). Only privileged events take a full exit to the firmware (decision 4). This keeps Pocket2e and its traps, such as the ProDOS block-read trap, unchanged for Milestone 1.
 17. **Partition threading (Josh, Dec 30, 2026, 8:45 PM).** One host thread per running partition, as today. When a partition exits to the firmware, the firmware code runs on that same thread, as a real hypervisor runs on the core that trapped; shared hypervisor state is guarded by a lock. One additional host thread runs the firmware's own timers on the root timebase, and partitions synchronize to it in small time quanta.
 18. **Page tables in hypervisor memory (Josh, Dec 30, 2026, 8:45 PM).** The architectural D64 page tables live in a reserved, firmware-owned region inside the hypervisor's own memory allotment (for example, an 8 GB hypervisor keeps its whole 64-bit translation tree inside that 8 GB), invisible to partitions, so translation can never exceed its budget. The emulator's fast lookup structure (`PageEntry`, which holds references to C# device objects) cannot live in guest memory; it is a bounded cache derived from the architectural tables, like a TLB, invalidated when the firmware changes a mapping. Large memory allotments are reserved lazily on the host so only touched pages consume real RAM.
 
@@ -110,7 +110,7 @@ When a partition attempts one of those operations, the C# core takes a full exit
 
 The firmware records the violation on the partition, reports it to the host as a partition notice that names the partition, the reason and the saved program counter, and then either resumes the guest at the instruction after the faulting operation with a guest-visible fault, or leaves the partition `Stopped` when the partition's policy says a privilege violation is fatal. The firmware does not crash the host. A repeated fatal violation that the firmware cannot report is a partition fault and follows section 16.
 
-`H.CALL` from a D32 `User` context is a privilege violation under the #869 ring rule. `H.CALL` from a D32 `Kernel` context, and `H.CALL` from a 65C02 or 65816 guest when the profile enables the gateway, stay on the C# fast path (decision 16) unless the firmware's trap policy marks that selector as a full exit.
+`VMCALL` from a D32 `User` context is a privilege violation under the #869 ring rule. `VMCALL` from a D32 `Kernel` context, and `VMCALL` from a 65C02 or 65816 guest when the profile enables the gateway, stay on the C# fast path (decision 16) unless the firmware's trap policy marks that selector as a full exit.
 
 ### Decisions
 
@@ -250,7 +250,7 @@ Only privileged events take a full exit to the firmware (decision 4, decision 16
 | `DebugBreak` | A debugger stop that the firmware must observe. |
 | `HostRequest` | Create, start, pause, reset, stop or destroy, delivered at an instruction boundary. |
 
-I/O, soft switches, ordinary ROM traps, `H.CALL` and #1159 services do not exit when the firmware policy leaves them on the C# fast path. Milestone 1 Pocket2e uses that default, so its I/O page, soft switches, disk controller, serial and ProDOS block-read trap stay on the current C# path.
+I/O, soft switches, ordinary ROM traps, `VMCALL` and #1159 services do not exit when the firmware policy leaves them on the C# fast path. Milestone 1 Pocket2e uses that default, so its I/O page, soft switches, disk controller, serial and ProDOS block-read trap stay on the current C# path.
 
 A time quantum is not an exit reason. The C# runtime synchronizes quanta on the partition's own thread, at the existing slice and attention boundary, against the root timebase (section 7). Firmware timers reach a partition as virtual interrupts or signals, not as forced exits.
 
@@ -426,7 +426,7 @@ The hook is the partition's trap and map policy: the firmware names each mapped 
 
 ## 9. Foreign CPUs
 
-Z80, 68000 and other foreign CPUs are host-provided virtual coprocessors (decision 6). They are not guest execution modes of `CpuD64`. A guest drives them through the host-call gateway (#869): `H.CALL` with a selector the firmware policy grants to that partition.
+Z80, 68000 and other foreign CPUs are host-provided virtual coprocessors (decision 6). They are not guest execution modes of `CpuD64`. A guest drives them through the host-call gateway (#869): `VMCALL` with a selector the firmware policy grants to that partition.
 
 The C# runtime executes an allowed foreign-CPU call on the guest fast path when the policy says so, the same way it carries other host calls (decision 16). A call the policy marks as a full exit takes `FirmwareIntercept`. The foreign CPU keeps its own register state inside the partition. It does not become a second hypervisor.
 
@@ -435,7 +435,7 @@ The C# runtime executes an allowed foreign-CPU call on the guest fast path when 
 ### Decisions
 
 - Foreign CPUs are virtual coprocessors, not `CpuD64` guest modes.
-- A guest reaches them only through `H.CALL` selectors the firmware grants.
+- A guest reaches them only through `VMCALL` selectors the firmware grants.
 - Allowed calls stay on the C# fast path unless policy requires a full exit.
 
 ## 10. Host-side C# runtime
@@ -498,7 +498,9 @@ A fault in the firmware itself stops new partition starts, marks the host failed
 
 ### Firmware-to-runtime interface
 
-The firmware requests hardware services and host calls through the `HCALL` instruction. The C# runtime executes those services. Guest ROM traps and guest `H.CALL` stay on the C# fast path unless policy requires an exit (section 15).
+The firmware requests hardware services and host calls through the `HVCALL` instruction. The C# runtime executes those services. Guest ROM traps and guest `VMCALL` stay on the C# fast path unless policy requires an exit (section 15).
+
+HVCALL is the only way out of the hypervisor firmware. Guest VMCALLs reach the C# host only through grants the firmware delegated to the fast path, never on their own authority; an ungranted VMCALL is refused, and policy can require a full exit to the firmware instead.
 
 The firmware creates a partition by writing a table entry and asking the runtime to build the machine. It enters a partition by writing guest state and returning to the C# guest state. It handles an exit by reading the exit frame. It stops a partition by asking the runtime to stop that partition's thread.
 
@@ -589,13 +591,13 @@ D32 guest partitions come after Milestone 1. The 65816 and Bernie-compatible WDC
 
 The firmware reaches the C# device models that implement I/O pages, soft switches, disk controllers and serial through the host-service interface in section 11. Those models stay C# objects on the partition. The firmware does not reimplement them.
 
-Decision 16 applies. The firmware sets each partition's trap and host-call policy when it creates the partition and may change that policy at an exit. The policy names, for each trap address, `H.CALL` selector and #1159 service, whether the C# runtime executes it on the fast path or takes a full exit.
+Decision 16 applies. The firmware sets each partition's trap and host-call policy when it creates the partition and may change that policy at an exit. The policy names, for each trap address, `VMCALL` selector and #1159 service, whether the C# runtime executes it on the fast path or takes a full exit.
 
 The C# runtime enforces that policy on the fast path:
 
 - `Cpu65C02` (and the 65C02 state of `CpuD64`) checks `MayHaveTrapAt` before opcode fetch and runs `TrapRegistry` call traps, as today;
 - `MainBus` dispatches `TrapOperation.Read` and `TrapOperation.Write` on data reads and writes, as today;
-- `H.CALL` (#869) runs in the `$42` path when the profile enables the gateway;
+- `VMCALL` (#869) runs in the `$42` path when the profile enables the gateway;
 - #1159 services, when those services exist, run as C# interceptions under the same policy.
 
 A full exit is taken only for a privileged event: the reasons in section 4. Milestone 1 Pocket2e keeps its current traps, including the ProDOS block-read trap, on the C# fast path. The hot path stays the current `Cpu65C02` path (decision 5). Only privileged events exit to the hypervisor (decision 4).

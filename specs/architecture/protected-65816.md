@@ -382,7 +382,7 @@ clear.
 | `SEI`/`CLI`/`REP`/`SEP`/`PLP`/`RTI` that changes I | fault | Trap on change, never silently mask |
 | `RTI` that preserves I | allowed | Other flags, including M and X, are restored |
 | `STP`, `WAI` | fault | **Decision 6:** the kernel emulates WAI/yield if desired |
-| `H.CALL` (`$42 $42 xx`) | fault | Kernel-only whenever a ring exists |
+| `VMCALL` (`$42 $42 xx`) | fault | Kernel-only whenever a ring exists |
 | `PROBE` | fault | K-only user-pointer validation |
 | `COP`, `BRK` | allowed | Enter K as syscall or breakpoint |
 | PHP, flag operations not changing I, stock instructions | allowed | Privilege is outside P |
@@ -397,7 +397,7 @@ Fail loudly: a sensitive operation never becomes a silent no-op in U.
 
 `$42` is a profile-enabled prefix, independent of `CP`. With no profile enabled,
 it remains stock WDM/NOP. `$43` remains `EOR d,S` and `$44` remains `MVP`.
-`$42 $42 <selector>` is H.CALL and therefore has no opcode bank beneath it;
+`$42 $42 <selector>` is VMCALL and therefore has no opcode bank beneath it;
 `Bank4242` is not part of the architecture.
 
 The protected system group is contiguous:
@@ -428,7 +428,7 @@ it. A three-byte protected instruction therefore cannot be issued safely until
 software knows that the profile is present: on a stock CPU its operand would be
 executed as another opcode.
 
-PFEAT avoids this the same way `H.CALL IDENT` (`$42 $42 $EA`) does. It is
+PFEAT avoids this the same way `VMCALL IDENT` (`$42 $42 $EA`) does. It is
 encoded as `$42 $F0 $EA`, with a fixed trailing `$EA`. On a stock 65816 the WDM
 consumes `$42 $F0` and the `$EA` then executes as a one-byte NOP, so the whole
 sequence is harmless. Software detects the profile with:
@@ -440,9 +440,9 @@ BCS protected
 ```
 
 C remains clear on a stock CPU, so the probe fails closed. PFEAT is the
-CPU-level twin of `H.CALL IDENT`, which detects the host. System instructions
+CPU-level twin of `VMCALL IDENT`, which detects the host. System instructions
 that carry a real operand byte (`MRS id`, `MSR id`) are valid only after a
-successful PFEAT check; H.CALL selectors carry the same detect-then-use rule.
+successful PFEAT check; VMCALL selectors carry the same detect-then-use rule.
 
 The disassembler shows assigned names only after the extension has been
 selected; otherwise `$42 $xx` remains WDM plus its signature byte. This
@@ -532,7 +532,7 @@ Each child is intended to remain below size L:
 3. **Protected 65816 profile:** separate table/Step selection, SR, USP/SSP,
    reset, mode-clean trap entry, VBAR, stock frame plus SR word, RTE, and COP
    syscall entry.
-4. **System-group opcodes and tooling:** `$42 $F0`–`$42 $FF`, H.CALL gate,
+4. **System-group opcodes and tooling:** `$42 $F0`–`$42 $FF`, VMCALL gate,
    disassembler and assembler mnemonics, with feature-first operand handling
    tracked under #439.
 5. **Fault and restart tests:** all FSC mappings, first-fault behavior,

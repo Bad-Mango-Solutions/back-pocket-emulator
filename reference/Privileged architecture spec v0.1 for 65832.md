@@ -201,7 +201,7 @@ User code cannot fabricate an `RTE` to gain K. v0.7: executing `RTE` in U is a p
 
 ### Privileged-only operations (must trap in U)
 
-> **v0.7** adds `WAI`, `STP`, `MRS`/`MSR`, `TLBI`, `RTE`, an `XCE` that would change `E`, and `H.CALL` when a ring exists. `RTI`/`PLP`/`REP`/`SEP`/`SEI`/`CLI` trap in U only when they would change `I`.
+> **v0.7** adds `WAI`, `STP`, `MRS`/`MSR`, `TLBI`, `RTE`, an `XCE` that would change `E`, and `VMCALL` when a ring exists. `RTI`/`PLP`/`REP`/`SEP`/`SEI`/`CLI` trap in U only when they would change `I`.
 
 - Modify CR0/PTBR/ASID/VBAR/FAR/FSC
 - Enable/disable interrupts globally (if exposed)
@@ -546,7 +546,7 @@ Must trap in U (v0.7 is the full list for both profiles):
 - `XCE` that would change `E`
 - `SEI`/`CLI`/`REP`/`SEP`/`PLP`/`RTI` only when they would change `I` (other flags, including M and X, may be restored)
 - mode switching (M0/M1/M2); only K changes `E`
-- `H.CALL` when a ring exists
+- `VMCALL` when a ring exists
 - I/O operations (if privileged model exists)
 
 Unprivileged and defined:
@@ -1489,7 +1489,7 @@ You don’t need that now. You just need to not block it.
 
 You can absolutely reserve an H ring now without implementing it. The trick is: **define how it looks in the trap frame and privilege encoding**, but allow implementations to behave as if H == K until you turn it on.
 
-> **v0.7:** the **H ring** is this reserved hypervisor privilege. **`H.CALL`** (`$42 $42 <selector>`) is the host-call instruction, not a hypervisor entry. `H.CALL` is kernel-only whenever a ring exists (protected profile on, or 65832 32-bit mode). #870's older "no rings on a 65816" wording is the stock profile only.
+> **v0.7:** the **H ring** is this reserved hypervisor privilege. **`VMCALL`** (`$42 $42 <selector>`) is the host-call instruction, not a hypervisor entry. `VMCALL` is kernel-only whenever a ring exists (protected profile on, or 65832 32-bit mode). #870's older "no rings on a 65816" wording is the stock profile only.
 
 ## Privilege encoding update
 
@@ -1745,7 +1745,7 @@ In U, with `CR0.UM`=1, the following trap. A sensitive operation is never a sile
 - `WAI` and `STP`
 - `XCE` that would change `E` (a no-op `XCE` is allowed)
 - `SEI`, `CLI`, `REP`, `SEP`, `PLP`, and `RTI` only when they would change `I`. `RTI` may restore the other flags, M and X included.
-- `H.CALL` whenever a ring exists
+- `VMCALL` whenever a ring exists
 
 `COP` and `BRK` are allowed and enter K. Unassigned `$42 xx` is a NOP.
 
@@ -1753,9 +1753,9 @@ In U, with `CR0.UM`=1, the following trap. A sensitive operation is never a sile
 
 M1 system call: `COP imm8`. The immediate is the class (class 0 is core) and the number is in C. M2 keeps `SYS imm8` with the same split and the number in R0. The syscall ABI is the same shape in M1 and M2. #757 (guest ABI spike) specifies a software stack and does not define a syscall convention yet, so this delta does not invent one.
 
-### H ring and `H.CALL`
+### H ring and `VMCALL`
 
-The H ring is the reserved hypervisor privilege (H behaves as K until it exists). `H.CALL` is the host-call instruction `$42 $42 <selector>`. The names share a letter and are not the same mechanism. `H.CALL` is kernel-only whenever a ring exists: the protected profile is on, or the 65832 is in 32-bit mode. On a stock 65816 there is no ring, and #870's profile-flag gate is unchanged.
+The H ring is the reserved hypervisor privilege (H behaves as K until it exists). `VMCALL` is the host-call instruction `$42 $42 <selector>`. The H ring and `VMCALL` are not the same mechanism. `VMCALL` is kernel-only whenever a ring exists: the protected profile is on, or the 65832 is in 32-bit mode. On a stock 65816 there is no ring, and #870's profile-flag gate is unchanged.
 
 ### FSC
 

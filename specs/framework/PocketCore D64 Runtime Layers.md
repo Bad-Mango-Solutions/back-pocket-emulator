@@ -18,7 +18,7 @@ New public types in this spec are proposed. Existing types match current `main`.
 
 - One D64 host per runtime, registered as a DI singleton. Tests create isolated hosts in their own containers (decision 12). `bpui`, `bpui --headless` and the future `emuhost` (#736) compose the same runtime. `bpui` and `bpui --headless` run it in their own process.
 - Firmware boots in D64 mode (decision 10). Partitions are built through `MachineFactory`.
-- Hypervisor firmware is never trapped. It reaches the C# host only through `HCALL`, with the service in `R0` and the operation in `R1` (instruction set §3.1). Services 1–9 are the catalog. Services 10–12 are firmware-only. The firmware owns each partition's trap policy. Trap checks can be removed per partition (#1197).
+- Hypervisor firmware is never trapped. It reaches the C# host only through `HVCALL`, with the service in `R0` and the operation in `R1` (instruction set §3.1). Services 1–9 are the catalog. Services 10–12 are firmware-only. The firmware owns each partition's trap policy. Trap checks can be removed per partition (#1197).
 - The CPU and bus hot paths gain no new virtual calls and no allocations. This spec does not design simulated guest caches.
 - `HostApi.Version` stays 1. Adding optional fields and default members stays inside version 1.
 
@@ -691,7 +691,7 @@ This section names the members other designs use. It does not design their inter
 
 ### #1165 firmware design
 
-The runtime asks the D64 host to create, start, pause, resume, reset, stop and destroy partitions. Those requests become firmware `HostRequest` exits and service 11 operations `Create`, `Start`, `Pause`, `Reset`, `Stop` and `Destroy`. Resume is `Start` of a paused partition after the firmware writes guest state. The firmware reaches C# through `HCALL`. Callbacks into the runtime are ready (`ReportReady`), notice (`ReportNotice`) and fault (partition `Faulted` or host failed). This spec does not depend on firmware byte layouts that #1165 defines.
+The runtime asks the D64 host to create, start, pause, resume, reset, stop and destroy partitions. Those requests become firmware `HostRequest` exits and service 11 operations `Create`, `Start`, `Pause`, `Reset`, `Stop` and `Destroy`. Resume is `Start` of a paused partition after the firmware writes guest state. The firmware reaches C# through `HVCALL`. Callbacks into the runtime are ready (`ReportReady`), notice (`ReportNotice`) and fault (partition `Faulted` or host failed). This spec does not depend on firmware byte layouts that #1165 defines.
 
 Members used: `IHostControl.CreateInstance`, `PowerOnAsync`, `PauseAsync`, `ResumeAsync`, `ResetAsync`, `StopAsync`, `RemoveInstance`; `IHostRuntime.GetHostSnapshot`; `OnFirmwareNotice`; `OnPartitionFaulted`; `OnHostStateChanged`.
 

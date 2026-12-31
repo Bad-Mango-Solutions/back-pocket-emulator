@@ -324,7 +324,7 @@ public struct BootHandoff
 
 - [ ] Opt-in protected profile: SR, USP/SSP, CR0 (PG, UM, NXE, reserved PAN), VBAR, COP, RTE
 - [ ] `$42` decodes when the profile enables it, regardless of CP; otherwise it is WDM. `$43` stays `EOR d,S` and `$44` stays `MVP`
-- [ ] `$42 $42` is H.CALL. `$42 $F0`–`$42 $FF` is the system group, including PFEAT `$42 $F0 $EA`
+- [ ] `$42 $42` is VMCALL. `$42 $F0`–`$42 $FF` is the system group, including PFEAT `$42 $F0 $EA`
 - [ ] MMU translation stage, 4 KB two-level PTE, numbered FSC, and the K/U view swap
 
 ### Phase 6: 65832 Fantasy CPU
