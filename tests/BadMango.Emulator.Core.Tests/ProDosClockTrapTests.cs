@@ -499,7 +499,7 @@ public class ProDosClockTrapTests
         using JsonDocument cardConfig = JsonDocument.Parse("""{"timeSource":"frozen","frozenTime":"1986-06-15T10:30:00"}""");
         using IMachine machine = new MachineBuilder()
             .RegisterCompositeIOHandler()
-            .RegisterStandardDeviceFactories()
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry())
             .AddComponent(clock)
             .AddDevice(clock)
             .FromProfile(Profile(

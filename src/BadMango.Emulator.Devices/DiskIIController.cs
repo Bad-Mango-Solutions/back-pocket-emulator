@@ -65,9 +65,10 @@ using Serilog.Events;
 /// <c>disk-ii-compatible</c> slot card factory. Although the constructor has no
 /// parameterless overload (it requires an injected <see cref="ILogger"/> plus optional
 /// boot ROM and settle-cycle parameters that all carry default values), the registry
-/// resolves the logger via <see cref="DeviceFactoryRegistry.LoggerFactory"/> at
-/// invocation time and supplies defaults for the rest, so the controller is
-/// available out-of-the-box from any auto-discovery call site.
+/// resolves the logger via the <see cref="DeviceFactoryRegistry.LoggerFactory"/>
+/// supplied to the registry constructor at invocation time and supplies defaults
+/// for the rest, so the controller is available out-of-the-box from any
+/// auto-discovery call site.
 /// </para>
 /// </remarks>
 [DeviceType("disk-ii-compatible")]

@@ -210,7 +210,7 @@ public class MachineFactoryTests
     }
 
     /// <summary>
-    /// Verifies that <see cref="MachineFactory.CreateMachine"/> also wires the trap registry.
+    /// Verifies that <see cref="MachineFactory.CreateMachine(MachineProfile, ProfilePathResolver?)"/> also wires the trap registry.
     /// </summary>
     [Test]
     public void CreateMachine_65C02_CpuHasFunctionalTrapRegistry()

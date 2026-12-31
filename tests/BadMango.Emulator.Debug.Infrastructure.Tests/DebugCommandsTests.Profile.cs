@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Tests;
 
+using BadMango.Emulator.Devices;
+
 /// <content>
 /// Unit tests for <see cref="ProfileCommand"/>.
 /// </content>
@@ -15,7 +17,7 @@ public partial class DebugCommandsTests
     [Test]
     public void ProfileCommand_HasCorrectName()
     {
-        var command = new ProfileCommand();
+        var command = new ProfileCommand(null, new DeviceFactoryRegistry());
         Assert.That(command.Name, Is.EqualTo("profile"));
     }
 
@@ -25,7 +27,7 @@ public partial class DebugCommandsTests
     [Test]
     public void ProfileCommand_DisplaysProfileInfo()
     {
-        var command = new ProfileCommand();
+        var command = new ProfileCommand(null, new DeviceFactoryRegistry());
         var result = command.Execute(debugContext, []);
 
         Assert.Multiple(() =>
@@ -41,7 +43,7 @@ public partial class DebugCommandsTests
     [Test]
     public void ProfileCommand_List_ShowsAvailableProfiles()
     {
-        var command = new ProfileCommand();
+        var command = new ProfileCommand(null, new DeviceFactoryRegistry());
         var result = command.Execute(debugContext, ["list"]);
 
         Assert.Multiple(() =>
@@ -57,7 +59,7 @@ public partial class DebugCommandsTests
     [Test]
     public void ProfileCommand_Load_MissingName_ReturnsError()
     {
-        var command = new ProfileCommand();
+        var command = new ProfileCommand(null, new DeviceFactoryRegistry());
         var result = command.Execute(debugContext, ["load"]);
 
         Assert.Multiple(() =>
@@ -73,7 +75,7 @@ public partial class DebugCommandsTests
     [Test]
     public void ProfileCommand_Save_MissingName_ReturnsError()
     {
-        var command = new ProfileCommand();
+        var command = new ProfileCommand(null, new DeviceFactoryRegistry());
         var result = command.Execute(debugContext, ["save"]);
 
         Assert.Multiple(() =>
@@ -89,7 +91,7 @@ public partial class DebugCommandsTests
     [Test]
     public void ProfileCommand_Default_ShowsCurrentDefault()
     {
-        var command = new ProfileCommand();
+        var command = new ProfileCommand(null, new DeviceFactoryRegistry());
         var result = command.Execute(debugContext, ["default"]);
 
         Assert.Multiple(() =>
@@ -105,7 +107,7 @@ public partial class DebugCommandsTests
     [Test]
     public void ProfileCommand_HasCorrectSynopsis()
     {
-        var command = new ProfileCommand();
+        var command = new ProfileCommand(null, new DeviceFactoryRegistry());
         Assert.That(command.Synopsis, Does.Contain("list"));
         Assert.That(command.Synopsis, Does.Contain("load"));
         Assert.That(command.Synopsis, Does.Contain("save"));
@@ -119,7 +121,7 @@ public partial class DebugCommandsTests
     [Test]
     public void ProfileCommand_InitRoms_MissingName_ReturnsError()
     {
-        var command = new ProfileCommand();
+        var command = new ProfileCommand(null, new DeviceFactoryRegistry());
         var result = command.Execute(this.debugContext, ["initroms"]);
 
         Assert.That(result.Success, Is.False);
@@ -132,7 +134,7 @@ public partial class DebugCommandsTests
     [Test]
     public void ProfileCommand_InitRoms_InvalidProfile_ReturnsError()
     {
-        var command = new ProfileCommand();
+        var command = new ProfileCommand(null, new DeviceFactoryRegistry());
         var result = command.Execute(this.debugContext, ["initroms", "nonexistent-profile"]);
 
         Assert.That(result.Success, Is.False);

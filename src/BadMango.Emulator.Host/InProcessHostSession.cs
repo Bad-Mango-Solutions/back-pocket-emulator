@@ -46,6 +46,7 @@ public sealed partial class InProcessHostSession : IHostSession, IHostControl
     private readonly Lock operationLock = new();
     private readonly MachineProfileSerializer serializer = new();
     private readonly string libraryRoot;
+    private readonly DeviceFactoryRegistry deviceRegistry;
     private readonly List<MachineHandle> machines = [];
     private readonly Dictionary<string, MachineHandle> machinesById = [];
     private readonly Dictionary<string, HostProfileDocument> profiles = [];
@@ -69,9 +70,13 @@ public sealed partial class InProcessHostSession : IHostSession, IHostControl
     /// Initializes a new instance of the <see cref="InProcessHostSession"/> class.
     /// </summary>
     /// <param name="libraryRoot">The library root for <c>library://</c> paths.</param>
-    internal InProcessHostSession(string libraryRoot)
+    /// <param name="registry">The device factory registry used to build machines.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="registry"/> is null.</exception>
+    internal InProcessHostSession(string libraryRoot, DeviceFactoryRegistry registry)
     {
+        ArgumentNullException.ThrowIfNull(registry);
         this.libraryRoot = libraryRoot;
+        this.deviceRegistry = registry;
         presentation = new("#810");
         input = new("#809");
         debugger = new("#813");
@@ -197,7 +202,7 @@ public sealed partial class InProcessHostSession : IHostSession, IHostControl
 
         MachineProfile profile = serializer.Deserialize(profileDocument.Json);
         ProfilePathResolver resolver = new(libraryRoot);
-        (IMachine machine, _, MachineInfo info) = MachineFactory.CreateDebugSystem(profile, resolver);
+        (IMachine machine, _, MachineInfo info) = MachineFactory.CreateDebugSystem(profile, resolver, this.deviceRegistry);
         machine.ClockSpeedHz = EffectiveClock(spec.NominalClockHz, HostThrottle.Normal);
 
         MachineId machineId;
@@ -1070,7 +1075,7 @@ public sealed partial class InProcessHostSession : IHostSession, IHostControl
             }
 
             MachineProfile profile = serializer.Deserialize(merged);
-            (IMachine machine, _, MachineInfo info) = MachineFactory.CreateDebugSystem(profile, new ProfilePathResolver(libraryRoot));
+            (IMachine machine, _, MachineInfo info) = MachineFactory.CreateDebugSystem(profile, new ProfilePathResolver(libraryRoot), this.deviceRegistry);
             ReplaceBlocked?.Set();
             BlockDuringReplace?.Wait();
             lock (tableLock)

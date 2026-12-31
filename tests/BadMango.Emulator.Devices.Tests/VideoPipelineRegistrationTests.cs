@@ -60,8 +60,8 @@ public sealed class VideoPipelineRegistrationTests
     }
 
     /// <summary>
-    /// <see cref="MachineFactory.CreateDebugSystem"/> registers the same composite output as
-    /// <see cref="MachineFactory.CreateMachine"/>.
+    /// <see cref="MachineFactory.CreateDebugSystem(MachineProfile, ProfilePathResolver?)"/> registers the same composite output as
+    /// <see cref="MachineFactory.CreateMachine(MachineProfile, ProfilePathResolver?)"/>.
     /// </summary>
     [Test]
     public void CreateDebugSystem_Pocket2eA2_ExposesCompositeOutput()

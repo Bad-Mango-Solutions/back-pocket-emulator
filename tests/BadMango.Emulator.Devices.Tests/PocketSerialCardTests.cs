@@ -31,7 +31,7 @@ public sealed class PocketSerialCardTests
     [Test]
     public void DeviceType_IsPocketSerial_NotSuperSerial()
     {
-        DeviceFactoryRegistry.EnsureInitialized();
+        var registry = new DeviceFactoryRegistry();
         var attribute = typeof(PocketSerialCard).GetCustomAttributes(typeof(DeviceTypeAttribute), false)
             .OfType<DeviceTypeAttribute>()
             .Single();
@@ -39,8 +39,8 @@ public sealed class PocketSerialCardTests
         Assert.Multiple(() =>
         {
             Assert.That(attribute.DeviceTypeId, Is.EqualTo("pocketserial"));
-            Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.ContainKey("pocketserial"));
-            Assert.That(DeviceFactoryRegistry.SlotCardFactories, Does.Not.ContainKey("superserial"));
+            Assert.That(registry.SlotCardFactories, Does.ContainKey("pocketserial"));
+            Assert.That(registry.SlotCardFactories, Does.Not.ContainKey("superserial"));
         });
     }
 
@@ -89,7 +89,7 @@ public sealed class PocketSerialCardTests
         using IMachine machine = new MachineBuilder()
             .WithCpuFactory(_ => cpu.Object)
             .AddComponent(slotManager)
-            .RegisterStandardDeviceFactories()
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry())
             .FromProfile(profile)
             .Build();
 

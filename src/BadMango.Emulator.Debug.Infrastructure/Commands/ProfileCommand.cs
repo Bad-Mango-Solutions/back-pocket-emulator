@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Interfaces;
+using BadMango.Emulator.Devices;
 
 /// <summary>
 /// Shows and manages machine profiles.
@@ -37,22 +38,18 @@ public sealed class ProfileCommand : CommandHandlerBase, ICommandHelp
     private readonly MachineProfileSerializer serializer;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="ProfileCommand"/> class.
-    /// </summary>
-    public ProfileCommand()
-        : this(null)
-    {
-    }
-
-    /// <summary>
     /// Initializes a new instance of the <see cref="ProfileCommand"/> class
     /// with a profile loader.
     /// </summary>
-    /// <param name="profileLoader">The machine profile loader, or null to use the default.</param>
-    public ProfileCommand(IMachineProfileLoader? profileLoader)
+    /// <param name="loader">The machine profile loader, or null to use the default.</param>
+    /// <param name="registry">The device factory registry used to rebuild the machine.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="registry"/> is null.</exception>
+    public ProfileCommand(IMachineProfileLoader? loader, DeviceFactoryRegistry registry)
         : base("profile", "Show and manage machine profiles")
     {
-        this.profileLoader = profileLoader ?? new MachineProfileLoader();
+        ArgumentNullException.ThrowIfNull(registry);
+        this.profileLoader = loader ?? new MachineProfileLoader();
+        this.Registry = registry;
         this.serializer = new();
     }
 
@@ -103,6 +100,8 @@ public sealed class ProfileCommand : CommandHandlerBase, ICommandHelp
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SeeAlso { get; } = ["devicemap", "regions", "pages", "reset"];
+
+    private DeviceFactoryRegistry Registry { get; }
 
     /// <inheritdoc/>
     public override CommandResult Execute(ICommandContext context, string[] args)
@@ -435,7 +434,7 @@ public sealed class ProfileCommand : CommandHandlerBase, ICommandHelp
 
             // Create new machine with all debug components from profile
             (IMachine machine, IDisassembler disassembler, MachineInfo info) =
-                MachineFactory.CreateDebugSystem(profile, pathResolver);
+                MachineFactory.CreateDebugSystem(profile, pathResolver, this.Registry);
 
             // Dispose the previous machine so its video hub and outputs go away with it.
             IMachine? previousMachine = mutableContext.Machine;

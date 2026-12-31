@@ -40,6 +40,28 @@ public static class MachineFactory
     }
 
     /// <summary>
+    /// Creates a complete debug system from a machine profile using the supplied device registry.
+    /// </summary>
+    /// <param name="profile">The machine profile to instantiate.</param>
+    /// <param name="pathResolver">Optional path resolver for loading ROM files. If null, a default resolver is used.</param>
+    /// <param name="registry">The device factory registry used to build the machine.</param>
+    /// <returns>A tuple containing the CPU, memory bus, disassembler, and machine info.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="profile"/> or <paramref name="registry"/> is null.</exception>
+    /// <exception cref="NotSupportedException">Thrown when the CPU type is not supported.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the memory configuration is invalid.</exception>
+    public static (ICpu Cpu, IMemoryBus Bus, IDisassembler Disassembler, MachineInfo Info) CreateSystem(
+        MachineProfile profile,
+        ProfilePathResolver? pathResolver,
+        DeviceFactoryRegistry registry)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(registry);
+
+        var (machine, disassembler, info) = CreateDebugSystem(profile, pathResolver, registry);
+        return (machine.Cpu, machine.Bus, disassembler, info);
+    }
+
+    /// <summary>
     /// Creates a complete debug system from a machine profile, including the full machine instance.
     /// </summary>
     /// <param name="profile">The machine profile to instantiate.</param>
@@ -51,39 +73,29 @@ public static class MachineFactory
         MachineProfile profile,
         ProfilePathResolver? pathResolver = null)
     {
+        return CreateDebugSystem(profile, pathResolver, new DeviceFactoryRegistry());
+    }
+
+    /// <summary>
+    /// Creates a complete debug system from a machine profile, including the full machine instance,
+    /// using the supplied device registry.
+    /// </summary>
+    /// <param name="profile">The machine profile to instantiate.</param>
+    /// <param name="pathResolver">Optional path resolver for loading ROM files. If null, a default resolver is used.</param>
+    /// <param name="registry">The device factory registry used to build the machine.</param>
+    /// <returns>A tuple containing the machine, disassembler, and machine info.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="profile"/> or <paramref name="registry"/> is null.</exception>
+    /// <exception cref="NotSupportedException">Thrown when the CPU type is not supported.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the memory configuration is invalid.</exception>
+    public static (IMachine Machine, IDisassembler Disassembler, MachineInfo Info) CreateDebugSystem(
+        MachineProfile profile,
+        ProfilePathResolver? pathResolver,
+        DeviceFactoryRegistry registry)
+    {
         ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(registry);
 
-        pathResolver ??= new(null);
-
-        // Build the machine using FromProfile as the primary configuration source
-        var builder = new MachineBuilder();
-
-        // Register composite handler factories for handlers used by the profile.
-        // These only register factories - they don't create components or memory layouts.
-        // The actual components are created on-demand when FromProfile processes the regions.
-        if (RequiresCompositeIOHandler(profile))
-        {
-            builder.RegisterCompositeIOHandler();
-        }
-
-        // Register standard motherboard device factories for profile-based device loading.
-        // This enables profiles to declare devices like speaker, keyboard, video, etc.
-        builder.RegisterStandardDeviceFactories();
-
-        builder
-            .FromProfile(profile, pathResolver)
-            .WithCpuFactory(CreateCpuFactory(profile.Cpu))
-            .WithVideoPipeline(profile);
-        AttachGuestOs(builder, profile);
-        var machine = builder.Build();
-
-        ConfigurePowerOnMemory(machine, profile);
-
-        // Wire the trap registry to the CPU so that traps fire during execution.
-        // The MachineBuilder creates and registers the TrapRegistry as a component;
-        // we assign it to the CPU here since the TrapRegistry property is on the
-        // concrete Cpu65C02 type, not the ICpu interface.
-        WireTrapRegistry(machine);
+        var machine = CreateConfiguredMachine(profile, pathResolver, registry, configurePowerOnMemory: true);
 
         // Create opcode table and disassembler
         var opcodeTable = GetOpcodeTable(profile.Cpu);
@@ -105,8 +117,46 @@ public static class MachineFactory
         MachineProfile profile,
         ProfilePathResolver? pathResolver = null)
     {
-        ArgumentNullException.ThrowIfNull(profile);
+        return CreateMachine(profile, pathResolver, new DeviceFactoryRegistry());
+    }
 
+    /// <summary>
+    /// Creates a complete machine from a profile using MachineBuilder and the supplied device registry.
+    /// </summary>
+    /// <param name="profile">The machine profile to instantiate.</param>
+    /// <param name="pathResolver">Optional path resolver for loading ROM files. If null, a default resolver is used.</param>
+    /// <param name="registry">The device factory registry used to build the machine.</param>
+    /// <returns>A fully assembled and initialized machine.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="profile"/> or <paramref name="registry"/> is null.</exception>
+    /// <exception cref="NotSupportedException">Thrown when the CPU type is not supported.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the memory configuration is invalid.</exception>
+    public static IMachine CreateMachine(
+        MachineProfile profile,
+        ProfilePathResolver? pathResolver,
+        DeviceFactoryRegistry registry)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(registry);
+
+        return CreateConfiguredMachine(profile, pathResolver, registry, configurePowerOnMemory: false);
+    }
+
+    /// <summary>
+    /// Builds a machine from <paramref name="profile"/> using factories copied from <paramref name="registry"/>.
+    /// </summary>
+    /// <param name="profile">The machine profile to instantiate.</param>
+    /// <param name="pathResolver">Optional path resolver for loading ROM files. If null, a default resolver is used.</param>
+    /// <param name="registry">The device factory registry used to build the machine.</param>
+    /// <param name="configurePowerOnMemory">
+    /// When <see langword="true"/>, applies the profile power-on memory pattern before wiring traps.
+    /// </param>
+    /// <returns>A fully assembled and initialized machine.</returns>
+    private static IMachine CreateConfiguredMachine(
+        MachineProfile profile,
+        ProfilePathResolver? pathResolver,
+        DeviceFactoryRegistry registry,
+        bool configurePowerOnMemory)
+    {
         pathResolver ??= new(null);
 
         // Build the machine using FromProfile as the primary configuration source
@@ -122,7 +172,7 @@ public static class MachineFactory
 
         // Register standard motherboard device factories for profile-based device loading.
         // This enables profiles to declare devices like speaker, keyboard, video, etc.
-        builder.RegisterStandardDeviceFactories();
+        builder.RegisterStandardDeviceFactories(registry);
 
         builder
             .FromProfile(profile, pathResolver)
@@ -131,7 +181,15 @@ public static class MachineFactory
         AttachGuestOs(builder, profile);
         var machine = builder.Build();
 
+        if (configurePowerOnMemory)
+        {
+            ConfigurePowerOnMemory(machine, profile);
+        }
+
         // Wire the trap registry to the CPU so that traps fire during execution.
+        // The MachineBuilder creates and registers the TrapRegistry as a component;
+        // we assign it to the CPU here since the TrapRegistry property is on the
+        // concrete Cpu65C02 type, not the ICpu interface.
         WireTrapRegistry(machine);
 
         return machine;

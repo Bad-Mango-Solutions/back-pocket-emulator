@@ -24,7 +24,7 @@ public class MotherboardDeviceFactoryTests
         var builder = new MachineBuilder();
 
         // Act - Register the speaker factory
-        builder.RegisterSpeakerDeviceFactory();
+        builder.RegisterSpeakerDeviceFactory(new DeviceFactoryRegistry());
 
         // Assert - The factory was registered (we verify by building a machine with a profile)
         // Since there's no direct way to query registered factories, we just ensure no exception
@@ -39,27 +39,19 @@ public class MotherboardDeviceFactoryTests
     public void RegisterSpeakerDeviceFactory_PassesConfiguredLogger()
     {
         var requestedTypes = new List<Type>();
-        var previous = DeviceFactoryRegistry.LoggerFactory;
-        DeviceFactoryRegistry.LoggerFactory = t =>
+        var registry = new DeviceFactoryRegistry(t =>
         {
             requestedTypes.Add(t);
             return Generator.Log().Object;
-        };
-        try
-        {
-            var builder = CreateBuilderWithFactoriesAndCpu();
-            builder.FromProfile(CreateProfileWithSpeaker());
-            var machine = builder.Build();
+        });
+        var builder = CreateBuilderWithFactoriesAndCpu(registry);
+        builder.FromProfile(CreateProfileWithSpeaker());
+        var machine = builder.Build();
 
-            var speaker = machine.GetComponent<ISpeakerDevice>();
-            Assert.That(speaker, Is.InstanceOf<SpeakerController>());
-            Assert.That(requestedTypes, Does.Contain(typeof(SpeakerController)));
-            (speaker as IDisposable)?.Dispose();
-        }
-        finally
-        {
-            DeviceFactoryRegistry.LoggerFactory = previous;
-        }
+        var speaker = machine.GetComponent<ISpeakerDevice>();
+        Assert.That(speaker, Is.InstanceOf<SpeakerController>());
+        Assert.That(requestedTypes, Does.Contain(typeof(SpeakerController)));
+        (speaker as IDisposable)?.Dispose();
     }
 
     /// <summary>
@@ -70,7 +62,7 @@ public class MotherboardDeviceFactoryTests
     {
         // Arrange
         var profile = CreateProfileWithSpeaker();
-        var builder = CreateBuilderWithFactoriesAndCpu();
+        var builder = CreateBuilderWithFactoriesAndCpu(new DeviceFactoryRegistry());
 
         // Act
         builder.FromProfile(profile);
@@ -90,7 +82,7 @@ public class MotherboardDeviceFactoryTests
     {
         // Arrange
         var profile = CreateProfileWithDisabledSpeaker();
-        var builder = CreateBuilderWithFactoriesAndCpu();
+        var builder = CreateBuilderWithFactoriesAndCpu(new DeviceFactoryRegistry());
 
         // Act
         builder.FromProfile(profile);
@@ -109,7 +101,7 @@ public class MotherboardDeviceFactoryTests
     {
         // Arrange
         var profile = CreateProfileWithUnknownDevice();
-        var builder = CreateBuilderWithFactoriesAndCpu();
+        var builder = CreateBuilderWithFactoriesAndCpu(new DeviceFactoryRegistry());
 
         // Act & Assert - Should not throw
         Assert.DoesNotThrow(() =>
@@ -127,7 +119,7 @@ public class MotherboardDeviceFactoryTests
     {
         // Arrange
         var profile = CreateProfileWithSpeakerAndIORegion();
-        var builder = CreateBuilderWithFactoriesAndCpu();
+        var builder = CreateBuilderWithFactoriesAndCpu(new DeviceFactoryRegistry());
         builder.RegisterCompositeIOHandler();
 
         // Act
@@ -168,7 +160,7 @@ public class MotherboardDeviceFactoryTests
         var cpuFactory = TestCpuFactory.Create();
 
         // Act - Register all standard factories
-        builder.RegisterStandardDeviceFactories();
+        builder.RegisterStandardDeviceFactories(new DeviceFactoryRegistry());
         builder.WithCpuFactory(cpuFactory);
         builder.FromProfile(profile);
         var machine = builder.Build();
@@ -178,10 +170,10 @@ public class MotherboardDeviceFactoryTests
         Assert.That(speaker, Is.Not.Null);
     }
 
-    private static MachineBuilder CreateBuilderWithFactoriesAndCpu()
+    private static MachineBuilder CreateBuilderWithFactoriesAndCpu(DeviceFactoryRegistry registry)
     {
         var builder = new MachineBuilder();
-        builder.RegisterSpeakerDeviceFactory();
+        builder.RegisterSpeakerDeviceFactory(registry);
         builder.WithCpuFactory(TestCpuFactory.Create());
         return builder;
     }

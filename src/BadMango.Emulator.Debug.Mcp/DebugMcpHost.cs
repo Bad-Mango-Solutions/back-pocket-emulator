@@ -6,7 +6,11 @@ namespace BadMango.Emulator.Debug.Mcp;
 
 using Autofac;
 
+using BadMango.Emulator.Core.Interfaces;
+using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure;
+using BadMango.Emulator.Debug.Infrastructure.Commands;
+using BadMango.Emulator.Devices;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -73,7 +77,14 @@ public static class DebugMcpHost
                 MaxCycles: DebugMcpBudgets.DefaultMaxCycles)).AsSelf().SingleInstance();
             container.RegisterType<SandboxPathGuard>().AsSelf().SingleInstance();
             container.RegisterType<DebugMcpRunTracker>().AsSelf().SingleInstance();
-            container.RegisterType<DebugMcpProfileLoader>().AsSelf().SingleInstance();
+            container.Register(ctx => new DebugMcpProfileLoader(
+                    ctx.Resolve<IDebugContext>(),
+                    ctx.Resolve<IDebugSession>(),
+                    ctx.Resolve<IMachineProfileLoader>(),
+                    ctx.Resolve<SandboxPathGuard>(),
+                    ctx.Resolve<DeviceFactoryRegistry>()))
+                .AsSelf()
+                .SingleInstance();
             container.RegisterModule<DebugConsoleModule>();
             container.RegisterBuildCallback(scope => scope.Resolve<DebugMcpProfileLoader>());
         });

@@ -23,7 +23,7 @@ public class SlotCardFactoryTests
     {
         // Arrange - Create builder and register factory
         var builder = MachineBuilder.Create()
-            .RegisterPocketWatchCardFactory();
+            .RegisterPocketWatchCardFactory(new DeviceFactoryRegistry());
 
         // The factory is registered internally - we can verify by building a profile
         // with a pocketwatch card and checking it's installed
@@ -31,7 +31,7 @@ public class SlotCardFactoryTests
 
         // Build without slot manager to avoid needing full infrastructure
         // Just verify registration doesn't throw
-        Assert.DoesNotThrow(() => builder.RegisterPocketWatchCardFactory());
+        Assert.DoesNotThrow(() => builder.RegisterPocketWatchCardFactory(new DeviceFactoryRegistry()));
     }
 
     /// <summary>
@@ -42,7 +42,7 @@ public class SlotCardFactoryTests
     {
         // Arrange & Act
         var builder = MachineBuilder.Create()
-            .RegisterStandardDeviceFactories();
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry());
 
         // Assert - no exception means factories were registered
         Assert.That(builder, Is.Not.Null);

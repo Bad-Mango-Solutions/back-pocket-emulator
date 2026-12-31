@@ -97,7 +97,7 @@ public sealed class MachineBuilderDrivePortTests
         using IMachine machine = new MachineBuilder()
             .WithCpuFactory(_ => cpu.Object)
             .AddComponent(slotManager)
-            .RegisterStandardDeviceFactories()
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry())
             .FromProfile(profile)
             .Build();
 
@@ -134,7 +134,7 @@ public sealed class MachineBuilderDrivePortTests
         using IMachine machine = new MachineBuilder()
             .WithCpuFactory(_ => cpu.Object)
             .AddComponent(slotManager)
-            .RegisterStandardDeviceFactories()
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry())
             .FromProfile(profile)
             .Build();
 
@@ -188,7 +188,7 @@ public sealed class MachineBuilderDrivePortTests
         IMachine built = new MachineBuilder()
             .WithCpuFactory(_ => cpu.Object)
             .AddComponent(new SlotManager(new IOPageDispatcher()))
-            .RegisterStandardDeviceFactories()
+            .RegisterStandardDeviceFactories(new DeviceFactoryRegistry())
             .FromProfile(profile, pathResolver)
             .Build();
         Assert.That(built.Cpu, Is.Not.Null);
