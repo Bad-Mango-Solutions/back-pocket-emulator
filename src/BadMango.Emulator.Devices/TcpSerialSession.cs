@@ -95,52 +95,70 @@ internal sealed class TcpSerialSession
     public PocketSerialCrFilter CrFilter { get; }
 
     /// <summary>
+    /// Gets or sets the test signal raised when the read loop is about to call <c>PeerClosed</c>.
+    /// </summary>
+    internal ManualResetEventSlim? TestReachedBeforePeerClosed { get; set; }
+
+    /// <summary>
+    /// Gets or sets the test hold released after the reader has reached the <c>PeerClosed</c> seam.
+    /// </summary>
+    internal ManualResetEventSlim? TestHoldBeforePeerClosed { get; set; }
+
+    /// <summary>
     /// Reads the socket until the session ends.
     /// </summary>
     public void ReadLoop()
     {
-        byte[] buffer = new byte[ReadBufferBytes];
-        CancellationToken token = Token;
-        while (!token.IsCancellationRequested)
+        try
         {
-            if (!WaitUntilReadable(token))
+            byte[] buffer = new byte[ReadBufferBytes];
+            CancellationToken token = Token;
+            while (!token.IsCancellationRequested)
             {
-                return;
-            }
+                if (!WaitUntilReadable(token))
+                {
+                    return;
+                }
 
-            if (!manager.IsCurrentSession(this))
-            {
-                return;
-            }
+                if (!manager.IsCurrentSession(this))
+                {
+                    return;
+                }
 
-            int read;
-            try
-            {
-                read = Stream.Read(buffer, 0, buffer.Length);
-            }
-            catch (IOException)
-            {
-                manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
-                return;
-            }
-            catch (ObjectDisposedException)
-            {
-                manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
-                return;
-            }
-            catch (SocketException)
-            {
-                manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
-                return;
-            }
+                int read;
+                try
+                {
+                    read = Stream.Read(buffer, 0, buffer.Length);
+                }
+                catch (IOException)
+                {
+                    manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
+                    return;
+                }
+                catch (SocketException)
+                {
+                    manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-failed");
+                    return;
+                }
 
-            if (read <= 0)
-            {
-                manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "peer-closed");
-                return;
-            }
+                if (read <= 0)
+                {
+                    manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "peer-closed");
+                    return;
+                }
 
-            ProcessInbound(buffer.AsSpan(0, read));
+                ProcessInbound(buffer.AsSpan(0, read));
+            }
+        }
+        catch (Exception)
+        {
+            // A background read fault must close the session instead of tearing down the process.
+            manager.CloseSession(this, manager.SessionInitiatedNotifyDisconnect, "read-loop-fault");
         }
     }
 
@@ -388,6 +406,9 @@ internal sealed class TcpSerialSession
             {
                 return false;
             }
+
+            TestReachedBeforePeerClosed?.Set();
+            TestHoldBeforePeerClosed?.Wait();
 
             if (TcpSerialSessionHelpers.PeerClosed(Client))
             {

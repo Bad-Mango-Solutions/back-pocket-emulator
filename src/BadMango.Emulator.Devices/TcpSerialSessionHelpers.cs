@@ -49,10 +49,12 @@ internal static class TcpSerialSessionHelpers
     /// <returns><see langword="true"/> when the peer is closed.</returns>
     public static bool PeerClosed(TcpClient client)
     {
+        ArgumentNullException.ThrowIfNull(client);
         try
         {
-            Socket socket = client.Client;
-            return socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0;
+            Socket? socket = client.Client;
+            return socket is null
+                || (socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0);
         }
         catch (SocketException)
         {

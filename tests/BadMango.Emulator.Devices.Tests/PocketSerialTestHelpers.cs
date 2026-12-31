@@ -6,6 +6,7 @@ namespace BadMango.Emulator.Devices.Tests;
 
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
@@ -63,6 +64,89 @@ internal static class PocketSerialTestHelpers
     /// <returns>The bus access.</returns>
     public static BusAccess Access(ushort address, AccessIntent intent, AccessFlags flags, ulong cycle)
         => CreateAccess(address, 0, intent, flags, BusAccessMode.Atomic, 1, cycle);
+
+    /// <summary>
+    /// Returns whether the card receive path has no queued, shifting, or holding byte.
+    /// </summary>
+    /// <param name="card">The card to inspect.</param>
+    /// <returns><see langword="true"/> when receive is idle.</returns>
+    public static bool ReceiveIdle(PocketSerialCard card)
+        => card.ReceiveFifoCount == 0
+            && !card.ReceiveShifterBusy
+            && (card.Acia.PeekStatus() & Acia6551.StatusRdrf) == 0;
+
+    /// <summary>
+    /// Returns whether <paramref name="text"/> contains <paramref name="token"/> and its Hayes terminator.
+    /// </summary>
+    /// <param name="text">The guest text received so far.</param>
+    /// <param name="token">The result token to find.</param>
+    /// <param name="numeric">Whether the modem is in numeric result mode.</param>
+    /// <returns><see langword="true"/> when the result line is complete.</returns>
+    public static bool HayesResultComplete(string text, string token, bool numeric)
+    {
+        int index = text.IndexOf(token, StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return false;
+        }
+
+        int cr = text.IndexOf('\r', index + token.Length);
+        if (cr < 0)
+        {
+            return false;
+        }
+
+        return numeric || (cr + 1 < text.Length && text[cr + 1] == '\n');
+    }
+
+    /// <summary>
+    /// Returns the requested Hayes result through its terminator and stores any suffix in <paramref name="pending"/>.
+    /// </summary>
+    /// <param name="text">The guest text received so far.</param>
+    /// <param name="token">The result token.</param>
+    /// <param name="pending">The buffer that keeps unread suffix bytes.</param>
+    /// <returns>The result text through its terminator.</returns>
+    public static string SplitHayesResult(string text, string token, StringBuilder pending)
+    {
+        ArgumentNullException.ThrowIfNull(pending);
+        int end = HayesResultEnd(text, token);
+        pending.Clear();
+        if (end < text.Length)
+        {
+            pending.Append(text[end..]);
+        }
+
+        return text[..end];
+    }
+
+    /// <summary>
+    /// Returns the index immediately after the Hayes terminator that follows <paramref name="token"/>.
+    /// </summary>
+    /// <param name="text">The completed guest text.</param>
+    /// <param name="token">The result token.</param>
+    /// <returns>The index after the terminator, or the text length when none is present.</returns>
+    public static int HayesResultEnd(string text, string token)
+    {
+        int index = text.IndexOf(token, StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return text.Length;
+        }
+
+        int cr = text.IndexOf('\r', index + token.Length);
+        if (cr < 0)
+        {
+            return text.Length;
+        }
+
+        int end = cr + 1;
+        if (end < text.Length && text[end] == '\n')
+        {
+            end++;
+        }
+
+        return end;
+    }
 
     /// <summary>
     /// Enables the ACIA at 9600 8N1 with DTR and RTS asserted.

@@ -57,6 +57,11 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
     /// </summary>
     public bool HasPendingEvent => scheduler.PeekNextDue() is not null;
 
+    /// <summary>
+    /// Gets the card attached to this context, if any.
+    /// </summary>
+    public PocketSerialCard? AttachedCard { get; private set; }
+
     /// <inheritdoc />
     public IMemoryBus Bus => throw new NotSupportedException();
 
@@ -70,6 +75,7 @@ internal sealed class PocketSerialTestContext : IEventContext, IMachineDispatche
     public void Attach(PocketSerialCard card)
     {
         ArgumentNullException.ThrowIfNull(card);
+        AttachedCard = card;
         card.Initialize(this);
         Pump();
     }
