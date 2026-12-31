@@ -7,9 +7,9 @@ namespace BadMango.Emulator.Devices.Tests;
 using BadMango.Emulator.Bus;
 using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
-using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Machine registration, lifecycle, and headless consumers for the Pocket2 video pipeline.

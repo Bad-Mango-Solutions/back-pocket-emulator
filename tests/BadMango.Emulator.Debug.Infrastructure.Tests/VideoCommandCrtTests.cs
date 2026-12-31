@@ -10,6 +10,7 @@ using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Rendering;
+using BadMango.Emulator.Systems;
 
 using Moq;
 

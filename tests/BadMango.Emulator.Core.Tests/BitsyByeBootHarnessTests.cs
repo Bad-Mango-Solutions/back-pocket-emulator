@@ -12,11 +12,11 @@ using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core.Configuration;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Interfaces;
-using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Storage.Formats;
 using BadMango.Emulator.Storage.Media;
+using BadMango.Emulator.Systems;
 
 /// <summary>
 /// Long-running diagnostic harness that boots ProDOS 2.4.3 on the

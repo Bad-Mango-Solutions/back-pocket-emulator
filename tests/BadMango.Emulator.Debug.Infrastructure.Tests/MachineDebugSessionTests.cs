@@ -21,6 +21,7 @@ using BadMango.Emulator.Devices;
 using BadMango.Emulator.Devices.Interfaces;
 using BadMango.Emulator.Rendering;
 using BadMango.Emulator.Storage.Media;
+using BadMango.Emulator.Systems;
 
 using Moq;
 

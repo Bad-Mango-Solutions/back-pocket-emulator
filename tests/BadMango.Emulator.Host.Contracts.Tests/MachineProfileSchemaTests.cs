@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Host.Contracts.Tests;
 using System.Text.Json.Nodes;
 
 using BadMango.Emulator.Host;
+using BadMango.Unit.Components;
 
 /// <summary>
 /// Schema keyword coverage and document checks for <see cref="MachineProfileSchema"/>.
@@ -690,19 +691,6 @@ public class MachineProfileSchemaTests
     /// <returns>The directory that contains <c>BackPocketEmulator.slnx</c> and <c>profiles/</c>.</returns>
     private static string LocateRepositoryRoot()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (File.Exists(Path.Join(directory.FullName, "BackPocketEmulator.slnx"))
-                && Directory.Exists(Path.Join(directory.FullName, "profiles")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new DirectoryNotFoundException(
-            $"Could not locate the repository root from {AppContext.BaseDirectory}.");
+        return RepositoryRoot.Locate();
     }
 }

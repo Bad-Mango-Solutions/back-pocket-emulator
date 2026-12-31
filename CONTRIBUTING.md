@@ -141,13 +141,13 @@ Editor and analyzer settings live in `.editorconfig`, `StyleCop.json`, and `Back
 | --- | --- | --- |
 | `BadMango.Emulator.Core` | CPU contracts and state (registers, opcode table, status flags), signal bus, machine-profile models and loader, debug-step listener contracts, `MainBus`, layered memory mapping, I/O page dispatch, device registry, `Machine` and `MachineBuilder`, peripheral contracts, and `Cpu65C02` (`Cpu65816` and `Cpu65832` are placeholders). Namespaces `BadMango.Emulator.Bus`, `BadMango.Emulator.Bus.Interfaces`, and `BadMango.Emulator.Emulation` stay | none |
 | `BadMango.Emulator.Host.Contracts` | Versioned host API: control, presentation, and input interfaces and DTOs. Clients do not reference `IMachine`, `VideoDevice`, or `IAudioOutput`. See `specs/architecture/host-api.md` | none |
-| `BadMango.Emulator.Host` | Real in-process host transport that binds Host.Contracts to live machines | Host.Contracts, Core, Debug.Infrastructure |
+| `BadMango.Emulator.Host` | Real in-process host transport that binds Host.Contracts to live machines | Host.Contracts, Core, Systems, Debug.Infrastructure |
 | `BadMango.Emulator.Storage` | Storage backends, sector and block media, disk-image factory, GCR 6-and-2 nibblizer | none |
 | `BadMango.Emulator.TextEditor` | Reusable Avalonia text editor (assembly source and other file types) | none |
 | `BadMango.Emulator.Devices` | Keyboard, video, speaker, language card, 80-column card, game I/O, Disk II, Thunderclock, and PocketWatch | Core, Storage |
 | `BadMango.Emulator.Rendering` | Frame providers and presenters. Does not reference Avalonia | Devices |
 | `BadMango.Emulator.Rendering.Avalonia` | Avalonia bitmap presenters | Rendering |
-| `BadMango.Emulator.Systems` | Pocket2e (Apple IIe-class 65C02) machine builder extensions | Core, Devices |
+| `BadMango.Emulator.Systems` | Pocket2e (Apple IIe-class 65C02) machine builder extensions | Core, Devices, Rendering |
 | `BadMango.Emulator.Debug.Infrastructure` | Debug REPL, command modules, breakpoints, watchpoints, tracing, and debug session contracts (`IDebugSession`, `IMachineIoSession`). Namespace `BadMango.Emulator.Debug.Abstractions` stays | Core, Devices, Rendering, Storage, Systems |
 | `BadMango.Emulator.Debug.UI` | Avalonia popup windows (video, glyph editor, status monitors) used by the console debugger. Library, not an executable | Core, Debug.Infrastructure, Devices, Rendering, TextEditor |
 | `BadMango.Emulator.Debug` | `emudbg` console host. Configures Serilog and starts the REPL | Core, Debug.Infrastructure, Debug.UI |
@@ -173,7 +173,7 @@ Machine construction runs from the contracts outward:
 
 1. `Core` defines CPU state, signaling, and machine profiles, implements the memory map and `Machine`, and executes instructions. Those types keep the `BadMango.Emulator.Bus` and `BadMango.Emulator.Emulation` namespaces.
 2. `Devices` plugs peripherals into the bus and reads media through `Storage`. `Rendering` turns device video state into pixels.
-3. `Systems` is the Pocket2e recipe: it wires `Cpu65C02`, the bus, and the devices into one machine. It references Core and Devices.
+3. `Systems` is the Pocket2e recipe: it wires `Cpu65C02`, the bus, and the devices into one machine. `MachineFactory` builds machines from profiles. It references Core, Devices, and Rendering.
 4. `Debug.Infrastructure` drives that machine from a REPL and holds the debug session contracts (namespace `BadMango.Emulator.Debug.Abstractions`). `Debug.UI` and `TextEditor` add Avalonia windows. `Debug` is the executable that hosts both (`dotnet run --project src/BadMango.Emulator.Debug/BadMango.Emulator.Debug.csproj`).
 5. `UI` is the graphical host (`dotnet run --project src/BadMango.Emulator.UI/BadMango.Emulator.UI.csproj`). It references `Core` and contains the event aggregator, application settings, and UI contracts (`BadMango.Emulator.Infrastructure`, `BadMango.Emulator.Configuration`, and `BadMango.Emulator.UI.Abstractions`).
 6. Those host-shell types sit beside the machine. The machine projects do not reference them.
