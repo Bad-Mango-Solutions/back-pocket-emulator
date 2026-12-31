@@ -277,10 +277,11 @@ address as an implied RTS. The live CPU performs RTS only when
 
 `TrapHandler` is `TrapResult (ICpu cpu, IMemoryBus bus, IEventContext context)`.
 
-The only production caller of `TryExecute` is `Cpu65C02.Step`, and it calls
-the `Call` overload. No bus read or write path calls `TryExecute` with
-`Read` or `Write`. A read or write registration is stored and is not fired
-by memory access.
+`Cpu65C02.Step` dispatches `Call` traps. `MainBus` dispatches `Read` and
+`Write` traps on data and DMA accesses after the access
+([§8.3.11](#8311-cpu-integration--partly-implemented)). DrivePort registers
+RWTS vector write traps at `$03D9`–`$03DB`. The boot monitor registers a
+`$C000` read trap. Those are the registered data traps.
 
 ### 8.3.3 ROM address space classification — Partly implemented
 
@@ -420,10 +421,10 @@ language-card overloads. Names and results that differ from the v1.0 sketch:
 
 ### 8.3.10 Well-known trap points — Aspirational
 
-The tables below are the v1.0 catalog. No `Register` call site in `src/`
-names these entries. `TrapCategory.MonitorRom` is unused by production
-registration. The addresses were not checked against a ROM image in the
-tree.
+The tables below are the v1.0 catalog. No v1.0 catalog entry is registered
+except the `$FABA` SLOOP entry, which `BootScanTrapController` registers
+with `TrapCategory.MonitorRom`. The addresses were not checked against a
+ROM image in the tree.
 
 #### 8.3.10 / Monitor ROM ($F800-$FFFF) — Aspirational
 
@@ -507,8 +508,11 @@ through to internal slot firmware. The controller always publishes
 `DiskIIExpansionRomStub` as `ExpansionROMRegion`. Neither image is a trap
 handler, and neither path registers `$C600` or an RWTS trap.
 
-DrivePort's DOS 3.3 sector trap is designed in
-[devices.md](devices.md#sector-mode-dos-33-rwts-trap--aspirational) and is not registered.
+`DiskIIController` registers no RWTS trap. DrivePort registers its RWTS
+traps when a unit offers sector mode: write traps at `$03D9`–`$03DB`, a
+probe at `$03D9`, and `DRIVEPORT_RWTS` at the recognized entry. That path
+is designed in
+[devices.md](devices.md#sector-mode-dos-33-rwts-trap--implemented).
 It is not the `$Cxxx` row above.
 
 ### 8.3.11 CPU integration — Partly implemented

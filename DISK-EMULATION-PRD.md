@@ -800,7 +800,7 @@ The earlier text reduced unit-0 STATUS to one byte. That conflicts with Apple II
 
 ### 22.5 2026-12-07 DrivePort sector-mode exception
 
-G1, §5, and FR-D6 used to forbid every RWTS trap and send all DOS 3.3 speed work to #443. Accepted 2026-12-07. `DiskIIController` remains the pure, trap-free implementation and does not gain an RWTS trap. #443 remains the Disk II speed path. DrivePort `floppy525` sector mode (#931) is the opt-in exception: the trap arms only when stock RWTS is recognized, and unrecognized callers stay on the nibble path. The design is [`specs/architecture/devices.md`](specs/architecture/devices.md#sector-mode-dos-33-rwts-trap--aspirational).
+G1, §5, and FR-D6 used to forbid every RWTS trap and send all DOS 3.3 speed work to #443. Accepted 2026-12-07. `DiskIIController` remains the pure, trap-free implementation and does not gain an RWTS trap. #443 remains the Disk II speed path. DrivePort `floppy525` sector mode (#931) is the opt-in exception: the trap arms only when stock RWTS is recognized, and unrecognized callers stay on the nibble path. The design is [`specs/architecture/devices.md`](specs/architecture/devices.md#sector-mode-dos-33-rwts-trap--implemented).
 
 ## 23. Decisions
 

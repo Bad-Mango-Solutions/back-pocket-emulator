@@ -343,8 +343,8 @@ Guide is the shipped user text, and it links
 [DISK-EMULATION-PRD.md](../../DISK-EMULATION-PRD.md) §13.5 for SmartPort
 unit-0 status, not for `floppy525` modes. This section is the design home.
 `DiskIIController` is unchanged: it still has no RWTS trap. Sector mode is
-DrivePort only, and it is not shipped. Profiles and `disk mode` still accept
-only `auto`, `nibble`, and `block`. The storage PRD (epic #219) records the
+DrivePort only, and it is shipped. Profiles and `disk mode` accept `auto`,
+`nibble`, `sector`, and `block`. The storage PRD (epic #219) records the
 same split in G1, §5, and FR-D6: Disk II stays trap-free and #443 stays its
 speed path. DrivePort sector mode is the opt-in exception.
 
@@ -383,7 +383,7 @@ leaves the image mounted. While the active path is block, the IWM bay is
 empty. A user P5A image (`config.rom`) rejects `mode` `block` and forces
 nibble-capable `auto` media onto the nibble path.
 
-### Sector mode (DOS 3.3 RWTS trap) — Aspirational
+### Sector mode (DOS 3.3 RWTS trap) — Implemented
 
 Sector mode traps stock DOS 3.3 RWTS and copies one 256-byte sector to or
 from the mounted image. It is the same idea as block mode, on DOS sectors
