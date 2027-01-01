@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Host.Server.Tests;
 
+using BadMango.Unit.Components;
+
 /// <summary>
 /// In-process emuhost boot of the D64 hypervisor firmware.
 /// </summary>

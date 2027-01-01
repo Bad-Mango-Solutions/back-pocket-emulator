@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Host.Server.Tests;
 
+using BadMango.Unit.Components;
+
 /// <summary>
 /// In-process lifetime tests for <see cref="EmuHostApplication"/>.
 /// </summary>
