@@ -11,7 +11,6 @@ using BadMango.Emulator.Core.Cpu;
 /// </content>
 public sealed partial class CpuD64
 {
-    private const int HaltOpcode = 47;
     private const int MinimumFirmwareTimerId = 1;
     private const int MaximumFirmwareTimerId = 16;
     private const int MinimumHostServicePartitionIndex = 0;
@@ -70,19 +69,11 @@ public sealed partial class CpuD64
         nestedEventContexts.RemoveAt(lastIndex);
     }
 
-    private static void ExecuteEi(CpuD64 cpu, in D64DecodedInstruction instruction)
-    {
-        cpu.P = (ushort)(cpu.P & ~D64Constants.InterruptDisableFlag);
-        cpu.AddTicks(1);
-        cpu.PC = instruction.NextPc;
-    }
+    private static void ExecuteEi(CpuD64 cpu, in D64DecodedInstruction instruction) =>
+        cpu.SetInterruptDisable(in instruction, interruptDisabled: false);
 
-    private static void ExecuteDi(CpuD64 cpu, in D64DecodedInstruction instruction)
-    {
-        cpu.P = (ushort)(cpu.P | D64Constants.InterruptDisableFlag);
-        cpu.AddTicks(1);
-        cpu.PC = instruction.NextPc;
-    }
+    private static void ExecuteDi(CpuD64 cpu, in D64DecodedInstruction instruction) =>
+        cpu.SetInterruptDisable(in instruction, interruptDisabled: true);
 
     private static void ExecuteIret(CpuD64 cpu, in D64DecodedInstruction instruction)
     {
@@ -113,15 +104,34 @@ public sealed partial class CpuD64
         return FinishStep(CpuRunState.Halted);
     }
 
+    private bool HasPendingWakeEvent() =>
+        pendingFirmwareNmis.Count > 0
+        || pendingFirmwareTimers.Count > 0
+        || pendingFirmwareHostServices.Count > 0;
+
     private bool IsNextInstructionHalt()
     {
-        if ((PC & 1) != 0)
+        if ((PC & 1) != 0 || !TryReadCode(PC, 2, out ulong firstUnitValue, out _))
         {
             return false;
         }
 
-        return TryDecode(PC, DecodingMode, out D64DecodedInstruction instruction, out _, out _)
-            && instruction.Opcode == HaltOpcode;
+        ushort firstUnit = (ushort)firstUnitValue;
+        byte opcode = (byte)(firstUnit >> 10);
+        byte form = (byte)((firstUnit >> 8) & 0b11);
+        return D64InstructionDefinitions.TryGet(opcode, out D64InstructionDefinition definition)
+            && definition.Mnemonic == "HALT"
+            && form == 0
+            && (firstUnit & 0xFF) == 0;
+    }
+
+    private void SetInterruptDisable(in D64DecodedInstruction instruction, bool interruptDisabled)
+    {
+        P = interruptDisabled
+            ? (ushort)(P | D64Constants.InterruptDisableFlag)
+            : (ushort)(P & ~D64Constants.InterruptDisableFlag);
+        AddTicks(1);
+        PC = instruction.NextPc;
     }
 
     private bool TryDeliverPendingFirmwareEvent(bool wakeOnly)

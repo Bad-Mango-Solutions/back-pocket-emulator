@@ -433,27 +433,74 @@ public sealed class CpuD64FirmwareEventTests
     }
 
     /// <summary>
-    /// <c>IRET</c> whose return slots are outside firmware memory raises <c>FSC</c> = 1 and leaves <c>SP</c> unchanged.
+    /// <c>IRET</c> whose return slots are outside firmware memory raises <c>FSC</c> = 1 without popping, then the Fault frame is pushed below the original <c>SP</c>.
     /// </summary>
     [Test]
-    public void Iret_ReturnSlotOutsideFirmwareMemory_RaisesAddressFaultAndLeavesSpUnchanged()
+    public void Iret_ReturnSlotOutsideFirmwareMemory_RaisesAddressFaultWithoutPopping()
     {
-        using var context = new CpuD64TestContext(CpuD64TestContext.Form0(45));
-        ulong invalidSp = 0x1_0000_0000UL;
-        context.Cpu.SetRegister(15, invalidSp);
-        context.Cpu.Step();
+        using var firstSlot = new CpuD64TestContext(CpuD64TestContext.Form0(45));
+        ulong firstSlotSp = 0x100000;
+        ushort stackedP = firstSlot.Cpu.P;
+        firstSlot.Cpu.SetRegister(15, firstSlotSp);
+        firstSlot.Cpu.Step();
         Assert.Multiple(() =>
         {
-            Assert.That(context.Cpu.FSC, Is.EqualTo(D64Constants.FirmwareAddressFault));
-            Assert.That(context.Cpu.FAR, Is.EqualTo(invalidSp));
-            Assert.That(context.Cpu.SP, Is.EqualTo(invalidSp));
+            Assert.That(firstSlot.Cpu.FSC, Is.EqualTo(D64Constants.FirmwareAddressFault));
+            Assert.That(firstSlot.Cpu.FAR, Is.EqualTo(firstSlotSp));
+            Assert.That(firstSlot.Cpu.SP, Is.EqualTo(firstSlotSp - 16));
+            Assert.That(firstSlot.Cpu.PC, Is.EqualTo(FaultHandler));
+            Assert.That(firstSlot.Peek64(firstSlot.Cpu.SP), Is.EqualTo(CpuD64TestContext.CodeAddress));
+            Assert.That(firstSlot.Peek64(firstSlot.Cpu.SP + 8), Is.EqualTo(stackedP));
         });
 
-        using var crossing = new CpuD64TestContext(CpuD64TestContext.Form0(45));
-        crossing.Cpu.SetRegister(15, 0xFFFF8);
-        crossing.Cpu.Step();
-        Assert.That(crossing.Cpu.FSC, Is.EqualTo(D64Constants.FirmwareAddressFault));
-        Assert.That(crossing.Cpu.FAR, Is.EqualTo(0x100000UL));
+        using var secondSlot = new CpuD64TestContext(CpuD64TestContext.Form0(45));
+        ulong secondSlotSp = 0xFFFF8;
+        ushort secondStackedP = secondSlot.Cpu.P;
+        secondSlot.Cpu.SetRegister(15, secondSlotSp);
+        secondSlot.Cpu.Step();
+        Assert.Multiple(() =>
+        {
+            Assert.That(secondSlot.Cpu.FSC, Is.EqualTo(D64Constants.FirmwareAddressFault));
+            Assert.That(secondSlot.Cpu.FAR, Is.EqualTo(0x100000UL));
+            Assert.That(secondSlot.Cpu.SP, Is.EqualTo(secondSlotSp - 16));
+            Assert.That(secondSlot.Cpu.PC, Is.EqualTo(FaultHandler));
+            Assert.That(secondSlot.Peek64(secondSlot.Cpu.SP), Is.EqualTo(CpuD64TestContext.CodeAddress));
+            Assert.That(secondSlot.Peek64(secondSlot.Cpu.SP + 8), Is.EqualTo(secondStackedP));
+        });
+    }
+
+    /// <summary>
+    /// An unmasked IRQ pending before <c>HALT</c> is delivered first and stacks <c>HALT</c>'s address; <c>IRET</c> then lets <c>HALT</c> run.
+    /// </summary>
+    [Test]
+    public void UnmaskedIrqBeforeHalt_DeliversBeforeHaltAndIretLetsHaltRun()
+    {
+        using var context = new CpuD64TestContext(CpuD64TestContext.Concat(
+            CpuD64TestContext.Form0(43),
+            CpuD64TestContext.Form0(47),
+            CpuD64TestContext.Form0(0)));
+        context.Cpu.Step();
+        ulong haltPc = context.Cpu.PC;
+        context.Cpu.QueueFirmwareIrq();
+        CpuStepResult irq = context.Cpu.Step();
+        Assert.Multiple(() =>
+        {
+            Assert.That(irq.State, Is.EqualTo(CpuRunState.Running));
+            Assert.That(context.Cpu.IsHalted, Is.False);
+            Assert.That(context.Cpu.PC, Is.EqualTo(IrqHandler));
+            Assert.That(context.Cpu.EventContext.VectorIndex, Is.EqualTo(D64Constants.IrqVectorIndex));
+            Assert.That(context.Peek64(context.Cpu.SP), Is.EqualTo(haltPc));
+        });
+        CpuD64PartitionSupport.InstallIretHandler(context, IrqHandler);
+        context.Cpu.Step();
+        Assert.That(context.Cpu.PC, Is.EqualTo(haltPc));
+        CpuStepResult halt = context.Cpu.Step();
+        Assert.Multiple(() =>
+        {
+            Assert.That(halt.State, Is.EqualTo(CpuRunState.Halted));
+            Assert.That(context.Cpu.IsHalted, Is.True);
+            Assert.That(context.Cpu.PC, Is.EqualTo(haltPc + 2));
+        });
     }
 
     /// <summary>

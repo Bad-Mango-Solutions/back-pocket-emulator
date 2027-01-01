@@ -10,6 +10,8 @@ using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Tests.TestHelpers;
 
+using static BadMango.Emulator.Tests.TestHelpers.CpuD64PartitionSupport;
+
 using GuestMachine = BadMango.Emulator.Tests.TestHelpers.CpuD64GuestMachine;
 
 /// <summary>
@@ -18,8 +20,6 @@ using GuestMachine = BadMango.Emulator.Tests.TestHelpers.CpuD64GuestMachine;
 [TestFixture]
 public sealed class CpuD64PartitionTests
 {
-    private const ushort GuestPc = CpuD64PartitionSupport.GuestPc;
-
     /// <summary>
     /// <c>ENTERG R1</c> makes a 65C02 partition the active guest, and the next step runs the record <c>PC</c>.
     /// </summary>
@@ -680,18 +680,6 @@ public sealed class CpuD64PartitionTests
         host.Dispose();
     }
 
-    private static CpuD64TestContext CreateContext(byte[] code) =>
-        CpuD64PartitionSupport.CreateContext(code);
-
-    private static void InstallRetxHandler(CpuD64TestContext context) =>
-        CpuD64PartitionSupport.InstallRetxHandler(context);
-
-    private static byte[] EnterPartition(ulong index, byte mode) =>
-        CpuD64PartitionSupport.EnterPartition(index, mode);
-
-    private static void StepEnterG(CpuD64TestContext context) =>
-        CpuD64PartitionSupport.StepEnterG(context);
-
     private static void StepUntilFaultOrEnter(CpuD64TestContext context)
     {
         for (int i = 0; i < 4; i++)
@@ -703,21 +691,6 @@ public sealed class CpuD64PartitionTests
             }
         }
     }
-
-    private static D64Cpu65C02 AttachCpu65C02(CpuD64TestContext context, GuestMachine guest, int index, ushort pc) =>
-        CpuD64PartitionSupport.AttachCpu65C02(context, guest, index, pc);
-
-    private static void WriteGuestPc(CpuD64 cpu, int index, ulong pc) =>
-        CpuD64PartitionSupport.WriteGuestPc(cpu, index, pc);
-
-    private static void WriteGuestPc(byte[] record, ulong pc) =>
-        CpuD64PartitionSupport.WriteGuestPc(record, pc);
-
-    private static void WriteGuestSp(CpuD64 cpu, int index, ulong sp) =>
-        CpuD64PartitionSupport.WriteGuestSp(cpu, index, sp);
-
-    private static void WriteD64(byte[] memory, int address, byte[] instruction) =>
-        CpuD64PartitionSupport.WriteD64(memory, address, instruction);
 
     private static void AssertExitEntered(CpuD64TestContext context, int partitionIndex, D64ExitReason reason)
     {

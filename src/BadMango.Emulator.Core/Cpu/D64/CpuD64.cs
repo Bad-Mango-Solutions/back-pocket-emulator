@@ -169,7 +169,7 @@ public sealed partial class CpuD64 : IDisposable
             return FinishStep(CpuRunState.Stopped);
         }
 
-        if (!IsNextInstructionHalt() && TryDeliverPendingFirmwareEvent(wakeOnly: false))
+        if (!(IsNextInstructionHalt() && HasPendingWakeEvent()) && TryDeliverPendingFirmwareEvent(wakeOnly: false))
         {
             return FinishStep(failed ? CpuRunState.Stopped : CpuRunState.Running);
         }
