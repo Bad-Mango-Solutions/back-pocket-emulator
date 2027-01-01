@@ -228,12 +228,25 @@ public class D64AssemblerIndexedTests
     }
 
     /// <summary>
-    /// <c>LEA Rd, [PC-disp]</c> is rejected.
+    /// <c>LEA Rd, [PC-disp]</c> is shorthand for <c>[PC+(-disp)]</c>, and the rest of the operand reads as arithmetic after <c>PC</c>.
     /// </summary>
     [Test]
-    public void LeaPcMinusDisplacement_ReportsLocation()
+    public void LeaPcMinusDisplacement_MatchesNegativeDisplacement()
     {
-        AssertDiagnostic(".CPU \"D64\"\nLEA R4, [PC-16]\n", "test.asm", 2, 12, "PC");
+        Assert.Multiple(() =>
+        {
+            Assert.That(AssembleOk(".CPU \"D64\"\nLEA R4, [PC-16]\n"), Is.EqualTo(AssembleOk(".CPU \"D64\"\nLEA R4, [PC+-16]\n")));
+            Assert.That(AssembleOk(".CPU \"D64\"\nLEA R4, [PC-16+4]\n"), Is.EqualTo(Concat(Unit(50, 2, 4, 0), I64(-12))));
+        });
+    }
+
+    /// <summary>
+    /// A token other than <c>+</c> or <c>-</c> after <c>PC</c> is rejected at its location.
+    /// </summary>
+    [Test]
+    public void LeaPcWithoutSign_ReportsLocation()
+    {
+        AssertDiagnostic(".CPU \"D64\"\nLEA R4, [PC*2]\n", "test.asm", 2, 12, "Expected '+' or '-' after PC.");
     }
 
     /// <summary>

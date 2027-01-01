@@ -544,6 +544,7 @@ Mnemonics are the §3 names, case-insensitive. Operands are comma-separated.
 | Memory, scaled index and negative displacement | `[Rs+Ri*s-disp]` | `LD8 A, [D+X-$12]` |
 | `LEA` PC-relative | `expr` | `LEA R4, TABLE` |
 | `LEA` PC-relative | `[PC+disp]` | `LEA R4, [PC+16]` |
+| `LEA` PC-relative | `[PC-disp]` | `LEA R4, [PC-16]` |
 | Branch target | label | `BNE LOOP` |
 | Branch target | `*` expression | `BNE *+8` |
 | Branch target | absolute address | `BNE $00001000` |
