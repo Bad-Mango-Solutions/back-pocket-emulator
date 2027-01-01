@@ -95,6 +95,7 @@ public sealed partial class CpuD64
             return FinishStep(CpuRunState.Stopped);
         }
 
+        hypervisor.CheckTimers();
         if (TryDeliverPendingFirmwareEvent(wakeOnly: true))
         {
             halted = false;

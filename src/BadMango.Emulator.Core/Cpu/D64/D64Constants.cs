@@ -123,6 +123,33 @@ public static class D64Constants
     /// <summary>Firmware §4 trap-policy record size in bytes.</summary>
     public const int TrapPolicyRecordSize = 1032;
 
+    /// <summary>Firmware §4 create record size in bytes.</summary>
+    public const int CreateRecordSize = 128;
+
+    /// <summary>Host-service catalog version returned by <c>Capabilities.Query</c>.</summary>
+    public const ulong CatalogVersion = 1;
+
+    /// <summary>Firmware grant mask with all ten defined grants, bits 0–9.</summary>
+    public const ulong FirmwareGrantMask = 0x3FF;
+
+    /// <summary>Defined grant-mask bits. Any other bit is rejected.</summary>
+    public const ulong DefinedGrantMask = 0x3FF;
+
+    /// <summary><c>HVCALL</c> cost in root ticks.</summary>
+    public const ulong HvCallTicks = 8;
+
+    /// <summary>4 KB guest and host page size used by <c>Map</c> and <c>Unmap</c>.</summary>
+    public const int MappingPageSize = 4096;
+
+    /// <summary>Lowest firmware timer id.</summary>
+    public const int MinimumTimerId = 1;
+
+    /// <summary>Highest firmware timer id.</summary>
+    public const int MaximumTimerId = 16;
+
+    /// <summary>Notice code accepted by <c>ReportTimerNotice</c>.</summary>
+    public const ulong TimerNoticeCode = 3;
+
     /// <summary>Guest-state record offset of Version.</summary>
     public const int GuestStateVersionOffset = 0;
 
@@ -215,6 +242,42 @@ public static class D64Constants
 
     /// <summary>Trap-policy record offset of Version.</summary>
     public const int TrapPolicyVersionOffset = 0;
+
+    /// <summary>Create record offset of Version.</summary>
+    public const int CreateVersionOffset = 0;
+
+    /// <summary>Create record offset of guest <c>MODE</c>.</summary>
+    public const int CreateModeOffset = 2;
+
+    /// <summary>Create record offset of the start-paused flag.</summary>
+    public const int CreateStartPausedOffset = 3;
+
+    /// <summary>Create record offset of trap checking.</summary>
+    public const int CreateTrapCheckingOffset = 4;
+
+    /// <summary>Create record offset of privilege-violation policy.</summary>
+    public const int CreatePrivilegePolicyOffset = 5;
+
+    /// <summary>Create record offset of the first reserved field.</summary>
+    public const int CreateReserved0Offset = 6;
+
+    /// <summary>Create record offset of the initial grant mask.</summary>
+    public const int CreateGrantMaskOffset = 8;
+
+    /// <summary>Create record offset of the profile-name firmware address.</summary>
+    public const int CreateProfileAddressOffset = 16;
+
+    /// <summary>Create record offset of the profile-name length.</summary>
+    public const int CreateProfileLengthOffset = 24;
+
+    /// <summary>Create record offset of the second reserved field.</summary>
+    public const int CreateReserved1Offset = 26;
+
+    /// <summary>Create record offset of the trailing reserved bytes.</summary>
+    public const int CreateReserved2Offset = 28;
+
+    /// <summary>Create record trailing reserved length.</summary>
+    public const int CreateReserved2Length = 100;
 
     /// <summary>Defined <c>P</c> bits: C, Z, I, D, B, V and N.</summary>
     public const ushort DefinedStatusMask = 0b0000_0000_1101_1111;

@@ -104,8 +104,83 @@ public sealed partial class CpuD64
         }
 
         partition.ClearRequestedExit();
+        partition.ReleaseMachine();
         partitions[index] = null;
         return true;
+    }
+
+    /// <summary>
+    /// Attaches a partition built by the Milestone 1 <c>Create</c> callout.
+    /// </summary>
+    /// <param name="index">The partition index.</param>
+    /// <param name="guestMode">The create-record guest <c>MODE</c>.</param>
+    /// <param name="created">The created partition.</param>
+    /// <param name="startPaused">Whether power-on leaves the partition paused.</param>
+    internal void AttachCreatedPartition(int index, byte guestMode, ID64CreatedPartition created, bool startPaused)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentNullException.ThrowIfNull(created);
+        ValidateAttachIndex(index);
+        IMachine machine = created.Machine;
+        D64Partition partition;
+        if (machine.Cpu is Cpu65C02 cpu65C02)
+        {
+            D64Cpu65C02 state = WrapCpu65C02(cpu65C02);
+            byte attachedMode = guestMode == D64Constants.Mode65C02 ? guestMode : D64Constants.Mode65C02;
+            partition = new D64Partition(index, attachedMode, state, memory: null);
+        }
+        else
+        {
+            throw new InvalidOperationException("Create currently attaches a 65C02 machine.");
+        }
+
+        partition.Identity = created.Identity;
+        partition.Machine = machine;
+        partition.CreatedPartition = created;
+        partition.StartPaused = startPaused;
+        partition.Grants = 0;
+        partition.PowerState = D64PartitionPowerState.Off;
+        partition.RunState = D64PartitionRunState.Created;
+        partitions[index] = partition;
+    }
+
+    /// <summary>
+    /// Releases every attached partition and its machine.
+    /// </summary>
+    internal void ReleaseAllPartitions()
+    {
+        for (int index = D64Constants.MinimumPartitionIndex; index <= D64Constants.MaximumPartitionIndex; index++)
+        {
+            D64Partition? partition = partitions[index];
+            if (partition is null)
+            {
+                continue;
+            }
+
+            partition.ClearRequestedExit();
+            partition.ReleaseMachine();
+            partitions[index] = null;
+        }
+
+        activeGuest = null;
+        activeD64GuestMemory = null;
+        currentExitPartition = null;
+        currentExitStackPointer = 0;
+        lastGuestInstructionPc = 0;
+        lastGuestInstructionLength = 0;
+    }
+
+    /// <summary>
+    /// Records a host firmware failure on this CPU.
+    /// </summary>
+    /// <param name="faultAddress">The <c>FAR</c> value.</param>
+    /// <param name="faultStatus">The <c>FSC</c> value.</param>
+    internal void MarkHostFailed(ulong faultAddress, ulong faultStatus)
+    {
+        FAR = faultAddress;
+        FSC = faultStatus;
+        failed = true;
+        halted = false;
     }
 
     /// <summary>

@@ -24,6 +24,8 @@ public sealed partial class CpuD64 : IDisposable
     private readonly List<D64Cpu65C02> cpu65C02States = [];
     private readonly D64OpcodeTableEntry[] d64Table;
     private readonly OpcodeTable cpu65C02OpcodeTable;
+    private readonly D64Hypervisor hypervisor;
+    private readonly bool ownsHypervisor;
     private D64OpcodeTableEntry[] activeTable;
     private bool disposed;
     private bool failed;
@@ -36,9 +38,22 @@ public sealed partial class CpuD64 : IDisposable
     /// </summary>
     /// <param name="memory">The firmware memory instance used by this CPU.</param>
     public CpuD64(D64FirmwareMemory memory)
+        : this(memory, hypervisor: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CpuD64"/> class.
+    /// </summary>
+    /// <param name="memory">The firmware memory instance used by this CPU.</param>
+    /// <param name="hypervisor">The hypervisor that owns the catalog and partition lifecycle, or <see langword="null"/> to create one.</param>
+    public CpuD64(D64FirmwareMemory memory, D64Hypervisor? hypervisor)
     {
         ArgumentNullException.ThrowIfNull(memory);
         Memory = memory;
+        ownsHypervisor = hypervisor is null;
+        this.hypervisor = hypervisor ?? new D64Hypervisor(new D64ManualRootTimebase());
+        this.hypervisor.AttachCpu(this);
         d64Table = CompileD64Table();
         cpu65C02OpcodeTable = Cpu65C02OpcodeTableBuilder.Build();
         activeTable = d64Table;
@@ -48,12 +63,16 @@ public sealed partial class CpuD64 : IDisposable
         InstallHandler(43, ExecuteEi);
         InstallHandler(44, ExecuteDi);
         InstallHandler(45, ExecuteIret);
+        InstallHandler(46, ExecuteHvCall);
         InstallHandler(47, ExecuteHalt);
         ApplyBootRegisterValues();
     }
 
     /// <summary>Gets the firmware memory used by this CPU.</summary>
     public D64FirmwareMemory Memory { get; }
+
+    /// <summary>Gets the hypervisor bound to this CPU.</summary>
+    public D64Hypervisor Hypervisor => hypervisor;
 
     /// <summary>Gets the accumulated root-tick count.</summary>
     public ulong RootTicks { get; private set; }
@@ -117,7 +136,7 @@ public sealed partial class CpuD64 : IDisposable
     /// <summary>
     /// Gets the current firmware event context.
     /// </summary>
-    internal D64FirmwareEventContext EventContext { get; private set; }
+    internal D64FirmwareEventContext EventContext { get; set; }
 
     /// <summary>
     /// Gets the nested firmware event-context stack.
@@ -164,6 +183,7 @@ public sealed partial class CpuD64 : IDisposable
 
         stepTicks = 0;
         NativeBoundary();
+        hypervisor.CheckTimers();
         if (failed)
         {
             return FinishStep(CpuRunState.Stopped);
@@ -235,6 +255,11 @@ public sealed partial class CpuD64 : IDisposable
         }
 
         CleanupTransientState();
+        if (ownsHypervisor)
+        {
+            hypervisor.Dispose();
+        }
+
         disposed = true;
     }
 
@@ -287,7 +312,7 @@ public sealed partial class CpuD64 : IDisposable
     internal void CleanupTransientState()
     {
         postedWork.Clear();
-        ClearPartitions();
+        hypervisor.ResetHost();
 
         nestedEventContexts.Clear();
         pendingFirmwareNmis.Clear();
@@ -309,6 +334,12 @@ public sealed partial class CpuD64 : IDisposable
     /// <param name="value">The value to store.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetRegister(int index, ulong value) => registers[index] = value;
+
+    /// <summary>
+    /// Sets the program counter. Tests use this to re-enter a planted <c>HVCALL</c>.
+    /// </summary>
+    /// <param name="pc">The new program counter.</param>
+    internal void SetPc(ulong pc) => PC = pc;
 
     /// <summary>
     /// Adds root ticks to the current step.

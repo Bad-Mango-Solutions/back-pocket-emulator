@@ -36,13 +36,31 @@ internal sealed class CpuD64TestContext : IDisposable
     /// </summary>
     /// <param name="code">Instruction bytes placed at <see cref="CodeAddress"/>.</param>
     public CpuD64TestContext(ReadOnlySpan<byte> code)
+        : this(new CpuD64(new D64FirmwareMemory()), code)
     {
-        Memory = new D64FirmwareMemory();
-        Cpu = new CpuD64(Memory);
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CpuD64TestContext"/> class.
+    /// </summary>
+    /// <param name="cpu">The CPU to reset after loading firmware.</param>
+    /// <param name="memory">The firmware memory owned by <paramref name="cpu"/>.</param>
+    /// <param name="code">Instruction bytes placed at <see cref="CodeAddress"/>.</param>
+    public CpuD64TestContext(CpuD64 cpu, D64FirmwareMemory memory, ReadOnlySpan<byte> code)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentNullException.ThrowIfNull(memory);
+        Memory = memory;
+        Cpu = cpu;
         byte[] payload = BuildPayload(code);
         Memory.Load(payload);
         Cpu.Reset();
         BootRootTicks = Cpu.RootTicks;
+    }
+
+    private CpuD64TestContext(CpuD64 cpu, ReadOnlySpan<byte> code)
+        : this(cpu, cpu.Memory, code)
+    {
     }
 
     /// <summary>Gets the firmware memory.</summary>
