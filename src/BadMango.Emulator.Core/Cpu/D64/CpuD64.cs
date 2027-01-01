@@ -17,6 +17,10 @@ public sealed partial class CpuD64 : IDisposable
     private readonly ulong[] registers = new ulong[16];
     private readonly ConcurrentQueue<Action> postedWork = new();
     private readonly List<D64FirmwareEventContext> nestedEventContexts = [];
+    private readonly Queue<int> pendingFirmwareNmis = [];
+    private readonly Queue<int> pendingFirmwareTimers = [];
+    private readonly Queue<int> pendingFirmwareHostServices = [];
+    private readonly Queue<int> pendingFirmwareIrqs = [];
     private readonly List<D64Cpu65C02> cpu65C02States = [];
     private readonly D64OpcodeTableEntry[] d64Table;
     private readonly OpcodeTable cpu65C02OpcodeTable;
@@ -41,6 +45,10 @@ public sealed partial class CpuD64 : IDisposable
         InstallHandler(40, ExecuteEnterG);
         InstallHandler(41, ExecuteRetX);
         InstallHandler(42, ExecuteInvtc);
+        InstallHandler(43, ExecuteEi);
+        InstallHandler(44, ExecuteDi);
+        InstallHandler(45, ExecuteIret);
+        InstallHandler(47, ExecuteHalt);
         ApplyBootRegisterValues();
     }
 
@@ -146,7 +154,7 @@ public sealed partial class CpuD64 : IDisposable
 
         if (halted)
         {
-            return new(CpuRunState.Halted, Cycle.Zero);
+            return StepHaltedFirmware();
         }
 
         if (activeGuest is not null)
@@ -159,6 +167,11 @@ public sealed partial class CpuD64 : IDisposable
         if (failed)
         {
             return FinishStep(CpuRunState.Stopped);
+        }
+
+        if (!IsNextInstructionHalt() && TryDeliverPendingFirmwareEvent(wakeOnly: false))
+        {
+            return FinishStep(failed ? CpuRunState.Stopped : CpuRunState.Running);
         }
 
         if ((PC & 1) != 0)
@@ -258,7 +271,7 @@ public sealed partial class CpuD64 : IDisposable
     }
 
     /// <summary>
-    /// Delivers posted work and pending events at a native instruction boundary.
+    /// Delivers posted work at a native instruction boundary.
     /// </summary>
     internal void NativeBoundary()
     {
@@ -277,6 +290,10 @@ public sealed partial class CpuD64 : IDisposable
         ClearPartitions();
 
         nestedEventContexts.Clear();
+        pendingFirmwareNmis.Clear();
+        pendingFirmwareTimers.Clear();
+        pendingFirmwareHostServices.Clear();
+        pendingFirmwareIrqs.Clear();
         cpu65C02States.Clear();
         EventContext = default;
         failed = false;
