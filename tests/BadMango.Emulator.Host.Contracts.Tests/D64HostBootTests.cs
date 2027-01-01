@@ -59,7 +59,7 @@ public class D64HostBootTests
     [Test]
     public void Boot_MissingImage_ReportsFailureAndLeavesHostUsable()
     {
-        using D64Host host = CreateHost(new ArrayImageSource(null));
+        using D64Host host = CreateHost(new D64TestFirmware.ArrayImageSource(null));
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(host.IsReady, Is.False);
@@ -74,9 +74,9 @@ public class D64HostBootTests
     [Test]
     public void Boot_CorruptImage_ReportsFailureAndLeavesHostUsable()
     {
-        byte[] image = ReadCommittedImage();
+        byte[] image = D64TestFirmware.ReadCommittedImage();
         image[^1] ^= 0xFF;
-        using D64Host host = CreateHost(new ArrayImageSource(image));
+        using D64Host host = CreateHost(new D64TestFirmware.ArrayImageSource(image));
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(host.IsReady, Is.False);
@@ -104,7 +104,7 @@ public class D64HostBootTests
                     HALT
             """);
         byte[] image = D64FirmwareImagePacker.Pack(payload);
-        using D64Host host = CreateHost(new ArrayImageSource(image));
+        using D64Host host = CreateHost(new D64TestFirmware.ArrayImageSource(image));
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(host.IsReady, Is.False);
@@ -168,7 +168,7 @@ public class D64HostBootTests
                     B       IdleLoop
             """);
         byte[] image = D64FirmwareImagePacker.Pack(payload);
-        using D64Host host = CreateHost(new ArrayImageSource(image));
+        using D64Host host = CreateHost(new D64TestFirmware.ArrayImageSource(image));
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(host.IsReady, Is.True);
@@ -223,17 +223,6 @@ public class D64HostBootTests
         return new D64Host(logger, imageSource, new D64StopwatchRootTimebase());
     }
 
-    private static byte[] ReadCommittedImage()
-    {
-        string path = Path.Join(
-            RepositoryRoot.Locate(),
-            "src",
-            "BadMango.Emulator.Devices",
-            "Resources",
-            "d64-hypervisor.fw");
-        return File.ReadAllBytes(path);
-    }
-
     private static byte[] AssemblePayload(string source)
     {
         D64AssemblyResult assembled = D64Assembler.Assemble(source, "nonboot.asm", new D64FileSourceReader());
@@ -255,31 +244,6 @@ public class D64HostBootTests
         }
 
         return condition();
-    }
-
-    private sealed class ArrayImageSource : ID64FirmwareImageSource
-    {
-        private readonly byte[]? storedImage;
-
-        public ArrayImageSource(byte[]? image, string sourceDescription = "embedded")
-        {
-            storedImage = image;
-            SourceDescription = sourceDescription;
-        }
-
-        public string SourceDescription { get; }
-
-        public bool TryRead(out byte[] image)
-        {
-            if (storedImage is null)
-            {
-                image = [];
-                return false;
-            }
-
-            image = storedImage;
-            return true;
-        }
     }
 
     private sealed class CollectingSink : ILogEventSink

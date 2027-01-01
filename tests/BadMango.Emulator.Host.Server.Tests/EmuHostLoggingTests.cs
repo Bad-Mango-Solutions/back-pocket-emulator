@@ -30,7 +30,7 @@ public sealed class EmuHostLoggingTests
         using var runCts = new CancellationTokenSource();
         Task<int> run = EmuHostApplication.RunAsync([], runCts.Token, sink);
 
-        await WaitForMessageAsync(sink, "hypervisor ready", started.Token);
+        await sink.WaitForMessageAsync("hypervisor ready", started.Token);
         await runCts.CancelAsync();
         int exitCode = await run.WaitAsync(TimeSpan.FromSeconds(30));
 
@@ -78,39 +78,6 @@ public sealed class EmuHostLoggingTests
         await AssertStartupAsync(["--daemon"], daemon: true);
     }
 
-    /// <summary>
-    /// Help, version and invalid-argument runs keep their existing output and do not write the stopped line.
-    /// </summary>
-    /// <returns>A task that completes when the usage paths have finished.</returns>
-    [Test]
-    public async Task RunAsync_HelpVersionAndInvalidArgument_KeepExistingOutput()
-    {
-        using var helpOut = new StringWriter();
-        using var helpErr = new StringWriter();
-        using var versionOut = new StringWriter();
-        using var versionErr = new StringWriter();
-        using var invalidOut = new StringWriter();
-        using var invalidErr = new StringWriter();
-        var sink = new CollectingLogSink();
-
-        int help = await EmuHostApplication.RunAsync(["--help"], additionalSink: sink, output: helpOut, error: helpErr);
-        int version = await EmuHostApplication.RunAsync(["--version"], additionalSink: sink, output: versionOut, error: versionErr);
-        int invalid = await EmuHostApplication.RunAsync(["--bogus"], additionalSink: sink, output: invalidOut, error: invalidErr);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(help, Is.EqualTo(0));
-            Assert.That(helpOut.ToString(), Does.Contain("emuhost [options]"));
-            Assert.That(helpErr.ToString(), Is.Empty);
-            Assert.That(version, Is.EqualTo(0));
-            Assert.That(versionOut.ToString().Trim(), Is.Not.Empty);
-            Assert.That(versionErr.ToString(), Is.Empty);
-            Assert.That(invalid, Is.EqualTo(2));
-            Assert.That(invalidErr.ToString(), Does.Contain("unknown option"));
-            Assert.That(sink.Messages, Is.Empty);
-        });
-    }
-
     private static async Task AssertStartupAsync(string[] args, bool daemon)
     {
         var sink = new CollectingLogSink(CultureInfo.InvariantCulture);
@@ -118,7 +85,7 @@ public sealed class EmuHostLoggingTests
         using var runCts = new CancellationTokenSource();
         Task<int> run = EmuHostApplication.RunAsync(args, runCts.Token, sink);
 
-        await WaitForMessageAsync(sink, "emuhost started", started.Token);
+        await sink.WaitForMessageAsync("emuhost started", started.Token);
         await runCts.CancelAsync();
         int exitCode = await run.WaitAsync(TimeSpan.FromSeconds(30));
 
@@ -160,14 +127,5 @@ public sealed class EmuHostLoggingTests
         int index = message.IndexOf(marker, StringComparison.Ordinal);
         Assert.That(index, Is.GreaterThanOrEqualTo(0), message);
         return long.Parse(message[(index + marker.Length)..], CultureInfo.InvariantCulture);
-    }
-
-    private static async Task WaitForMessageAsync(CollectingLogSink sink, string text, CancellationToken cancellationToken)
-    {
-        while (!sink.Contains(text))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await Task.Delay(20, cancellationToken);
-        }
     }
 }

@@ -15,7 +15,6 @@ public sealed class CollectingLogSink : ILogEventSink, IDisposable
     private readonly Lock gate = new();
     private readonly List<LogEvent> events = [];
     private readonly List<string> messages = [];
-    private readonly IFormatProvider? formatProvider;
     private int disposeCount;
 
     /// <summary>
@@ -24,7 +23,7 @@ public sealed class CollectingLogSink : ILogEventSink, IDisposable
     /// <param name="formatProvider">The format provider used to render messages, or <see langword="null"/> to use the default rendering.</param>
     public CollectingLogSink(IFormatProvider? formatProvider = null)
     {
-        this.formatProvider = formatProvider;
+        this.FormatProvider = formatProvider;
     }
 
     /// <summary>
@@ -69,13 +68,18 @@ public sealed class CollectingLogSink : ILogEventSink, IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets the format provider used to render messages, or <see langword="null"/> for default rendering.
+    /// </summary>
+    private IFormatProvider? FormatProvider { get; }
+
     /// <inheritdoc />
     public void Emit(LogEvent logEvent)
     {
         ArgumentNullException.ThrowIfNull(logEvent);
-        string rendered = this.formatProvider is null
+        string rendered = this.FormatProvider is null
             ? logEvent.RenderMessage()
-            : logEvent.RenderMessage(this.formatProvider);
+            : logEvent.RenderMessage(this.FormatProvider);
         lock (this.gate)
         {
             this.events.Add(logEvent);
@@ -106,6 +110,22 @@ public sealed class CollectingLogSink : ILogEventSink, IDisposable
         lock (this.gate)
         {
             return this.messages.Exists(message => message.Contains(text, StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// Waits until a collected message contains <paramref name="text"/>.
+    /// </summary>
+    /// <param name="text">The text to find.</param>
+    /// <param name="cancellationToken">The wait cancellation token.</param>
+    /// <returns>A task that completes when the text appears.</returns>
+    public async Task WaitForMessageAsync(string text, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(text);
+        while (!this.Contains(text))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.Delay(20, cancellationToken).ConfigureAwait(false);
         }
     }
 

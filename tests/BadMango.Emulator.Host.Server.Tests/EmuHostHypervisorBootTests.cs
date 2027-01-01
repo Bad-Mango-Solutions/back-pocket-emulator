@@ -24,7 +24,7 @@ public sealed class EmuHostHypervisorBootTests
         using var runCts = new CancellationTokenSource();
         Task<int> run = EmuHostApplication.RunAsync([], runCts.Token, sink);
 
-        await WaitForMessageAsync(sink, "hypervisor ready", started.Token);
+        await sink.WaitForMessageAsync("hypervisor ready", started.Token);
         await runCts.CancelAsync();
         int exitCode = await run.WaitAsync(TimeSpan.FromSeconds(30));
 
@@ -35,14 +35,5 @@ public sealed class EmuHostHypervisorBootTests
             Assert.That(sink.Contains("emuhost stopping"), Is.True, string.Join(Environment.NewLine, sink.Messages));
             Assert.That(exitCode, Is.EqualTo(0));
         });
-    }
-
-    private static async Task WaitForMessageAsync(CollectingLogSink sink, string text, CancellationToken cancellationToken)
-    {
-        while (!sink.Contains(text))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await Task.Delay(20, cancellationToken);
-        }
     }
 }

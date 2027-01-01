@@ -29,7 +29,13 @@ internal static class EmuHostLog
         ArgumentNullException.ThrowIfNull(settings);
         string version = AssemblyInformationalVersion.Read(typeof(EmuHostApplication).Assembly);
         string logPath = HostLogging.DailyLogFilePath(settings.LogFilePath);
-        logger.Information("{Line:l}", StartedLine(version, Environment.ProcessId, options.Daemon, logPath));
+        HostStructuredLog.Information(
+            logger,
+            "emuhost started",
+            ("version", version),
+            ("pid", HostStructuredLog.FormatInt(Environment.ProcessId)),
+            ("daemon", options.Daemon ? "true" : "false"),
+            ("log", logPath));
     }
 
     /// <summary>
@@ -59,7 +65,11 @@ internal static class EmuHostLog
     public static void Stopped(ILogger logger, int exitCode, long uptimeMs)
     {
         ArgumentNullException.ThrowIfNull(logger);
-        logger.Information("{Line:l}", StoppedLine(exitCode, uptimeMs));
+        HostStructuredLog.Information(
+            logger,
+            "emuhost stopped",
+            ("exitCode", HostStructuredLog.FormatInt(exitCode)),
+            ("uptimeMs", HostStructuredLog.FormatInt(uptimeMs)));
     }
 
     /// <summary>

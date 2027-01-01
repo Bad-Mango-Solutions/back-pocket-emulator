@@ -24,7 +24,7 @@ public sealed class EmuHostApplicationTests
         using var runCts = new CancellationTokenSource();
         Task<int> run = EmuHostApplication.RunAsync([], runCts.Token, sink);
 
-        await WaitForMessageAsync(sink, "emuhost started", started.Token);
+        await sink.WaitForMessageAsync("emuhost started", started.Token);
         await runCts.CancelAsync();
         int exitCode = await run.WaitAsync(TimeSpan.FromSeconds(30));
 
@@ -48,7 +48,7 @@ public sealed class EmuHostApplicationTests
         using var runCts = new CancellationTokenSource();
         Task<int> run = EmuHostApplication.RunAsync(["--dump-assemblies"], runCts.Token, sink);
 
-        await WaitForMessageAsync(sink, "Loaded assembly", started.Token);
+        await sink.WaitForMessageAsync("Loaded assembly", started.Token);
         await runCts.CancelAsync();
         int exitCode = await run.WaitAsync(TimeSpan.FromSeconds(30));
 
@@ -68,14 +68,16 @@ public sealed class EmuHostApplicationTests
     {
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
+        var sink = new CollectingLogSink();
 
-        int exitCode = await EmuHostApplication.RunAsync(["--help"], output: stdout, error: stderr);
+        int exitCode = await EmuHostApplication.RunAsync(["--help"], additionalSink: sink, output: stdout, error: stderr);
 
         Assert.Multiple(() =>
         {
             Assert.That(exitCode, Is.EqualTo(0));
             Assert.That(stdout.ToString(), Does.Contain("emuhost [options]"));
             Assert.That(stderr.ToString(), Is.Empty);
+            Assert.That(sink.Events, Is.Empty);
         });
     }
 
@@ -88,14 +90,16 @@ public sealed class EmuHostApplicationTests
     {
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
+        var sink = new CollectingLogSink();
 
-        int exitCode = await EmuHostApplication.RunAsync(["--version"], output: stdout, error: stderr);
+        int exitCode = await EmuHostApplication.RunAsync(["--version"], additionalSink: sink, output: stdout, error: stderr);
 
         Assert.Multiple(() =>
         {
             Assert.That(exitCode, Is.EqualTo(0));
             Assert.That(stdout.ToString().Trim(), Is.Not.Empty);
             Assert.That(stderr.ToString(), Is.Empty);
+            Assert.That(sink.Events, Is.Empty);
         });
     }
 
@@ -108,8 +112,9 @@ public sealed class EmuHostApplicationTests
     {
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
+        var sink = new CollectingLogSink();
 
-        int exitCode = await EmuHostApplication.RunAsync(["--bogus"], output: stdout, error: stderr);
+        int exitCode = await EmuHostApplication.RunAsync(["--bogus"], additionalSink: sink, output: stdout, error: stderr);
 
         Assert.Multiple(() =>
         {
@@ -117,15 +122,7 @@ public sealed class EmuHostApplicationTests
             Assert.That(stderr.ToString(), Does.Contain("unknown option"));
             Assert.That(stderr.ToString(), Does.Contain("emuhost [options]"));
             Assert.That(stdout.ToString(), Is.Empty);
+            Assert.That(sink.Events, Is.Empty);
         });
-    }
-
-    private static async Task WaitForMessageAsync(CollectingLogSink sink, string text, CancellationToken cancellationToken)
-    {
-        while (!sink.Contains(text))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await Task.Delay(20, cancellationToken);
-        }
     }
 }

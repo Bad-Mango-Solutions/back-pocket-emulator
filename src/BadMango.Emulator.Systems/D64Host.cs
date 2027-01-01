@@ -155,13 +155,11 @@ public sealed class D64Host : IDisposable
 
         if (!firmwareExited)
         {
-            logger.Warning("{Line:l}", "hypervisor shutdown incomplete reason=firmware-thread-timeout");
+            D64LogFormat.LogShutdownIncomplete(logger);
             return;
         }
 
-        logger.Information(
-            "{Line:l}",
-            string.Create(CultureInfo.InvariantCulture, $"hypervisor shutdown complete partitionsStopped={partitionsStopped}"));
+        D64LogFormat.LogShutdownComplete(logger, partitionsStopped);
     }
 
     /// <summary>
@@ -340,20 +338,17 @@ public sealed class D64Host : IDisposable
     {
         ushort formatVersion = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(8));
         uint payloadCrc = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(28));
-        logger.Information(
-            "{Line:l}",
-            D64LogFormat.FirmwareLoadedLine(formatVersion, image.Length, payloadCrc, imageSource.SourceDescription));
+        D64LogFormat.LogFirmwareLoaded(logger, formatVersion, image.Length, payloadCrc, imageSource.SourceDescription);
 
         D64FirmwareMemory firmwareMemory = memory!;
-        logger.Information(
-            "{Line:l}",
-            D64LogFormat.MachineLine(
+        D64LogFormat.LogMachine(
+            logger,
             [
                 new KeyValuePair<string, string>("cpu", "D64"),
                 new KeyValuePair<string, string>("cores", "1"),
                 new KeyValuePair<string, string>("ram", D64LogFormat.FormatByteSize(firmwareMemory.Size)),
                 new KeyValuePair<string, string>("storage", "none"),
-            ]));
+            ]);
 
         D64HostServiceCatalog catalog = hypervisor!.Catalog;
         var services = new List<string>
@@ -363,13 +358,9 @@ public sealed class D64Host : IDisposable
             FormatService(12),
         };
         IReadOnlyList<D64HostServiceCatalog.RegisteredBackend> backends = catalog.EnumerateRegisteredBackends();
-        var listedServices = new HashSet<ushort>();
-        foreach (D64HostServiceCatalog.RegisteredBackend backend in backends)
+        foreach (D64HostServiceCatalog.RegisteredBackend backend in backends.DistinctBy(static backend => backend.Service))
         {
-            if (listedServices.Add(backend.Service))
-            {
-                services.Add(FormatService(backend.Service));
-            }
+            services.Add(FormatService(backend.Service));
         }
 
         var devices = new List<string>
@@ -378,15 +369,10 @@ public sealed class D64Host : IDisposable
         };
         foreach (D64HostServiceCatalog.RegisteredBackend backend in backends)
         {
-            devices.Add(
-                backend.Service.ToString(CultureInfo.InvariantCulture)
-                + ":"
-                + backend.Operation.ToString(CultureInfo.InvariantCulture)
-                + "="
-                + backend.BackendType);
+            devices.Add(backend.ToString());
         }
 
-        logger.Information("{Line:l}", D64LogFormat.ServicesLine(services, devices));
+        D64LogFormat.LogServices(logger, services, devices);
     }
 
     private bool StopTimerThread()

@@ -26,7 +26,7 @@ public sealed class D64HostLoggingTests
     [Test]
     public void Boot_CommittedImage_LogsFirmwareMachineAndServices()
     {
-        byte[] image = ReadCommittedImage();
+        byte[] image = D64TestFirmware.ReadCommittedImage();
         ushort formatVersion = BinaryPrimitives.ReadUInt16LittleEndian(image.AsSpan(8));
         uint payloadCrc = BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(28));
         var sink = new CollectingLogSink(CultureInfo.InvariantCulture);
@@ -51,10 +51,10 @@ public sealed class D64HostLoggingTests
     [Test]
     public void Boot_FileSource_LogsPathSource()
     {
-        byte[] image = ReadCommittedImage();
+        byte[] image = D64TestFirmware.ReadCommittedImage();
         var sink = new CollectingLogSink(CultureInfo.InvariantCulture);
         using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
-        using D64Host host = new(logger, new ArrayImageSource(image, "path:/tmp/test.fw"), new D64StopwatchRootTimebase());
+        using D64Host host = new(logger, new D64TestFirmware.ArrayImageSource(image, "path:/tmp/test.fw"), new D64StopwatchRootTimebase());
 
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
@@ -69,7 +69,7 @@ public sealed class D64HostLoggingTests
     [TestCase(true)]
     public void Boot_MissingOrCorruptImage_LogsFailureWithoutBootSummary(bool corrupt)
     {
-        byte[]? image = corrupt ? ReadCommittedImage() : null;
+        byte[]? image = corrupt ? D64TestFirmware.ReadCommittedImage() : null;
         if (image is not null)
         {
             image[^1] ^= 0xFF;
@@ -77,7 +77,7 @@ public sealed class D64HostLoggingTests
 
         var sink = new CollectingLogSink(CultureInfo.InvariantCulture);
         using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
-        var host = new D64Host(logger, new ArrayImageSource(image), new D64StopwatchRootTimebase());
+        var host = new D64Host(logger, new D64TestFirmware.ArrayImageSource(image), new D64StopwatchRootTimebase());
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         host.Dispose();
@@ -129,41 +129,5 @@ public sealed class D64HostLoggingTests
         var host = new D64Host(logger, new D64EmbeddedFirmwareImageSource(), new D64StopwatchRootTimebase());
         host.Dispose();
         Assert.That(sink.Messages, Is.Empty);
-    }
-
-    private static byte[] ReadCommittedImage()
-    {
-        string path = Path.Join(
-            RepositoryRoot.Locate(),
-            "src",
-            "BadMango.Emulator.Devices",
-            "Resources",
-            "d64-hypervisor.fw");
-        return File.ReadAllBytes(path);
-    }
-
-    private sealed class ArrayImageSource : ID64FirmwareImageSource
-    {
-        private readonly byte[]? storedImage;
-
-        public ArrayImageSource(byte[]? image, string sourceDescription = "embedded")
-        {
-            storedImage = image;
-            SourceDescription = sourceDescription;
-        }
-
-        public string SourceDescription { get; }
-
-        public bool TryRead(out byte[] image)
-        {
-            if (storedImage is null)
-            {
-                image = [];
-                return false;
-            }
-
-            image = storedImage;
-            return true;
-        }
     }
 }

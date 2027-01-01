@@ -155,15 +155,10 @@ public sealed class D64HostServiceCatalog
                     continue;
                 }
 
-                string backendType = backend.GetType().Name;
-                string key = service.ToString(CultureInfo.InvariantCulture)
-                    + ":"
-                    + operation.ToString(CultureInfo.InvariantCulture)
-                    + "="
-                    + backendType;
-                if (seen.Add(key))
+                var entry = new RegisteredBackend(service, operation, backend.GetType().Name);
+                if (seen.Add(entry.ToString()))
                 {
-                    entries.Add(new RegisteredBackend(service, operation, backendType));
+                    entries.Add(entry);
                 }
             }
         }
@@ -209,5 +204,17 @@ public sealed class D64HostServiceCatalog
     /// <param name="Service">The service id.</param>
     /// <param name="Operation">The operation id.</param>
     /// <param name="BackendType">The backend type name.</param>
-    public readonly record struct RegisteredBackend(ushort Service, ushort Operation, string BackendType);
+    public readonly record struct RegisteredBackend(ushort Service, ushort Operation, string BackendType)
+    {
+        /// <summary>
+        /// Formats this backend as <c>service:operation=backend type</c>.
+        /// </summary>
+        /// <returns>The device-list entry.</returns>
+        public override string ToString() =>
+            this.Service.ToString(CultureInfo.InvariantCulture)
+            + ":"
+            + this.Operation.ToString(CultureInfo.InvariantCulture)
+            + "="
+            + this.BackendType;
+    }
 }

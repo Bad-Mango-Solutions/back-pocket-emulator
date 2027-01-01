@@ -36,7 +36,7 @@ public sealed class D64HostServiceCatalogLoggingTests
         var devices = new List<string> { "12:Timer=D64StopwatchRootTimebase" };
         foreach (D64HostServiceCatalog.RegisteredBackend backend in backends)
         {
-            devices.Add(backend.Service + ":" + backend.Operation + "=" + backend.BackendType);
+            devices.Add(backend.ToString());
         }
 
         Assert.Multiple(() =>
