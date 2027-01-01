@@ -14,6 +14,9 @@ using BadMango.Emulator.Systems;
 /// </summary>
 internal sealed class TestPartitionFactory : ID64PartitionFactory
 {
+    /// <summary>Gets the machines created by this factory.</summary>
+    public List<IMachine> Machines { get; } = [];
+
     /// <inheritdoc />
     public ID64CreatedPartition? Create(string profileName, byte guestMode)
     {
@@ -21,6 +24,7 @@ internal sealed class TestPartitionFactory : ID64PartitionFactory
         _ = profileName;
         MachineProfile profile = DeviceFactoryRegistryTestSetup.CreateBaseTestProfile();
         IMachine machine = MachineFactory.CreateMachine(profile);
-        return new TestCreatedPartition(machine);
+        Machines.Add(machine);
+        return new D64CreatedPartition(machine);
     }
 }

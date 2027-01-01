@@ -132,9 +132,6 @@ public static class D64Constants
     /// <summary>Firmware grant mask with all ten defined grants, bits 0–9.</summary>
     public const ulong FirmwareGrantMask = 0x3FF;
 
-    /// <summary>Defined grant-mask bits. Any other bit is rejected.</summary>
-    public const ulong DefinedGrantMask = 0x3FF;
-
     /// <summary><c>HVCALL</c> cost in root ticks.</summary>
     public const ulong HvCallTicks = 8;
 

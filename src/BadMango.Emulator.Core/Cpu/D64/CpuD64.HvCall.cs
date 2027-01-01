@@ -14,7 +14,12 @@ public sealed partial class CpuD64
 
     private void DispatchHvCall(in D64DecodedInstruction instruction)
     {
-        EnterHypervisorLockIfNeeded();
+        bool acquired = HypervisorLock is Lock hypervisorLock && !hypervisorLock.IsHeldByCurrentThread;
+        if (acquired)
+        {
+            HypervisorLock!.Enter();
+        }
+
         D64HvCallResult result;
         D64PendingHostNotice? notice;
         try
@@ -24,10 +29,22 @@ public sealed partial class CpuD64
         }
         finally
         {
-            ReleaseHypervisorLockIfHeld();
+            if (acquired)
+            {
+                HypervisorLock!.Exit();
+            }
         }
 
-        hypervisor.DeliverNotice(notice);
+        try
+        {
+            hypervisor.DeliverNotice(notice);
+        }
+        catch (Exception)
+        {
+            // Notice receivers must not crash Step(); a failed notice becomes Failed.
+            result = result.Terminal ? result : D64HvCallResult.Fail(D64HvCallError.Failed);
+        }
+
         AddTicks(D64Constants.HvCallTicks);
         if (result.Terminal)
         {

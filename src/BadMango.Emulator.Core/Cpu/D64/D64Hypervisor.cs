@@ -12,7 +12,7 @@ public sealed partial class D64Hypervisor : IDisposable
     /// <summary>
     /// Private signal-bus source id dedicated to firmware <c>SetSignal</c>.
     /// </summary>
-    public const int FirmwareSignalSourceId = int.MinValue + 2;
+    public const int FirmwareSignalSourceId = int.MinValue + 3;
 
     private readonly Dictionary<int, ulong> armedTimers = [];
     private readonly ID64RootTimebase rootTimebase;

@@ -56,13 +56,13 @@ internal static class D64CreateRecord
 
         if (BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(D64Constants.CreateReserved0Offset, 2)) != 0
             || BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(D64Constants.CreateReserved1Offset, 2)) != 0
-            || !IsZero(record.Slice(D64Constants.CreateReserved2Offset, D64Constants.CreateReserved2Length)))
+            || !D64RecordValidation.IsZero(record.Slice(D64Constants.CreateReserved2Offset, D64Constants.CreateReserved2Length)))
         {
             return false;
         }
 
         ulong grants = BinaryPrimitives.ReadUInt64LittleEndian(record.Slice(D64Constants.CreateGrantMaskOffset, 8));
-        if ((grants & ~D64Constants.DefinedGrantMask) != 0)
+        if ((grants & ~D64Constants.FirmwareGrantMask) != 0)
         {
             return false;
         }
@@ -92,18 +92,5 @@ internal static class D64CreateRecord
         }
 
         return profileName.Length > 0;
-    }
-
-    private static bool IsZero(ReadOnlySpan<byte> bytes)
-    {
-        foreach (byte value in bytes)
-        {
-            if (value != 0)
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 }

@@ -10,7 +10,7 @@ using BadMango.Emulator.Emulation.Cpu;
 /// <summary>
 /// Machine built by the Milestone 1 <c>Create</c> callout.
 /// </summary>
-internal sealed class D64CreatedPartition : ID64CreatedPartition
+public sealed class D64CreatedPartition : ID64CreatedPartition
 {
     private bool disposed;
 

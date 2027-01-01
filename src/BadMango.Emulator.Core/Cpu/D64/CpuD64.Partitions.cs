@@ -263,6 +263,18 @@ public sealed partial class CpuD64
     }
 
     /// <summary>
+    /// Copies a partition fault record stored by service 11 <c>Fault</c>.
+    /// </summary>
+    /// <param name="index">The partition index.</param>
+    /// <param name="destination">The 780-byte destination.</param>
+    internal void CopyFaultRecord(int index, Span<byte> destination)
+    {
+        D64Partition partition = RequireAttachedPartition(index);
+        RequireRecordLength(destination.Length, D64Constants.ExitFrameRecordSize, nameof(destination));
+        partition.FaultRecord.CopyTo(destination);
+    }
+
+    /// <summary>
     /// Gets a value indicating whether the partition has saved an exit frame.
     /// </summary>
     /// <param name="index">The partition index.</param>

@@ -81,6 +81,82 @@ internal sealed class D64PartitionMapping
     }
 
     /// <summary>
+    /// Determines whether every byte of a guest range is mapped and allows the requested access.
+    /// </summary>
+    /// <param name="guestAddress">The starting guest address.</param>
+    /// <param name="length">The byte length.</param>
+    /// <param name="write">Whether the access is a store.</param>
+    /// <returns><see langword="true"/> when the whole range can be accessed.</returns>
+    public bool IsRangeAccessible(ulong guestAddress, ulong length, bool write)
+    {
+        if (length == 0)
+        {
+            return true;
+        }
+
+        if (!IsRangeMapped(guestAddress, length))
+        {
+            return false;
+        }
+
+        ulong last = guestAddress + length - 1;
+        int firstPage = (int)(guestAddress / D64Constants.MappingPageSize);
+        int lastPage = (int)(last / D64Constants.MappingPageSize);
+        uint required = write ? 2u : 1u;
+        for (int page = firstPage; page <= lastPage; page++)
+        {
+            if (!pages.TryGetValue(page, out D64PageMapping mapping) || (mapping.Permissions & required) == 0)
+            {
+                return false;
+            }
+
+            if (write && !IsHostWritable(mapping.HostPageAddress))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Reads one mapped guest byte without requiring the read permission bit.
+    /// </summary>
+    /// <param name="guestAddress">The guest address.</param>
+    /// <param name="value">The byte when the read succeeds.</param>
+    /// <returns><see langword="true"/> when the byte is mapped.</returns>
+    public bool TryPeekByte(ulong guestAddress, out byte value)
+    {
+        value = 0;
+        int guestPage = (int)(guestAddress / D64Constants.MappingPageSize);
+        if (!pages.TryGetValue(guestPage, out D64PageMapping mapping))
+        {
+            return false;
+        }
+
+        ulong hostAddress = mapping.HostPageAddress + (guestAddress % D64Constants.MappingPageSize);
+        return TryReadHostByte(hostAddress, out value);
+    }
+
+    /// <summary>
+    /// Writes one mapped guest byte without requiring the write permission bit.
+    /// </summary>
+    /// <param name="guestAddress">The guest address.</param>
+    /// <param name="value">The byte to write.</param>
+    /// <returns><see langword="true"/> when the host write succeeds.</returns>
+    public bool TryPokeByte(ulong guestAddress, byte value)
+    {
+        int guestPage = (int)(guestAddress / D64Constants.MappingPageSize);
+        if (!pages.TryGetValue(guestPage, out D64PageMapping mapping))
+        {
+            return false;
+        }
+
+        ulong hostAddress = mapping.HostPageAddress + (guestAddress % D64Constants.MappingPageSize);
+        return TryWriteHostByte(hostAddress, value);
+    }
+
+    /// <summary>
     /// Reads one mapped guest byte.
     /// </summary>
     /// <param name="guestAddress">The guest address.</param>
@@ -243,6 +319,22 @@ internal sealed class D64PartitionMapping
 
         hostAddress = mapping.HostPageAddress + (guestAddress % D64Constants.MappingPageSize);
         return true;
+    }
+
+    private bool IsHostWritable(ulong hostPageAddress)
+    {
+        if (identityBytes is not null)
+        {
+            return hostPageAddress < (ulong)identityBytes.Length;
+        }
+
+        if (bus is null || hostPageAddress > uint.MaxValue)
+        {
+            return false;
+        }
+
+        PageEntry entry = bus.GetPageEntry((Addr)hostPageAddress);
+        return entry.Target is not null && entry.CanWrite;
     }
 
     private bool TryReadHostByte(ulong hostAddress, out byte value)

@@ -11,8 +11,6 @@ using BadMango.Emulator.Core.Cpu;
 /// </content>
 public sealed partial class CpuD64
 {
-    private const int MinimumFirmwareTimerId = 1;
-    private const int MaximumFirmwareTimerId = 16;
     private const int MinimumHostServicePartitionIndex = 0;
 
     /// <summary>
@@ -26,7 +24,7 @@ public sealed partial class CpuD64
     /// <param name="timerId">The timer id, 1–16.</param>
     internal void QueueFirmwareTimer(int timerId)
     {
-        if (timerId is < MinimumFirmwareTimerId or > MaximumFirmwareTimerId)
+        if (timerId is < D64Constants.MinimumTimerId or > D64Constants.MaximumTimerId)
         {
             throw new ArgumentOutOfRangeException(nameof(timerId));
         }

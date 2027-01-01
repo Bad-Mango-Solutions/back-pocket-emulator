@@ -20,9 +20,19 @@ internal sealed class RecordingHostNotificationReceiver : ID64HostNotificationRe
     /// <summary>Gets the host-failure reports.</summary>
     public List<(ulong Far, ulong Fsc)> Failures { get; } = [];
 
+    /// <summary>Gets or sets a value indicating whether the next notice throws.</summary>
+    public bool ThrowOnNotice { get; set; }
+
     /// <inheritdoc />
-    public void ReportNotice(int partitionIndex, ushort? exitReason, ulong? faultingPc) =>
+    public void ReportNotice(int partitionIndex, ushort? exitReason, ulong? faultingPc)
+    {
+        if (ThrowOnNotice)
+        {
+            throw new InvalidOperationException("notice receiver failed");
+        }
+
         Notices.Add((partitionIndex, exitReason, faultingPc));
+    }
 
     /// <inheritdoc />
     public void ReportTimerNotice(int timerId, int partitionIndex, ulong noticeCode) =>

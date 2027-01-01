@@ -16,6 +16,20 @@ public sealed partial class D64Hypervisor
 {
     private static bool IsAlignedPage(ulong address) => (address & (D64Constants.MappingPageSize - 1)) == 0;
 
+    private static D64HvCallResult TryLifecycle(Action action)
+    {
+        try
+        {
+            action();
+            return D64HvCallResult.Success();
+        }
+        catch (Exception)
+        {
+            // Lifecycle callouts must not escape Step(); a failed callout becomes Failed.
+            return D64HvCallResult.Fail(D64HvCallError.Failed);
+        }
+    }
+
     private static void ApplyTrapPolicy(D64Partition partition)
     {
         ITrapRegistry? registry = partition.Machine?.GetComponent<ITrapRegistry>();
@@ -97,7 +111,7 @@ public sealed partial class D64Hypervisor
             || (read
                 ? !D64RecordValidation.IsFirmwareDestinationRange(firmwareAddress, length)
                 : !D64RecordValidation.IsFirmwareSourceRange(firmwareAddress, length))
-            || !partition.Mapping.IsRangeMapped(guestAddress, length))
+            || !partition.Mapping.IsRangeAccessible(guestAddress, length, write: !read))
         {
             return D64HvCallResult.Fail(D64HvCallError.BadArgument);
         }
@@ -123,10 +137,24 @@ public sealed partial class D64Hypervisor
             return D64HvCallResult.Fail(D64HvCallError.BadArgument);
         }
 
+        var original = new byte[buffer.Length];
+        for (int offset = 0; offset < original.Length; offset++)
+        {
+            if (!partition.Mapping.TryPeekByte(guestAddress + (ulong)offset, out original[offset]))
+            {
+                return D64HvCallResult.Fail(D64HvCallError.BadArgument);
+            }
+        }
+
         for (int offset = 0; offset < buffer.Length; offset++)
         {
             if (!partition.Mapping.TryWriteByte(guestAddress + (ulong)offset, buffer[offset]))
             {
+                for (int restore = 0; restore < offset; restore++)
+                {
+                    partition.Mapping.TryPokeByte(guestAddress + (ulong)restore, original[restore]);
+                }
+
                 return D64HvCallResult.Fail(D64HvCallError.BadArgument);
             }
         }
@@ -287,8 +315,7 @@ public sealed partial class D64Hypervisor
 
         if (partition.RunState == D64PartitionRunState.Created && partition.PowerState == D64PartitionPowerState.Off)
         {
-            ApplyPowerOn(partition, startPaused: false);
-            return D64HvCallResult.Success();
+            return TryLifecycle(() => ApplyPowerOn(partition, startPaused: false));
         }
 
         if (partition.RunState == D64PartitionRunState.Paused)
@@ -299,9 +326,11 @@ public sealed partial class D64Hypervisor
 
         if (partition.RunState == D64PartitionRunState.Stopped)
         {
-            WarmReset(partition);
-            partition.RunState = D64PartitionRunState.Running;
-            return D64HvCallResult.Success();
+            return TryLifecycle(() =>
+            {
+                WarmReset(partition);
+                partition.RunState = D64PartitionRunState.Running;
+            });
         }
 
         return D64HvCallResult.Fail(D64HvCallError.Busy);
@@ -314,9 +343,11 @@ public sealed partial class D64Hypervisor
             return D64HvCallResult.Fail(D64HvCallError.Busy);
         }
 
-        partition.Machine?.Pause();
-        partition.RunState = D64PartitionRunState.Paused;
-        return D64HvCallResult.Success();
+        return TryLifecycle(() =>
+        {
+            partition.Machine?.Pause();
+            partition.RunState = D64PartitionRunState.Paused;
+        });
     }
 
     private D64HvCallResult ResetPartition(D64Partition partition)
@@ -328,18 +359,22 @@ public sealed partial class D64Hypervisor
 
         if (partition.RunState is D64PartitionRunState.Running or D64PartitionRunState.Paused)
         {
-            WarmReset(partition);
-            partition.Epoch++;
-            return D64HvCallResult.Success();
+            return TryLifecycle(() =>
+            {
+                WarmReset(partition);
+                partition.Epoch++;
+            });
         }
 
         if (partition.RunState is D64PartitionRunState.Stopped or D64PartitionRunState.Faulted)
         {
-            WarmReset(partition);
-            partition.HasFaultRecord = false;
-            partition.RunState = D64PartitionRunState.Stopped;
-            partition.Epoch++;
-            return D64HvCallResult.Success();
+            return TryLifecycle(() =>
+            {
+                WarmReset(partition);
+                partition.HasFaultRecord = false;
+                partition.RunState = D64PartitionRunState.Stopped;
+                partition.Epoch++;
+            });
         }
 
         return D64HvCallResult.Fail(D64HvCallError.Busy);
@@ -392,7 +427,7 @@ public sealed partial class D64Hypervisor
     private D64HvCallResult SetGrants(CpuD64 cpuD64, D64Partition partition)
     {
         ulong mask = cpuD64.GetRegister(3);
-        if ((mask & ~D64Constants.DefinedGrantMask) != 0)
+        if ((mask & ~D64Constants.FirmwareGrantMask) != 0)
         {
             return D64HvCallResult.Fail(D64HvCallError.BadArgument);
         }
@@ -490,8 +525,7 @@ public sealed partial class D64Hypervisor
             return D64HvCallResult.Fail(D64HvCallError.Busy);
         }
 
-        ApplyPowerOn(partition, partition.StartPaused);
-        return D64HvCallResult.Success();
+        return TryLifecycle(() => ApplyPowerOn(partition, partition.StartPaused));
     }
 
     private D64HvCallResult PowerOffPartition(D64Partition partition, bool shutDown)
@@ -502,16 +536,29 @@ public sealed partial class D64Hypervisor
             return D64HvCallResult.Fail(D64HvCallError.Busy);
         }
 
-        if (shutDown)
+        D64PartitionPowerState previousPower = partition.PowerState;
+        D64PartitionRunState previousRun = partition.RunState;
+        ulong previousEpoch = partition.Epoch;
+        D64HvCallResult result = TryLifecycle(() =>
         {
-            partition.PowerState = D64PartitionPowerState.ShuttingDown;
+            if (shutDown)
+            {
+                partition.PowerState = D64PartitionPowerState.ShuttingDown;
+            }
+
+            ApplyPowerOff(partition);
+            partition.PowerState = D64PartitionPowerState.Off;
+            partition.RunState = D64PartitionRunState.Created;
+            partition.Epoch++;
+        });
+        if (result.Error != D64HvCallError.None)
+        {
+            partition.PowerState = previousPower;
+            partition.RunState = previousRun;
+            partition.Epoch = previousEpoch;
         }
 
-        ApplyPowerOff(partition);
-        partition.PowerState = D64PartitionPowerState.Off;
-        partition.RunState = D64PartitionRunState.Created;
-        partition.Epoch++;
-        return D64HvCallResult.Success();
+        return result;
     }
 
     private D64HvCallResult ResumePartition(D64Partition partition)
@@ -529,9 +576,11 @@ public sealed partial class D64Hypervisor
 
         if (partition.RunState == D64PartitionRunState.Stopped)
         {
-            WarmReset(partition);
-            partition.RunState = D64PartitionRunState.Running;
-            return D64HvCallResult.Success();
+            return TryLifecycle(() =>
+            {
+                WarmReset(partition);
+                partition.RunState = D64PartitionRunState.Running;
+            });
         }
 
         return D64HvCallResult.Fail(D64HvCallError.Busy);
@@ -601,7 +650,15 @@ public sealed partial class D64Hypervisor
         recordedFsc = cpuD64.GetRegister(3);
         hostFailed = true;
         cpuD64.MarkHostFailed(recordedFar, recordedFsc);
-        PauseRunningPartitions();
+        try
+        {
+            PauseRunningPartitions();
+        }
+        catch (Exception)
+        {
+            // Host failure still stops stepping even if a partition pause throws.
+        }
+
         if (!hostFailureNotified)
         {
             hostFailureNotified = true;
