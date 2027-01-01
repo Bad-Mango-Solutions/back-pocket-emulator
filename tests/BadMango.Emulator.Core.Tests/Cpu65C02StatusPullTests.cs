@@ -14,9 +14,19 @@ using TestHelpers;
 /// Locks the 65C02 rule that B and bit 5 are not latches in P.
 /// PLP and RTI keep the other flags from the pulled byte, clear B, and set bit 5.
 /// </summary>
-[TestFixture]
+[TestFixture(CpuTestCpuKind.Standalone)]
+[TestFixture(CpuTestCpuKind.CpuD64)]
 public sealed class Cpu65C02StatusPullTests : CpuTestBase
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="Cpu65C02StatusPullTests"/> class.
+    /// </summary>
+    /// <param name="cpuKind">Whether the CPU is standalone or a <c>CpuD64</c> 65C02 state.</param>
+    public Cpu65C02StatusPullTests(CpuTestCpuKind cpuKind)
+        : base(cpuKind)
+    {
+    }
+
     /// <summary>
     /// Verifies that PLP stores the pulled flags with B clear and bit 5 set.
     /// </summary>

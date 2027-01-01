@@ -15,9 +15,19 @@ using TestHelpers;
 /// Tests Phase 1 implementation: new addressing modes (ZeroPageIndirect, AbsoluteIndirectX),
 /// BIT immediate, INC A/DEC A, JMP ($abs,X), and all (zp) instructions.
 /// </remarks>
-[TestFixture]
+[TestFixture(CpuTestCpuKind.Standalone)]
+[TestFixture(CpuTestCpuKind.CpuD64)]
 public class Cpu65C02NewOpcodesTests : CpuTestBase
 {
+    /// <summary>
+    /// Initializes a new instance of the <see cref="Cpu65C02NewOpcodesTests"/> class.
+    /// </summary>
+    /// <param name="cpuKind">Whether the CPU is standalone or a <c>CpuD64</c> 65C02 state.</param>
+    public Cpu65C02NewOpcodesTests(CpuTestCpuKind cpuKind)
+        : base(cpuKind)
+    {
+    }
+
     /// <summary>
     /// Sets up test environment.
     /// </summary>

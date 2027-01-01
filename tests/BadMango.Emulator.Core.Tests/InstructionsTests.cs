@@ -13,7 +13,8 @@ using TestHelpers;
 /// <summary>
 /// Comprehensive unit tests for instruction implementations.
 /// </summary>
-[TestFixture]
+[TestFixture(CpuTestCpuKind.Standalone)]
+[TestFixture(CpuTestCpuKind.CpuD64)]
 public class InstructionsTests : CpuTestBase
 {
     private const ProcessorStatusFlags FlagC = ProcessorStatusFlags.C;
@@ -22,6 +23,15 @@ public class InstructionsTests : CpuTestBase
     private const ProcessorStatusFlags FlagD = ProcessorStatusFlags.D;
     private const ProcessorStatusFlags FlagV = ProcessorStatusFlags.V;
     private const ProcessorStatusFlags FlagN = ProcessorStatusFlags.N;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="InstructionsTests"/> class.
+    /// </summary>
+    /// <param name="cpuKind">Whether the CPU is standalone or a <c>CpuD64</c> 65C02 state.</param>
+    public InstructionsTests(CpuTestCpuKind cpuKind)
+        : base(cpuKind)
+    {
+    }
 
     /// <summary>
     /// Sets up test environment.
