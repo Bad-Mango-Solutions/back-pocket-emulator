@@ -209,9 +209,9 @@ public sealed class D64HypervisorCheckTimersTests
         private readonly D64ManualRootTimebase manualTimebase;
         private int nowReadCount;
 
-        public CountingRootTimebase(D64ManualRootTimebase manualTimebase)
+        public CountingRootTimebase(D64ManualRootTimebase timebase)
         {
-            this.manualTimebase = manualTimebase;
+            this.manualTimebase = timebase;
         }
 
         public int NowReadCount => Volatile.Read(ref nowReadCount);
