@@ -19,6 +19,7 @@ public sealed partial class CpuD64 : IDisposable
     private readonly List<D64FirmwareEventContext> nestedEventContexts = [];
     private readonly List<D64Cpu65C02> cpu65C02States = [];
     private readonly D64OpcodeTableEntry[] d64Table;
+    private readonly OpcodeTable cpu65C02OpcodeTable;
     private D64OpcodeTableEntry[] activeTable;
     private bool disposed;
     private bool failed;
@@ -35,7 +36,11 @@ public sealed partial class CpuD64 : IDisposable
         ArgumentNullException.ThrowIfNull(memory);
         Memory = memory;
         d64Table = CompileD64Table();
+        cpu65C02OpcodeTable = Cpu65C02OpcodeTableBuilder.Build();
         activeTable = d64Table;
+        InstallHandler(40, ExecuteEnterG);
+        InstallHandler(41, ExecuteRetX);
+        InstallHandler(42, ExecuteInvtc);
         ApplyBootRegisterValues();
     }
 
@@ -97,6 +102,11 @@ public sealed partial class CpuD64 : IDisposable
     public bool IsHalted => halted;
 
     /// <summary>
+    /// Gets or sets the hypervisor lock. The host sets this once before execution starts.
+    /// </summary>
+    internal Lock? HypervisorLock { get; set; }
+
+    /// <summary>
     /// Gets the current firmware event context.
     /// </summary>
     internal D64FirmwareEventContext EventContext { get; private set; }
@@ -139,6 +149,11 @@ public sealed partial class CpuD64 : IDisposable
             return new(CpuRunState.Halted, Cycle.Zero);
         }
 
+        if (activeGuest is not null)
+        {
+            return StepActiveGuest();
+        }
+
         stepTicks = 0;
         NativeBoundary();
         if (failed)
@@ -168,6 +183,7 @@ public sealed partial class CpuD64 : IDisposable
         }
 
         instruction.Handler(this, in instruction);
+        ReleaseHypervisorLockBeforeGuest();
         return FinishStep(failed ? CpuRunState.Stopped : halted ? CpuRunState.Halted : CpuRunState.Running);
     }
 
@@ -258,6 +274,7 @@ public sealed partial class CpuD64 : IDisposable
     internal void CleanupTransientState()
     {
         postedWork.Clear();
+        ClearPartitions();
 
         nestedEventContexts.Clear();
         cpu65C02States.Clear();

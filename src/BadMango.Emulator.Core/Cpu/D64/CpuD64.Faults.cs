@@ -28,6 +28,12 @@ public sealed partial class CpuD64
     /// <param name="faultAddress">The <c>FAR</c> value.</param>
     internal void RaiseFault(ulong faultStatus, ulong faultAddress)
     {
+        if (activeD64GuestMemory is not null)
+        {
+            ExitFromGuestHandlerFault(faultStatus, faultAddress);
+            return;
+        }
+
         FSC = faultStatus;
         FAR = faultAddress;
         EnterVector(D64Constants.FaultVectorIndex, partitionIndex: 0, timerId: 0);
@@ -57,20 +63,34 @@ public sealed partial class CpuD64
             return;
         }
 
-        if (!Memory.TryRead(vectorAddress, 8, out ulong target, out faultAddress))
+        TryFinishVectorEntry(vectorIndex, partitionIndex, timerId, vectorAddress);
+        _ = firstSlot;
+        _ = secondSlot;
+    }
+
+    /// <summary>
+    /// Reads the vector target and updates firmware registers for a vector entry.
+    /// </summary>
+    /// <param name="vectorIndex">The host vector index.</param>
+    /// <param name="partitionIndex">The partition index for the event context.</param>
+    /// <param name="timerId">The timer id for the event context.</param>
+    /// <param name="vectorAddress">The vector-table address.</param>
+    /// <returns><see langword="true"/> when the vector read succeeds.</returns>
+    internal bool TryFinishVectorEntry(int vectorIndex, int partitionIndex, int timerId, ulong vectorAddress)
+    {
+        if (!Memory.TryRead(vectorAddress, 8, out ulong target, out ulong faultAddress))
         {
             FAR = faultAddress;
             FSC = D64Constants.FirmwareAddressFault;
             FailCpu();
-            return;
+            return false;
         }
 
         AddTicks(MemoryAccessTicks(vectorAddress, 8));
         P = (ushort)(P | D64Constants.InterruptDisableFlag);
         PC = target;
         SetEventContext(vectorIndex, partitionIndex, timerId);
-        _ = firstSlot;
-        _ = secondSlot;
+        return true;
     }
 
     /// <summary>
@@ -82,13 +102,13 @@ public sealed partial class CpuD64
     internal bool TryStackPush(ulong value, bool chargeFaultingAccess = true)
     {
         ulong newSp = SP - D64Constants.StackSlotSize;
-        if (WouldOverflow(newSp))
+        if (activeD64GuestMemory is null && WouldOverflow(newSp))
         {
             HandleStackOverflow(newSp, chargeFaultingAccess);
             return false;
         }
 
-        if (!Memory.TryWrite(newSp, D64Constants.StackSlotSize, value, out ulong faultAddress))
+        if (!TryWriteStack(newSp, value, out ulong faultAddress))
         {
             if (chargeFaultingAccess)
             {
@@ -112,7 +132,7 @@ public sealed partial class CpuD64
     internal bool TryStackPop(out ulong value)
     {
         ulong address = SP;
-        if (!Memory.TryRead(address, D64Constants.StackSlotSize, out value, out ulong faultAddress))
+        if (!TryReadStack(address, out value, out ulong faultAddress))
         {
             AddTicks(D64Constants.FaultingMemoryTicks);
             RaiseFault(D64Constants.FirmwareAddressFault, faultAddress);
@@ -133,7 +153,7 @@ public sealed partial class CpuD64
     /// <returns><see langword="true"/> when the read succeeds.</returns>
     internal bool TryReadData(ulong address, int width, out ulong value)
     {
-        if (!Memory.TryRead(address, width, out value, out ulong faultAddress))
+        if (!TryReadDataMemory(address, width, out value, out ulong faultAddress))
         {
             AddTicks(D64Constants.FaultingMemoryTicks);
             RaiseFault(D64Constants.FirmwareAddressFault, faultAddress);
@@ -153,7 +173,7 @@ public sealed partial class CpuD64
     /// <returns><see langword="true"/> when the write succeeds.</returns>
     internal bool TryWriteData(ulong address, int width, ulong value)
     {
-        if (!Memory.TryWrite(address, width, value, out ulong faultAddress))
+        if (!TryWriteDataMemory(address, width, value, out ulong faultAddress))
         {
             AddTicks(D64Constants.FaultingMemoryTicks);
             RaiseFault(D64Constants.FirmwareAddressFault, faultAddress);
@@ -163,6 +183,25 @@ public sealed partial class CpuD64
         AddTicks(MemoryAccessTicks(address, width));
         return true;
     }
+
+    private bool TryReadCode(ulong address, int width, out ulong value, out ulong faultAddress) =>
+        activeD64GuestMemory is null
+            ? Memory.TryRead(address, width, out value, out faultAddress)
+            : activeD64GuestMemory.TryRead(address, width, out value, out faultAddress);
+
+    private bool TryReadDataMemory(ulong address, int width, out ulong value, out ulong faultAddress) =>
+        TryReadCode(address, width, out value, out faultAddress);
+
+    private bool TryWriteDataMemory(ulong address, int width, ulong value, out ulong faultAddress) =>
+        activeD64GuestMemory is null
+            ? Memory.TryWrite(address, width, value, out faultAddress)
+            : activeD64GuestMemory.TryWrite(address, width, value, out faultAddress);
+
+    private bool TryReadStack(ulong address, out ulong value, out ulong faultAddress) =>
+        TryReadCode(address, D64Constants.StackSlotSize, out value, out faultAddress);
+
+    private bool TryWriteStack(ulong address, ulong value, out ulong faultAddress) =>
+        TryWriteDataMemory(address, D64Constants.StackSlotSize, value, out faultAddress);
 
     private bool TryPrepareVectorEntry(
         int vectorIndex,

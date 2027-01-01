@@ -178,7 +178,7 @@ public sealed partial class CpuD64
     private static void ExecutePop(CpuD64 cpu, in D64DecodedInstruction instruction)
     {
         ulong address = cpu.SP;
-        if (!cpu.Memory.TryRead(address, D64Constants.StackSlotSize, out ulong value, out ulong faultAddress))
+        if (!cpu.TryReadStack(address, out ulong value, out ulong faultAddress))
         {
             cpu.AddTicks(D64Constants.FaultingMemoryTicks);
             cpu.RaiseFault(D64Constants.FirmwareAddressFault, faultAddress);

@@ -66,7 +66,7 @@ public sealed partial class CpuD64
         faultStatus = 0;
         faultAddress = address;
 
-        if (!Memory.TryRead(address, 2, out ulong firstUnitValue, out faultAddress))
+        if (!TryReadCode(address, 2, out ulong firstUnitValue, out faultAddress))
         {
             faultStatus = D64Constants.FirmwareAddressFault;
             return false;
@@ -88,9 +88,7 @@ public sealed partial class CpuD64
 
         if (Privilege < entry.Definition.Privilege)
         {
-            // Guest PrivilegeViolation exits belong to #1220. Firmware stays at Hypervisor,
-            // so this path is unreachable after Reset. The check still runs first.
-            faultStatus = D64Constants.InvalidOpcode;
+            faultStatus = activeD64GuestMemory is null ? D64Constants.InvalidOpcode : GuestPrivilegeViolation;
             faultAddress = address;
             return false;
         }
@@ -286,7 +284,7 @@ public sealed partial class CpuD64
 
         if (form == 3)
         {
-            if (!Memory.TryRead(payloadAddress, 2, out ulong indexUnit, out faultAddress))
+            if (!TryReadCode(payloadAddress, 2, out ulong indexUnit, out faultAddress))
             {
                 return false;
             }
@@ -300,7 +298,7 @@ public sealed partial class CpuD64
             indexRegister = (byte)(indexUnit & 0b1111);
             scale = (byte)(1 << (int)((indexUnit >> 4) & 0b11));
             int displacementWidth = decodingMode == D64DecodingMode.D32 ? 2 : 4;
-            if (!Memory.TryRead(payloadAddress + 2, displacementWidth, out ulong displacement, out faultAddress))
+            if (!TryReadCode(payloadAddress + 2, displacementWidth, out ulong displacement, out faultAddress))
             {
                 return false;
             }
@@ -310,7 +308,7 @@ public sealed partial class CpuD64
         }
 
         int width = formDefinition.GetPayloadWidth(decodingMode);
-        if (!Memory.TryRead(payloadAddress, width, out ulong raw, out faultAddress))
+        if (!TryReadCode(payloadAddress, width, out ulong raw, out faultAddress))
         {
             return false;
         }
