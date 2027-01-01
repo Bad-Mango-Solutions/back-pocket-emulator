@@ -1287,15 +1287,14 @@ public static class D64Assembler
                 return;
             }
 
-            if (!CanEmit(statement, 8))
-            {
-                location += 8;
-                return;
-            }
-
-            D64Encoder.WriteUnit(payload, opcode, 3, rd, memory.BaseRegister);
-            D64Encoder.WriteIndexedPayload(payload, memory.IndexRegister, scaleLog2, (int)displacement);
-            location += 8;
+            EmitInstruction(
+                statement,
+                opcode,
+                3,
+                rd,
+                memory.BaseRegister,
+                () => D64Encoder.WriteIndexedPayload(payload, memory.IndexRegister, scaleLog2, (int)displacement),
+                6);
         }
 
         private void EncodeBlock(D64Statement statement, byte opcode, string mnemonic)
@@ -1408,19 +1407,35 @@ public static class D64Assembler
 
         private void WriteInstruction(D64Statement statement, byte opcode, byte form, byte rd, byte rs, ulong? payloadValue, int payloadWidth)
         {
-            if (!CanEmit(statement, 2 + payloadWidth))
+            EmitInstruction(
+                statement,
+                opcode,
+                form,
+                rd,
+                rs,
+                payloadValue is ulong value ? () => D64Encoder.WritePayload(payload, value, payloadWidth) : null,
+                payloadWidth);
+        }
+
+        private void EmitInstruction(
+            D64Statement statement,
+            byte opcode,
+            byte form,
+            byte rd,
+            byte rs,
+            Action? writePayload,
+            int payloadWidth)
+        {
+            int length = 2 + payloadWidth;
+            if (!CanEmit(statement, length))
             {
-                location += (ulong)(2 + payloadWidth);
+                location += (ulong)length;
                 return;
             }
 
             D64Encoder.WriteUnit(payload, opcode, form, rd, rs);
-            if (payloadValue is ulong value)
-            {
-                D64Encoder.WritePayload(payload, value, payloadWidth);
-            }
-
-            location += (ulong)(2 + payloadWidth);
+            writePayload?.Invoke();
+            location += (ulong)length;
         }
 
         private bool TryAbsolute(D64Statement statement, D64Operand operand, Int128 value, out ulong address)

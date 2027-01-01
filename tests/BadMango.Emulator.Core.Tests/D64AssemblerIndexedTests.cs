@@ -6,6 +6,8 @@ namespace BadMango.Emulator.Tests;
 
 using BadMango.Emulator.Assembler;
 
+using static BadMango.Emulator.Tests.D64AssemblerTestSupport;
+
 /// <summary>
 /// Tests for indexed addressing, LEA, indirect control flow and block instructions.
 /// </summary>
@@ -48,7 +50,7 @@ public class D64AssemblerIndexedTests
         Assert.That(AssembleOk(".CPU \"D64\"\nLEA R4, [R5+$10]\n"), Is.EqualTo(Concat(Unit(50, 1, 4, 5), I32(0x10))));
         Assert.That(AssembleOk(".CPU \"D64\"\nLEA R4, [R5-$10]\n"), Is.EqualTo(Concat(Unit(50, 1, 4, 5), I32(-0x10))));
         Assert.That(AssembleOk(".CPU \"D64\"\nLEA R4, [PC+16]\n"), Is.EqualTo(Concat(Unit(50, 2, 4, 0), I64(16))));
-        Assert.That(AssembleOk(".CPU \"D64\"\nLEA R4, [PC-16]\n"), Is.EqualTo(Concat(Unit(50, 2, 4, 0), I64(-16))));
+        Assert.That(AssembleOk(".CPU \"D64\"\nLEA R4, [PC+-16]\n"), Is.EqualTo(Concat(Unit(50, 2, 4, 0), I64(-16))));
         Assert.That(
             AssembleOk(".CPU \"D64\"\nLEA R4, [D+X*8+$12]\n"),
             Is.EqualTo(Concat(Unit(50, 3, 4, 3), [0x31, 0x00], I32(0x12))));
@@ -168,7 +170,7 @@ public class D64AssemblerIndexedTests
     [Test]
     public void InvalidScale_ReportsLocation()
     {
-        AssertDiagnostic(".CPU \"D64\"\nLD8 A, [D+X*3]\n", 2, 13, "scale");
+        AssertDiagnostic(".CPU \"D64\"\nLD8 A, [D+X*3]\n", "test.asm", 2, 13, "scale");
     }
 
     /// <summary>
@@ -177,7 +179,7 @@ public class D64AssemblerIndexedTests
     [Test]
     public void Form3OnUnsupportedOpcode_ReportsLocation()
     {
-        AssertDiagnostic(".CPU \"D64\"\nMOVE [R4+R1], [R5], R6\n", 2, 6, "Form 3");
+        AssertDiagnostic(".CPU \"D64\"\nMOVE [R4+R1], [R5], R6\n", "test.asm", 2, 6, "Form 3");
     }
 
     /// <summary>
@@ -186,7 +188,7 @@ public class D64AssemblerIndexedTests
     [Test]
     public void OddAbsoluteBranchTarget_ReportsLocation()
     {
-        AssertDiagnostic(".CPU \"D64\"\nBNE $1001\n", 2, 5, "even");
+        AssertDiagnostic(".CPU \"D64\"\nBNE $1001\n", "test.asm", 2, 5, "even");
     }
 
     /// <summary>
@@ -195,7 +197,7 @@ public class D64AssemblerIndexedTests
     [Test]
     public void OutOfRangeIndexedDisplacement_ReportsLocation()
     {
-        AssertDiagnostic(".CPU \"D64\"\nLD8 A, [D+X+$80000000]\n", 2, 8, "out of range");
+        AssertDiagnostic(".CPU \"D64\"\nLD8 A, [D+X+$80000000]\n", "test.asm", 2, 8, "out of range");
     }
 
     /// <summary>
@@ -204,7 +206,7 @@ public class D64AssemblerIndexedTests
     [Test]
     public void AbsoluteLeaMemory_ReportsLocation()
     {
-        AssertDiagnostic(".CPU \"D64\"\nLEA R4, [$1000]\n", 2, 9, "absolute");
+        AssertDiagnostic(".CPU \"D64\"\nLEA R4, [$1000]\n", "test.asm", 2, 9, "absolute");
     }
 
     /// <summary>
@@ -213,7 +215,7 @@ public class D64AssemblerIndexedTests
     [Test]
     public void OverlappingMove_ReportsLocation()
     {
-        AssertDiagnostic(".CPU \"D64\"\nMOVE [R4], [R5], R4\n", 2, 1, "Overlapping");
+        AssertDiagnostic(".CPU \"D64\"\nMOVE [R4], [R5], R4\n", "test.asm", 2, 1, "Overlapping");
     }
 
     /// <summary>
@@ -222,70 +224,31 @@ public class D64AssemblerIndexedTests
     [Test]
     public void OverlappingFill_ReportsLocation()
     {
-        AssertDiagnostic(".CPU \"D64\"\nFILL [R4], R4, R6\n", 2, 1, "Overlapping");
+        AssertDiagnostic(".CPU \"D64\"\nFILL [R4], R4, R6\n", "test.asm", 2, 1, "Overlapping");
     }
 
-    private static void AssertDiagnostic(string source, int line, int column, string fragment)
+    /// <summary>
+    /// <c>LEA Rd, [PC-disp]</c> is rejected.
+    /// </summary>
+    [Test]
+    public void LeaPcMinusDisplacement_ReportsLocation()
     {
-        D64AssemblyResult result = Assemble(source);
-        Assert.That(result.Succeeded, Is.False);
-        Assert.That(result.Diagnostics, Is.Not.Empty);
-        Assert.That(result.Diagnostics[0].File, Is.EqualTo("test.asm"));
-        Assert.That(result.Diagnostics[0].Line, Is.EqualTo(line));
-        Assert.That(result.Diagnostics[0].Column, Is.EqualTo(column));
-        Assert.That(result.Diagnostics[0].Message, Does.Contain(fragment).IgnoreCase);
-        Assert.That(result.Diagnostics[0].ToString(), Does.StartWith($"test.asm:{line}:{column}: error:"));
+        AssertDiagnostic(".CPU \"D64\"\nLEA R4, [PC-16]\n", "test.asm", 2, 12, "PC");
     }
 
-    private static byte[] AssembleOk(string source)
+    /// <summary>
+    /// Unbracketed LEA encodes a target address expression as the offset from the next PC.
+    /// </summary>
+    [Test]
+    public void LeaExpression_EncodesNextPcOffset()
     {
-        D64AssemblyResult result = Assemble(source);
-        Assert.That(result.Succeeded, Is.True, string.Join('\n', result.Diagnostics));
-        return result.Payload;
-    }
+        byte[] labelOffset = AssembleOk(".CPU \"D64\"\nLEA R4, TABLE+2\nTABLE:\nNOP\n");
+        Assert.That(labelOffset, Is.EqualTo(Concat(Unit(50, 2, 4, 0), I64(2), [0x00, 0x00])));
 
-    private static D64AssemblyResult Assemble(string source)
-    {
-        return D64Assembler.Assemble(source, "test.asm", new EmptyReader());
-    }
+        byte[] star = AssembleOk(".CPU \"D64\"\nLEA R4, *+10\n");
+        Assert.That(star, Is.EqualTo(Concat(Unit(50, 2, 4, 0), I64(0))));
 
-    private static byte[] Unit(byte opcode, byte form, byte rd, byte rs)
-    {
-        ushort unit = (ushort)((opcode << 10) | (form << 8) | (rd << 4) | rs);
-        return [(byte)unit, (byte)(unit >> 8)];
-    }
-
-    private static byte[] I32(int value) => U32(unchecked((uint)value));
-
-    private static byte[] U32(uint value)
-    {
-        return [(byte)value, (byte)(value >> 8), (byte)(value >> 16), (byte)(value >> 24)];
-    }
-
-    private static byte[] I64(long value) => U64(unchecked((ulong)value));
-
-    private static byte[] U64(ulong value)
-    {
-        return [.. U32((uint)value), .. U32((uint)(value >> 32))];
-    }
-
-    private static byte[] Concat(params byte[][] parts)
-    {
-        List<byte> bytes = [];
-        foreach (byte[] part in parts)
-        {
-            bytes.AddRange(part);
-        }
-
-        return [.. bytes];
-    }
-
-    private sealed class EmptyReader : ID64SourceReader
-    {
-        public bool TryRead(string path, out string sourceText)
-        {
-            sourceText = string.Empty;
-            return false;
-        }
+        byte[] absolute = AssembleOk(".CPU \"D64\"\nLEA R4, $2000\n");
+        Assert.That(absolute, Is.EqualTo(Concat(Unit(50, 2, 4, 0), I64(0x2000 - 0x100A))));
     }
 }

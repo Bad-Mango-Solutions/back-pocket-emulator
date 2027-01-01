@@ -9,6 +9,8 @@ using System.Text;
 using BadMango.Emulator.Assembler;
 using BadMango.Emulator.Emulation.Cpu;
 
+using static BadMango.Emulator.Tests.D64AssemblerTestSupport;
+
 /// <summary>
 /// Tests for the minimal D64 firmware assembler.
 /// </summary>
@@ -216,45 +218,6 @@ public class D64AssemblerTests
         Assert.That(movi64.TryGetForm(1, out D64FormDefinition form), Is.True);
         Assert.That(form.GetLength(D64DecodingMode.D64), Is.EqualTo(10));
         Assert.That(form.D32Legal, Is.False);
-    }
-
-    private static byte[] AssembleOk(string source)
-    {
-        D64AssemblyResult result = Assemble(source);
-        Assert.That(result.Succeeded, Is.True, string.Join('\n', result.Diagnostics));
-        return result.Payload;
-    }
-
-    private static D64AssemblyResult Assemble(string source)
-    {
-        return D64Assembler.Assemble(source, "test.asm", new EmptyReader());
-    }
-
-    private static byte[] Unit(byte opcode, byte form, byte rd, byte rs)
-    {
-        ushort unit = (ushort)((opcode << 10) | (form << 8) | (rd << 4) | rs);
-        return [(byte)unit, (byte)(unit >> 8)];
-    }
-
-    private static byte[] I32(int value) => U32(unchecked((uint)value));
-
-    private static byte[] U32(uint value)
-    {
-        return [(byte)value, (byte)(value >> 8), (byte)(value >> 16), (byte)(value >> 24)];
-    }
-
-    private static byte[] U64(ulong value)
-    {
-        return [.. U32((uint)value), .. U32((uint)(value >> 32))];
-    }
-
-    private sealed class EmptyReader : ID64SourceReader
-    {
-        public bool TryRead(string path, out string sourceText)
-        {
-            sourceText = string.Empty;
-            return false;
-        }
     }
 
     private sealed class EncodingPlan

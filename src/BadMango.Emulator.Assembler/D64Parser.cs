@@ -343,9 +343,9 @@ internal sealed class D64Parser
         if (Is(D64TokenKind.Identifier) && Current.Text.Equals("PC", StringComparison.OrdinalIgnoreCase))
         {
             Advance();
-            if (!Is(D64TokenKind.Plus) && !Is(D64TokenKind.Minus))
+            if (!Is(D64TokenKind.Plus))
             {
-                Error(Current, "Expected '+' or '-' after PC.");
+                Error(Current, "Expected '+' after PC.");
                 SkipMemoryRemainder();
                 return new D64MemoryOperand(D64MemoryKind.PcRelative, 0, new D64LiteralExpression(0, start.Line, start.Column), start.Line, start.Column);
             }
