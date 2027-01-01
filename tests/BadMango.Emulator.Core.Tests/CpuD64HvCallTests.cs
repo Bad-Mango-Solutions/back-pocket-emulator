@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Tests;
 
+using BadMango.Emulator.Bus.Interfaces;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Core.Signaling;
@@ -53,9 +54,27 @@ public sealed class CpuD64HvCallTests
         Assert.That(context.Peek8(0xCD000), Is.EqualTo(0x5A));
         AssertSuccess(Call(context, 10, 5, 2, RecordAddress), context, 0x1042);
         AssertSuccess(Call(context, 10, 4, 2, RecordAddress), context, 0x1042);
-        Assert.That(Call(context, 10, 6, 2, RecordAddress).State, Is.EqualTo(CpuRunState.Running));
-        Assert.That(context.Cpu.A, Is.EqualTo((ulong)D64HvCallError.NotFound));
         AssertSuccess(Call(context, 10, 3, 2, 0x1000), context, 0x1042);
+
+        using GuestMachine exitGuest = GuestMachine.Create();
+        exitGuest.Write(GuestPc, 0xDB);
+        AttachCpu65C02(context, exitGuest, 3, GuestPc);
+        AssertSuccess(Call(context, 11, 1, 3), context, 0x1042);
+        context.Poke(CpuD64TestContext.CodeAddress, EnterPartition(3, D64Constants.Mode65C02));
+        context.Cpu.SetPc(CpuD64TestContext.CodeAddress);
+        StepEnterG(context);
+        context.Cpu.Step();
+        AssertSuccess(Call(context, 10, 6, 3, RecordAddress), context, 0x1042);
+        var savedExit = new byte[D64Constants.ExitFrameRecordSize];
+        context.Cpu.CopyExitFrameRecord(3, savedExit);
+        var readExit = new byte[D64Constants.ExitFrameRecordSize];
+        Assert.That(context.Memory.DebugPeek(RecordAddress, readExit), Is.True);
+        Assert.That(readExit, Is.EqualTo(savedExit));
+        AssertSuccess(Call(context, 11, 10, 3), context, 0x1042);
+        var faultRecord = new byte[D64Constants.ExitFrameRecordSize];
+        context.Cpu.CopyFaultRecord(3, faultRecord);
+        Assert.That(faultRecord, Is.EqualTo(savedExit));
+        AssertSuccess(Call(context, 11, 13, 3), context, 0x1042);
 
         AssertSuccess(Call(context, 11, 7, 1, 0x3FF), context, 0x1042);
         AssertSuccess(Call(context, 11, 6, 1, PolicyAddress, D64Constants.TrapPolicyRecordSize), context, 0x1042);
@@ -325,7 +344,11 @@ public sealed class CpuD64HvCallTests
         context.Cpu.Step();
         Call(context, 10, 6, 1, RecordAddress);
         Assert.That(context.Cpu.A, Is.Zero);
-        Assert.That(context.Peek8(RecordAddress + 2), Is.EqualTo((byte)D64ExitReason.GuestHalt));
+        var savedExit = new byte[D64Constants.ExitFrameRecordSize];
+        var readExit = new byte[D64Constants.ExitFrameRecordSize];
+        context.Cpu.CopyExitFrameRecord(1, savedExit);
+        Assert.That(context.Memory.DebugPeek(RecordAddress, readExit), Is.True);
+        Assert.That(readExit, Is.EqualTo(savedExit));
     }
 
     /// <summary>
@@ -529,6 +552,125 @@ public sealed class CpuD64HvCallTests
         Assert.That(context.Cpu.A, Is.EqualTo(4UL));
         Call(context, 12, 6, 2, 9, 3);
         Assert.That(context.Cpu.A, Is.EqualTo(5UL));
+    }
+
+    /// <summary>
+    /// An <c>HVCALL</c> in an Exit handler leaves the hypervisor lock held until <c>IRET</c>.
+    /// </summary>
+    [Test]
+    public void HvCall_InExitHandler_KeepsHypervisorLockHeld()
+    {
+        using D64Hypervisor hypervisor = CreateHypervisor(new D64ManualRootTimebase(), new RecordingHostNotificationReceiver());
+        using var context = CreateHvCallContext(hypervisor);
+        using GuestMachine guest = GuestMachine.Create();
+        guest.Write(GuestPc, 0xDB);
+        AttachCpu65C02(context, guest, 1, GuestPc);
+        context.Poke(CpuD64TestContext.CodeAddress, EnterPartition(1, D64Constants.Mode65C02));
+        context.Cpu.SetPc(CpuD64TestContext.CodeAddress);
+        StepEnterG(context);
+        context.Cpu.Step();
+        Assert.That(context.Cpu.HypervisorLock!.IsHeldByCurrentThread, Is.True);
+        context.Poke(0x3300, CpuD64TestContext.Form0(46));
+        context.Cpu.SetRegister(0, 12);
+        context.Cpu.SetRegister(1, 0);
+        context.Cpu.Step();
+        Assert.That(context.Cpu.A, Is.Zero);
+        Assert.That(context.Cpu.HypervisorLock.IsHeldByCurrentThread, Is.True);
+    }
+
+    /// <summary>
+    /// Firmware <c>SetSignal</c> withdraw does not clear Reset asserted by the keyboard source.
+    /// </summary>
+    [Test]
+    public void SetSignal_WithdrawReset_LeavesKeyboardResetAsserted()
+    {
+        using D64Hypervisor hypervisor = CreateHypervisor(new D64ManualRootTimebase(), new RecordingHostNotificationReceiver());
+        using var context = CreateHvCallContext(hypervisor);
+        using GuestMachine guest = GuestMachine.Create();
+        AttachCpu65C02(context, guest, 1, GuestPc);
+        const int keyboardResetSourceId = int.MinValue + 2;
+        guest.Context.Signals.Assert(SignalLine.Reset, keyboardResetSourceId, 0);
+        Call(context, 11, 8, 1, 2, 0);
+        Assert.That(context.Cpu.A, Is.Zero);
+        Assert.That(guest.Context.Signals.IsAsserted(SignalLine.Reset), Is.True);
+        Assert.That(D64Hypervisor.FirmwareSignalSourceId, Is.Not.EqualTo(keyboardResetSourceId));
+    }
+
+    /// <summary>
+    /// Service 10 <c>Write</c> across a read-only page returns 4 and leaves guest bytes unchanged.
+    /// </summary>
+    [Test]
+    public void PartitionWrite_ReadOnlyPage_ReturnsBadArgumentWithoutChangingBytes()
+    {
+        using D64Hypervisor hypervisor = CreateHypervisor(new D64ManualRootTimebase(), new RecordingHostNotificationReceiver());
+        using var context = CreateHvCallContext(hypervisor);
+        byte[] guest = new byte[0x2000];
+        guest[0x0FFF] = 0x11;
+        guest[0x1000] = 0x22;
+        context.Cpu.AttachD64Partition(1, guest);
+        Call(context, 10, 2, 1, 0x1000, 0x1000, 0b0001);
+        context.Poke(0xCD000, [0xAA, 0xBB]);
+        Call(context, 10, 1, 1, 0x0FFF, 0xCD000, 2);
+        Assert.That(context.Cpu.A, Is.EqualTo(4UL));
+        Assert.That(guest[0x0FFF], Is.EqualTo(0x11));
+        Assert.That(guest[0x1000], Is.EqualTo(0x22));
+    }
+
+    /// <summary>
+    /// A throwing lifecycle callout returns Failed and leaves the host running.
+    /// </summary>
+    [Test]
+    public void LifecycleCallout_WhenMachineThrows_ReturnsFailed()
+    {
+        var factory = new TestPartitionFactory();
+        using D64Hypervisor hypervisor = CreateHypervisor(new D64ManualRootTimebase(), new RecordingHostNotificationReceiver(), factory);
+        using var context = CreateHvCallContext(hypervisor);
+        WriteCreateRecord(context, "simple-65c02");
+        Call(context, 11, 0, CreateRecordAddress);
+        Call(context, 11, 1, 1);
+        factory.Machines[0].Dispose();
+        Call(context, 11, 12, 1);
+        Assert.That(context.Cpu.A, Is.EqualTo(7UL));
+        Assert.That(context.Cpu.Step().State, Is.EqualTo(CpuRunState.Running));
+    }
+
+    /// <summary>
+    /// A throwing notice receiver returns Failed and leaves the host running.
+    /// </summary>
+    [Test]
+    public void NoticeReceiver_WhenThrowing_ReturnsFailed()
+    {
+        var receiver = new RecordingHostNotificationReceiver { ThrowOnNotice = true };
+        using D64Hypervisor hypervisor = CreateHypervisor(new D64ManualRootTimebase(), receiver);
+        using var context = CreateHvCallContext(hypervisor);
+        context.Cpu.AttachD64Partition(1, new byte[0x1000]);
+        Call(context, 11, 9, 1);
+        Assert.That(context.Cpu.A, Is.EqualTo(7UL));
+        Assert.That(context.Cpu.Step().State, Is.EqualTo(CpuRunState.Running));
+    }
+
+    /// <summary>
+    /// Destroyed partition indices are not reused, and disposal releases live machines.
+    /// </summary>
+    [Test]
+    public void DestroyThenCreate_DoesNotReuseIndex_AndDisposeReleasesMachines()
+    {
+        var factory = new TestPartitionFactory();
+        using D64Hypervisor hypervisor = CreateHypervisor(new D64ManualRootTimebase(), new RecordingHostNotificationReceiver(), factory);
+        using var context = CreateHvCallContext(hypervisor);
+        WriteCreateRecord(context, "simple-65c02");
+        Call(context, 11, 0, CreateRecordAddress);
+        Assert.That(context.Cpu.GetRegister(1), Is.EqualTo(1UL));
+        Call(context, 11, 5, 1);
+        Assert.That(context.Cpu.A, Is.Zero);
+        Call(context, 11, 0, CreateRecordAddress);
+        Assert.That(context.Cpu.GetRegister(1), Is.EqualTo(2UL));
+        Assert.That(hypervisor.TryGetPartitionState(1, out _, out _, out _, out _), Is.False);
+
+        IMachine live = factory.Machines[1];
+        context.Cpu.Dispose();
+        Assert.That(hypervisor.TryGetPartitionState(2, out _, out _, out _, out _), Is.False);
+        Assert.Throws<ObjectDisposedException>(() => live.Step());
     }
 
     private static void AssertSuccess(CpuStepResult result, CpuD64TestContext context, ulong nextPc)

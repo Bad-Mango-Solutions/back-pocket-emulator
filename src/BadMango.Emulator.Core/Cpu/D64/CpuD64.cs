@@ -38,7 +38,7 @@ public sealed partial class CpuD64 : IDisposable
     /// </summary>
     /// <param name="memory">The firmware memory instance used by this CPU.</param>
     public CpuD64(D64FirmwareMemory memory)
-        : this(memory, hypervisor: null)
+        : this(memory, sharedHypervisor: null)
     {
     }
 
@@ -46,14 +46,14 @@ public sealed partial class CpuD64 : IDisposable
     /// Initializes a new instance of the <see cref="CpuD64"/> class.
     /// </summary>
     /// <param name="memory">The firmware memory instance used by this CPU.</param>
-    /// <param name="hypervisor">The hypervisor that owns the catalog and partition lifecycle, or <see langword="null"/> to create one.</param>
-    public CpuD64(D64FirmwareMemory memory, D64Hypervisor? hypervisor)
+    /// <param name="sharedHypervisor">The hypervisor that owns the catalog and partition lifecycle, or <see langword="null"/> to create one.</param>
+    public CpuD64(D64FirmwareMemory memory, D64Hypervisor? sharedHypervisor)
     {
         ArgumentNullException.ThrowIfNull(memory);
         Memory = memory;
-        ownsHypervisor = hypervisor is null;
-        this.hypervisor = hypervisor ?? new D64Hypervisor(new D64ManualRootTimebase());
-        this.hypervisor.AttachCpu(this);
+        ownsHypervisor = sharedHypervisor is null;
+        hypervisor = sharedHypervisor ?? new D64Hypervisor(new D64ManualRootTimebase());
+        hypervisor.AttachCpu(this);
         d64Table = CompileD64Table();
         cpu65C02OpcodeTable = Cpu65C02OpcodeTableBuilder.Build();
         activeTable = d64Table;
