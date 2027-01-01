@@ -69,12 +69,36 @@ public class D64HostBootTests
     }
 
     /// <summary>
+    /// A nonzero reserved header byte reports <see cref="D64FirmwareLoadFailure.ReservedHeaderBytes"/>,
+    /// starts no firmware thread, and logs one error.
+    /// </summary>
+    [Test]
+    public void Boot_NonzeroReservedHeaderByte_ReportsFailureWithoutStartingFirmwareThread()
+    {
+        byte[] image = D64CommittedFirmwareImage.Read();
+        image[13] = 1;
+        var sink = new CollectingSink();
+        using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        using D64Host host = new(logger, new ArrayImageSource(image), new D64StopwatchRootTimebase());
+        host.Boot();
+        Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(host.Failure, Is.EqualTo(D64FirmwareLoadFailure.ReservedHeaderBytes));
+            Assert.That(host.IsReady, Is.False);
+            Assert.That(host.IsFirmwareThreadAlive, Is.False);
+            Assert.That(sink.Messages, Has.Count.EqualTo(1));
+            Assert.That(sink.Messages[0], Does.Contain("ReservedHeaderBytes"));
+        });
+    }
+
+    /// <summary>
     /// A corrupt image reports failure and leaves the host usable.
     /// </summary>
     [Test]
     public void Boot_CorruptImage_ReportsFailureAndLeavesHostUsable()
     {
-        byte[] image = ReadCommittedImage();
+        byte[] image = D64CommittedFirmwareImage.Read();
         image[^1] ^= 0xFF;
         using D64Host host = CreateHost(new ArrayImageSource(image));
         host.Boot();
@@ -221,17 +245,6 @@ public class D64HostBootTests
     {
         ILogger logger = new LoggerConfiguration().CreateLogger();
         return new D64Host(logger, imageSource, new D64StopwatchRootTimebase());
-    }
-
-    private static byte[] ReadCommittedImage()
-    {
-        string path = Path.Join(
-            RepositoryRoot.Locate(),
-            "src",
-            "BadMango.Emulator.Devices",
-            "Resources",
-            "d64-hypervisor.fw");
-        return File.ReadAllBytes(path);
     }
 
     private static byte[] AssemblePayload(string source)

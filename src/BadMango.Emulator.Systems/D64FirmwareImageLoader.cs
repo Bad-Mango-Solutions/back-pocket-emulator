@@ -53,6 +53,12 @@ public static class D64FirmwareImageLoader
             return false;
         }
 
+        if (HasNonzeroReservedHeaderBytes(image))
+        {
+            failure = D64FirmwareLoadFailure.ReservedHeaderBytes;
+            return false;
+        }
+
         ulong loadAddress = BinaryPrimitives.ReadUInt64LittleEndian(image[16..]);
         if (loadAddress != D64Constants.FirmwareLoadAddress)
         {
@@ -92,4 +98,10 @@ public static class D64FirmwareImageLoader
         failure = D64FirmwareLoadFailure.None;
         return true;
     }
+
+    private static bool HasNonzeroReservedHeaderBytes(ReadOnlySpan<byte> image) =>
+        image[13] != 0
+        || image[14] != 0
+        || image[15] != 0
+        || image[32..D64Constants.FirmwareImageHeaderSize].ContainsAnyExcept((byte)0);
 }
