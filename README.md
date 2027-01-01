@@ -66,7 +66,8 @@ back-pocket-emulator/
 │   ├── BadMango.Emulator.Debug.Infrastructure/ # REPL, commands, breakpoints, trace; Debug.Abstractions namespace stays
 │   ├── BadMango.Emulator.Debug.UI/             # Avalonia windows for the console debugger
 │   ├── BadMango.Emulator.Debug/                # Console host (emudbg)
-│   └── BadMango.Emulator.Debug.Mcp/            # Stdio MCP host (emudbg-mcp)
+│   ├── BadMango.Emulator.Debug.Mcp/            # Stdio MCP host (emudbg-mcp)
+│   └── BadMango.Emulator.Host.Server/          # Headless host (emuhost)
 │
 ├── tests/
 │   ├── BadMango.Unit.Components/               # Shared test helpers

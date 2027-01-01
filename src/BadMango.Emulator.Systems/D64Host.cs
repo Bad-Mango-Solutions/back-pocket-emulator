@@ -68,6 +68,12 @@ public sealed class D64Host : IDisposable
     /// <summary>Gets the number of firmware <c>Step</c> calls issued by the timer thread.</summary>
     public long FirmwareStepCount => Interlocked.Read(ref firmwareStepCount);
 
+    /// <summary>Gets a value indicating whether firmware fetch is halted.</summary>
+    public bool IsFirmwareHalted => cpu?.IsHalted == true;
+
+    /// <summary>Gets a value indicating whether the firmware timer thread is still running.</summary>
+    public bool IsFirmwareThreadAlive => timerThread?.IsAlive == true;
+
     /// <summary>
     /// Loads the firmware image and boots it in D64 mode. Failures are reported and do not throw.
     /// </summary>
@@ -88,7 +94,7 @@ public sealed class D64Host : IDisposable
         {
             StartBoot();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (D64ContainableException.IsContainable(ex))
         {
             // A crash is P0: boot reports the failure and leaves the process alive.
             Fail(D64FirmwareLoadFailure.NoReportReady, ex);
@@ -230,7 +236,7 @@ public sealed class D64Host : IDisposable
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (D64ContainableException.IsContainable(ex))
         {
             // A crash is P0: the firmware thread reports the failure and keeps the process alive.
             if (!bootCompleted.IsSet)
@@ -247,32 +253,41 @@ public sealed class D64Host : IDisposable
 
     private void WaitWhileHalted(D64Hypervisor executingHypervisor, CancellationToken stop)
     {
-        TimeSpan timeout = Timeout.InfiniteTimeSpan;
-        if (executingHypervisor.TryGetEarliestArmedDeadline(out ulong deadline))
+        while (!stop.IsCancellationRequested)
         {
-            ulong now = rootTimebase.NowNanoseconds;
-            if (deadline <= now)
+            int timeoutMs = Timeout.Infinite;
+            if (executingHypervisor.TryGetEarliestArmedDeadline(out ulong deadline))
             {
+                ulong now = rootTimebase.NowNanoseconds;
+                if (deadline <= now)
+                {
+                    firmwareWake.Reset();
+                    return;
+                }
+
+                ulong remainingMs = ((deadline - now) + 999_999UL) / 1_000_000UL;
+                timeoutMs = remainingMs > int.MaxValue ? int.MaxValue : (int)remainingMs;
+            }
+
+            try
+            {
+                if (firmwareWake.Wait(timeoutMs, stop))
+                {
+                    firmwareWake.Reset();
+                    return;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Shutdown cancels the wait.
                 return;
             }
 
-            ulong remainingNs = deadline - now;
-            ulong ticks = (remainingNs + 99UL) / 100UL;
-            timeout = ticks >= (ulong)TimeSpan.MaxValue.Ticks
-                ? TimeSpan.MaxValue
-                : TimeSpan.FromTicks((long)ticks);
+            if (timeoutMs != int.MaxValue)
+            {
+                return;
+            }
         }
-
-        try
-        {
-            firmwareWake.Wait(timeout, stop);
-        }
-        catch (OperationCanceledException)
-        {
-            // Shutdown cancels the wait.
-        }
-
-        firmwareWake.Reset();
     }
 
     private void Fail(D64FirmwareLoadFailure failure, Exception? exception = null)

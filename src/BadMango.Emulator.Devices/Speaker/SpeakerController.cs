@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Devices.Speaker;
 
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 using BadMango.Emulator.Bus;
@@ -98,12 +99,15 @@ public sealed class SpeakerController : ISpeakerDevice, ISoftSwitchProvider, IDi
 
         try
         {
-            audioOutput = new OpenAlAudioOutput(SampleRate, BitsPerSample, Channels, logger);
+            audioOutput = CreateHostAudioOutput(SampleRate, BitsPerSample, Channels, logger);
         }
         catch (Exception ex) when (ex is PlatformNotSupportedException
                                        or ThreadStateException
                                        or InvalidOperationException
-                                       or OutOfMemoryException)
+                                       or OutOfMemoryException
+                                       or FileNotFoundException
+                                       or FileLoadException
+                                       or BadImageFormatException)
         {
             // OpenAlAudioOutput throws PlatformNotSupportedException when the OpenAL
             // native library cannot be loaded or OpenAL reports a setup error.
@@ -265,6 +269,24 @@ public sealed class SpeakerController : ISpeakerDevice, ISoftSwitchProvider, IDi
         }
 
         audioOutput.Dispose();
+    }
+
+    /// <summary>
+    /// Creates the host audio sink.
+    /// </summary>
+    /// <param name="sampleRate">PCM sample rate.</param>
+    /// <param name="bitsPerSample">PCM bits per sample.</param>
+    /// <param name="channels">PCM channel count.</param>
+    /// <param name="logger">The logger used to report audio-backend errors.</param>
+    /// <returns>The host audio output.</returns>
+    /// <remarks>
+    /// This method is not inlined so a missing OpenAL assembly fails here, inside the
+    /// constructor <c>try</c>, rather than while the constructor itself is being compiled.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IAudioOutput CreateHostAudioOutput(int sampleRate, int bitsPerSample, int channels, ILogger logger)
+    {
+        return new OpenAlAudioOutput(sampleRate, bitsPerSample, channels, logger);
     }
 
     private void FlushInternal()

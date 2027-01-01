@@ -10,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="BadMango.Emulator.Core.Tests" />
     <InternalsVisibleTo Include="BadMango.Emulator.Host.Contracts.Tests" />
   </ItemGroup>
 

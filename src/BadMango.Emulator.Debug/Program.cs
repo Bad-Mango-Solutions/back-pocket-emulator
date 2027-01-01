@@ -5,6 +5,7 @@
 using Autofac;
 using Autofac.Extensions.DependencyInjection;
 
+using BadMango.Emulator.Core.Logging;
 using BadMango.Emulator.Debug;
 using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
@@ -15,7 +16,6 @@ using Microsoft.Extensions.Hosting;
 
 using Serilog;
 using Serilog.Events;
-using Serilog.Sinks.File;
 
 // Configure Serilog
 // For verbose device-level logging, add to the chain below:
@@ -31,17 +31,14 @@ if (!EmudbgOptions.TryParse(args, out EmudbgOptions? parsed, out string? usageEr
 EmudbgOptions options = parsed!;
 bool dumpAssemblies = DebugHostArguments.Has(args, DebugHostArguments.DumpAssembliesOption);
 
-Log.Logger = new LoggerConfiguration()
-    .MinimumLevel.Debug()
-    .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
-    .Enrich.FromLogContext()
-    .WriteTo.Console(
-        outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}",
-        restrictedToMinimumLevel: LogEventLevel.Warning)
-    .WriteTo.File(
-        "logs/emudbg-.log",
-        rollingInterval: RollingInterval.Day,
-        outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {Message:lj}{NewLine}{Exception}")
+Log.Logger = HostLogging.Configure(
+        new LoggerConfiguration(),
+        new HostLoggingSettings
+        {
+            LogFilePath = Path.Join("logs", "emudbg-.log"),
+            MinimumLevel = LogEventLevel.Debug,
+            ConsoleMinimumLevel = LogEventLevel.Warning,
+        })
     .WriteTo.Sink(
         new DebugLogWindowSink(debugLogEventStream),
         restrictedToMinimumLevel: LogEventLevel.Warning)

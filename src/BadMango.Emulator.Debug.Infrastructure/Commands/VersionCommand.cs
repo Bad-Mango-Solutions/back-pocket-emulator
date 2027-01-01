@@ -4,7 +4,7 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands;
 
-using System.Reflection;
+using BadMango.Emulator.Core.Diagnostics;
 
 /// <summary>
 /// Displays version information for the debug console.
@@ -55,11 +55,7 @@ public sealed class VersionCommand : CommandHandlerBase, ICommandHelp
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var assembly = typeof(VersionCommand).Assembly;
-        var version = assembly.GetName().Version?.ToString() ?? "Unknown";
-        var informationalVersion = assembly
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
-            .InformationalVersion ?? version;
+        var informationalVersion = AssemblyInformationalVersion.Read(typeof(VersionCommand).Assembly);
 
         context.Output.WriteLine($"Emulator Debug Console v{informationalVersion}");
         context.Output.WriteLine("Copyright (c) Bad Mango Solutions. All rights reserved.");

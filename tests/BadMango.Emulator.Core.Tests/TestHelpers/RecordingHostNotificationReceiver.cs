@@ -23,9 +23,20 @@ internal sealed class RecordingHostNotificationReceiver : ID64HostNotificationRe
     /// <summary>Gets or sets a value indicating whether the next notice throws.</summary>
     public bool ThrowOnNotice { get; set; }
 
+    /// <summary>Gets or sets a probe that reports whether the hypervisor lock is held.</summary>
+    public Func<bool>? LockHeldProbe { get; set; }
+
+    /// <summary>Gets a value indicating whether a notice arrived while the hypervisor lock was held.</summary>
+    public bool LockWasHeld { get; private set; }
+
     /// <inheritdoc />
     public void ReportNotice(int partitionIndex, ushort? exitReason, ulong? faultingPc)
     {
+        if (LockHeldProbe?.Invoke() == true)
+        {
+            LockWasHeld = true;
+        }
+
         if (ThrowOnNotice)
         {
             throw new InvalidOperationException("notice receiver failed");

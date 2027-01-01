@@ -2,8 +2,9 @@
 // Copyright (c) Bad Mango Solutions. All rights reserved.
 // </copyright>
 
-namespace BadMango.Emulator.Host;
+namespace BadMango.Emulator.Host.Server;
 
+using BadMango.Emulator.Core.Diagnostics;
 using BadMango.Emulator.Systems;
 
 using Microsoft.Extensions.Hosting;
@@ -11,13 +12,10 @@ using Microsoft.Extensions.Hosting;
 using Serilog;
 
 /// <summary>
-/// Boots the D64 hypervisor firmware when the process starts.
+/// Boots the D64 hypervisor firmware when emuhost starts.
 /// </summary>
 public sealed class D64HostBootHostedService : IHostedService
 {
-    private readonly D64Host host;
-    private readonly ILogger logger;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="D64HostBootHostedService"/> class.
     /// </summary>
@@ -27,30 +25,37 @@ public sealed class D64HostBootHostedService : IHostedService
     {
         ArgumentNullException.ThrowIfNull(d64Host);
         ArgumentNullException.ThrowIfNull(serviceLogger);
-        host = d64Host;
-        logger = serviceLogger.ForContext<D64HostBootHostedService>();
+        Host = d64Host;
+        Logger = serviceLogger.ForContext<D64HostBootHostedService>();
     }
+
+    /// <summary>
+    /// Gets the D64 host singleton.
+    /// </summary>
+    private D64Host Host { get; }
+
+    /// <summary>
+    /// Gets the host logger.
+    /// </summary>
+    private ILogger Logger { get; }
 
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        _ = cancellationToken;
         try
         {
-            host.Boot();
-            host.WaitForBoot(TimeSpan.FromSeconds(2));
-            if (host.IsReady)
+            Host.Boot();
+            Host.WaitForBoot(TimeSpan.FromSeconds(2));
+            if (Host.IsReady)
             {
-                logger.Information("hypervisor ready");
-            }
-            else
-            {
-                logger.Error("D64 firmware boot failed: {Failure}.", host.Failure);
+                Logger.Information("hypervisor ready");
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (HostProcessExceptions.IsHostFailure(ex))
         {
-            // A crash is P0: startup logs the failure and keeps the process alive.
-            logger.Error(ex, "D64 firmware boot failed: {Failure}.", host.Failure);
+            // A crash is P0: startup logs the failure and keeps emuhost alive.
+            Logger.Error(ex, "D64 firmware boot failed: {Failure}.", Host.Failure);
         }
 
         return Task.CompletedTask;

@@ -5,12 +5,13 @@
 namespace BadMango.Emulator.Debug.UI.Views;
 
 using System.Diagnostics;
-using System.Reflection;
 using System.Runtime.InteropServices;
 
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+
+using BadMango.Emulator.Core.Diagnostics;
 
 /// <summary>
 /// About window displaying version and copyright information for the debug console.
@@ -66,11 +67,7 @@ public partial class AboutWindow : Window
 
     private void SetupVersionInfo()
     {
-        var assembly = typeof(AboutWindow).Assembly;
-        var version = assembly.GetName().Version?.ToString() ?? "Unknown";
-        var informationalVersion = assembly
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
-            .InformationalVersion ?? version;
+        var informationalVersion = AssemblyInformationalVersion.Read(typeof(AboutWindow).Assembly);
 
         // Extract the main version part (before any + or - for commit info)
         var displayVersion = informationalVersion.Split(['+', '-'])[0];

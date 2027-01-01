@@ -4,6 +4,7 @@
 
 namespace BadMango.Emulator.Debug;
 
+using BadMango.Emulator.Core.Diagnostics;
 using BadMango.Emulator.Debug.Infrastructure;
 
 /// <summary>
@@ -91,9 +92,9 @@ internal static class DebugHostArguments
     /// </summary>
     public static void WriteLoadedAssemblies()
     {
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().OrderBy(static assembly => assembly.GetName().Name, StringComparer.Ordinal))
+        foreach (string assemblyName in LoadedAssemblyNames.Read())
         {
-            Console.WriteLine(LoadedAssemblyPrefix + assembly.GetName().Name);
+            Console.WriteLine(LoadedAssemblyPrefix + assemblyName);
         }
     }
 }

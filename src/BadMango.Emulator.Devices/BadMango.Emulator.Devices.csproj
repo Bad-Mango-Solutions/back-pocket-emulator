@@ -15,9 +15,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="OpenTK.Audio.OpenAL" />
+    <PackageReference Include="OpenTK.Audio.OpenAL">
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
     <PackageReference Include="Serilog" />
-    <PackageReference Include="Silk.NET.OpenAL.Soft.Native" />
+    <PackageReference Include="Silk.NET.OpenAL.Soft.Native">
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
     <PackageReference Include="System.IO.Ports" />
   </ItemGroup>
 

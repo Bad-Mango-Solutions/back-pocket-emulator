@@ -35,11 +35,25 @@ public sealed partial class CpuD64
             }
         }
 
+        bool lockHeldByExitHandler = HypervisorLock is Lock heldLock && heldLock.IsHeldByCurrentThread;
+        if (result.Terminal && lockHeldByExitHandler)
+        {
+            HypervisorLock!.Exit();
+            lockHeldByExitHandler = false;
+        }
+
         try
         {
-            hypervisor.DeliverNotice(notice);
+            if (notice is not null && lockHeldByExitHandler && !result.Terminal)
+            {
+                hypervisor.QueueNotice(notice);
+            }
+            else
+            {
+                hypervisor.DeliverNotice(notice);
+            }
         }
-        catch (Exception)
+        catch (Exception ex) when (D64ContainableException.IsContainable(ex))
         {
             // Notice receivers must not crash Step(); a failed notice becomes Failed.
             result = result.Terminal ? result : D64HvCallResult.Fail(D64HvCallError.Failed);

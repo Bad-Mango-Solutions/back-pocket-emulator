@@ -9,12 +9,8 @@ using System.Text;
 using BadMango.Emulator.Assembler;
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Emulation.Cpu;
-using BadMango.Emulator.Host;
 using BadMango.Emulator.Systems;
 using BadMango.Unit.Components;
-
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 using Serilog;
 using Serilog.Core;
@@ -125,13 +121,71 @@ public class D64HostBootTests
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(host.IsReady, Is.True);
+        Assert.That(SpinUntil(() => host.IsFirmwareHalted, TimeSpan.FromSeconds(2)), Is.True);
 
         long haltedSteps = host.FirmwareStepCount;
         Thread.Sleep(50);
+        Assert.That(host.IsFirmwareHalted, Is.True);
         Assert.That(host.FirmwareStepCount, Is.EqualTo(haltedSteps));
 
         host.RequestHostService();
         Assert.That(SpinUntil(() => host.FirmwareStepCount > haltedSteps, TimeSpan.FromSeconds(2)), Is.True);
+    }
+
+    /// <summary>
+    /// A 30-day armed timer does not throw on the halted firmware thread.
+    /// </summary>
+    [Test]
+    public void HaltedFirmware_ThirtyDayTimer_StaysAliveAndWakesNormally()
+    {
+        byte[] payload = AssemblePayload(
+            """
+            .CPU "D64"
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            ResetHandler:
+                    MOVI32  R0, #12
+                    MOVI32  R1, #0
+                    HVCALL
+                    MOVI32  R0, #12
+                    MOVI32  R1, #1
+                    HVCALL
+                    MOV     R3, R1
+                    MOVI64  R4, #2592000000000000
+                    ADD     R3, R4
+                    MOVI32  R0, #12
+                    MOVI32  R1, #2
+                    MOVI32  R2, #1
+                    HVCALL
+            IdleLoop:
+                    HALT
+                    B       IdleLoop
+            """);
+        byte[] image = D64FirmwareImagePacker.Pack(payload);
+        using D64Host host = CreateHost(new ArrayImageSource(image));
+        host.Boot();
+        Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
+        Assert.That(host.IsReady, Is.True);
+        Assert.That(SpinUntil(() => host.IsFirmwareHalted, TimeSpan.FromSeconds(2)), Is.True);
+        Assert.That(host.IsFirmwareThreadAlive, Is.True);
+        Assert.That(host.IsHostFailed, Is.False);
+
+        long haltedSteps = host.FirmwareStepCount;
+        Thread.Sleep(50);
+        Assert.That(host.IsFirmwareThreadAlive, Is.True);
+        Assert.That(host.IsFirmwareHalted, Is.True);
+        Assert.That(host.FirmwareStepCount, Is.EqualTo(haltedSteps));
+
+        host.RequestHostService();
+        Assert.That(SpinUntil(() => host.FirmwareStepCount > haltedSteps, TimeSpan.FromSeconds(2)), Is.True);
+        Assert.That(host.IsFirmwareThreadAlive, Is.True);
+        Assert.That(host.IsHostFailed, Is.False);
     }
 
     /// <summary>
@@ -151,30 +205,6 @@ public class D64HostBootTests
         Assert.That(SpinUntil(() => host.IsHostFailed, TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(host.BootCompleted, Is.True);
         Assert.That(sink.Messages, Has.Some.Contains("stopped after ReportReady").Or.Some.Contains("firmware thread failed"));
-    }
-
-    /// <summary>
-    /// <see cref="D64HostServiceCollectionExtensions.AddD64Host"/> boots firmware in-process and logs ready.
-    /// </summary>
-    /// <returns>The test task.</returns>
-    [Test]
-    public async Task AddD64Host_BootsFirmwareAndLogsReady()
-    {
-        var sink = new CollectingSink();
-        using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
-        var services = new ServiceCollection();
-        services.AddSingleton<ILogger>(logger);
-        services.AddLogging();
-        services.AddD64Host();
-        services.AddHostedService<D64HostBootHostedService>();
-        await using ServiceProvider provider = services.BuildServiceProvider();
-        IHostedService boot = provider.GetServices<IHostedService>().OfType<D64HostBootHostedService>().Single();
-        await boot.StartAsync(CancellationToken.None);
-        D64Host host = provider.GetRequiredService<D64Host>();
-        Assert.That(host.IsReady, Is.True);
-        Assert.That(sink.Messages, Does.Contain("hypervisor ready"));
-        await boot.StopAsync(CancellationToken.None);
-        Assert.That(host.IsReady, Is.True);
     }
 
     /// <summary>

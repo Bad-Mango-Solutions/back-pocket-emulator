@@ -117,9 +117,15 @@ internal sealed class D64Partition
     /// </summary>
     public void ReleaseMachine()
     {
-        CreatedPartition?.Dispose();
-        CreatedPartition = null;
-        Machine = null;
+        try
+        {
+            CreatedPartition?.Dispose();
+        }
+        finally
+        {
+            CreatedPartition = null;
+            Machine = null;
+        }
     }
 
     /// <summary>

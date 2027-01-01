@@ -15,6 +15,7 @@ public sealed partial class D64Hypervisor : IDisposable
     public const int FirmwareSignalSourceId = int.MinValue + 3;
 
     private readonly Dictionary<int, ulong> armedTimers = [];
+    private readonly Queue<D64PendingHostNotice> deferredNotices = [];
     private readonly ID64RootTimebase rootTimebase;
     private readonly ID64PartitionFactory? partitionFactory;
     private readonly ID64HostNotificationReceiver notifications;
@@ -277,6 +278,35 @@ public sealed partial class D64Hypervisor : IDisposable
         }
     }
 
+    /// <summary>
+    /// Queues a notice raised while an Exit handler still holds the hypervisor lock.
+    /// </summary>
+    /// <param name="notice">The notice to deliver after the lock is released.</param>
+    internal void QueueNotice(D64PendingHostNotice notice)
+    {
+        ArgumentNullException.ThrowIfNull(notice);
+        deferredNotices.Enqueue(notice);
+    }
+
+    /// <summary>
+    /// Delivers notices queued during an Exit handler, after the hypervisor lock is released.
+    /// </summary>
+    internal void DeliverDeferredNotices()
+    {
+        while (deferredNotices.Count > 0)
+        {
+            D64PendingHostNotice notice = deferredNotices.Dequeue();
+            try
+            {
+                DeliverNotice(notice);
+            }
+            catch (Exception ex) when (D64ContainableException.IsContainable(ex))
+            {
+                // A deferred notice failure must not escape IRET or RETX.
+            }
+        }
+    }
+
     private D64HvCallError CheckPartition(
         CpuD64 cpuD64,
         ushort service,
@@ -341,7 +371,7 @@ public sealed partial class D64Hypervisor : IDisposable
                 ? D64HvCallResult.Success(call.Result1, call.Result2, call.Result3, call.Result4, call.Result5)
                 : D64HvCallResult.Fail(error);
         }
-        catch (Exception)
+        catch (Exception ex) when (D64ContainableException.IsContainable(ex))
         {
             // Backend failures after validation become Failed so the host process stays up.
             return D64HvCallResult.Fail(D64HvCallError.Failed);
@@ -359,6 +389,7 @@ public sealed partial class D64Hypervisor : IDisposable
         }
 
         armedTimers.Clear();
+        deferredNotices.Clear();
         nextPartitionIndex = D64Constants.MinimumPartitionIndex;
         ready = false;
         hostFailed = false;

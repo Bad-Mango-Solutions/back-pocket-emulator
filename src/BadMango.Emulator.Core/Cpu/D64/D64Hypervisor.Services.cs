@@ -23,7 +23,7 @@ public sealed partial class D64Hypervisor
             action();
             return D64HvCallResult.Success();
         }
-        catch (Exception)
+        catch (Exception ex) when (D64ContainableException.IsContainable(ex))
         {
             // Lifecycle callouts must not escape Step(); a failed callout becomes Failed.
             return D64HvCallResult.Fail(D64HvCallError.Failed);
@@ -281,7 +281,7 @@ public sealed partial class D64Hypervisor
         {
             created = partitionFactory.Create(profileName, guestMode);
         }
-        catch (Exception)
+        catch (Exception ex) when (D64ContainableException.IsContainable(ex))
         {
             return D64HvCallResult.Fail(D64HvCallError.Failed);
         }
@@ -296,7 +296,7 @@ public sealed partial class D64Hypervisor
         {
             cpuD64.AttachCreatedPartition(index, guestMode, created, startPaused);
         }
-        catch (Exception)
+        catch (Exception ex) when (D64ContainableException.IsContainable(ex))
         {
             created.Dispose();
             return D64HvCallResult.Fail(D64HvCallError.Failed);
@@ -398,9 +398,11 @@ public sealed partial class D64Hypervisor
             return D64HvCallResult.Fail(D64HvCallError.Busy);
         }
 
-        partition.ReleaseMachine();
-        cpuD64.DetachPartition(partitionIndex);
-        return D64HvCallResult.Success();
+        return TryLifecycle(() =>
+        {
+            partition.ReleaseMachine();
+            cpuD64.DetachPartition(partitionIndex);
+        });
     }
 
     private D64HvCallResult SetTrapPolicy(CpuD64 cpuD64, D64Partition partition)
@@ -470,16 +472,17 @@ public sealed partial class D64Hypervisor
             }
         }
 
-        if (partition.Machine is IMachine machine)
+        return TryLifecycle(() =>
         {
-            machine.Post(Apply);
-        }
-        else
-        {
-            Apply();
-        }
-
-        return D64HvCallResult.Success();
+            if (partition.Machine is IMachine machine)
+            {
+                machine.Post(Apply);
+            }
+            else
+            {
+                Apply();
+            }
+        });
     }
 
     private D64HvCallResult ReportPartitionNotice(D64Partition partition)
@@ -654,7 +657,7 @@ public sealed partial class D64Hypervisor
         {
             PauseRunningPartitions();
         }
-        catch (Exception)
+        catch (Exception ex) when (D64ContainableException.IsContainable(ex))
         {
             // Host failure still stops stepping even if a partition pause throws.
         }
@@ -712,7 +715,14 @@ public sealed partial class D64Hypervisor
             if (partition?.RunState == D64PartitionRunState.Running)
             {
                 partition.RunState = D64PartitionRunState.Paused;
-                partition.Machine?.Pause();
+                try
+                {
+                    partition.Machine?.Pause();
+                }
+                catch (Exception ex) when (D64ContainableException.IsContainable(ex))
+                {
+                    // Continue pausing the remaining running partitions.
+                }
             }
         }
     }

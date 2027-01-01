@@ -4,8 +4,7 @@
 
 namespace BadMango.Emulator.Debug.Infrastructure.Commands;
 
-using System.Reflection;
-
+using BadMango.Emulator.Core.Diagnostics;
 using BadMango.Emulator.Devices;
 
 /// <summary>
@@ -83,11 +82,7 @@ public sealed class AboutCommand : CommandHandlerBase, ICommandHelp
 
     private CommandResult DisplayConsoleVersion(ICommandContext context)
     {
-        var assembly = typeof(AboutCommand).Assembly;
-        var version = assembly.GetName().Version?.ToString() ?? "Unknown";
-        var informationalVersion = assembly
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
-            .InformationalVersion ?? version;
+        var informationalVersion = AssemblyInformationalVersion.Read(typeof(AboutCommand).Assembly);
 
         context.Output.WriteLine();
         context.Output.WriteLine("-----------------------------------------------------------------------");
