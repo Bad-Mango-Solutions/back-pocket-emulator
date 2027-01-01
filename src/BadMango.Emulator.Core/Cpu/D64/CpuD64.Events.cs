@@ -191,6 +191,7 @@ public sealed partial class CpuD64
             currentExitPartition = null;
             currentExitStackPointer = 0;
             ReleaseHypervisorLockIfHeld();
+            hypervisor.DeliverDeferredNotices();
         }
     }
 

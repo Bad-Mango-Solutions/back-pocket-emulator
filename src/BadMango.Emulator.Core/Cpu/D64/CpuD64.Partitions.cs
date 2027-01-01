@@ -158,7 +158,15 @@ public sealed partial class CpuD64
             }
 
             partition.ClearRequestedExit();
-            partition.ReleaseMachine();
+            try
+            {
+                partition.ReleaseMachine();
+            }
+            catch (Exception ex) when (D64ContainableException.IsContainable(ex))
+            {
+                // Reset and dispose still drop remaining partitions after a release failure.
+            }
+
             partitions[index] = null;
         }
 
@@ -448,6 +456,7 @@ public sealed partial class CpuD64
         ActivateGuest(partition);
         AddTicks(8);
         ReleaseHypervisorLockIfHeld();
+        hypervisor.DeliverDeferredNotices();
     }
 
     private void InvalidateTranslations(in D64DecodedInstruction instruction)

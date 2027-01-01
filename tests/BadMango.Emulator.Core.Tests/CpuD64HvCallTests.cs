@@ -11,6 +11,8 @@ using BadMango.Emulator.Core.Signaling;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Tests.TestHelpers;
 
+using Moq;
+
 using static BadMango.Emulator.Tests.TestHelpers.CpuD64HvCallSupport;
 using static BadMango.Emulator.Tests.TestHelpers.CpuD64PartitionSupport;
 
@@ -75,6 +77,9 @@ public sealed class CpuD64HvCallTests
         context.Cpu.CopyFaultRecord(3, faultRecord);
         Assert.That(faultRecord, Is.EqualTo(savedExit));
         AssertSuccess(Call(context, 11, 13, 3), context, 0x1042);
+        context.Poke(0x3300, CpuD64TestContext.Form0(45));
+        context.Cpu.SetPc(0x3300);
+        context.Cpu.Step();
 
         AssertSuccess(Call(context, 11, 7, 1, 0x3FF), context, 0x1042);
         AssertSuccess(Call(context, 11, 6, 1, PolicyAddress, D64Constants.TrapPolicyRecordSize), context, 0x1042);
@@ -671,6 +676,99 @@ public sealed class CpuD64HvCallTests
         context.Cpu.Dispose();
         Assert.That(hypervisor.TryGetPartitionState(2, out _, out _, out _, out _), Is.False);
         Assert.Throws<ObjectDisposedException>(() => live.Step());
+    }
+
+    /// <summary>
+    /// A notice raised inside an Exit handler is delivered once after the hypervisor lock is released.
+    /// </summary>
+    [Test]
+    public void ReportNotice_InExitHandler_DeliversOnceAfterLockRelease()
+    {
+        var receiver = new RecordingHostNotificationReceiver();
+        using D64Hypervisor hypervisor = CreateHypervisor(new D64ManualRootTimebase(), receiver);
+        using var context = CreateHvCallContext(hypervisor);
+        receiver.LockHeldProbe = () => context.Cpu.HypervisorLock!.IsHeldByCurrentThread;
+        using GuestMachine guest = GuestMachine.Create();
+        guest.Write(GuestPc, 0xDB);
+        AttachCpu65C02(context, guest, 1, GuestPc);
+        context.Poke(CpuD64TestContext.CodeAddress, EnterPartition(1, D64Constants.Mode65C02));
+        context.Cpu.SetPc(CpuD64TestContext.CodeAddress);
+        StepEnterG(context);
+        context.Cpu.Step();
+        context.Poke(0x3300, CpuD64TestContext.Concat(CpuD64TestContext.Form0(46), CpuD64TestContext.Form0(45)));
+        context.Cpu.SetRegister(0, 11);
+        context.Cpu.SetRegister(1, 9);
+        context.Cpu.SetRegister(2, 1);
+        context.Cpu.Step();
+        Assert.That(receiver.Notices, Is.Empty);
+        context.Cpu.Step();
+        Assert.That(receiver.Notices, Has.Count.EqualTo(1));
+        Assert.That(receiver.LockWasHeld, Is.False);
+        Assert.That(context.Cpu.HypervisorLock!.IsHeldByCurrentThread, Is.False);
+    }
+
+    /// <summary>
+    /// A throwing pause on the first running partition still pauses the second partition.
+    /// </summary>
+    [Test]
+    public void ReportHostFailure_ThrowingPauseOnFirstPartition_StillPausesTheSecond()
+    {
+        var factory = new TestPartitionFactory();
+        using D64Hypervisor hypervisor = CreateHypervisor(new D64ManualRootTimebase(), new RecordingHostNotificationReceiver(), factory);
+        using var context = CreateHvCallContext(hypervisor);
+        WriteCreateRecord(context, "simple-65c02");
+        Call(context, 11, 0, CreateRecordAddress);
+        Call(context, 11, 0, CreateRecordAddress);
+        Call(context, 11, 1, 1);
+        Call(context, 11, 1, 2);
+        var throwing = new Mock<IMachine>();
+        throwing.Setup(machine => machine.Pause()).Throws(new InvalidOperationException("pause failed"));
+        context.Cpu.FindPartition(1)!.Machine = throwing.Object;
+        Call(context, 12, 7, 0x100000, 1);
+        hypervisor.TryGetPartitionState(1, out _, out D64PartitionRunState first, out _, out _);
+        hypervisor.TryGetPartitionState(2, out _, out D64PartitionRunState second, out _, out _);
+        Assert.That(first, Is.EqualTo(D64PartitionRunState.Paused));
+        Assert.That(second, Is.EqualTo(D64PartitionRunState.Paused));
+        Assert.That(context.Cpu.Step().State, Is.EqualTo(CpuRunState.Stopped));
+    }
+
+    /// <summary>
+    /// A throwing destroy returns Failed and leaves the host running.
+    /// </summary>
+    [Test]
+    public void Destroy_WhenDisposeThrows_ReturnsFailed()
+    {
+        using D64Hypervisor hypervisor = CreateHypervisor(
+            new D64ManualRootTimebase(),
+            new RecordingHostNotificationReceiver(),
+            new ThrowingDestroyPartitionFactory());
+        using var context = CreateHvCallContext(hypervisor);
+        WriteCreateRecord(context, "simple-65c02");
+        Call(context, 11, 0, CreateRecordAddress);
+        Call(context, 11, 5, 1);
+        Assert.That(context.Cpu.A, Is.EqualTo(7UL));
+        Assert.That(context.Cpu.Step().State, Is.EqualTo(CpuRunState.Running));
+    }
+
+    /// <summary>
+    /// A throwing signal callout returns Failed and leaves the host running.
+    /// </summary>
+    [Test]
+    public void SetSignal_WhenPostThrows_ReturnsFailed()
+    {
+        var factory = new TestPartitionFactory();
+        using D64Hypervisor hypervisor = CreateHypervisor(new D64ManualRootTimebase(), new RecordingHostNotificationReceiver(), factory);
+        using var context = CreateHvCallContext(hypervisor);
+        WriteCreateRecord(context, "simple-65c02");
+        Call(context, 11, 0, CreateRecordAddress);
+        var throwing = new Mock<IMachine>();
+        throwing.SetupGet(machine => machine.Now).Returns(BadMango.Emulator.Core.Cycle.Zero);
+        throwing.Setup(machine => machine.Post(It.IsAny<Action>())).Throws(new InvalidOperationException("signal failed"));
+        throwing.SetupGet(machine => machine.Signals).Returns(factory.Machines[0].Signals);
+        context.Cpu.FindPartition(1)!.Machine = throwing.Object;
+        Call(context, 11, 8, 1, 0, 1);
+        Assert.That(context.Cpu.A, Is.EqualTo(7UL));
+        Assert.That(context.Cpu.Step().State, Is.EqualTo(CpuRunState.Running));
     }
 
     private static void AssertSuccess(CpuStepResult result, CpuD64TestContext context, ulong nextPc)
