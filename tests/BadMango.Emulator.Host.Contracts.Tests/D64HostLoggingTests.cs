@@ -26,7 +26,7 @@ public sealed class D64HostLoggingTests
     [Test]
     public void Boot_CommittedImage_LogsFirmwareMachineAndServices()
     {
-        byte[] image = D64TestFirmware.ReadCommittedImage();
+        byte[] image = D64CommittedFirmwareImage.Read();
         ushort formatVersion = BinaryPrimitives.ReadUInt16LittleEndian(image.AsSpan(8));
         uint payloadCrc = BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(28));
         var sink = new CollectingLogSink(CultureInfo.InvariantCulture);
@@ -51,7 +51,7 @@ public sealed class D64HostLoggingTests
     [Test]
     public void Boot_FileSource_LogsPathSource()
     {
-        byte[] image = D64TestFirmware.ReadCommittedImage();
+        byte[] image = D64CommittedFirmwareImage.Read();
         var sink = new CollectingLogSink(CultureInfo.InvariantCulture);
         using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
         using D64Host host = new(logger, new D64TestFirmware.ArrayImageSource(image, "path:/tmp/test.fw"), new D64StopwatchRootTimebase());
@@ -69,7 +69,7 @@ public sealed class D64HostLoggingTests
     [TestCase(true)]
     public void Boot_MissingOrCorruptImage_LogsFailureWithoutBootSummary(bool corrupt)
     {
-        byte[]? image = corrupt ? D64TestFirmware.ReadCommittedImage() : null;
+        byte[]? image = corrupt ? D64CommittedFirmwareImage.Read() : null;
         if (image is not null)
         {
             image[^1] ^= 0xFF;

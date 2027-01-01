@@ -65,14 +65,6 @@ public sealed class D64FirmwareMemory
     }
 
     /// <summary>
-    /// Reads firmware bytes for the host without raising a CPU fault.
-    /// </summary>
-    /// <param name="address">The starting address.</param>
-    /// <param name="destination">The destination buffer.</param>
-    /// <returns><see langword="true"/> when the whole range lies inside the firmware region.</returns>
-    public bool TryReadBytes(ulong address, Span<byte> destination) => TryCopyOut(address, destination);
-
-    /// <summary>
     /// Determines whether a D64 address is canonical.
     /// </summary>
     /// <param name="address">The address to test.</param>

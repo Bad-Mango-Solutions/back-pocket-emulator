@@ -5,28 +5,12 @@
 namespace BadMango.Emulator.Host.Contracts.Tests;
 
 using BadMango.Emulator.Systems;
-using BadMango.Unit.Components;
 
 /// <summary>
 /// Shared D64 firmware fixtures for host boot tests.
 /// </summary>
 internal static class D64TestFirmware
 {
-    /// <summary>
-    /// Reads the committed hypervisor firmware image.
-    /// </summary>
-    /// <returns>The image bytes.</returns>
-    public static byte[] ReadCommittedImage()
-    {
-        string path = Path.Join(
-            RepositoryRoot.Locate(),
-            "src",
-            "BadMango.Emulator.Devices",
-            "Resources",
-            "d64-hypervisor.fw");
-        return File.ReadAllBytes(path);
-    }
-
     /// <summary>
     /// In-memory firmware image source used by boot tests.
     /// </summary>
