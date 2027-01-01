@@ -7,6 +7,8 @@
   <ItemGroup>
     <PackageReference Include="Autofac" />
     <PackageReference Include="Moq" />
+    <PackageReference Include="OpenTK.Audio.OpenAL" />
+    <PackageReference Include="Silk.NET.OpenAL.Soft.Native" />
   </ItemGroup>
 
   <ItemGroup>

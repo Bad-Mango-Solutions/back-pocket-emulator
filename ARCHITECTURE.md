@@ -14,7 +14,7 @@ Use this note beside any target-location pointer that has not moved yet:
 
 ## System picture
 
-The emulator is split into CPU/bus core logic, devices/storage/rendering/systems, two hosts (`bpui`, `emudbg`), and one MCP host (`emudbg-mcp`).
+The emulator is split into CPU/bus core logic, devices/storage/rendering/systems, two hosts (`bpui`, `emudbg`), one MCP host (`emudbg-mcp`), and the always-headless process host (`emuhost`).
 
 `bpui` remains a host shell and does not reference the machine. `emudbg-mcp` keeps only `Debug.Infrastructure` as a direct project reference.
 
@@ -38,6 +38,7 @@ graph TD
   Mcp[BadMango.Emulator.Debug.Mcp]
   HostApi[BadMango.Emulator.Host.Contracts]
   Host[BadMango.Emulator.Host]
+  HostServer[BadMango.Emulator.Host.Server]
 
   Core --> Storage
   Devices --> Core
@@ -68,6 +69,8 @@ graph TD
   Host --> Core
   Host --> Systems
   Host --> DbgInfra
+  HostServer --> Core
+  HostServer --> Systems
 ```
 
 | Assembly | Role | Direct project references |
@@ -86,6 +89,7 @@ graph TD
 | `BadMango.Emulator.Debug.Mcp` (`emudbg-mcp`) | MCP stdio host | `BadMango.Emulator.Debug.Infrastructure` only |
 | `BadMango.Emulator.Host.Contracts` | Host API leaf (control, presentation, input). Added by #734. Not a #478 fold target. The stub loopback is test support. | none |
 | `BadMango.Emulator.Host` | Real in-process host transport that binds Host.Contracts to live machines. | `BadMango.Emulator.Host.Contracts`, `BadMango.Emulator.Core`, `BadMango.Emulator.Systems`, `BadMango.Emulator.Debug.Infrastructure` |
+| `BadMango.Emulator.Host.Server` (`emuhost`) | Always-headless emulator host executable. Process shell and composition root; no UI, Avalonia, or host-audio packages. | `BadMango.Emulator.Core`, `BadMango.Emulator.Systems` |
 
 > **Current location (until #561):** `src/BadMango.Emulator.TextEditor`; target: `src/BadMango.Emulator.Debug.UI` (namespace `BadMango.Emulator.TextEditor` unchanged).
 

@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Debug.Mcp;
 using Autofac;
 
 using BadMango.Emulator.Core.Interfaces;
+using BadMango.Emulator.Core.Logging;
 using BadMango.Emulator.Debug.Abstractions;
 using BadMango.Emulator.Debug.Infrastructure;
 using BadMango.Emulator.Debug.Infrastructure.Commands;
@@ -95,20 +96,14 @@ public static class DebugMcpHost
 
     private static Serilog.ILogger CreateLogger()
     {
-        string logDirectory = Path.Join(AppContext.BaseDirectory, "logs");
-        return new LoggerConfiguration()
-            .MinimumLevel.Information()
-            .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
-            .MinimumLevel.Override("System", LogEventLevel.Warning)
-            .Enrich.FromLogContext()
-            .WriteTo.Console(
-                outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}",
-                standardErrorFromLevel: LogEventLevel.Verbose)
-            .WriteTo.File(
-                Path.Join(logDirectory, "debug-mcp-.log"),
-                rollingInterval: RollingInterval.Day,
-                shared: true,
-                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {Message:lj}{NewLine}{Exception}")
-            .CreateLogger();
+        return HostLogging.CreateLogger(new HostLoggingSettings
+        {
+            LogFilePath = HostLogging.LogFilePath(AppContext.BaseDirectory, "debug-mcp-"),
+            MinimumLevel = LogEventLevel.Information,
+            ConsoleMinimumLevel = LogEventLevel.Verbose,
+            ConsoleStandardErrorFromLevel = LogEventLevel.Verbose,
+            OverrideSystemToWarning = true,
+            SharedFile = true,
+        });
     }
 }

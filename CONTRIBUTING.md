@@ -107,12 +107,14 @@ back-pocket-emulator/
 │   ├── BadMango.Emulator.TextEditor/           # Avalonia editor with syntax highlighting
 │   ├── BadMango.Emulator.Debug.Infrastructure/ # REPL, commands, breakpoints, trace; Debug.Abstractions namespace stays
 │   ├── BadMango.Emulator.Debug.UI/             # Avalonia windows for the console debugger
-│   └── BadMango.Emulator.Debug/                # Console host, assembly name emudbg
+│   ├── BadMango.Emulator.Debug/                # Console host, assembly name emudbg
+│   └── BadMango.Emulator.Host.Server/          # Headless host, assembly name emuhost
 ├── tests/
 │   ├── BadMango.Unit.Components/                        # Shared NUnit and Serilog test helpers
 │   ├── BadMango.Emulator.Core.Tests/                    # CPU, bus, emulation, and Pocket2e tests
 │   ├── BadMango.Emulator.Host.Contracts.Testing/        # Stub loopback used by host-contract tests
 │   ├── BadMango.Emulator.Host.Contracts.Tests/          # Host API loopback tests
+│   ├── BadMango.Emulator.Host.Server.Tests/             # emuhost startup, options, and dependency tests
 │   ├── BadMango.Emulator.Debug.Infrastructure.Tests/
 │   ├── BadMango.Emulator.Debug.Tests/
 │   ├── BadMango.Emulator.Debug.UI.Tests/
@@ -151,6 +153,7 @@ Editor and analyzer settings live in `.editorconfig`, `StyleCop.json`, and `Back
 | `BadMango.Emulator.Debug.Infrastructure` | Debug REPL, command modules, breakpoints, watchpoints, tracing, and debug session contracts (`IDebugSession`, `IMachineIoSession`). Namespace `BadMango.Emulator.Debug.Abstractions` stays | Core, Devices, Rendering, Storage, Systems |
 | `BadMango.Emulator.Debug.UI` | Avalonia popup windows (video, glyph editor, status monitors) used by the console debugger. Library, not an executable | Core, Debug.Infrastructure, Devices, Rendering, TextEditor |
 | `BadMango.Emulator.Debug` | `emudbg` console host. Configures Serilog and starts the REPL | Core, Debug.Infrastructure, Debug.UI |
+| `BadMango.Emulator.Host.Server` | `emuhost` always-headless host. Configures Serilog, registers services in `EmuHostServices.Register`, and shuts down on Ctrl+C or SIGTERM | Core, Systems |
 | `BadMango.Emulator.UI` | `bpui` Avalonia application (MVVM, Autofac, generic host). Configures Serilog at startup. Holds the event aggregator, application settings and path validation, and the theme, settings, and pop-out contracts (namespaces `BadMango.Emulator.Infrastructure`, `BadMango.Emulator.Configuration`, and `BadMango.Emulator.UI.Abstractions`) | Core |
 | `BadMango.Unit.Components` | Test support only: `Generator` (including `Generator.Log()`), NUnit Serilog sink, performance-test helper. Every test project references it | none |
 | `BadMango.Emulator.Core.Tests` | CPU, disassembler, machine-builder, profile, Pocket2e, bus, memory-map, and device-registry tests. Namespaces `BadMango.Emulator.Tests` and `BadMango.Emulator.Bus.Tests` stay. Workload-coverage tests reference Benchmarks | Unit.Components, Benchmarks, Core, Debug.Infrastructure, Devices, Storage, Systems |

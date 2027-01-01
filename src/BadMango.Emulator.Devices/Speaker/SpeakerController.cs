@@ -103,7 +103,10 @@ public sealed class SpeakerController : ISpeakerDevice, ISoftSwitchProvider, IDi
         catch (Exception ex) when (ex is PlatformNotSupportedException
                                        or ThreadStateException
                                        or InvalidOperationException
-                                       or OutOfMemoryException)
+                                       or OutOfMemoryException
+                                       or FileNotFoundException
+                                       or FileLoadException
+                                       or BadImageFormatException)
         {
             // OpenAlAudioOutput throws PlatformNotSupportedException when the OpenAL
             // native library cannot be loaded or OpenAL reports a setup error.
