@@ -27,6 +27,11 @@ public sealed class HostLoggingSettings
     public LogEventLevel ConsoleMinimumLevel { get; init; } = LogEventLevel.Information;
 
     /// <summary>
+    /// Gets the file sink minimum level.
+    /// </summary>
+    public LogEventLevel FileMinimumLevel { get; init; } = LogEventLevel.Verbose;
+
+    /// <summary>
     /// Gets the level at which console output switches to standard error, or <see langword="null"/> to keep stdout.
     /// </summary>
     public LogEventLevel? ConsoleStandardErrorFromLevel { get; init; }

@@ -19,10 +19,6 @@ public sealed class CommandLineOptionTable
     /// </summary>
     public const StringComparison Comparison = StringComparison.OrdinalIgnoreCase;
 
-    private readonly string[] flagNames;
-    private readonly string[] valueNames;
-    private readonly string[] numericValueNames;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="CommandLineOptionTable"/> class.
     /// </summary>
@@ -36,10 +32,25 @@ public sealed class CommandLineOptionTable
     {
         ArgumentNullException.ThrowIfNull(flagNames);
         ArgumentNullException.ThrowIfNull(valueNames);
-        this.flagNames = [.. flagNames];
-        this.valueNames = [.. valueNames];
-        this.numericValueNames = numericValueNames is null ? [] : [.. numericValueNames];
+        this.FlagNames = [.. flagNames];
+        this.ValueNames = [.. valueNames];
+        this.NumericValueNames = numericValueNames is null ? [] : [.. numericValueNames];
     }
+
+    /// <summary>
+    /// Gets the flags that take no value.
+    /// </summary>
+    private string[] FlagNames { get; }
+
+    /// <summary>
+    /// Gets the options that take a value.
+    /// </summary>
+    private string[] ValueNames { get; }
+
+    /// <summary>
+    /// Gets the value options whose argument may start with <c>-</c>.
+    /// </summary>
+    private string[] NumericValueNames { get; }
 
     /// <summary>
     /// Returns <see langword="true"/> when <paramref name="arg"/> matches <paramref name="name"/>.
@@ -111,7 +122,7 @@ public sealed class CommandLineOptionTable
     public bool IsFlag(string arg)
     {
         ArgumentNullException.ThrowIfNull(arg);
-        foreach (string name in this.flagNames)
+        foreach (string name in this.FlagNames)
         {
             if (arg.Equals(name, Comparison))
             {
@@ -143,7 +154,7 @@ public sealed class CommandLineOptionTable
     public bool TryMatchValueOption(string arg, out string name, out string? inlineValue)
     {
         ArgumentNullException.ThrowIfNull(arg);
-        foreach (string candidate in this.valueNames)
+        foreach (string candidate in this.ValueNames)
         {
             if (arg.Equals(candidate, Comparison))
             {
@@ -174,7 +185,7 @@ public sealed class CommandLineOptionTable
     public bool IsNumericValue(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
-        foreach (string candidate in this.numericValueNames)
+        foreach (string candidate in this.NumericValueNames)
         {
             if (name.Equals(candidate, Comparison))
             {

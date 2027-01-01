@@ -47,6 +47,7 @@ public static class HostLogging
                 settings.LogFilePath,
                 rollingInterval: RollingInterval.Day,
                 shared: settings.SharedFile,
+                restrictedToMinimumLevel: settings.FileMinimumLevel,
                 outputTemplate: FileOutputTemplate);
 
         return settings.OverrideSystemToWarning

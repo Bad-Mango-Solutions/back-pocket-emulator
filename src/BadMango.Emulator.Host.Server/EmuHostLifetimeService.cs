@@ -15,9 +15,6 @@ using Serilog;
 /// </summary>
 internal sealed class EmuHostLifetimeService : IHostedService
 {
-    private readonly Serilog.ILogger logger;
-    private readonly EmuHostOptions options;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="EmuHostLifetimeService"/> class.
     /// </summary>
@@ -27,26 +24,36 @@ internal sealed class EmuHostLifetimeService : IHostedService
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(options);
-        this.logger = logger.ForContext<EmuHostLifetimeService>();
-        this.options = options;
+        this.Logger = logger.ForContext<EmuHostLifetimeService>();
+        this.Options = options;
     }
+
+    /// <summary>
+    /// Gets the host logger.
+    /// </summary>
+    private Serilog.ILogger Logger { get; }
+
+    /// <summary>
+    /// Gets the parsed startup options.
+    /// </summary>
+    private EmuHostOptions Options { get; }
 
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
         string version = AssemblyInformationalVersion.Read(typeof(EmuHostLifetimeService).Assembly);
-        this.logger.Information(
+        this.Logger.Information(
             "emuhost started {Version} {ProcessId} {Mode}",
             version,
             Environment.ProcessId,
-            this.options.Mode);
+            this.Options.Mode);
         return Task.CompletedTask;
     }
 
     /// <inheritdoc />
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        this.logger.Information("emuhost stopping");
+        this.Logger.Information("emuhost stopping");
         return Task.CompletedTask;
     }
 }

@@ -13,6 +13,7 @@ using Microsoft.Extensions.Logging;
 
 using Serilog;
 using Serilog.Core;
+using Serilog.Events;
 
 /// <summary>
 /// Starts, runs, and shuts down the emuhost process.
@@ -66,6 +67,7 @@ public static class EmuHostApplication
         }
         catch (Exception ex)
         {
+            // Process boundary: no unhandled exception may escape Main. Cancellation still exits 0.
             await stderr.WriteLineAsync($"Fatal error: {ex.Message}").ConfigureAwait(false);
             return 1;
         }
@@ -80,12 +82,15 @@ public static class EmuHostApplication
         Serilog.ILogger? logger = null;
         try
         {
+            LogEventLevel fileMinimumLevel = LogEventLevel.Information;
             logger = HostLogging.CreateLogger(
                 new HostLoggingSettings
                 {
                     LogFilePath = HostLogging.LogFilePath(AppContext.BaseDirectory, "emuhost-"),
-                    MinimumLevel = options.LogLevel,
+                    MinimumLevel = options.LogLevel < fileMinimumLevel ? options.LogLevel : fileMinimumLevel,
                     ConsoleMinimumLevel = options.LogLevel,
+                    FileMinimumLevel = fileMinimumLevel,
+                    SharedFile = true,
                 },
                 additionalSink);
 
@@ -125,15 +130,20 @@ public static class EmuHostApplication
         }
         catch (Exception ex)
         {
-            if (logger is not null)
+            // Startup and runtime failures must be reported. If the logger was never created,
+            // rethrow so RunAsync writes the exception to stderr and returns 1.
+            if (logger is null)
             {
-                logger.Fatal(ex, "emuhost failed to start");
+                throw;
             }
 
+            logger.Fatal(ex, "emuhost failed to start");
             return 1;
         }
         finally
         {
+            // The logger is created inside the try, and it must be flushed only after the
+            // host and its services are disposed.
             if (logger is IAsyncDisposable asyncDisposable)
             {
                 await asyncDisposable.DisposeAsync().ConfigureAwait(false);

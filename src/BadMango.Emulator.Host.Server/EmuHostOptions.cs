@@ -13,6 +13,27 @@ using Serilog.Events;
 /// </summary>
 public sealed class EmuHostOptions
 {
+    private static readonly CommandLineOptionTable OptionTable = new(
+        [
+            "--daemon",
+            "--dump-assemblies",
+            "--help",
+            "-h",
+            "--version",
+        ],
+        [
+            "--log-level",
+        ]);
+
+    private static readonly (string Name, LogEventLevel Level)[] SupportedLogLevels =
+    [
+        ("Verbose", LogEventLevel.Verbose),
+        ("Debug", LogEventLevel.Debug),
+        ("Information", LogEventLevel.Information),
+        ("Warning", LogEventLevel.Warning),
+        ("Error", LogEventLevel.Error),
+    ];
+
     /// <summary>
     /// Gets a value indicating whether usage should be printed.
     /// </summary>
@@ -65,7 +86,7 @@ public sealed class EmuHostOptions
         for (int i = 0; i < args.Length; i++)
         {
             string arg = args[i];
-            if (EmuHostOptionTable.Table.TryMatchValueOption(arg, out string name, out string? inline))
+            if (OptionTable.TryMatchValueOption(arg, out string name, out string? inline))
             {
                 if (!CommandLineOptionTable.TryTakeValue(
                     args,
@@ -79,19 +100,16 @@ public sealed class EmuHostOptions
                     return false;
                 }
 
-                if (CommandLineOptionTable.IsName(name, "--log-level"))
+                if (!TryParseLogLevel(value, out logLevel))
                 {
-                    if (!TryParseLogLevel(value, out logLevel))
-                    {
-                        error = $"error: invalid --log-level value '{value}'. Expected Verbose, Debug, Information, Warning, or Error.";
-                        return false;
-                    }
+                    error = $"error: invalid --log-level value '{value}'. Expected Verbose, Debug, Information, Warning, or Error.";
+                    return false;
                 }
 
                 continue;
             }
 
-            if (EmuHostOptionTable.Table.IsFlag(arg))
+            if (OptionTable.IsFlag(arg))
             {
                 if (CommandLineOptionTable.IsName(arg, "--help") || CommandLineOptionTable.IsName(arg, "-h"))
                 {
@@ -142,34 +160,13 @@ public sealed class EmuHostOptions
             return false;
         }
 
-        if (CommandLineOptionTable.IsName(value, "Verbose"))
+        foreach ((string name, LogEventLevel level) in SupportedLogLevels)
         {
-            logLevel = LogEventLevel.Verbose;
-            return true;
-        }
-
-        if (CommandLineOptionTable.IsName(value, "Debug"))
-        {
-            logLevel = LogEventLevel.Debug;
-            return true;
-        }
-
-        if (CommandLineOptionTable.IsName(value, "Information"))
-        {
-            logLevel = LogEventLevel.Information;
-            return true;
-        }
-
-        if (CommandLineOptionTable.IsName(value, "Warning"))
-        {
-            logLevel = LogEventLevel.Warning;
-            return true;
-        }
-
-        if (CommandLineOptionTable.IsName(value, "Error"))
-        {
-            logLevel = LogEventLevel.Error;
-            return true;
+            if (CommandLineOptionTable.IsName(value, name))
+            {
+                logLevel = level;
+                return true;
+            }
         }
 
         return false;
