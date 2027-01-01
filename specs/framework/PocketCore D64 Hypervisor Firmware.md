@@ -214,14 +214,17 @@ The loader checks, in order:
 | 2 | The file is at least 64 bytes and bytes 0–7 equal `PCD64FW1`. | Bad magic. |
 | 3 | Format version is 1 and header size is 64. | Unsupported version. |
 | 4 | Initial mode is 0. | Initial mode other than `D64`. |
-| 5 | Load address is `0x00001000`. | Load address other than `0x00001000`. |
-| 6 | Payload length equals the file length minus 64, is at least 64, and is at most 520,192. | Payload length that does not match the file or does not fit the code range. |
-| 7 | The payload CRC-32 matches the header. | CRC mismatch. |
-| 8 | `ReportReady` succeeds within the boot bound in section 1. | No `ReportReady` within the boot bound. |
+| 5 | Header bytes 13, 14–15 and 32–63 are zero. | Reserved header bytes. |
+| 6 | Load address is `0x00001000`. | Load address other than `0x00001000`. |
+| 7 | Payload length equals the file length minus 64, is at least 64, and is at most 520,192. | Payload length that does not match the file or does not fit the code range. |
+| 8 | The payload CRC-32 matches the header. | CRC mismatch. |
+| 9 | `ReportReady` succeeds within the boot bound in section 1. | No `ReportReady` within the boot bound. |
 
-A Reset entry that is odd, or that lies outside `0x00001040`–`0x0007FFFF`, is a non-booting image. The loader reports that failure after check 7 and before starting the boot thread. Every failure in this section starts no partitions and leaves the host usable.
+Format version 1 requires header bytes 13 (reserved), 14–15 (flags) and 32–63 (reserved) to be zero. The versioning design in [#1247](https://github.com/Bad-Mango-Solutions/back-pocket-emulator/issues/1247) will define any future use of these bytes.
 
-**Decision.** The image header is the 64-byte table above, format version 1, CRC-32/ISO-HDLC over the payload. The pack step prepends that header after the #1164 assembler writes the payload. The loader applies the eight checks in order and reports the named failure.
+A Reset entry that is odd, or that lies outside `0x00001040`–`0x0007FFFF`, is a non-booting image. The loader reports that failure after check 8 and before starting the boot thread. Every failure in this section starts no partitions and leaves the host usable.
+
+**Decision.** The image header is the 64-byte table above, format version 1, CRC-32/ISO-HDLC over the payload. The pack step prepends that header after the #1164 assembler writes the payload. The loader applies the nine checks in order and reports the named failure.
 
 ## 4. Partition table and records
 

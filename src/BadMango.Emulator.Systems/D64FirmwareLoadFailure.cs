@@ -38,4 +38,7 @@ public enum D64FirmwareLoadFailure
 
     /// <summary><c>ReportReady</c> did not succeed within the boot bound.</summary>
     NoReportReady = 9,
+
+    /// <summary>A format-version-1 reserved header byte or flags field is nonzero.</summary>
+    ReservedHeaderBytes = 10,
 }
