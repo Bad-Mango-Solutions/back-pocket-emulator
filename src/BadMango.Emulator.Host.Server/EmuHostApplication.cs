@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Host.Server;
 
+using System.Diagnostics;
+
 using BadMango.Emulator.Core.Diagnostics;
 using BadMango.Emulator.Core.Logging;
 
@@ -83,57 +85,62 @@ public static class EmuHostApplication
         ILogEventSink? additionalSink)
     {
         LogEventLevel fileMinimumLevel = LogEventLevel.Information;
-        using Logger logger = HostLogging.CreateLogger(
-            new HostLoggingSettings
-            {
-                LogFilePath = HostLogging.LogFilePath(AppContext.BaseDirectory, "emuhost-"),
-                MinimumLevel = options.LogLevel < fileMinimumLevel ? options.LogLevel : fileMinimumLevel,
-                ConsoleMinimumLevel = options.LogLevel,
-                FileMinimumLevel = fileMinimumLevel,
-                SharedFile = true,
-            },
-            additionalSink);
-
-        try
+        var settings = new HostLoggingSettings
         {
-            var settings = new HostApplicationBuilderSettings
+            LogFilePath = HostLogging.LogFilePath(AppContext.BaseDirectory, "emuhost-"),
+            MinimumLevel = options.LogLevel < fileMinimumLevel ? options.LogLevel : fileMinimumLevel,
+            ConsoleMinimumLevel = options.LogLevel,
+            FileMinimumLevel = fileMinimumLevel,
+            SharedFile = true,
+        };
+        var uptime = Stopwatch.StartNew();
+        using Logger logger = HostLogging.CreateLogger(settings, additionalSink);
+        var session = new EmuHostRunSession(logger, uptime);
+        using (session)
+        {
+            try
             {
-                Args = args,
-                ContentRootPath = AppContext.BaseDirectory,
-            };
-
-            HostApplicationBuilder builder = Host.CreateApplicationBuilder(settings);
-            builder.Logging.ClearProviders();
-            builder.Services.AddSerilog(logger, dispose: false);
-            builder.Services.AddSingleton(options);
-            builder.Services.AddSingleton<Serilog.ILogger>(logger);
-            builder.Services.AddHostedService<EmuHostLifetimeService>();
-            EmuHostServices.Register(builder.Services);
-
-            using IHost host = builder.Build();
-            IHostApplicationLifetime lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
-            await using CancellationTokenRegistration registration = cancellationToken.Register(lifetime.StopApplication);
-
-            await host.StartAsync().ConfigureAwait(false);
-            if (options.DumpAssemblies)
-            {
-                foreach (string assemblyName in LoadedAssemblyNames.Read())
+                var builderSettings = new HostApplicationBuilderSettings
                 {
-                    logger.Information("Loaded assembly {AssemblyName}", assemblyName);
-                }
-            }
+                    Args = args,
+                    ContentRootPath = AppContext.BaseDirectory,
+                };
 
-            await host.WaitForShutdownAsync(CancellationToken.None).ConfigureAwait(false);
-            return 0;
+                HostApplicationBuilder builder = Host.CreateApplicationBuilder(builderSettings);
+                builder.Logging.ClearProviders();
+                builder.Services.AddSerilog(logger, dispose: false);
+                builder.Services.AddSingleton(options);
+                builder.Services.AddSingleton(settings);
+                builder.Services.AddSingleton<Serilog.ILogger>(logger);
+                builder.Services.AddHostedService<EmuHostLifetimeService>();
+                EmuHostServices.Register(builder.Services);
+
+                IHost host = builder.Build();
+                IHostApplicationLifetime lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+                session.Attach(host, cancellationToken.Register(lifetime.StopApplication));
+
+                await host.StartAsync().ConfigureAwait(false);
+                if (options.DumpAssemblies)
+                {
+                    foreach (string assemblyName in LoadedAssemblyNames.Read())
+                    {
+                        logger.Information("Loaded assembly {AssemblyName}", assemblyName);
+                    }
+                }
+
+                await host.WaitForShutdownAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                session.ExitCode = 0;
+            }
+            catch (Exception ex) when (HostProcessExceptions.IsHostFailure(ex) || ex is HostAbortedException)
+            {
+                logger.Fatal(ex, "emuhost failed to start");
+                session.ExitCode = 1;
+            }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return 0;
-        }
-        catch (Exception ex) when (HostProcessExceptions.IsHostFailure(ex) || ex is HostAbortedException)
-        {
-            logger.Fatal(ex, "emuhost failed to start");
-            return 1;
-        }
+
+        return session.ExitCode;
     }
 }

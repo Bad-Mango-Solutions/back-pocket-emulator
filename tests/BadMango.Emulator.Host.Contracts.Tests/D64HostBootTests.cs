@@ -59,7 +59,7 @@ public class D64HostBootTests
     [Test]
     public void Boot_MissingImage_ReportsFailureAndLeavesHostUsable()
     {
-        using D64Host host = CreateHost(new ArrayImageSource(null));
+        using D64Host host = CreateHost(new D64TestFirmware.ArrayImageSource(null));
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(host.IsReady, Is.False);
@@ -79,7 +79,7 @@ public class D64HostBootTests
         image[13] = 1;
         var sink = new CollectingSink();
         using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
-        using D64Host host = new(logger, new ArrayImageSource(image), new D64StopwatchRootTimebase());
+        using D64Host host = new(logger, new D64TestFirmware.ArrayImageSource(image), new D64StopwatchRootTimebase());
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         Assert.Multiple(() =>
@@ -100,7 +100,7 @@ public class D64HostBootTests
     {
         byte[] image = D64CommittedFirmwareImage.Read();
         image[^1] ^= 0xFF;
-        using D64Host host = CreateHost(new ArrayImageSource(image));
+        using D64Host host = CreateHost(new D64TestFirmware.ArrayImageSource(image));
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(host.IsReady, Is.False);
@@ -128,7 +128,7 @@ public class D64HostBootTests
                     HALT
             """);
         byte[] image = D64FirmwareImagePacker.Pack(payload);
-        using D64Host host = CreateHost(new ArrayImageSource(image));
+        using D64Host host = CreateHost(new D64TestFirmware.ArrayImageSource(image));
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(host.IsReady, Is.False);
@@ -192,7 +192,7 @@ public class D64HostBootTests
                     B       IdleLoop
             """);
         byte[] image = D64FirmwareImagePacker.Pack(payload);
-        using D64Host host = CreateHost(new ArrayImageSource(image));
+        using D64Host host = CreateHost(new D64TestFirmware.ArrayImageSource(image));
         host.Boot();
         Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
         Assert.That(host.IsReady, Is.True);
@@ -268,28 +268,6 @@ public class D64HostBootTests
         }
 
         return condition();
-    }
-
-    private sealed class ArrayImageSource : ID64FirmwareImageSource
-    {
-        private readonly byte[]? storedImage;
-
-        public ArrayImageSource(byte[]? image)
-        {
-            storedImage = image;
-        }
-
-        public bool TryRead(out byte[] image)
-        {
-            if (storedImage is null)
-            {
-                image = [];
-                return false;
-            }
-
-            image = storedImage;
-            return true;
-        }
     }
 
     private sealed class CollectingSink : ILogEventSink

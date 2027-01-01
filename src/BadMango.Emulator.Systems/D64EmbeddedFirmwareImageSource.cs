@@ -15,6 +15,9 @@ public sealed class D64EmbeddedFirmwareImageSource : ID64FirmwareImageSource
     public const string ResourceName = "BadMango.Emulator.Devices.Resources.d64-hypervisor.fw";
 
     /// <inheritdoc />
+    public string SourceDescription => "embedded";
+
+    /// <inheritdoc />
     public bool TryRead(out byte[] image)
     {
         image = [];

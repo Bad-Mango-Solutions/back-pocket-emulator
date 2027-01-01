@@ -71,6 +71,18 @@ public sealed partial class D64Hypervisor : IDisposable
     internal D64PendingHostNotice? LastNotice => lastNotice;
 
     /// <summary>
+    /// Counts attached partitions in any run state.
+    /// </summary>
+    /// <returns>The number of attached partitions.</returns>
+    public int CountAttachedPartitions()
+    {
+        lock (HypervisorLock)
+        {
+            return cpu?.CountAttachedPartitions() ?? 0;
+        }
+    }
+
+    /// <summary>
     /// Binds this hypervisor to the executing <see cref="CpuD64"/>.
     /// </summary>
     /// <param name="cpuD64">The CPU that owns the partition store and event context.</param>

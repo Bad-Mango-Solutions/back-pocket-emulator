@@ -4,6 +4,9 @@
 
 namespace BadMango.Emulator.Systems;
 
+using System.Buffers.Binary;
+using System.Globalization;
+
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Emulation.Cpu;
@@ -126,18 +129,37 @@ public sealed class D64Host : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        if (disposed)
+        bool started;
+        lock (bootLock)
         {
-            return;
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+            started = bootStarted;
         }
 
-        disposed = true;
-        StopTimerThread();
+        bool firmwareExited = StopTimerThread();
+        int partitionsStopped = hypervisor?.CountAttachedPartitions() ?? 0;
         cpu?.Dispose();
         hypervisor?.Dispose();
         bootCompleted.Dispose();
         firmwareWake.Dispose();
         timerStop?.Dispose();
+        if (!started)
+        {
+            return;
+        }
+
+        if (!firmwareExited)
+        {
+            D64LogFormat.LogShutdownIncomplete(logger);
+            return;
+        }
+
+        D64LogFormat.LogShutdownComplete(logger, partitionsStopped);
     }
 
     /// <summary>
@@ -154,6 +176,9 @@ public sealed class D64Host : IDisposable
         executingCpu.Post(() => executingCpu.QueueFirmwareNmi());
         firmwareWake.Set();
     }
+
+    private static string FormatService(ushort service) =>
+        service.ToString(CultureInfo.InvariantCulture) + ":" + D64HostServiceCatalog.ServiceName(service);
 
     private void StartBoot()
     {
@@ -181,6 +206,7 @@ public sealed class D64Host : IDisposable
             return;
         }
 
+        LogBootSummary(image, header);
         timerStop = new CancellationTokenSource();
         timerThread = new Thread(RunTimerThread)
         {
@@ -308,7 +334,48 @@ public sealed class D64Host : IDisposable
         StopTimerThread();
     }
 
-    private void StopTimerThread()
+    private void LogBootSummary(byte[] image, byte[] header)
+    {
+        ushort formatVersion = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(8));
+        uint payloadCrc = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(28));
+        D64LogFormat.LogFirmwareLoaded(logger, formatVersion, image.Length, payloadCrc, imageSource.SourceDescription);
+
+        D64FirmwareMemory firmwareMemory = memory!;
+        D64LogFormat.LogMachine(
+            logger,
+            [
+                new KeyValuePair<string, string>("cpu", "D64"),
+                new KeyValuePair<string, string>("cores", "1"),
+                new KeyValuePair<string, string>("ram", D64LogFormat.FormatByteSize(firmwareMemory.Size)),
+                new KeyValuePair<string, string>("storage", "none"),
+            ]);
+
+        D64HostServiceCatalog catalog = hypervisor!.Catalog;
+        var services = new List<string>
+        {
+            FormatService(10),
+            FormatService(11),
+            FormatService(12),
+        };
+        IReadOnlyList<D64HostServiceCatalog.RegisteredBackend> backends = catalog.EnumerateRegisteredBackends();
+        foreach (D64HostServiceCatalog.RegisteredBackend backend in backends.DistinctBy(static backend => backend.Service))
+        {
+            services.Add(FormatService(backend.Service));
+        }
+
+        var devices = new List<string>
+        {
+            "12:Timer=" + rootTimebase.GetType().Name,
+        };
+        foreach (D64HostServiceCatalog.RegisteredBackend backend in backends)
+        {
+            devices.Add(backend.ToString());
+        }
+
+        D64LogFormat.LogServices(logger, services, devices);
+    }
+
+    private bool StopTimerThread()
     {
         try
         {
@@ -320,9 +387,17 @@ public sealed class D64Host : IDisposable
         }
 
         firmwareWake.Set();
-        if (timerThread is not null && timerThread != Thread.CurrentThread)
+        Thread? thread = timerThread;
+        if (thread is null)
         {
-            timerThread.Join(TimeSpan.FromSeconds(2));
+            return true;
         }
+
+        if (thread != Thread.CurrentThread)
+        {
+            thread.Join(TimeSpan.FromSeconds(2));
+        }
+
+        return !thread.IsAlive;
     }
 }

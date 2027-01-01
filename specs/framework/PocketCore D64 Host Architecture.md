@@ -452,6 +452,29 @@ Each partition wraps today's `Machine`: its `MainBus`, scheduler, signal bus, `T
 
 #1145 owns the processor framework. #1166 owns the runtime layers above the host.
 
+### Logging
+
+`emuhost` writes these Information lines, rendered without quotes using invariant culture. Field names and order are fixed. One successful run appears in this order:
+
+1. `emuhost started version=1.0.0+<commit> pid=1234 daemon=false log=/app/logs/emuhost-20270101.log`
+2. `hypervisor firmware loaded format=1 sizeBytes=622 crc=0x1A2B3C4D source=embedded`
+3. `hypervisor machine: cpu=D64 cores=1 ram=1MiB storage=none`
+4. `hypervisor services: services=[10:PartitionMemory,11:PartitionControl,12:HostControl] devices=[12:Timer=D64StopwatchRootTimebase]`
+5. `hypervisor ready`
+6. `emuhost stopping`
+7. `hypervisor shutdown complete partitionsStopped=0`
+8. `emuhost stopped exitCode=0 uptimeMs=8123`
+
+`version` is the emuhost assembly informational version. `pid` is the process id. `daemon` is `true` for `--daemon` and `false` for attached mode. `log` is the absolute path of that day's rolling file; Serilog inserts the local date as `yyyyMMdd` before `.log`. #1224 appends the client endpoint to the startup line.
+
+The firmware line reads format version and payload CRC-32 from the validated 64-byte header. `sizeBytes` is the complete image length. CRC is eight uppercase hex digits. `source` is `embedded` or `path:<absolute path>`. #1247 inserts `version=<release>` before `format`. A missing or invalid image logs only the existing boot failure.
+
+The machine line is built from ordered `key=value` fields. Storage is always last. #1238 replaces `storage=none` with `storage=<assigned> storageUsed=<used>` and inserts new fields before storage. Byte sizes use whole MiB as `NMiB`, otherwise whole KiB as `NKiB`, otherwise `NB`; zero is `0B`.
+
+The services line lists firmware-only services 10, 11 and 12, then any services 1–8 that have a registered backend, in ascending service-id order. `devices` lists the service 12 timer implementation, then each registered services 1–8 backend as `<service>:<operation>=<backend type>`, ordered by service and operation.
+
+Shutdown keeps `emuhost stopping`. After the firmware thread stops and the CPU and hypervisor are released, the host logs `hypervisor shutdown complete partitionsStopped=N`, where `N` is the number of partitions attached before release. A host disposed without booting logs nothing. A firmware-thread join timeout logs Warning `hypervisor shutdown incomplete reason=firmware-thread-timeout` instead of the completion line. After the host is disposed, emuhost logs exactly one `emuhost stopped` line with the exit code and monotonic uptime from logger creation. Help, version and invalid arguments return before logging starts.
+
 ### Decisions
 
 - One DI-registered D64 host singleton owns firmware, partitions, the root timebase and the hypervisor lock.
