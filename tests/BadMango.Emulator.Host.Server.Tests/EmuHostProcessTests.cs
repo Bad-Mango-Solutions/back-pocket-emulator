@@ -23,7 +23,7 @@ public sealed class EmuHostProcessTests
         HostProcessRun run = RunHost(["--help"]);
         Assert.Multiple(() =>
         {
-            Assert.That(run.Exited, Is.True, run.Stderr);
+            Assert.That(run.Exited, Is.True, "emuhost --help did not exit. stderr: " + run.Stderr);
             Assert.That(run.ExitCode, Is.EqualTo(0), run.Stderr + run.Stdout);
             Assert.That(run.Stdout, Does.Contain("emuhost [options]"));
         });
@@ -38,7 +38,7 @@ public sealed class EmuHostProcessTests
         HostProcessRun run = RunHost(["--version"]);
         Assert.Multiple(() =>
         {
-            Assert.That(run.Exited, Is.True, run.Stderr);
+            Assert.That(run.Exited, Is.True, "emuhost --version did not exit. stderr: " + run.Stderr);
             Assert.That(run.ExitCode, Is.EqualTo(0), run.Stderr + run.Stdout);
             Assert.That(run.Stdout.Trim(), Is.Not.Empty);
         });
@@ -53,7 +53,7 @@ public sealed class EmuHostProcessTests
         HostProcessRun run = RunHost(["--not-an-option"]);
         Assert.Multiple(() =>
         {
-            Assert.That(run.Exited, Is.True, run.Stderr);
+            Assert.That(run.Exited, Is.True, "emuhost did not exit after an unknown option. stdout: " + run.Stdout);
             Assert.That(run.ExitCode, Is.EqualTo(2), run.Stdout);
             Assert.That(run.Stderr, Does.Contain("unknown option"));
             Assert.That(run.Stderr, Does.Contain("emuhost [options]"));
@@ -95,8 +95,8 @@ public sealed class EmuHostProcessTests
 
             SendSignal(process.Id, "-TERM");
             bool exited = process.WaitForExit(30_000);
-            string logText = ReadLogFiles();
-            string addedLog = logText.Length >= previousLog.Length ? logText[previousLog.Length..] : logText;
+            Assert.That(process.HasExited, Is.True, "emuhost did not exit after SIGTERM. stderr: " + process.Stderr);
+            string addedLog = AddedLogText(previousLog);
             Assert.Multiple(() =>
             {
                 Assert.That(exited, Is.True, process.Stderr);
@@ -125,6 +125,7 @@ public sealed class EmuHostProcessTests
 
             SendSignal(process.Id, signal);
             bool exited = process.WaitForExit(30_000);
+            Assert.That(process.HasExited, Is.True, "emuhost did not exit after " + signal + ". stderr: " + process.Stderr);
             Assert.Multiple(() =>
             {
                 Assert.That(exited, Is.True, process.Stderr);
@@ -141,16 +142,9 @@ public sealed class EmuHostProcessTests
 
     private static HostProcessRun RunHost(IReadOnlyList<string> arguments)
     {
-        using HostProcess process = HostProcess.Start(HostDllPath(), arguments);
-        try
-        {
-            bool exited = process.WaitForExit(30_000);
-            return new HostProcessRun(exited, process.ExitCode, process.Stdout, process.Stderr);
-        }
-        finally
-        {
-            process.KillTree();
-        }
+        HostProcessRun run = HostProcessRunner.Run(HostDllPath(), arguments, 30_000);
+        Assert.That(run.Exited, Is.True, "emuhost did not exit. stderr: " + run.Stderr);
+        return run;
     }
 
     private static string HostDllPath()
@@ -177,8 +171,7 @@ public sealed class EmuHostProcessTests
         var waited = Stopwatch.StartNew();
         while (waited.Elapsed < timeout)
         {
-            string current = ReadLogFiles();
-            if (current.Length > previousLog.Length && current.Contains(text, StringComparison.Ordinal))
+            if (AddedLogText(previousLog).Contains(text, StringComparison.Ordinal))
             {
                 return true;
             }
@@ -186,8 +179,15 @@ public sealed class EmuHostProcessTests
             Thread.Sleep(50);
         }
 
-        string finalLog = ReadLogFiles();
-        return finalLog.Length > previousLog.Length && finalLog.Contains(text, StringComparison.Ordinal);
+        return AddedLogText(previousLog).Contains(text, StringComparison.Ordinal);
+    }
+
+    private static string AddedLogText(string previousLog)
+    {
+        string current = ReadLogFiles();
+        return current.StartsWith(previousLog, StringComparison.Ordinal)
+            ? current[previousLog.Length..]
+            : current;
     }
 
     private static string ReadLogFiles()
@@ -199,7 +199,7 @@ public sealed class EmuHostProcessTests
         }
 
         var builder = new System.Text.StringBuilder();
-        foreach (string path in Directory.GetFiles(directory, "emuhost-*.log"))
+        foreach (string path in Directory.GetFiles(directory, "emuhost-*.log").OrderBy(static path => path, StringComparer.Ordinal))
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var reader = new StreamReader(stream);
@@ -208,6 +208,4 @@ public sealed class EmuHostProcessTests
 
         return builder.ToString();
     }
-
-    private readonly record struct HostProcessRun(bool Exited, int ExitCode, string Stdout, string Stderr);
 }

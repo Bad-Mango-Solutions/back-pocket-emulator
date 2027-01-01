@@ -29,6 +29,7 @@ public sealed class HeadlessHostSmokeTests
             process.StandardInput.Close();
 
             bool exited = process.WaitForExit(60_000);
+            Assert.That(process.HasExited, Is.True, "emudbg --headless did not exit. stderr: " + process.Stderr);
             string stdout = process.Stdout;
             string stderr = process.Stderr;
             List<string> names = LoadedAssemblyNames(stdout);
@@ -113,17 +114,9 @@ public sealed class HeadlessHostSmokeTests
 
     private static HostProcessRun RunHost(IReadOnlyList<string> arguments)
     {
-        using HostProcess process = HostProcess.Start(HostDllPath(), arguments, redirectStandardInput: true);
-        try
-        {
-            process.StandardInput.Close();
-            bool exited = process.WaitForExit(60_000);
-            return new HostProcessRun(exited, process.ExitCode, process.Stdout, process.Stderr);
-        }
-        finally
-        {
-            process.KillTree();
-        }
+        HostProcessRun run = HostProcessRunner.Run(HostDllPath(), arguments, 60_000, redirectStandardInput: true);
+        Assert.That(run.Exited, Is.True, "emudbg did not exit. stderr: " + run.Stderr);
+        return run;
     }
 
     private static string HostDllPath()
@@ -147,6 +140,4 @@ public sealed class HeadlessHostSmokeTests
 
         return names;
     }
-
-    private readonly record struct HostProcessRun(bool Exited, int ExitCode, string Stdout, string Stderr);
 }

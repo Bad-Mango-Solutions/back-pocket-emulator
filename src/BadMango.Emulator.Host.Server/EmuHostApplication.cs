@@ -65,9 +65,12 @@ public static class EmuHostApplication
 
             return await RunHostAsync(args, options, cancellationToken, additionalSink).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Process boundary: no unhandled exception may escape Main. Cancellation still exits 0.
+            return 0;
+        }
+        catch (Exception ex) when (HostProcessExceptions.IsHostFailure(ex) || ex is HostAbortedException)
+        {
             await stderr.WriteLineAsync($"Fatal error: {ex.Message}").ConfigureAwait(false);
             return 1;
         }
@@ -79,21 +82,20 @@ public static class EmuHostApplication
         CancellationToken cancellationToken,
         ILogEventSink? additionalSink)
     {
-        Serilog.ILogger? logger = null;
+        LogEventLevel fileMinimumLevel = LogEventLevel.Information;
+        using Logger logger = HostLogging.CreateLogger(
+            new HostLoggingSettings
+            {
+                LogFilePath = HostLogging.LogFilePath(AppContext.BaseDirectory, "emuhost-"),
+                MinimumLevel = options.LogLevel < fileMinimumLevel ? options.LogLevel : fileMinimumLevel,
+                ConsoleMinimumLevel = options.LogLevel,
+                FileMinimumLevel = fileMinimumLevel,
+                SharedFile = true,
+            },
+            additionalSink);
+
         try
         {
-            LogEventLevel fileMinimumLevel = LogEventLevel.Information;
-            logger = HostLogging.CreateLogger(
-                new HostLoggingSettings
-                {
-                    LogFilePath = HostLogging.LogFilePath(AppContext.BaseDirectory, "emuhost-"),
-                    MinimumLevel = options.LogLevel < fileMinimumLevel ? options.LogLevel : fileMinimumLevel,
-                    ConsoleMinimumLevel = options.LogLevel,
-                    FileMinimumLevel = fileMinimumLevel,
-                    SharedFile = true,
-                },
-                additionalSink);
-
             var settings = new HostApplicationBuilderSettings
             {
                 Args = args,
@@ -104,7 +106,7 @@ public static class EmuHostApplication
             builder.Logging.ClearProviders();
             builder.Services.AddSerilog(logger, dispose: false);
             builder.Services.AddSingleton(options);
-            builder.Services.AddSingleton(logger);
+            builder.Services.AddSingleton<Serilog.ILogger>(logger);
             builder.Services.AddHostedService<EmuHostLifetimeService>();
             EmuHostServices.Register(builder.Services);
 
@@ -124,34 +126,14 @@ public static class EmuHostApplication
             await host.WaitForShutdownAsync(CancellationToken.None).ConfigureAwait(false);
             return 0;
         }
-        catch (Exception ex) when (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return 0;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (HostProcessExceptions.IsHostFailure(ex) || ex is HostAbortedException)
         {
-            // Startup and runtime failures must be reported. If the logger was never created,
-            // rethrow so RunAsync writes the exception to stderr and returns 1.
-            if (logger is null)
-            {
-                throw;
-            }
-
             logger.Fatal(ex, "emuhost failed to start");
             return 1;
-        }
-        finally
-        {
-            // The logger is created inside the try, and it must be flushed only after the
-            // host and its services are disposed.
-            if (logger is IAsyncDisposable asyncDisposable)
-            {
-                await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-            }
-            else if (logger is IDisposable disposable)
-            {
-                disposable.Dispose();
-            }
         }
     }
 }

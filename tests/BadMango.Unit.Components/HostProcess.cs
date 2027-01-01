@@ -92,16 +92,28 @@ public sealed class HostProcess : IDisposable
         startInfo.Environment.Remove("WAYLAND_DISPLAY");
 
         var process = new Process { StartInfo = startInfo };
-        var host = new HostProcess(process);
-        if (!process.Start())
+        bool transferred = false;
+        try
         {
-            host.Dispose();
-            throw new InvalidOperationException($"Failed to start {dllPath}.");
-        }
+            var host = new HostProcess(process);
+            if (!process.Start())
+            {
+                host.Dispose();
+                throw new InvalidOperationException($"Failed to start {dllPath}.");
+            }
 
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-        return host;
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            transferred = true;
+            return host;
+        }
+        finally
+        {
+            if (!transferred)
+            {
+                process.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -172,15 +184,11 @@ public sealed class HostProcess : IDisposable
         }
 
         this.disposed = true;
-        try
+        using (this.process)
         {
             this.KillTree();
-        }
-        finally
-        {
             this.process.OutputDataReceived -= this.OnOutputDataReceived;
             this.process.ErrorDataReceived -= this.OnErrorDataReceived;
-            this.process.Dispose();
         }
     }
 

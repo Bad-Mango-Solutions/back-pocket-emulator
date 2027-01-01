@@ -61,7 +61,7 @@ public static class HostLogging
     /// <param name="settings">The host logging settings.</param>
     /// <param name="additionalSink">An optional extra sink, used by tests.</param>
     /// <returns>The configured logger.</returns>
-    public static ILogger CreateLogger(HostLoggingSettings settings, ILogEventSink? additionalSink = null)
+    public static Logger CreateLogger(HostLoggingSettings settings, ILogEventSink? additionalSink = null)
     {
         LoggerConfiguration configuration = Configure(new LoggerConfiguration(), settings);
         if (additionalSink is not null)
