@@ -1302,6 +1302,21 @@ public sealed class MachineDebugSession : IDebugSession, IMachineIoSession
                     {
                         trackingStarted = true;
                         TrackDiskIIMount(target, open, diskII);
+                    },
+                    () =>
+                    {
+                        try
+                        {
+                            open.Dispose();
+                        }
+                        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+                        {
+                            this.logger.Warning(
+                                ex,
+                                "Failed to dispose rejected replacement image '{Path}' for {Drive}.",
+                                resolvedPath,
+                                target.Phrase);
+                        }
                     });
             }
             catch (Exception ex) when (!trackingStarted && ex is (ArgumentException or InvalidOperationException))

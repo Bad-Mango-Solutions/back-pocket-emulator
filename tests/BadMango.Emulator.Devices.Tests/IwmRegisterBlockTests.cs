@@ -1738,7 +1738,8 @@ public class IwmRegisterBlockTests
 
     /// <summary>
     /// A medium that refuses the write makes explicit flush throw and makes eject
-    /// return false with the disk still mounted. Motor-off uses the best-effort flush.
+    /// return false with the disk still mounted. Motor-off uses the best-effort flush
+    /// and retains the dirty track.
     /// </summary>
     [Test]
     public void FlushAndEject_ReportAFailedWriteBack()
@@ -1770,7 +1771,7 @@ public class IwmRegisterBlockTests
         Assert.Multiple(() =>
         {
             Assert.That(block.IsMotorOn, Is.False);
-            Assert.That(drive.IsTrackDirty, Is.False);
+            Assert.That(drive.IsTrackDirty, Is.True);
             Assert.That(drive.Media, Is.SameAs(media));
         });
     }

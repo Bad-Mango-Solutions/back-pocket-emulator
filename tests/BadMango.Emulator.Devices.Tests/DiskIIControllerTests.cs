@@ -2022,6 +2022,93 @@ public class DiskIIControllerTests
     }
 
     /// <summary>
+    /// A deferred replacement mount is rejected when the current disk cannot be flushed,
+    /// and the rejection callback runs once.
+    /// </summary>
+    /// <param name="errorKind">The storage error injected on the mounted disk.</param>
+    [TestCase("invalid")]
+    [TestCase("argument")]
+    [TestCase("io")]
+    [TestCase("unauthorized")]
+    public void Mount_DeferredReplacement_RejectsWhenFlushFails(string errorKind)
+    {
+        using var first = new SyntheticTrackMedia();
+        using var second = new SyntheticTrackMedia();
+        var (controller, dispatcher, ctx, scheduler, _) = BuildHarness(motorSettleCycles: 0);
+        _ = dispatcher.Read(0xE9, in ctx);
+        scheduler.Advance(new Cycle(2));
+
+        var appliedA = 0;
+        var appliedB = 0;
+        var rejectedB = 0;
+        controller.Mount(0, first, "library://disks/a.nib", () =>
+        {
+            appliedA++;
+            DirtyCurrentTrack(dispatcher, ctx);
+            first.WriteTrackFailure = CreateStorageError(errorKind);
+        });
+        controller.Mount(
+            0,
+            second,
+            "library://disks/b.nib",
+            () => appliedB++,
+            () => rejectedB++);
+
+        Assert.That(() => scheduler.Advance(new Cycle(2)), Throws.Nothing);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(appliedA, Is.EqualTo(1));
+            Assert.That(controller.GetMedia(0), Is.SameAs(first));
+            Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.True);
+            Assert.That(controller.GetDriveSnapshot(0).MountedImagePath, Is.EqualTo("library://disks/a.nib"));
+            Assert.That(appliedB, Is.Zero);
+            Assert.That(rejectedB, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// A deferred eject is cancelled when the dirty disk cannot be flushed, then succeeds after recovery.
+    /// </summary>
+    /// <param name="errorKind">The storage error injected on the mounted disk.</param>
+    [TestCase("invalid")]
+    [TestCase("argument")]
+    [TestCase("io")]
+    [TestCase("unauthorized")]
+    public void Eject_Deferred_CancelsWhenFlushFailsThenSucceedsAfterRecovery(string errorKind)
+    {
+        using var media = new SyntheticTrackMedia();
+        var (controller, dispatcher, ctx, scheduler, _) = BuildHarness(motorSettleCycles: 0);
+        controller.Mount(0, media, "library://disks/a.nib");
+        _ = dispatcher.Read(0xE9, in ctx);
+        scheduler.Advance(new Cycle(2));
+        DirtyCurrentTrack(dispatcher, ctx);
+
+        var released = 0;
+        Assert.That(controller.Eject(0, () => released++), Is.True);
+        DirtyCurrentTrack(dispatcher, ctx);
+        media.WriteTrackFailure = CreateStorageError(errorKind);
+        scheduler.Advance(new Cycle(2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(controller.GetMedia(0), Is.SameAs(media));
+            Assert.That(controller.GetDriveSnapshot(0).UnflushedChanges, Is.True);
+            Assert.That(released, Is.Zero);
+        });
+
+        media.WriteTrackFailure = null;
+        Assert.That(controller.Eject(0, () => released++), Is.True);
+        scheduler.Advance(new Cycle(2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(controller.GetMedia(0), Is.Null);
+            Assert.That(released, Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
     /// Encodes a full 6656-byte track with deterministic per-sector content so the
     /// standard 48 / 14 / 5 / 349 sector stride is laid down for the live stream
     /// parser tests to consume.
@@ -2088,6 +2175,15 @@ public class DiskIIControllerTests
             b[offset + 1] = (byte)(v | 0xAA);
         }
     }
+
+    private static Exception CreateStorageError(string errorKind) => errorKind switch
+    {
+        "invalid" => new InvalidOperationException("write rejected"),
+        "argument" => new ArgumentException("bad track"),
+        "io" => new IOException("disk full"),
+        "unauthorized" => new UnauthorizedAccessException("denied"),
+        _ => throw new ArgumentOutOfRangeException(nameof(errorKind), errorKind, "Unknown storage error."),
+    };
 
     private static Mock<ILogger> NewLoggerMock() => Generator.Log();
 

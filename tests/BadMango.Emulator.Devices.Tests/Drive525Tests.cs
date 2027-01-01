@@ -338,7 +338,13 @@ public class Drive525Tests
         });
     }
 
-    private static DriveStepResult Step(Drive525 drive, int direction)
+    /// <summary>
+    /// Energizes the next or previous phase, then releases the current phase.
+    /// </summary>
+    /// <param name="drive">The mechanism to step.</param>
+    /// <param name="direction"><c>1</c> to step forward, <c>-1</c> to step back.</param>
+    /// <returns>The stepper result of the phase-on access.</returns>
+    internal static DriveStepResult Step(Drive525 drive, int direction)
     {
         var current = (drive.QuarterTrack >> 1) & 3;
         var next = (current + direction) & 3;
