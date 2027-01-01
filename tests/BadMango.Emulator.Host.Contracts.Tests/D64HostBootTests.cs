@@ -261,10 +261,13 @@ public class D64HostBootTests
     {
         private readonly byte[]? storedImage;
 
-        public ArrayImageSource(byte[]? image)
+        public ArrayImageSource(byte[]? image, string sourceDescription = "embedded")
         {
             storedImage = image;
+            SourceDescription = sourceDescription;
         }
+
+        public string SourceDescription { get; }
 
         public bool TryRead(out byte[] image)
         {
