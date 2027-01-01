@@ -2,7 +2,7 @@
 // Copyright (c) Bad Mango Solutions. All rights reserved.
 // </copyright>
 
-namespace BadMango.Emulator.Host;
+namespace BadMango.Emulator.Systems;
 
 using BadMango.Emulator.Devices;
 

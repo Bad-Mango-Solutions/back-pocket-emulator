@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Host;
 
+using BadMango.Emulator.Systems;
+
 using Microsoft.Extensions.Hosting;
 
 using Serilog;
@@ -19,28 +21,36 @@ public sealed class D64HostBootHostedService : IHostedService
     /// <summary>
     /// Initializes a new instance of the <see cref="D64HostBootHostedService"/> class.
     /// </summary>
-    /// <param name="host">The D64 host singleton.</param>
-    /// <param name="logger">The host logger.</param>
-    public D64HostBootHostedService(D64Host host, ILogger logger)
+    /// <param name="d64Host">The D64 host singleton.</param>
+    /// <param name="serviceLogger">The host logger.</param>
+    public D64HostBootHostedService(D64Host d64Host, ILogger serviceLogger)
     {
-        ArgumentNullException.ThrowIfNull(host);
-        ArgumentNullException.ThrowIfNull(logger);
-        this.host = host;
-        this.logger = logger.ForContext<D64HostBootHostedService>();
+        ArgumentNullException.ThrowIfNull(d64Host);
+        ArgumentNullException.ThrowIfNull(serviceLogger);
+        host = d64Host;
+        logger = serviceLogger.ForContext<D64HostBootHostedService>();
     }
 
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        host.Boot();
-        host.WaitForBoot(TimeSpan.FromSeconds(2));
-        if (host.IsReady)
+        try
         {
-            logger.Information("hypervisor ready");
+            host.Boot();
+            host.WaitForBoot(TimeSpan.FromSeconds(2));
+            if (host.IsReady)
+            {
+                logger.Information("hypervisor ready");
+            }
+            else
+            {
+                logger.Error("D64 firmware boot failed: {Failure}.", host.Failure);
+            }
         }
-        else
+        catch (Exception ex)
         {
-            logger.Error("D64 firmware boot failed: {Failure}.", host.Failure);
+            // A crash is P0: startup logs the failure and keeps the process alive.
+            logger.Error(ex, "D64 firmware boot failed: {Failure}.", host.Failure);
         }
 
         return Task.CompletedTask;

@@ -7,6 +7,7 @@ namespace BadMango.Emulator.Assembler;
 using System.Buffers.Binary;
 using System.Text;
 
+using BadMango.Emulator.Core;
 using BadMango.Emulator.Emulation.Cpu;
 
 /// <summary>
@@ -39,7 +40,7 @@ public static class D64FirmwareImagePacker
         image[12] = D64Constants.ModeD64;
         BinaryPrimitives.WriteUInt64LittleEndian(image.AsSpan(16), D64Constants.FirmwareLoadAddress);
         BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(24), (uint)payload.Length);
-        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(28), D64Crc32.Compute(payload));
+        BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(28), Crc32.Compute(payload));
         payload.CopyTo(image.AsSpan(D64Constants.FirmwareImageHeaderSize));
         return image;
     }

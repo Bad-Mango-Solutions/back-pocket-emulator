@@ -2,7 +2,7 @@
 // Copyright (c) Bad Mango Solutions. All rights reserved.
 // </copyright>
 
-namespace BadMango.Emulator.Host;
+namespace BadMango.Emulator.Systems;
 
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Cpu;
@@ -24,6 +24,7 @@ public sealed class D64Host : IDisposable
     private readonly ID64FirmwareImageSource imageSource;
     private readonly ID64RootTimebase rootTimebase;
     private readonly ManualResetEventSlim bootCompleted = new(false);
+    private readonly ManualResetEventSlim firmwareWake = new(false);
     private D64FirmwareMemory? memory;
     private D64Hypervisor? hypervisor;
     private CpuD64? cpu;
@@ -31,34 +32,41 @@ public sealed class D64Host : IDisposable
     private CancellationTokenSource? timerStop;
     private bool bootStarted;
     private bool disposed;
+    private long firmwareStepCount;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="D64Host"/> class.
     /// </summary>
-    /// <param name="logger">The host logger.</param>
-    /// <param name="imageSource">The firmware image source.</param>
-    /// <param name="rootTimebase">The root timebase used by the hypervisor.</param>
+    /// <param name="hostLogger">The host logger.</param>
+    /// <param name="firmwareImageSource">The firmware image source.</param>
+    /// <param name="timebase">The root timebase used by the hypervisor.</param>
     public D64Host(
-        ILogger logger,
-        ID64FirmwareImageSource imageSource,
-        ID64RootTimebase rootTimebase)
+        ILogger hostLogger,
+        ID64FirmwareImageSource firmwareImageSource,
+        ID64RootTimebase timebase)
     {
-        ArgumentNullException.ThrowIfNull(logger);
-        ArgumentNullException.ThrowIfNull(imageSource);
-        ArgumentNullException.ThrowIfNull(rootTimebase);
-        this.logger = logger.ForContext<D64Host>();
-        this.imageSource = imageSource;
-        this.rootTimebase = rootTimebase;
+        ArgumentNullException.ThrowIfNull(hostLogger);
+        ArgumentNullException.ThrowIfNull(firmwareImageSource);
+        ArgumentNullException.ThrowIfNull(timebase);
+        logger = hostLogger.ForContext<D64Host>();
+        imageSource = firmwareImageSource;
+        rootTimebase = timebase;
     }
 
     /// <summary>Gets a value indicating whether firmware reported ready.</summary>
     public bool IsReady { get; private set; }
+
+    /// <summary>Gets a value indicating whether the host firmware failed after boot or during boot.</summary>
+    public bool IsHostFailed { get; private set; }
 
     /// <summary>Gets the named boot or load failure, or <see cref="D64FirmwareLoadFailure.None"/>.</summary>
     public D64FirmwareLoadFailure Failure { get; private set; }
 
     /// <summary>Gets a value indicating whether a boot attempt has finished.</summary>
     public bool BootCompleted => bootCompleted.IsSet;
+
+    /// <summary>Gets the number of firmware <c>Step</c> calls issued by the timer thread.</summary>
+    public long FirmwareStepCount => Interlocked.Read(ref firmwareStepCount);
 
     /// <summary>
     /// Loads the firmware image and boots it in D64 mode. Failures are reported and do not throw.
@@ -80,8 +88,9 @@ public sealed class D64Host : IDisposable
         {
             StartBoot();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
+            // A crash is P0: boot reports the failure and leaves the process alive.
             Fail(D64FirmwareLoadFailure.NoReportReady, ex);
         }
     }
@@ -92,6 +101,21 @@ public sealed class D64Host : IDisposable
     /// <param name="timeout">The maximum wait.</param>
     /// <returns><see langword="true"/> when boot completed within the timeout.</returns>
     public bool WaitForBoot(TimeSpan timeout) => bootCompleted.Wait(timeout);
+
+    /// <summary>
+    /// Queues an unbound host-service wake and unblocks the halted firmware thread.
+    /// </summary>
+    public void RequestHostService()
+    {
+        CpuD64? executingCpu = cpu;
+        if (executingCpu is null)
+        {
+            return;
+        }
+
+        executingCpu.Post(() => executingCpu.QueueFirmwareHostService(0));
+        firmwareWake.Set();
+    }
 
     /// <inheritdoc />
     public void Dispose()
@@ -106,7 +130,23 @@ public sealed class D64Host : IDisposable
         cpu?.Dispose();
         hypervisor?.Dispose();
         bootCompleted.Dispose();
+        firmwareWake.Dispose();
         timerStop?.Dispose();
+    }
+
+    /// <summary>
+    /// Queues a firmware NMI so tests can inject a post-ready unexpected vector.
+    /// </summary>
+    internal void QueueFirmwareNmi()
+    {
+        CpuD64? executingCpu = cpu;
+        if (executingCpu is null)
+        {
+            return;
+        }
+
+        executingCpu.Post(() => executingCpu.QueueFirmwareNmi());
+        firmwareWake.Set();
     }
 
     private void StartBoot()
@@ -155,6 +195,7 @@ public sealed class D64Host : IDisposable
             while (!stop.IsCancellationRequested)
             {
                 CpuStepResult step = executingCpu.Step();
+                Interlocked.Increment(ref firmwareStepCount);
                 if (!IsReady && executingHypervisor.IsReady)
                 {
                     IsReady = true;
@@ -172,29 +213,72 @@ public sealed class D64Host : IDisposable
                         return;
                     }
                 }
-                else if (executingCpu.IsFailed || executingHypervisor.IsHostFailed)
+                else if (executingCpu.IsFailed || executingHypervisor.IsHostFailed || step.State == CpuRunState.Stopped)
                 {
+                    IsHostFailed = true;
+                    logger.Error(
+                        "D64 firmware stopped after ReportReady. Failed={Failed} HostFailed={HostFailed} State={State}.",
+                        executingCpu.IsFailed,
+                        executingHypervisor.IsHostFailed,
+                        step.State);
                     return;
                 }
 
                 if (step.State == CpuRunState.Halted)
                 {
-                    stop.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(1));
+                    WaitWhileHalted(executingHypervisor, stop);
                 }
             }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        catch (Exception ex)
         {
+            // A crash is P0: the firmware thread reports the failure and keeps the process alive.
             if (!bootCompleted.IsSet)
             {
                 Fail(D64FirmwareLoadFailure.NoReportReady, ex);
             }
+            else
+            {
+                IsHostFailed = true;
+                logger.Error(ex, "D64 firmware thread failed after ReportReady.");
+            }
         }
+    }
+
+    private void WaitWhileHalted(D64Hypervisor executingHypervisor, CancellationToken stop)
+    {
+        TimeSpan timeout = Timeout.InfiniteTimeSpan;
+        if (executingHypervisor.TryGetEarliestArmedDeadline(out ulong deadline))
+        {
+            ulong now = rootTimebase.NowNanoseconds;
+            if (deadline <= now)
+            {
+                return;
+            }
+
+            ulong remainingNs = deadline - now;
+            ulong ticks = (remainingNs + 99UL) / 100UL;
+            timeout = ticks >= (ulong)TimeSpan.MaxValue.Ticks
+                ? TimeSpan.MaxValue
+                : TimeSpan.FromTicks((long)ticks);
+        }
+
+        try
+        {
+            firmwareWake.Wait(timeout, stop);
+        }
+        catch (OperationCanceledException)
+        {
+            // Shutdown cancels the wait.
+        }
+
+        firmwareWake.Reset();
     }
 
     private void Fail(D64FirmwareLoadFailure failure, Exception? exception = null)
     {
         IsReady = false;
+        IsHostFailed = true;
         Failure = failure;
         if (exception is null)
         {
@@ -220,6 +304,7 @@ public sealed class D64Host : IDisposable
             // Dispose can race with a late boot-thread exit.
         }
 
+        firmwareWake.Set();
         if (timerThread is not null && timerThread != Thread.CurrentThread)
         {
             timerThread.Join(TimeSpan.FromSeconds(2));

@@ -2,7 +2,7 @@
 // Copyright (c) Bad Mango Solutions. All rights reserved.
 // </copyright>
 
-namespace BadMango.Emulator.Host;
+namespace BadMango.Emulator.Systems;
 
 /// <summary>
 /// Named firmware-image load and boot failures from the firmware design.

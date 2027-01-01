@@ -7,6 +7,8 @@ namespace BadMango.Emulator.Rendering;
 using System.Buffers.Binary;
 using System.IO.Compression;
 
+using BadMango.Emulator.Core;
+
 /// <summary>
 /// Writes an 8-bit RGBA PNG from BGRA8888 pixels.
 /// </summary>
@@ -26,14 +28,10 @@ public static class PngWriter
     private const int BitDepth = 8;
     private const int ColorTypeRgba = 6;
     private const int BytesPerPixel = 4;
-    private const uint CrcSeed = 0xFFFFFFFFu;
-
     private static readonly byte[] SignatureBytes =
     [
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
     ];
-
-    private static readonly uint[] CrcTable = BuildCrcTable();
 
     /// <summary>
     /// Encodes a tightly packed frame.
@@ -154,42 +152,7 @@ public static class PngWriter
         destination.Write(header);
         destination.Write(type);
         destination.Write(data);
-        BinaryPrimitives.WriteUInt32BigEndian(header, Crc32(type, data));
+        BinaryPrimitives.WriteUInt32BigEndian(header, Crc32.Compute(type, data));
         destination.Write(header);
-    }
-
-    private static uint Crc32(ReadOnlySpan<byte> first, ReadOnlySpan<byte> second)
-    {
-        uint crc = CrcSeed;
-        crc = UpdateCrc(crc, first);
-        crc = UpdateCrc(crc, second);
-        return crc ^ CrcSeed;
-    }
-
-    private static uint UpdateCrc(uint crc, ReadOnlySpan<byte> data)
-    {
-        for (int i = 0; i < data.Length; i++)
-        {
-            crc = CrcTable[(crc ^ data[i]) & byte.MaxValue] ^ (crc >> 8);
-        }
-
-        return crc;
-    }
-
-    private static uint[] BuildCrcTable()
-    {
-        var table = new uint[256];
-        for (uint entry = 0; entry < table.Length; entry++)
-        {
-            uint crc = entry;
-            for (int bit = 0; bit < 8; bit++)
-            {
-                crc = (crc & 1u) != 0 ? 0xEDB88320u ^ (crc >> 1) : crc >> 1;
-            }
-
-            table[entry] = crc;
-        }
-
-        return table;
     }
 }

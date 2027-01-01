@@ -2,7 +2,7 @@
 // Copyright (c) Bad Mango Solutions. All rights reserved.
 // </copyright>
 
-namespace BadMango.Emulator.Host;
+namespace BadMango.Emulator.Systems;
 
 /// <summary>
 /// Supplies the D64 hypervisor firmware image bytes.

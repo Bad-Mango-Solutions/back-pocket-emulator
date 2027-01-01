@@ -2,11 +2,12 @@
 // Copyright (c) Bad Mango Solutions. All rights reserved.
 // </copyright>
 
-namespace BadMango.Emulator.Host;
+namespace BadMango.Emulator.Systems;
 
 using System.Buffers.Binary;
 using System.Text;
 
+using BadMango.Emulator.Core;
 using BadMango.Emulator.Emulation.Cpu;
 
 /// <summary>
@@ -70,7 +71,7 @@ public static class D64FirmwareImageLoader
 
         payload = image[D64Constants.FirmwareImageHeaderSize..].ToArray();
         uint expectedCrc = BinaryPrimitives.ReadUInt32LittleEndian(image[28..]);
-        if (D64Crc32.Compute(payload) != expectedCrc)
+        if (Crc32.Compute(payload) != expectedCrc)
         {
             failure = D64FirmwareLoadFailure.CrcMismatch;
             payload = [];

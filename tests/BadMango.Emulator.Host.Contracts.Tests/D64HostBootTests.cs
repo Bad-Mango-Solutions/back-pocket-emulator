@@ -7,8 +7,10 @@ namespace BadMango.Emulator.Host.Contracts.Tests;
 using System.Text;
 
 using BadMango.Emulator.Assembler;
+using BadMango.Emulator.Core;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Host;
+using BadMango.Emulator.Systems;
 using BadMango.Unit.Components;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -114,6 +116,44 @@ public class D64HostBootTests
     }
 
     /// <summary>
+    /// Halted firmware with no armed timers does not step again until it is woken.
+    /// </summary>
+    [Test]
+    public void HaltedFirmware_WithNoTimers_DoesNotStepUntilWoken()
+    {
+        using D64Host host = CreateHost(new D64EmbeddedFirmwareImageSource());
+        host.Boot();
+        Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
+        Assert.That(host.IsReady, Is.True);
+
+        long haltedSteps = host.FirmwareStepCount;
+        Thread.Sleep(50);
+        Assert.That(host.FirmwareStepCount, Is.EqualTo(haltedSteps));
+
+        host.RequestHostService();
+        Assert.That(SpinUntil(() => host.FirmwareStepCount > haltedSteps, TimeSpan.FromSeconds(2)), Is.True);
+    }
+
+    /// <summary>
+    /// A firmware fault after <c>ReportReady</c> is reported and leaves the host usable.
+    /// </summary>
+    [Test]
+    public void Boot_FaultAfterReady_ReportsFailureAndLeavesHostUsable()
+    {
+        var sink = new CollectingSink();
+        using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        using D64Host host = new(logger, new D64EmbeddedFirmwareImageSource(), new D64StopwatchRootTimebase());
+        host.Boot();
+        Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
+        Assert.That(host.IsReady, Is.True);
+
+        host.QueueFirmwareNmi();
+        Assert.That(SpinUntil(() => host.IsHostFailed, TimeSpan.FromSeconds(2)), Is.True);
+        Assert.That(host.BootCompleted, Is.True);
+        Assert.That(sink.Messages, Has.Some.Contains("stopped after ReportReady").Or.Some.Contains("firmware thread failed"));
+    }
+
+    /// <summary>
     /// <see cref="D64HostServiceCollectionExtensions.AddD64Host"/> boots firmware in-process and logs ready.
     /// </summary>
     /// <returns>The test task.</returns>
@@ -126,6 +166,7 @@ public class D64HostBootTests
         services.AddSingleton<ILogger>(logger);
         services.AddLogging();
         services.AddD64Host();
+        services.AddHostedService<D64HostBootHostedService>();
         await using ServiceProvider provider = services.BuildServiceProvider();
         IHostedService boot = provider.GetServices<IHostedService>().OfType<D64HostBootHostedService>().Single();
         await boot.StartAsync(CancellationToken.None);
@@ -142,7 +183,7 @@ public class D64HostBootTests
     [Test]
     public void Crc32_AsciiCheckValue_MatchesIsoHdlc()
     {
-        uint crc = D64Crc32.Compute(Encoding.ASCII.GetBytes("123456789"));
+        uint crc = Crc32.Compute(Encoding.ASCII.GetBytes("123456789"));
         Assert.That(crc, Is.EqualTo(0xCBF43926));
     }
 
@@ -170,13 +211,29 @@ public class D64HostBootTests
         return assembled.Payload;
     }
 
+    private static bool SpinUntil(Func<bool> condition, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition())
+            {
+                return true;
+            }
+
+            Thread.Sleep(10);
+        }
+
+        return condition();
+    }
+
     private sealed class ArrayImageSource : ID64FirmwareImageSource
     {
         private readonly byte[]? storedImage;
 
-        public ArrayImageSource(byte[]? storedImage)
+        public ArrayImageSource(byte[]? image)
         {
-            this.storedImage = storedImage;
+            storedImage = image;
         }
 
         public bool TryRead(out byte[] image)
