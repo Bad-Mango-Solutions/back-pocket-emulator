@@ -111,6 +111,46 @@ public static class D64Assembler
             return value >= min && value <= max;
         }
 
+        private static bool FitsSigned32(Int128 value)
+        {
+            return value >= int.MinValue && value <= int.MaxValue;
+        }
+
+        private static bool FitsSigned64(Int128 value)
+        {
+            return value >= long.MinValue && value <= long.MaxValue;
+        }
+
+        private static bool TryScaleLog2(Int128 scale, out byte scaleLog2)
+        {
+            if (scale == 1)
+            {
+                scaleLog2 = 0;
+                return true;
+            }
+
+            if (scale == 2)
+            {
+                scaleLog2 = 1;
+                return true;
+            }
+
+            if (scale == 4)
+            {
+                scaleLog2 = 2;
+                return true;
+            }
+
+            if (scale == 8)
+            {
+                scaleLog2 = 3;
+                return true;
+            }
+
+            scaleLog2 = 0;
+            return false;
+        }
+
         private static ulong ToUInt64(Int128 value)
         {
             return unchecked((ulong)value);
@@ -645,56 +685,66 @@ public static class D64Assembler
                 return false;
             }
 
-            if (mnemonic.Equals("LEA", StringComparison.OrdinalIgnoreCase)
-                || mnemonic.Equals("MOVE", StringComparison.OrdinalIgnoreCase)
-                || mnemonic.Equals("FILL", StringComparison.OrdinalIgnoreCase))
-            {
-                AddError(statement.File, statement.Line, statement.Column, $"Unsupported instruction '{mnemonic.ToUpperInvariant()}'.");
-                return false;
-            }
-
             if (mnemonic.Equals("JMP", StringComparison.OrdinalIgnoreCase) || mnemonic.Equals("CALL", StringComparison.OrdinalIgnoreCase))
             {
-                if (statement.Operands.Count == 1 && statement.Operands[0] is D64MemoryOperand)
-                {
-                    AddError(statement.File, statement.Operands[0].Line, statement.Operands[0].Column, "Unsupported operand: memory-indirect jump or call.");
-                    return false;
-                }
-
-                definition = matches[0].Opcode is 33 or 34 ? matches[0] : matches[^1];
-                foreach (D64InstructionDefinition match in matches)
-                {
-                    if (match.Opcode is 33 or 34)
-                    {
-                        definition = match;
-                        break;
-                    }
-                }
-
-                if (statement.Operands.Count != 1)
-                {
-                    AddError(statement.File, statement.Line, statement.Column, "Expected one jump or call operand.");
-                    return false;
-                }
-
-                if (statement.Operands[0] is D64RegisterOperand)
-                {
-                    form = 0;
-                    return true;
-                }
-
-                if (statement.Operands[0] is D64ExpressionOperand)
-                {
-                    form = 2;
-                    return true;
-                }
-
-                AddError(statement.File, statement.Operands[0].Line, statement.Operands[0].Column, "Unsupported operand.");
-                return false;
+                return TrySelectJump(statement, matches, out definition, out form);
             }
 
             definition = matches[0];
+            if (!RejectIllegalForm3(statement, definition))
+            {
+                return false;
+            }
+
             return TrySelectForm(statement, definition, out form);
+        }
+
+        private bool TrySelectJump(
+            D64Statement statement,
+            IReadOnlyList<D64InstructionDefinition> matches,
+            out D64InstructionDefinition definition,
+            out byte form)
+        {
+            form = 0;
+            bool indirect = statement.Operands.Count == 1 && statement.Operands[0] is D64MemoryOperand;
+            byte opcode = statement.Operator.Equals("CALL", StringComparison.OrdinalIgnoreCase)
+                ? (indirect ? (byte)49 : (byte)34)
+                : (indirect ? (byte)48 : (byte)33);
+            definition = matches[0];
+            foreach (D64InstructionDefinition match in matches)
+            {
+                if (match.Opcode == opcode)
+                {
+                    definition = match;
+                    break;
+                }
+            }
+
+            if (statement.Operands.Count != 1)
+            {
+                AddError(statement.File, statement.Line, statement.Column, "Expected one jump or call operand.");
+                return false;
+            }
+
+            if (statement.Operands[0] is D64RegisterOperand)
+            {
+                form = 0;
+                return true;
+            }
+
+            if (statement.Operands[0] is D64ExpressionOperand)
+            {
+                form = 2;
+                return true;
+            }
+
+            if (statement.Operands[0] is D64MemoryOperand memory)
+            {
+                return TrySelectMemoryForm(statement, definition, memory, allowAbsolute: true, allowPcRelative: false, out form);
+            }
+
+            AddError(statement.File, statement.Operands[0].Line, statement.Operands[0].Column, "Unsupported operand.");
+            return false;
         }
 
         private bool TrySelectForm(D64Statement statement, D64InstructionDefinition definition, out byte form)
@@ -721,17 +771,7 @@ public static class D64Assembler
                     return false;
                 }
 
-                bool containsLabel = ExpressionContainsLabel(expression.Expression);
-                bool ignoredLabel = false;
-                bool containsCurrent = false;
-                expression.Expression.InspectReferences(ref ignoredLabel, ref containsCurrent);
-                if (!containsLabel && !containsCurrent)
-                {
-                    AddError(statement.File, expression.Line, expression.Column, "Unsupported operand: absolute branch.");
-                    return false;
-                }
-
-                form = 1;
+                form = IsRelativeTarget(expression.Expression) ? (byte)1 : (byte)2;
                 return true;
             }
 
@@ -743,22 +783,175 @@ public static class D64Assembler
                     return false;
                 }
 
-                if (memory.Kind == D64MemoryKind.Indexed)
-                {
-                    AddError(statement.File, memory.Line, memory.Column, "Unsupported operand: indexed memory.");
-                    return false;
-                }
+                return TrySelectMemoryForm(statement, definition, memory, allowAbsolute: true, allowPcRelative: false, out form);
+            }
 
-                form = memory.Kind switch
-                {
-                    D64MemoryKind.Register => 0,
-                    D64MemoryKind.Displacement => 1,
-                    _ => 2,
-                };
-                return true;
+            if (mnemonic == "LEA")
+            {
+                return TrySelectLea(statement, definition, out form);
+            }
+
+            if (mnemonic is "MOVE" or "FILL")
+            {
+                return TrySelectBlock(statement, mnemonic, out form);
             }
 
             return TrySelectRegisterForm(statement, definition, out form);
+        }
+
+        private bool IsRelativeTarget(D64Expression expression)
+        {
+            bool containsLabel = ExpressionContainsLabel(expression);
+            bool ignoredLabel = false;
+            bool containsCurrent = false;
+            expression.InspectReferences(ref ignoredLabel, ref containsCurrent);
+            return containsLabel || containsCurrent;
+        }
+
+        private bool TrySelectLea(D64Statement statement, D64InstructionDefinition definition, out byte form)
+        {
+            form = 0;
+            if (statement.Operands.Count != 2 || statement.Operands[0] is not D64RegisterOperand)
+            {
+                AddError(statement.File, statement.Line, statement.Column, "Expected LEA Rd and an address operand.");
+                return false;
+            }
+
+            if (statement.Operands[1] is D64ExpressionOperand)
+            {
+                form = 2;
+                return true;
+            }
+
+            if (statement.Operands[1] is D64MemoryOperand memory)
+            {
+                if (memory.Kind == D64MemoryKind.Absolute)
+                {
+                    AddError(statement.File, memory.Line, memory.Column, "LEA does not accept an absolute memory operand.");
+                    return false;
+                }
+
+                return TrySelectMemoryForm(statement, definition, memory, allowAbsolute: false, allowPcRelative: true, out form);
+            }
+
+            AddError(statement.File, statement.Operands[1].Line, statement.Operands[1].Column, "Unsupported LEA operand.");
+            return false;
+        }
+
+        private bool TrySelectBlock(D64Statement statement, string mnemonic, out byte form)
+        {
+            form = 1;
+            if (mnemonic == "MOVE")
+            {
+                if (statement.Operands.Count != 3
+                    || statement.Operands[0] is not D64MemoryOperand destination
+                    || statement.Operands[1] is not D64MemoryOperand source
+                    || statement.Operands[2] is not D64RegisterOperand count)
+                {
+                    AddError(statement.File, statement.Line, statement.Column, "Expected MOVE [Rd], [Rs], Rc.");
+                    return false;
+                }
+
+                if (destination.Kind != D64MemoryKind.Register || source.Kind != D64MemoryKind.Register)
+                {
+                    AddError(statement.File, statement.Line, statement.Column, "MOVE requires [Rd] and [Rs] register memory operands.");
+                    return false;
+                }
+
+                return RejectOverlap(statement, destination.BaseRegister, source.BaseRegister, count.Register, allowEqualAddresses: true);
+            }
+
+            if (statement.Operands.Count != 3
+                || statement.Operands[0] is not D64MemoryOperand fillDestination
+                || statement.Operands[1] is not D64RegisterOperand fillValue
+                || statement.Operands[2] is not D64RegisterOperand fillCount)
+            {
+                AddError(statement.File, statement.Line, statement.Column, "Expected FILL [Rd], Rs, Rc.");
+                return false;
+            }
+
+            if (fillDestination.Kind != D64MemoryKind.Register)
+            {
+                AddError(statement.File, fillDestination.Line, fillDestination.Column, "FILL requires an [Rd] register memory operand.");
+                return false;
+            }
+
+            return RejectOverlap(statement, fillDestination.BaseRegister, fillValue.Register, fillCount.Register, allowEqualAddresses: false);
+        }
+
+        private bool RejectOverlap(D64Statement statement, byte rd, byte rs, byte rc, bool allowEqualAddresses)
+        {
+            bool addressesEqual = rd == rs;
+            bool countOverlaps = rd == rc || rs == rc;
+            if (countOverlaps || (addressesEqual && !allowEqualAddresses))
+            {
+                AddError(statement.File, statement.Line, statement.Column, "Overlapping registers are not allowed.");
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool TrySelectMemoryForm(
+            D64Statement statement,
+            D64InstructionDefinition definition,
+            D64MemoryOperand memory,
+            bool allowAbsolute,
+            bool allowPcRelative,
+            out byte form)
+        {
+            form = 0;
+            if (memory.Kind == D64MemoryKind.PcRelative)
+            {
+                if (!allowPcRelative)
+                {
+                    AddError(statement.File, memory.Line, memory.Column, "PC-relative memory is valid only for LEA.");
+                    return false;
+                }
+
+                form = 2;
+                return true;
+            }
+
+            if (memory.Kind == D64MemoryKind.Absolute && !allowAbsolute)
+            {
+                AddError(statement.File, memory.Line, memory.Column, "Absolute memory is not valid for this instruction.");
+                return false;
+            }
+
+            if (memory.Kind == D64MemoryKind.Indexed && !definition.IsLegalForm(3))
+            {
+                AddError(statement.File, memory.Line, memory.Column, "Form 3 is not legal for this opcode.");
+                return false;
+            }
+
+            form = memory.Kind switch
+            {
+                D64MemoryKind.Register => 0,
+                D64MemoryKind.Displacement => 1,
+                D64MemoryKind.Indexed => 3,
+                _ => 2,
+            };
+            return true;
+        }
+
+        private bool RejectIllegalForm3(D64Statement statement, D64InstructionDefinition definition)
+        {
+            if (definition.IsLegalForm(3))
+            {
+                return true;
+            }
+
+            foreach (D64Operand operand in statement.Operands)
+            {
+                if (operand is D64MemoryOperand { Kind: D64MemoryKind.Indexed } memory)
+                {
+                    AddError(statement.File, memory.Line, memory.Column, "Form 3 is not legal for this opcode.");
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private bool TrySelectRegisterForm(D64Statement statement, D64InstructionDefinition definition, out byte form)
@@ -850,59 +1043,51 @@ public static class D64Assembler
 
             if (IsBranch(mnemonic))
             {
-                D64ExpressionOperand expression = (D64ExpressionOperand)statement.Operands[0];
-                if (!TryEvaluate(expression.Expression, statement, lineAddress, firstPassOnly: false, out Int128 target))
-                {
-                    location += (ulong)length;
-                    return;
-                }
-
-                if ((target & 1) != 0)
-                {
-                    AddError(statement.File, expression.Line, expression.Column, "Branch target must be even.");
-                    location += (ulong)length;
-                    return;
-                }
-
-                Int128 displacement = target - (Int128)(lineAddress + (ulong)length);
-                if (displacement < int.MinValue || displacement > int.MaxValue)
-                {
-                    AddError(statement.File, expression.Line, expression.Column, "Branch displacement is out of range.");
-                    location += (ulong)length;
-                    return;
-                }
-
-                if ((displacement & 1) != 0)
-                {
-                    AddError(statement.File, expression.Line, expression.Column, "Branch displacement must be even.");
-                    location += (ulong)length;
-                    return;
-                }
-
-                WriteInstruction(statement, opcode, 1, 0, 0, (ulong)(uint)(int)displacement, 4);
+                EncodeBranch(statement, opcode, form, lineAddress, length);
                 return;
             }
 
             if (mnemonic is "JMP" or "CALL")
             {
-                if (form == 0)
-                {
-                    byte rs = ((D64RegisterOperand)statement.Operands[0]).Register;
-                    WriteInstruction(statement, opcode, 0, 0, rs, null, 0);
-                    return;
-                }
+                EncodeJump(statement, opcode, form, lineAddress, length);
+                return;
+            }
 
-                D64ExpressionOperand expression = (D64ExpressionOperand)statement.Operands[0];
-                if (!TryEvaluate(expression.Expression, statement, lineAddress, firstPassOnly: false, out Int128 target)
-                    || !TryAbsolute(statement, expression, target, out ulong address))
-                {
-                    location += (ulong)length;
-                    return;
-                }
+            if (IsMemory(mnemonic) || mnemonic == "LEA")
+            {
+                EncodeMemoryInstruction(statement, opcode, form, lineAddress, length, mnemonic == "LEA");
+                return;
+            }
 
-                if ((address & 1) != 0)
+            if (mnemonic is "MOVE" or "FILL")
+            {
+                EncodeBlock(statement, opcode, mnemonic);
+                return;
+            }
+
+            EncodeRegisterInstruction(statement, definition, lineAddress, length);
+        }
+
+        private void EncodeBranch(D64Statement statement, byte opcode, byte form, ulong lineAddress, int length)
+        {
+            D64ExpressionOperand expression = (D64ExpressionOperand)statement.Operands[0];
+            if (!TryEvaluate(expression.Expression, statement, lineAddress, firstPassOnly: false, out Int128 target))
+            {
+                location += (ulong)length;
+                return;
+            }
+
+            if ((target & 1) != 0)
+            {
+                AddError(statement.File, expression.Line, expression.Column, "Branch target must be even.");
+                location += (ulong)length;
+                return;
+            }
+
+            if (form == 2)
+            {
+                if (!TryAbsolute(statement, expression, target, out ulong address))
                 {
-                    AddError(statement.File, expression.Line, expression.Column, "Jump or call target must be even.");
                     location += (ulong)length;
                     return;
                 }
@@ -911,46 +1096,226 @@ public static class D64Assembler
                 return;
             }
 
-            if (IsMemory(mnemonic))
+            Int128 displacement = target - (Int128)(lineAddress + (ulong)length);
+            if (!FitsSigned32(displacement))
             {
-                byte rd = ((D64RegisterOperand)statement.Operands[0]).Register;
-                D64MemoryOperand memory = (D64MemoryOperand)statement.Operands[1];
-                if (form == 0)
-                {
-                    WriteInstruction(statement, opcode, 0, rd, memory.BaseRegister, null, 0);
-                    return;
-                }
-
-                if (!TryEvaluate(memory.Displacement!, statement, lineAddress, firstPassOnly: false, out Int128 value))
-                {
-                    location += (ulong)length;
-                    return;
-                }
-
-                if (form == 1)
-                {
-                    if (value < int.MinValue || value > int.MaxValue)
-                    {
-                        AddError(statement.File, memory.Line, memory.Column, "Memory displacement is out of range.");
-                        location += (ulong)length;
-                        return;
-                    }
-
-                    WriteInstruction(statement, opcode, 1, rd, memory.BaseRegister, (ulong)(uint)(int)value, 4);
-                    return;
-                }
-
-                if (!TryAbsolute(statement, memory, value, out ulong address))
-                {
-                    location += (ulong)length;
-                    return;
-                }
-
-                WriteInstruction(statement, opcode, 2, rd, 0, address, 8);
+                AddError(statement.File, expression.Line, expression.Column, "Branch displacement is out of range.");
+                location += (ulong)length;
                 return;
             }
 
-            EncodeRegisterInstruction(statement, definition, lineAddress, length);
+            if ((displacement & 1) != 0)
+            {
+                AddError(statement.File, expression.Line, expression.Column, "Branch displacement must be even.");
+                location += (ulong)length;
+                return;
+            }
+
+            WriteInstruction(statement, opcode, 1, 0, 0, (ulong)(uint)(int)displacement, 4);
+        }
+
+        private void EncodeJump(D64Statement statement, byte opcode, byte form, ulong lineAddress, int length)
+        {
+            if (statement.Operands[0] is D64MemoryOperand memory)
+            {
+                EncodeMemoryAddress(statement, opcode, form, 0, memory, lineAddress, length, absoluteForm: true);
+                return;
+            }
+
+            if (form == 0)
+            {
+                byte rs = ((D64RegisterOperand)statement.Operands[0]).Register;
+                WriteInstruction(statement, opcode, 0, 0, rs, null, 0);
+                return;
+            }
+
+            D64ExpressionOperand expression = (D64ExpressionOperand)statement.Operands[0];
+            if (!TryEvaluate(expression.Expression, statement, lineAddress, firstPassOnly: false, out Int128 target)
+                || !TryAbsolute(statement, expression, target, out ulong address))
+            {
+                location += (ulong)length;
+                return;
+            }
+
+            if ((address & 1) != 0)
+            {
+                AddError(statement.File, expression.Line, expression.Column, "Jump or call target must be even.");
+                location += (ulong)length;
+                return;
+            }
+
+            WriteInstruction(statement, opcode, 2, 0, 0, address, 8);
+        }
+
+        private void EncodeMemoryInstruction(
+            D64Statement statement,
+            byte opcode,
+            byte form,
+            ulong lineAddress,
+            int length,
+            bool lea)
+        {
+            byte rd = ((D64RegisterOperand)statement.Operands[0]).Register;
+            if (lea && statement.Operands[1] is D64ExpressionOperand expression)
+            {
+                if (!TryEvaluate(expression.Expression, statement, lineAddress, firstPassOnly: false, out Int128 target))
+                {
+                    location += (ulong)length;
+                    return;
+                }
+
+                Int128 displacement = target - (Int128)(lineAddress + (ulong)length);
+                if (!FitsSigned64(displacement))
+                {
+                    AddError(statement.File, expression.Line, expression.Column, "LEA displacement is out of range.");
+                    location += (ulong)length;
+                    return;
+                }
+
+                WriteInstruction(statement, opcode, 2, rd, 0, ToUInt64(displacement), 8);
+                return;
+            }
+
+            D64MemoryOperand memory = (D64MemoryOperand)statement.Operands[1];
+            if (lea && memory.Kind == D64MemoryKind.PcRelative)
+            {
+                if (!TryEvaluate(memory.Displacement!, statement, lineAddress, firstPassOnly: false, out Int128 pcDisplacement))
+                {
+                    location += (ulong)length;
+                    return;
+                }
+
+                if (!FitsSigned64(pcDisplacement))
+                {
+                    AddError(statement.File, memory.Line, memory.Column, "LEA displacement is out of range.");
+                    location += (ulong)length;
+                    return;
+                }
+
+                WriteInstruction(statement, opcode, 2, rd, 0, ToUInt64(pcDisplacement), 8);
+                return;
+            }
+
+            EncodeMemoryAddress(statement, opcode, form, rd, memory, lineAddress, length, absoluteForm: !lea);
+        }
+
+        private void EncodeMemoryAddress(
+            D64Statement statement,
+            byte opcode,
+            byte form,
+            byte rd,
+            D64MemoryOperand memory,
+            ulong lineAddress,
+            int length,
+            bool absoluteForm)
+        {
+            if (form == 0)
+            {
+                WriteInstruction(statement, opcode, 0, rd, memory.BaseRegister, null, 0);
+                return;
+            }
+
+            if (form == 3)
+            {
+                EncodeIndexed(statement, opcode, rd, memory, lineAddress, length);
+                return;
+            }
+
+            if (!TryEvaluate(memory.Displacement!, statement, lineAddress, firstPassOnly: false, out Int128 value))
+            {
+                location += (ulong)length;
+                return;
+            }
+
+            if (form == 1)
+            {
+                if (!FitsSigned32(value))
+                {
+                    AddError(statement.File, memory.Line, memory.Column, "Memory displacement is out of range.");
+                    location += (ulong)length;
+                    return;
+                }
+
+                WriteInstruction(statement, opcode, 1, rd, memory.BaseRegister, (ulong)(uint)(int)value, 4);
+                return;
+            }
+
+            if (!absoluteForm || !TryAbsolute(statement, memory, value, out ulong address))
+            {
+                location += (ulong)length;
+                return;
+            }
+
+            WriteInstruction(statement, opcode, 2, rd, 0, address, 8);
+        }
+
+        private void EncodeIndexed(
+            D64Statement statement,
+            byte opcode,
+            byte rd,
+            D64MemoryOperand memory,
+            ulong lineAddress,
+            int length)
+        {
+            Int128 scale = 1;
+            if (memory.Scale is not null
+                && !TryEvaluate(memory.Scale, statement, lineAddress, firstPassOnly: false, out scale))
+            {
+                location += (ulong)length;
+                return;
+            }
+
+            if (!TryScaleLog2(scale, out byte scaleLog2))
+            {
+                AddError(statement.File, memory.Scale?.Line ?? memory.Line, memory.Scale?.Column ?? memory.Column, "Index scale must be 1, 2, 4 or 8.");
+                location += (ulong)length;
+                return;
+            }
+
+            Int128 displacement = 0;
+            if (memory.Displacement is not null
+                && !TryEvaluate(memory.Displacement, statement, lineAddress, firstPassOnly: false, out displacement))
+            {
+                location += (ulong)length;
+                return;
+            }
+
+            if (!FitsSigned32(displacement))
+            {
+                AddError(statement.File, memory.Line, memory.Column, "Memory displacement is out of range.");
+                location += (ulong)length;
+                return;
+            }
+
+            EmitInstruction(
+                statement,
+                opcode,
+                3,
+                rd,
+                memory.BaseRegister,
+                () => D64Encoder.WriteIndexedPayload(payload, memory.IndexRegister, scaleLog2, (int)displacement),
+                6);
+        }
+
+        private void EncodeBlock(D64Statement statement, byte opcode, string mnemonic)
+        {
+            byte rd;
+            byte rs;
+            byte rc;
+            if (mnemonic == "MOVE")
+            {
+                rd = ((D64MemoryOperand)statement.Operands[0]).BaseRegister;
+                rs = ((D64MemoryOperand)statement.Operands[1]).BaseRegister;
+                rc = ((D64RegisterOperand)statement.Operands[2]).Register;
+            }
+            else
+            {
+                rd = ((D64MemoryOperand)statement.Operands[0]).BaseRegister;
+                rs = ((D64RegisterOperand)statement.Operands[1]).Register;
+                rc = ((D64RegisterOperand)statement.Operands[2]).Register;
+            }
+
+            WriteInstruction(statement, opcode, 1, rd, rs, rc, 4);
         }
 
         private void EncodeRegisterInstruction(D64Statement statement, D64InstructionDefinition definition, ulong lineAddress, int length)
@@ -1001,7 +1366,7 @@ public static class D64Assembler
                     return;
                 }
 
-                if (value < int.MinValue || value > int.MaxValue)
+                if (!FitsSigned32(value))
                 {
                     AddError(statement.File, immediate.Line, immediate.Column, "ALU immediate is out of range.");
                     location += (ulong)length;
@@ -1042,19 +1407,35 @@ public static class D64Assembler
 
         private void WriteInstruction(D64Statement statement, byte opcode, byte form, byte rd, byte rs, ulong? payloadValue, int payloadWidth)
         {
-            if (!CanEmit(statement, 2 + payloadWidth))
+            EmitInstruction(
+                statement,
+                opcode,
+                form,
+                rd,
+                rs,
+                payloadValue is ulong value ? () => D64Encoder.WritePayload(payload, value, payloadWidth) : null,
+                payloadWidth);
+        }
+
+        private void EmitInstruction(
+            D64Statement statement,
+            byte opcode,
+            byte form,
+            byte rd,
+            byte rs,
+            Action? writePayload,
+            int payloadWidth)
+        {
+            int length = 2 + payloadWidth;
+            if (!CanEmit(statement, length))
             {
-                location += (ulong)(2 + payloadWidth);
+                location += (ulong)length;
                 return;
             }
 
             D64Encoder.WriteUnit(payload, opcode, form, rd, rs);
-            if (payloadValue is ulong value)
-            {
-                D64Encoder.WritePayload(payload, value, payloadWidth);
-            }
-
-            location += (ulong)(2 + payloadWidth);
+            writePayload?.Invoke();
+            location += (ulong)length;
         }
 
         private bool TryAbsolute(D64Statement statement, D64Operand operand, Int128 value, out ulong address)

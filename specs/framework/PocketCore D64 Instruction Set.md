@@ -542,7 +542,7 @@ Mnemonics are the §3 names, case-insensitive. Operands are comma-separated.
 | Memory, scaled index | `[Rs+Ri*s]` | `JMP [R5+X*8]` |
 | Memory, scaled index and displacement | `[Rs+Ri*s+disp]` | `LD8 A, [D+X+$12]` |
 | Memory, scaled index and negative displacement | `[Rs+Ri*s-disp]` | `LD8 A, [D+X-$12]` |
-| `LEA` PC-relative | `label` | `LEA R4, TABLE` |
+| `LEA` PC-relative | `expr` | `LEA R4, TABLE` |
 | `LEA` PC-relative | `[PC+disp]` | `LEA R4, [PC+16]` |
 | Branch target | label | `BNE LOOP` |
 | Branch target | `*` expression | `BNE *+8` |
@@ -579,7 +579,7 @@ LD8 A, [R4+Y]       ; LDA (dp),Y with the pointer in R4
 JMP [R5+X*8]        ; JMP (abs,X)
 ```
 
-The assembler emits op 48 for a bracketed `JMP` operand and op 49 for a bracketed `CALL` operand. The assembler emits `LEA` form 2 for `LEA Rd, label`. `MOVE` and `FILL` take `Rc` as a register name. The assembler encodes that register number in the payload.
+The assembler emits op 48 for a bracketed `JMP` operand and op 49 for a bracketed `CALL` operand. The assembler emits `LEA` form 2 for `LEA Rd, expr`, where `expr` is a target address expression encoded as the signed offset from the address after the 10-byte instruction. `MOVE` and `FILL` take `Rc` as a register name. The assembler encodes that register number in the payload.
 
 ### Directives
 

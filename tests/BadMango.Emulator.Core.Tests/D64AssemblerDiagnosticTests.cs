@@ -6,6 +6,8 @@ namespace BadMango.Emulator.Tests;
 
 using BadMango.Emulator.Assembler;
 
+using static BadMango.Emulator.Tests.D64AssemblerTestSupport;
+
 /// <summary>
 /// Diagnostic tests for the D64 firmware assembler.
 /// </summary>
@@ -79,18 +81,6 @@ public class D64AssemblerDiagnosticTests
         Assert.That(result.Diagnostics[0].File, Does.Contain("part.inc"));
         Assert.That(result.Diagnostics[0].Line, Is.EqualTo(2));
         Assert.That(result.Diagnostics[0].Column, Is.EqualTo(7));
-    }
-
-    private static void AssertDiagnostic(string source, string file, int line, int column, string fragment)
-    {
-        D64AssemblyResult result = D64Assembler.Assemble(source, "test.asm", new MemoryReader());
-        Assert.That(result.Succeeded, Is.False);
-        Assert.That(result.Diagnostics, Is.Not.Empty);
-        Assert.That(result.Diagnostics[0].File, Is.EqualTo(file));
-        Assert.That(result.Diagnostics[0].Line, Is.EqualTo(line));
-        Assert.That(result.Diagnostics[0].Column, Is.EqualTo(column));
-        Assert.That(result.Diagnostics[0].Message, Does.Contain(fragment).IgnoreCase);
-        Assert.That(result.Diagnostics[0].ToString(), Does.StartWith($"{file}:{line}:{column}: error:"));
     }
 
     private sealed class MemoryReader : ID64SourceReader

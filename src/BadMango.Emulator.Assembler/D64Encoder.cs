@@ -59,6 +59,20 @@ internal static class D64Encoder
     }
 
     /// <summary>
+    /// Writes a form-3 index unit and signed displacement.
+    /// </summary>
+    /// <param name="payload">The payload buffer.</param>
+    /// <param name="indexRegister">The index register, 0–15.</param>
+    /// <param name="scaleLog2">The log2 of the scale, 0–3.</param>
+    /// <param name="displacement">The signed 32-bit displacement.</param>
+    public static void WriteIndexedPayload(List<byte> payload, byte indexRegister, byte scaleLog2, int displacement)
+    {
+        ushort indexUnit = (ushort)((scaleLog2 << 4) | indexRegister);
+        WritePayload(payload, indexUnit, 2);
+        WritePayload(payload, (ulong)(uint)displacement, 4);
+    }
+
+    /// <summary>
     /// Gets the D64 instruction length for a legal form.
     /// </summary>
     /// <param name="definition">The instruction definition.</param>
