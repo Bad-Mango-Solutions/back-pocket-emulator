@@ -298,24 +298,12 @@ public sealed partial class CpuD64
         FSC = D64Constants.NoExitFrame;
         FAR = faultingPc;
         ulong vectorAddress = VBAR + ((ulong)D64Constants.FaultVectorIndex * 8);
-        if (!Memory.TryRead(vectorAddress, 8, out ulong target, out ulong faultAddress))
-        {
-            FAR = faultAddress;
-            FSC = D64Constants.FirmwareAddressFault;
-            FailCpu();
-            return;
-        }
-
         AddTicks(D64Constants.VectorEntryBaseTicks);
-        AddTicks(MemoryAccessTicks(vectorAddress, 8));
-        P = (ushort)(P | D64Constants.InterruptDisableFlag);
-        PC = target;
-        EventContext = new(D64Constants.FaultVectorIndex, PartitionIndex: 0, TimerId: 0);
+        TryFinishVectorEntry(D64Constants.FaultVectorIndex, partitionIndex: 0, timerId: 0, vectorAddress);
     }
 
     private void EnterGuest(in D64DecodedInstruction instruction)
     {
-        EnterHypervisorLockIfNeeded();
         ulong partitionValue = GetRegister(instruction.Rs);
         ulong enterPc = instruction.FaultingPc;
         if (partitionValue == 0 || partitionValue > (ulong)D64Constants.MaximumPartitionIndex)
@@ -376,7 +364,6 @@ public sealed partial class CpuD64
 
     private void InvalidateTranslations(in D64DecodedInstruction instruction)
     {
-        EnterHypervisorLockIfNeeded();
         ulong partitionValue = GetRegister(instruction.Rs);
         if (partitionValue == 0)
         {

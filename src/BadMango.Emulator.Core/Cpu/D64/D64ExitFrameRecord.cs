@@ -40,11 +40,8 @@ internal static class D64ExitFrameRecord
         ushort interruptMask,
         ReadOnlySpan<byte> guestState)
     {
-        RequireLength(record.Length, nameof(record));
-        if (guestState.Length != D64Constants.GuestStateRecordSize)
-        {
-            throw new ArgumentException("Guest-state record length must be 728 bytes.", nameof(guestState));
-        }
+        D64RecordLength.Require(record.Length, D64Constants.ExitFrameRecordSize, nameof(record), "Exit-frame record");
+        D64RecordLength.Require(guestState.Length, D64Constants.GuestStateRecordSize, nameof(guestState), "Guest-state record");
 
         record.Clear();
         BinaryPrimitives.WriteUInt16LittleEndian(record.Slice(D64Constants.ExitFrameVersionOffset, 2), 1);
@@ -84,12 +81,4 @@ internal static class D64ExitFrameRecord
     /// <returns>The faulting <c>PC</c>.</returns>
     internal static ulong ReadFaultingPc(ReadOnlySpan<byte> record) =>
         BinaryPrimitives.ReadUInt64LittleEndian(record.Slice(D64Constants.ExitFrameFaultingPcOffset, 8));
-
-    private static void RequireLength(int length, string paramName)
-    {
-        if (length != D64Constants.ExitFrameRecordSize)
-        {
-            throw new ArgumentException("Exit-frame record length must be 780 bytes.", paramName);
-        }
-    }
 }

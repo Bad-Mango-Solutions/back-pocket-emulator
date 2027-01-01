@@ -63,20 +63,34 @@ public sealed partial class CpuD64
             return;
         }
 
-        if (!Memory.TryRead(vectorAddress, 8, out ulong target, out faultAddress))
+        TryFinishVectorEntry(vectorIndex, partitionIndex, timerId, vectorAddress);
+        _ = firstSlot;
+        _ = secondSlot;
+    }
+
+    /// <summary>
+    /// Reads the vector target and updates firmware registers for a vector entry.
+    /// </summary>
+    /// <param name="vectorIndex">The host vector index.</param>
+    /// <param name="partitionIndex">The partition index for the event context.</param>
+    /// <param name="timerId">The timer id for the event context.</param>
+    /// <param name="vectorAddress">The vector-table address.</param>
+    /// <returns><see langword="true"/> when the vector read succeeds.</returns>
+    internal bool TryFinishVectorEntry(int vectorIndex, int partitionIndex, int timerId, ulong vectorAddress)
+    {
+        if (!Memory.TryRead(vectorAddress, 8, out ulong target, out ulong faultAddress))
         {
             FAR = faultAddress;
             FSC = D64Constants.FirmwareAddressFault;
             FailCpu();
-            return;
+            return false;
         }
 
         AddTicks(MemoryAccessTicks(vectorAddress, 8));
         P = (ushort)(P | D64Constants.InterruptDisableFlag);
         PC = target;
         SetEventContext(vectorIndex, partitionIndex, timerId);
-        _ = firstSlot;
-        _ = secondSlot;
+        return true;
     }
 
     /// <summary>

@@ -69,26 +69,12 @@ public abstract class CpuTestBase
     [SetUp]
     public void SetUpBusInfrastructure()
     {
-        // Create bus and physical memory
-        var mainBus = new MainBus(16); // 16-bit address space = 64KB
-        PhysicalMemory = new(0x10000, "test-ram");
-        var target = new RamTarget(PhysicalMemory.Slice(0, 0x10000));
-        mainBus.MapPageRange(
-            startPage: 0,
-            pageCount: 16,
-            deviceId: 0,
-            regionTag: RegionTag.Ram,
-            perms: PagePerms.All,
-            caps: target.Capabilities,
-            target: target,
-            physicalBase: 0);
-
-        Bus = mainBus;
-
-        // Create event context and CPU
-        Scheduler = new Scheduler();
-        Signals = new SignalBus();
-        var eventContext = new EventContext(Scheduler, Signals, mainBus);
+        SixteenBitRamBus ram = CreateSixteenBitRamBus("test-ram");
+        PhysicalMemory = ram.Memory;
+        Bus = ram.Bus;
+        Scheduler = ram.Scheduler;
+        Signals = ram.Signals;
+        EventContext eventContext = ram.Context;
         if (CpuKind == CpuTestCpuKind.CpuD64)
         {
             cpuD64 = new CpuD64(new D64FirmwareMemory());
@@ -108,6 +94,30 @@ public abstract class CpuTestBase
     {
         cpuD64?.Dispose();
         cpuD64 = null;
+    }
+
+    /// <summary>
+    /// Builds the 16-bit RAM bus used by 65C02 tests.
+    /// </summary>
+    /// <param name="memoryName">The physical-memory name.</param>
+    /// <returns>The mapped bus, memory and event context.</returns>
+    internal static SixteenBitRamBus CreateSixteenBitRamBus(string memoryName)
+    {
+        var mainBus = new MainBus(16);
+        var memory = new PhysicalMemory(0x10000, memoryName);
+        var target = new RamTarget(memory.Slice(0, 0x10000));
+        mainBus.MapPageRange(
+            startPage: 0,
+            pageCount: 16,
+            deviceId: 0,
+            regionTag: RegionTag.Ram,
+            perms: PagePerms.All,
+            caps: target.Capabilities,
+            target: target,
+            physicalBase: 0);
+        var scheduler = new Scheduler();
+        var signals = new SignalBus();
+        return new SixteenBitRamBus(mainBus, memory, scheduler, signals, new EventContext(scheduler, signals, mainBus));
     }
 
     /// <summary>
@@ -170,4 +180,19 @@ public abstract class CpuTestBase
         var result = Bus.TryRead8(access);
         return result.Value;
     }
+
+    /// <summary>
+    /// One 16-bit RAM bus and its event-context services.
+    /// </summary>
+    /// <param name="Bus">The mapped main bus.</param>
+    /// <param name="Memory">The physical RAM.</param>
+    /// <param name="Scheduler">The scheduler.</param>
+    /// <param name="Signals">The signal bus.</param>
+    /// <param name="Context">The event context.</param>
+    internal readonly record struct SixteenBitRamBus(
+        MainBus Bus,
+        PhysicalMemory Memory,
+        Scheduler Scheduler,
+        SignalBus Signals,
+        EventContext Context);
 }

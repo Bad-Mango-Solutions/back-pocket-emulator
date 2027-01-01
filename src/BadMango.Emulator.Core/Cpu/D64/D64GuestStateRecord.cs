@@ -18,7 +18,7 @@ internal static class D64GuestStateRecord
     /// <param name="guestMode">The attached guest <c>MODE</c>.</param>
     internal static void Initialize(Span<byte> record, byte guestMode)
     {
-        RequireLength(record.Length, nameof(record));
+        D64RecordLength.Require(record.Length, D64Constants.GuestStateRecordSize, nameof(record), "Guest-state record");
         record.Clear();
         BinaryPrimitives.WriteUInt16LittleEndian(record.Slice(D64Constants.GuestStateVersionOffset, 2), 1);
         record[D64Constants.GuestStateModeOffset] = guestMode;
@@ -63,7 +63,7 @@ internal static class D64GuestStateRecord
     /// <param name="faultingPc">The faulting <c>PC</c> stored in the record.</param>
     internal static void WriteD64Registers(Span<byte> record, CpuD64 cpu, ulong faultingPc)
     {
-        RequireLength(record.Length, nameof(record));
+        D64RecordLength.Require(record.Length, D64Constants.GuestStateRecordSize, nameof(record), "Guest-state record");
         WritePc(record, faultingPc);
         BinaryPrimitives.WriteUInt64LittleEndian(record.Slice(D64Constants.GuestStateSpOffset, 8), cpu.SP);
         BinaryPrimitives.WriteUInt16LittleEndian(record.Slice(D64Constants.GuestStatePD64Offset, 2), cpu.P);
@@ -150,12 +150,4 @@ internal static class D64GuestStateRecord
     /// <returns>The 65xx status byte, zero-extended.</returns>
     internal static ushort ReadP65(ReadOnlySpan<byte> record) =>
         BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(D64Constants.GuestState65POffset, 2));
-
-    private static void RequireLength(int length, string paramName)
-    {
-        if (length != D64Constants.GuestStateRecordSize)
-        {
-            throw new ArgumentException("Guest-state record length must be 728 bytes.", paramName);
-        }
-    }
 }

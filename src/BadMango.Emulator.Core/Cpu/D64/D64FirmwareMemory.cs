@@ -4,7 +4,6 @@
 
 namespace BadMango.Emulator.Emulation.Cpu;
 
-using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 
 /// <summary>
@@ -105,15 +104,7 @@ public sealed class D64FirmwareMemory
             return false;
         }
 
-        ReadOnlySpan<byte> span = bytes.AsSpan((int)address, width);
-        value = width switch
-        {
-            1 => span[0],
-            2 => BinaryPrimitives.ReadUInt16LittleEndian(span),
-            4 => BinaryPrimitives.ReadUInt32LittleEndian(span),
-            8 => BinaryPrimitives.ReadUInt64LittleEndian(span),
-            _ => ReadSlow(span),
-        };
+        value = D64LittleEndian.Read(bytes.AsSpan((int)address, width));
         return true;
     }
 
@@ -133,26 +124,7 @@ public sealed class D64FirmwareMemory
             return false;
         }
 
-        Span<byte> span = bytes.AsSpan((int)address, width);
-        switch (width)
-        {
-            case 1:
-                span[0] = (byte)value;
-                break;
-            case 2:
-                BinaryPrimitives.WriteUInt16LittleEndian(span, (ushort)value);
-                break;
-            case 4:
-                BinaryPrimitives.WriteUInt32LittleEndian(span, (uint)value);
-                break;
-            case 8:
-                BinaryPrimitives.WriteUInt64LittleEndian(span, value);
-                break;
-            default:
-                WriteSlow(span, value);
-                break;
-        }
-
+        D64LittleEndian.Write(bytes.AsSpan((int)address, width), value);
         return true;
     }
 
@@ -199,23 +171,4 @@ public sealed class D64FirmwareMemory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool RangesOverlap(ulong start, ulong end, ulong otherStart, ulong otherEnd) =>
         start <= otherEnd && otherStart <= end;
-
-    private static ulong ReadSlow(ReadOnlySpan<byte> span)
-    {
-        ulong value = 0;
-        for (int i = 0; i < span.Length; i++)
-        {
-            value |= (ulong)span[i] << (8 * i);
-        }
-
-        return value;
-    }
-
-    private static void WriteSlow(Span<byte> span, ulong value)
-    {
-        for (int i = 0; i < span.Length; i++)
-        {
-            span[i] = (byte)(value >> (8 * i));
-        }
-    }
 }

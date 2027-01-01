@@ -568,6 +568,50 @@ public sealed class CpuD64PartitionTests
     }
 
     /// <summary>
+    /// <c>INVTC</c> does not take the hypervisor lock.
+    /// </summary>
+    [Test]
+    public void Invtc_DoesNotHoldHypervisorLock()
+    {
+        using var context = CreateContext(CpuD64TestContext.Form0(42));
+        var hypervisorLock = new Lock();
+        context.Cpu.HypervisorLock = hypervisorLock;
+        context.Cpu.Step();
+        Assert.That(hypervisorLock.IsHeldByCurrentThread, Is.False);
+    }
+
+    /// <summary>
+    /// A successful <c>ENTERG</c> does not leave the hypervisor lock held.
+    /// </summary>
+    [Test]
+    public void EnterG_Success_DoesNotHoldHypervisorLock()
+    {
+        using GuestMachine guest = GuestMachine.Create();
+        guest.Write(GuestPc, 0xEA);
+        using var context = CreateContext(EnterPartition(1, D64Constants.Mode65C02));
+        AttachCpu65C02(context, guest, 1, GuestPc);
+        var hypervisorLock = new Lock();
+        context.Cpu.HypervisorLock = hypervisorLock;
+        StepEnterG(context);
+        Assert.That(context.Cpu.ActiveGuest?.Index, Is.EqualTo(1));
+        Assert.That(hypervisorLock.IsHeldByCurrentThread, Is.False);
+    }
+
+    /// <summary>
+    /// A faulting <c>ENTERG</c> does not leave the hypervisor lock held.
+    /// </summary>
+    [Test]
+    public void EnterG_Fault_DoesNotHoldHypervisorLock()
+    {
+        using var context = CreateContext(EnterPartition(0, D64Constants.ModeD64));
+        var hypervisorLock = new Lock();
+        context.Cpu.HypervisorLock = hypervisorLock;
+        StepUntilFaultOrEnter(context);
+        Assert.That(context.Cpu.FSC, Is.EqualTo(D64Constants.BadPartition));
+        Assert.That(hypervisorLock.IsHeldByCurrentThread, Is.False);
+    }
+
+    /// <summary>
     /// <c>ENTERG</c> costs 8, <c>INVTC</c> costs 4, and <c>RETX</c> costs 8 plus two stack reads.
     /// </summary>
     [Test]
@@ -796,19 +840,8 @@ public sealed class CpuD64PartitionTests
 
         public static GuestMachine Create()
         {
-            var bus = new MainBus(16);
-            var memory = new PhysicalMemory(0x10000, "guest-ram");
-            var target = new RamTarget(memory.Slice(0, 0x10000));
-            bus.MapPageRange(
-                startPage: 0,
-                pageCount: 16,
-                deviceId: 0,
-                regionTag: RegionTag.Ram,
-                perms: PagePerms.All,
-                caps: target.Capabilities,
-                target: target,
-                physicalBase: 0);
-            return new GuestMachine(bus, memory, new EventContext(new Scheduler(), new SignalBus(), bus));
+            CpuTestBase.SixteenBitRamBus ram = CpuTestBase.CreateSixteenBitRamBus("guest-ram");
+            return new GuestMachine(ram.Bus, ram.Memory, ram.Context);
         }
 
         public void Write(uint address, byte value)

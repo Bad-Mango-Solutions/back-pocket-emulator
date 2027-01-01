@@ -17,7 +17,7 @@ internal static class D64TrapPolicyRecord
     /// <param name="record">The 1,032-byte trap-policy record.</param>
     internal static void Initialize(Span<byte> record)
     {
-        RequireLength(record.Length, nameof(record));
+        D64RecordLength.Require(record.Length, D64Constants.TrapPolicyRecordSize, nameof(record), "Trap-policy record");
         record.Clear();
         BinaryPrimitives.WriteUInt16LittleEndian(record.Slice(D64Constants.TrapPolicyVersionOffset, 2), 1);
     }
@@ -29,16 +29,8 @@ internal static class D64TrapPolicyRecord
     /// <param name="destination">The destination record.</param>
     internal static void Copy(ReadOnlySpan<byte> source, Span<byte> destination)
     {
-        RequireLength(source.Length, nameof(source));
-        RequireLength(destination.Length, nameof(destination));
+        D64RecordLength.Require(source.Length, D64Constants.TrapPolicyRecordSize, nameof(source), "Trap-policy record");
+        D64RecordLength.Require(destination.Length, D64Constants.TrapPolicyRecordSize, nameof(destination), "Trap-policy record");
         source.CopyTo(destination);
-    }
-
-    private static void RequireLength(int length, string paramName)
-    {
-        if (length != D64Constants.TrapPolicyRecordSize)
-        {
-            throw new ArgumentException("Trap-policy record length must be 1032 bytes.", paramName);
-        }
     }
 }
