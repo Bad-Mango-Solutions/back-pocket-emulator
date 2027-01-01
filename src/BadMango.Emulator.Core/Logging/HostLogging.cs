@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Core.Logging;
 
+using System.Globalization;
+
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -83,5 +85,25 @@ public static class HostLogging
         ArgumentException.ThrowIfNullOrEmpty(directory);
         ArgumentException.ThrowIfNullOrEmpty(filePrefix);
         return Path.Join(directory, "logs", filePrefix + ".log");
+    }
+
+    /// <summary>
+    /// Derives that day's rolling file path from a configured Serilog path.
+    /// Serilog inserts the local date as <c>yyyyMMdd</c> before <c>.log</c>.
+    /// </summary>
+    /// <param name="configuredPath">The configured rolling log path, such as <c>logs/emuhost-.log</c>.</param>
+    /// <returns>The absolute path of that day's rolling file.</returns>
+    public static string DailyLogFilePath(string configuredPath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(configuredPath);
+        string fullPath = Path.GetFullPath(configuredPath);
+        string? directory = Path.GetDirectoryName(fullPath);
+        string fileName = Path.GetFileName(fullPath);
+        const string extension = ".log";
+        string date = DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        string datedName = fileName.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+            ? string.Concat(fileName.AsSpan(0, fileName.Length - extension.Length), date, extension)
+            : fileName + date;
+        return string.IsNullOrEmpty(directory) ? datedName : Path.Join(directory, datedName);
     }
 }

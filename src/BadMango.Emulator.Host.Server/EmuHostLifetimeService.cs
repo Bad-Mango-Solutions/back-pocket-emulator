@@ -4,7 +4,7 @@
 
 namespace BadMango.Emulator.Host.Server;
 
-using BadMango.Emulator.Core.Diagnostics;
+using BadMango.Emulator.Core.Logging;
 
 using Microsoft.Extensions.Hosting;
 
@@ -20,12 +20,15 @@ internal sealed class EmuHostLifetimeService : IHostedService
     /// </summary>
     /// <param name="logger">The host logger.</param>
     /// <param name="options">The parsed startup options.</param>
-    public EmuHostLifetimeService(Serilog.ILogger logger, EmuHostOptions options)
+    /// <param name="settings">The host logging settings.</param>
+    public EmuHostLifetimeService(Serilog.ILogger logger, EmuHostOptions options, HostLoggingSettings settings)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(settings);
         this.Logger = logger.ForContext<EmuHostLifetimeService>();
         this.Options = options;
+        this.Settings = settings;
     }
 
     /// <summary>
@@ -38,15 +41,15 @@ internal sealed class EmuHostLifetimeService : IHostedService
     /// </summary>
     private EmuHostOptions Options { get; }
 
+    /// <summary>
+    /// Gets the host logging settings.
+    /// </summary>
+    private HostLoggingSettings Settings { get; }
+
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        string version = AssemblyInformationalVersion.Read(typeof(EmuHostLifetimeService).Assembly);
-        this.Logger.Information(
-            "emuhost started {Version} {ProcessId} {Mode}",
-            version,
-            Environment.ProcessId,
-            this.Options.Mode);
+        EmuHostLog.Started(this.Logger, this.Options, this.Settings);
         return Task.CompletedTask;
     }
 

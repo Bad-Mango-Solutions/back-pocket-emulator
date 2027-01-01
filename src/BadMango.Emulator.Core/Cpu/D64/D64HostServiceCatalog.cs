@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Emulation.Cpu;
 
+using System.Globalization;
+
 /// <summary>
 /// Shared catalog for host services 1–12. Guest lookups of services 10–12 are denied.
 /// </summary>
@@ -12,7 +14,32 @@ public sealed class D64HostServiceCatalog
     /// <summary>Highest defined catalog service id.</summary>
     public const int MaximumServiceId = 12;
 
+    private static readonly string[] ServiceNames =
+    [
+        string.Empty,
+        "BlockStorage",
+        "Clock",
+        "Serial",
+        "FilesAndMount",
+        "Display",
+        "Audio",
+        "Input",
+        "Memory",
+        "Capabilities",
+        "PartitionMemory",
+        "PartitionControl",
+        "HostControl",
+    ];
+
     private readonly ID64HostServiceBackend?[,] backends = new ID64HostServiceBackend?[MaximumServiceId + 1, 16];
+
+    /// <summary>
+    /// Returns the immutable catalog name of <paramref name="service"/>.
+    /// </summary>
+    /// <param name="service">The service id.</param>
+    /// <returns>The service name, or an empty string when the service is undefined.</returns>
+    public static string ServiceName(ushort service) =>
+        service < ServiceNames.Length ? ServiceNames[service] : string.Empty;
 
     /// <summary>
     /// Determines whether <paramref name="service"/> is a defined catalog service.
@@ -110,6 +137,41 @@ public sealed class D64HostServiceCatalog
     }
 
     /// <summary>
+    /// Enumerates registered services 1–8 backends in service and operation order.
+    /// Identical entries are listed once.
+    /// </summary>
+    /// <returns>The registered backends. The catalog's internal array is not exposed.</returns>
+    public IReadOnlyList<RegisteredBackend> EnumerateRegisteredBackends()
+    {
+        var entries = new List<RegisteredBackend>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (ushort service = 1; service <= 8; service++)
+        {
+            for (ushort operation = 0; operation < backends.GetLength(1); operation++)
+            {
+                ID64HostServiceBackend? backend = backends[service, operation];
+                if (backend is null)
+                {
+                    continue;
+                }
+
+                string backendType = backend.GetType().Name;
+                string key = service.ToString(CultureInfo.InvariantCulture)
+                    + ":"
+                    + operation.ToString(CultureInfo.InvariantCulture)
+                    + "="
+                    + backendType;
+                if (seen.Add(key))
+                {
+                    entries.Add(new RegisteredBackend(service, operation, backendType));
+                }
+            }
+        }
+
+        return entries;
+    }
+
+    /// <summary>
     /// Finds a registered backend.
     /// </summary>
     /// <param name="service">The service id.</param>
@@ -140,4 +202,12 @@ public sealed class D64HostServiceCatalog
 
         return service >= 10 ? D64HvCallError.CapabilityDenied : D64HvCallError.None;
     }
+
+    /// <summary>
+    /// One registered services 1–8 backend.
+    /// </summary>
+    /// <param name="Service">The service id.</param>
+    /// <param name="Operation">The operation id.</param>
+    /// <param name="BackendType">The backend type name.</param>
+    public readonly record struct RegisteredBackend(ushort Service, ushort Operation, string BackendType);
 }

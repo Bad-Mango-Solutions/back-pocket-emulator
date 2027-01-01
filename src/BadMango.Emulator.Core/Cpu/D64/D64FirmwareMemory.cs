@@ -14,6 +14,11 @@ public sealed class D64FirmwareMemory
     private readonly byte[] bytes = new byte[D64Constants.FirmwareRegionSize];
 
     /// <summary>
+    /// Gets the allocated firmware-region size in bytes.
+    /// </summary>
+    public int Size => bytes.Length;
+
+    /// <summary>
     /// Gets the generation counter incremented after each successful <see cref="Load"/>.
     /// </summary>
     public ulong Generation { get; private set; }

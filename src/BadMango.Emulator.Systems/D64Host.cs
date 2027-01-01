@@ -4,6 +4,9 @@
 
 namespace BadMango.Emulator.Systems;
 
+using System.Buffers.Binary;
+using System.Globalization;
+
 using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Cpu;
 using BadMango.Emulator.Emulation.Cpu;
@@ -126,18 +129,39 @@ public sealed class D64Host : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        if (disposed)
+        bool started;
+        lock (bootLock)
         {
-            return;
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+            started = bootStarted;
         }
 
-        disposed = true;
-        StopTimerThread();
+        bool firmwareExited = StopTimerThread();
+        int partitionsStopped = hypervisor?.CountAttachedPartitions() ?? 0;
         cpu?.Dispose();
         hypervisor?.Dispose();
         bootCompleted.Dispose();
         firmwareWake.Dispose();
         timerStop?.Dispose();
+        if (!started)
+        {
+            return;
+        }
+
+        if (!firmwareExited)
+        {
+            logger.Warning("{Line:l}", "hypervisor shutdown incomplete reason=firmware-thread-timeout");
+            return;
+        }
+
+        logger.Information(
+            "{Line:l}",
+            string.Create(CultureInfo.InvariantCulture, $"hypervisor shutdown complete partitionsStopped={partitionsStopped}"));
     }
 
     /// <summary>
@@ -154,6 +178,9 @@ public sealed class D64Host : IDisposable
         executingCpu.Post(() => executingCpu.QueueFirmwareNmi());
         firmwareWake.Set();
     }
+
+    private static string FormatService(ushort service) =>
+        service.ToString(CultureInfo.InvariantCulture) + ":" + D64HostServiceCatalog.ServiceName(service);
 
     private void StartBoot()
     {
@@ -181,6 +208,7 @@ public sealed class D64Host : IDisposable
             return;
         }
 
+        LogBootSummary(image, header);
         timerStop = new CancellationTokenSource();
         timerThread = new Thread(RunTimerThread)
         {
@@ -308,7 +336,60 @@ public sealed class D64Host : IDisposable
         StopTimerThread();
     }
 
-    private void StopTimerThread()
+    private void LogBootSummary(byte[] image, byte[] header)
+    {
+        ushort formatVersion = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(8));
+        uint payloadCrc = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(28));
+        logger.Information(
+            "{Line:l}",
+            D64LogFormat.FirmwareLoadedLine(formatVersion, image.Length, payloadCrc, imageSource.SourceDescription));
+
+        D64FirmwareMemory firmwareMemory = memory!;
+        logger.Information(
+            "{Line:l}",
+            D64LogFormat.MachineLine(
+            [
+                new KeyValuePair<string, string>("cpu", "D64"),
+                new KeyValuePair<string, string>("cores", "1"),
+                new KeyValuePair<string, string>("ram", D64LogFormat.FormatByteSize(firmwareMemory.Size)),
+                new KeyValuePair<string, string>("storage", "none"),
+            ]));
+
+        D64HostServiceCatalog catalog = hypervisor!.Catalog;
+        var services = new List<string>
+        {
+            FormatService(10),
+            FormatService(11),
+            FormatService(12),
+        };
+        IReadOnlyList<D64HostServiceCatalog.RegisteredBackend> backends = catalog.EnumerateRegisteredBackends();
+        var listedServices = new HashSet<ushort>();
+        foreach (D64HostServiceCatalog.RegisteredBackend backend in backends)
+        {
+            if (listedServices.Add(backend.Service))
+            {
+                services.Add(FormatService(backend.Service));
+            }
+        }
+
+        var devices = new List<string>
+        {
+            "12:Timer=" + rootTimebase.GetType().Name,
+        };
+        foreach (D64HostServiceCatalog.RegisteredBackend backend in backends)
+        {
+            devices.Add(
+                backend.Service.ToString(CultureInfo.InvariantCulture)
+                + ":"
+                + backend.Operation.ToString(CultureInfo.InvariantCulture)
+                + "="
+                + backend.BackendType);
+        }
+
+        logger.Information("{Line:l}", D64LogFormat.ServicesLine(services, devices));
+    }
+
+    private bool StopTimerThread()
     {
         try
         {
@@ -320,9 +401,17 @@ public sealed class D64Host : IDisposable
         }
 
         firmwareWake.Set();
-        if (timerThread is not null && timerThread != Thread.CurrentThread)
+        Thread? thread = timerThread;
+        if (thread is null)
         {
-            timerThread.Join(TimeSpan.FromSeconds(2));
+            return true;
         }
+
+        if (thread != Thread.CurrentThread)
+        {
+            thread.Join(TimeSpan.FromSeconds(2));
+        }
+
+        return !thread.IsAlive;
     }
 }

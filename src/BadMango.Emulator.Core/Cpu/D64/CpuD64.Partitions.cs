@@ -192,6 +192,24 @@ public sealed partial class CpuD64
     }
 
     /// <summary>
+    /// Counts attached partitions in any run state.
+    /// </summary>
+    /// <returns>The number of attached partitions.</returns>
+    internal int CountAttachedPartitions()
+    {
+        int count = 0;
+        for (int index = D64Constants.MinimumPartitionIndex; index <= D64Constants.MaximumPartitionIndex; index++)
+        {
+            if (partitions[index] is not null)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>
     /// Finds an attached partition.
     /// </summary>
     /// <param name="index">The partition index.</param>
