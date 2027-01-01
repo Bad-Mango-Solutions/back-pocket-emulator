@@ -4,8 +4,14 @@
 
 namespace BadMango.Emulator.Emulation.Cpu;
 
+using BadMango.Emulator.Core.Diagnostics;
+
 /// <summary>
 /// Shared filter for host callout failures that become <c>HVCALL</c> Failed instead of crashing.
+/// D64 containment lets cancellation and startup or reflection failures escape to the
+/// process boundary, and contains missing-key failures from hypervisor callouts.
+/// The process boundary reports cancellation and those startup or reflection failures
+/// before exiting or abandoning startup.
 /// </summary>
 internal static class D64ContainableException
 {
@@ -15,12 +21,5 @@ internal static class D64ContainableException
     /// <param name="exception">The exception to test.</param>
     /// <returns><see langword="true"/> when the failure should be contained.</returns>
     internal static bool IsContainable(Exception exception) =>
-        exception is InvalidOperationException
-            or ArgumentException
-            or NotSupportedException
-            or IOException
-            or UnauthorizedAccessException
-            or ObjectDisposedException
-            or FormatException
-            or KeyNotFoundException;
+        HostProcessExceptions.IsCommonFailure(exception) || exception is KeyNotFoundException;
 }
