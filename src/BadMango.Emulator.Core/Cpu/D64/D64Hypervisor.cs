@@ -19,6 +19,7 @@ public sealed partial class D64Hypervisor : IDisposable
     private readonly ID64RootTimebase rootTimebase;
     private readonly ID64PartitionFactory? partitionFactory;
     private readonly ID64HostNotificationReceiver notifications;
+    private bool anyTimerArmed;
     private CpuD64? cpu;
     private int nextPartitionIndex = D64Constants.MinimumPartitionIndex;
     private bool ready;
@@ -119,13 +120,26 @@ public sealed partial class D64Hypervisor : IDisposable
     /// <summary>
     /// Checks armed timers against the current root time and queues firmware timer events.
     /// </summary>
+    /// <remarks>
+    /// When no timer is armed, this returns after confirming a CPU is attached, without reading the root timebase or taking <see cref="HypervisorLock"/>.
+    /// </remarks>
     public void CheckTimers()
     {
         CpuD64 executingCpu = RequireCpu();
+        if (!Volatile.Read(ref anyTimerArmed))
+        {
+            return;
+        }
+
         ulong now = rootTimebase.NowNanoseconds;
         List<int>? fired = null;
         lock (HypervisorLock)
         {
+            if (armedTimers.Count == 0)
+            {
+                return;
+            }
+
             foreach ((int timerId, ulong deadline) in armedTimers)
             {
                 if (deadline <= now)
@@ -144,6 +158,8 @@ public sealed partial class D64Hypervisor : IDisposable
             {
                 armedTimers.Remove(timerId);
             }
+
+            RefreshArmedTimerFlag();
         }
 
         foreach (int timerId in fired)
@@ -381,6 +397,9 @@ public sealed partial class D64Hypervisor : IDisposable
     private CpuD64 RequireCpu() =>
         cpu ?? throw new InvalidOperationException("The hypervisor is not attached to a CpuD64.");
 
+    private void RefreshArmedTimerFlag() =>
+        Volatile.Write(ref anyTimerArmed, armedTimers.Count != 0);
+
     private void ResetHostCore()
     {
         if (cpu is not null)
@@ -389,6 +408,7 @@ public sealed partial class D64Hypervisor : IDisposable
         }
 
         armedTimers.Clear();
+        RefreshArmedTimerFlag();
         deferredNotices.Clear();
         nextPartitionIndex = D64Constants.MinimumPartitionIndex;
         ready = false;
