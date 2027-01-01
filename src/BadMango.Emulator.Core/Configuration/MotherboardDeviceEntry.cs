@@ -18,9 +18,9 @@ using System.Text.Json.Serialization;
 /// </para>
 /// <para>
 /// The device type is matched against registered device factories when the
-/// profile is loaded. If no factory is registered for a device type, the
-/// device is silently skipped (allowing profiles to declare devices that
-/// may not be supported by all hosts).
+/// profile is loaded. An enabled entry whose type has no registered factory
+/// is a profile error. Set <see cref="Enabled"/> to <see langword="false"/>
+/// to keep declaring hardware that a given host does not provide.
 /// </para>
 /// </remarks>
 public sealed class MotherboardDeviceEntry

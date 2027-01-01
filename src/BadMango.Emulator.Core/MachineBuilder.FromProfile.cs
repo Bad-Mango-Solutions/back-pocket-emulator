@@ -31,7 +31,8 @@ public sealed partial class MachineBuilder
     /// <returns>This builder instance for method chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="profile"/> is null.</exception>
     /// <exception cref="InvalidOperationException">
-    /// Thrown when the profile memory configuration is invalid or uses unsupported region types.
+    /// Thrown when the profile memory configuration is invalid, uses unsupported region types,
+    /// or names an enabled motherboard device or slot card whose type has no registered factory.
     /// </exception>
     /// <remarks>
     /// <para>
@@ -109,11 +110,11 @@ public sealed partial class MachineBuilder
         }
 
         // Configure devices (motherboard devices from the devices.motherboard section)
-        if (profile.Devices?.Motherboard is not null)
+        if (profile.Devices?.Motherboard is { } motherboard)
         {
-            foreach (var deviceEntry in profile.Devices.Motherboard)
+            for (int deviceIndex = 0; deviceIndex < motherboard.Count; deviceIndex++)
             {
-                ConfigureMotherboardDevice(deviceEntry, romImages, effectiveResolver);
+                ConfigureMotherboardDevice(motherboard[deviceIndex], deviceIndex, romImages, effectiveResolver);
             }
         }
 
@@ -1158,21 +1159,20 @@ public sealed partial class MachineBuilder
 
     private void ConfigureMotherboardDevice(
         MotherboardDeviceEntry deviceEntry,
+        int deviceIndex,
         Dictionary<string, RomImageInfo> romImages,
         ProfilePathResolver pathResolver)
     {
-        // Skip disabled devices
+        // Skip disabled devices without looking up a factory.
         if (!deviceEntry.Enabled)
         {
             return;
         }
 
-        // Look up the device factory
         if (!motherboardDeviceFactories.TryGetValue(deviceEntry.Type, out var factory))
         {
-            // No factory registered - silently skip
-            // This allows profiles to declare devices that may not be supported by all hosts
-            return;
+            throw new InvalidOperationException(
+                $"Motherboard device type '{deviceEntry.Type}' at devices.motherboard[{deviceIndex}] has no registered factory.");
         }
 
         // Create the device instance
@@ -1221,25 +1221,23 @@ public sealed partial class MachineBuilder
 
         IReadOnlyList<DriveDeclaration> driveDeclarations = DriveDeclarationsFor(cardEntry, declarationsByCard);
 
+        bool created;
         ISlotCard card;
         try
         {
-            if (!SlotCardFactory.TryCreate(this, slotCardFactories, cardEntry.Type, cardEntry.Config, out card))
-            {
-                // No factory registered - silently skip
-                // This allows profiles to declare cards that may not be supported by all hosts
-                logger?.Warning(
-                    "Skipped slot card type {CardType} in slot {Slot}: no factory is registered.",
-                    cardEntry.Type,
-                    cardEntry.Slot);
-                return;
-            }
+            created = SlotCardFactory.TryCreate(this, slotCardFactories, cardEntry.Type, cardEntry.Config, out card);
         }
         catch (InvalidOperationException ex)
         {
             throw new InvalidOperationException(
                 $"Slot {cardEntry.Slot} ({cardEntry.Type}) configuration is invalid: {ex.Message}",
                 ex);
+        }
+
+        if (!created)
+        {
+            throw new InvalidOperationException(
+                $"Slot card type '{cardEntry.Type}' in slot {cardEntry.Slot} has no registered factory.");
         }
 
         ProfileIdentity.Apply(card, cardEntry.Id);

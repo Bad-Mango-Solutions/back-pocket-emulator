@@ -658,7 +658,7 @@ On a block card, omitted `kind` means `hardDisk` when `backing` is `image` and `
 
 - **FR-P1** After `ConfigureSlotCard` has constructed the card and loaded `config.rom`, and before `MachineBuilder` returns the machine, the builder mounts each declared drive. The card MUST implement `IProfileStorageCard.AddUnit(DriveDeclaration, mounted media, image path)` or the builder calls `IDiskController.Mount` / `IBlockDeviceController.Mount` directly. One parser produces `DriveDeclaration` values. Cards do not re-parse JSON.
 - **FR-P2** Image paths are resolved with the `ProfilePathResolver` already used for ROM sources: `library://`, `app://`, absolute, and relative to the profile file. `embedded://` MUST be rejected for disk images, with the same rationale as `IDebugPathResolver` (disk I/O is not an assembly resource). A missing file, a bad format, or a kind mismatch throws `InvalidOperationException` and the machine is not returned.
-- **FR-P3** Unknown slot `type` values keep today's behavior: `ConfigureSlotCard` skips them. A known storage type with a bad `drives` entry MUST NOT skip; it fails the build.
+- **FR-P3** Unknown slot `type` values fail the build: `ConfigureSlotCard` throws `InvalidOperationException` naming the type and slot. A known storage type with a bad `drives` entry MUST NOT skip; it fails the build.
 - **FR-P4** Non-ejectable media is declared here. Removable media MAY be declared here or inserted later. Both paths share `Mount`.
 - **FR-P5** `schemas/machine-profile.schema.json` gains a definition for this object. Today `slotCard.config` is an open object. The schema task (#217) adds the closed shape for the three storage types and leaves other cards open.
 

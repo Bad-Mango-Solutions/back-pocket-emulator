@@ -40,7 +40,8 @@ public sealed class DeviceFactoryRegistryIntegrationTests
     }
 
     /// <summary>
-    /// Registry B builds the same profile without invoking registry A's factory.
+    /// Registry B does not invoke registry A's factory, and building the
+    /// <c>test-device</c> profile fails because B has no factory for that type.
     /// </summary>
     [Test]
     public void MachineFactory_WithRegistryB_DoesNotInvokeRegistryAFactory()
@@ -50,13 +51,21 @@ public sealed class DeviceFactoryRegistryIntegrationTests
         DeviceFactoryRegistry registryA = DeviceFactoryRegistryTestSetup.CreateRegistryWithTestDevice(invocations);
         var registryB = new DeviceFactoryRegistry();
 
-        MachineFactory.CreateSystem(profile, null, registryB);
-        var debug = MachineFactory.CreateDebugSystem(profile, null, registryB);
-        using IMachine machine = MachineFactory.CreateMachine(profile, null, registryB);
+        InvalidOperationException systemEx = Assert.Throws<InvalidOperationException>(() =>
+            MachineFactory.CreateSystem(profile, null, registryB))!;
+        InvalidOperationException debugEx = Assert.Throws<InvalidOperationException>(() =>
+            MachineFactory.CreateDebugSystem(profile, null, registryB))!;
+        InvalidOperationException machineEx = Assert.Throws<InvalidOperationException>(() =>
+            MachineFactory.CreateMachine(profile, null, registryB))!;
 
-        Assert.That(invocations.Count, Is.Zero);
-        Assert.That(registryA.MotherboardDeviceFactories, Does.ContainKey("test-device"));
-        debug.Machine.Dispose();
+        Assert.Multiple(() =>
+        {
+            Assert.That(systemEx.Message, Does.Contain("test-device"));
+            Assert.That(debugEx.Message, Does.Contain("test-device"));
+            Assert.That(machineEx.Message, Does.Contain("test-device"));
+            Assert.That(invocations.Count, Is.Zero);
+            Assert.That(registryA.MotherboardDeviceFactories, Does.ContainKey("test-device"));
+        });
     }
 
     /// <summary>

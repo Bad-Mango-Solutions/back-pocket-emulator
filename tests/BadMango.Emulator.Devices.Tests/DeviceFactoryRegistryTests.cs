@@ -392,12 +392,16 @@ public class DeviceFactoryRegistryTests
             .RegisterAllDeviceFactories(registryA)
             .WithCpuFactory(TestCpuFactory.Create());
 
-        using IMachine machineBefore = builderBefore.FromProfile(profile).Build();
+        InvalidOperationException beforeEx = Assert.Throws<InvalidOperationException>(
+            () => builderBefore.FromProfile(profile))!;
         using IMachine machineAfter = builderAfter.FromProfile(profile).Build();
 
-        Assert.That(invocations, Is.EqualTo(1));
-        Assert.That(machineBefore, Is.Not.Null);
-        Assert.That(machineAfter, Is.Not.Null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(beforeEx.Message, Does.Contain("test-device"));
+            Assert.That(invocations, Is.EqualTo(1));
+            Assert.That(machineAfter, Is.Not.Null);
+        });
     }
 
     /// <summary>
