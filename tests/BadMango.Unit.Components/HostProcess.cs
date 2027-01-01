@@ -5,6 +5,7 @@
 namespace BadMango.Unit.Components;
 
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 
 /// <summary>
@@ -16,10 +17,11 @@ public sealed class HostProcess : IDisposable
     private readonly ConcurrentQueue<string> stdoutLines = new();
     private readonly ConcurrentQueue<string> stderrLines = new();
     private bool disposed;
+    private bool started;
 
-    private HostProcess(Process childProcess)
+    private HostProcess(ProcessStartInfo startInfo)
     {
-        this.process = childProcess;
+        this.process = new Process { StartInfo = startInfo };
         this.process.OutputDataReceived += this.OnOutputDataReceived;
         this.process.ErrorDataReceived += this.OnErrorDataReceived;
     }
@@ -91,28 +93,16 @@ public sealed class HostProcess : IDisposable
         startInfo.Environment.Remove("DISPLAY");
         startInfo.Environment.Remove("WAYLAND_DISPLAY");
 
-        var process = new Process { StartInfo = startInfo };
-        bool transferred = false;
+        var host = new HostProcess(startInfo);
         try
         {
-            var host = new HostProcess(process);
-            if (!process.Start())
-            {
-                host.Dispose();
-                throw new InvalidOperationException($"Failed to start {dllPath}.");
-            }
-
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            transferred = true;
+            host.StartProcess(dllPath);
             return host;
         }
-        finally
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
-            if (!transferred)
-            {
-                process.Dispose();
-            }
+            host.Dispose();
+            throw;
         }
     }
 
@@ -166,7 +156,7 @@ public sealed class HostProcess : IDisposable
     /// </summary>
     public void KillTree()
     {
-        if (this.process.HasExited)
+        if (!this.started || this.process.HasExited)
         {
             return;
         }
@@ -195,6 +185,18 @@ public sealed class HostProcess : IDisposable
     private static string JoinLines(ConcurrentQueue<string> lines)
     {
         return string.Join(Environment.NewLine, lines);
+    }
+
+    private void StartProcess(string dllPath)
+    {
+        if (!this.process.Start())
+        {
+            throw new InvalidOperationException($"Failed to start {dllPath}.");
+        }
+
+        this.started = true;
+        this.process.BeginOutputReadLine();
+        this.process.BeginErrorReadLine();
     }
 
     private bool ContainsOutput(string text)
