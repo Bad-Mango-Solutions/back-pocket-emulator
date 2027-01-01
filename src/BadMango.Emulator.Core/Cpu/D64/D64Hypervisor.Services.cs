@@ -605,6 +605,7 @@ public sealed partial class D64Hypervisor
         }
 
         armedTimers[(int)timerId] = deadline;
+        RefreshArmedTimerFlag();
         return D64HvCallResult.Success();
     }
 
@@ -616,9 +617,13 @@ public sealed partial class D64Hypervisor
             return D64HvCallResult.Fail(timerId == 0 ? D64HvCallError.BadArgument : D64HvCallError.NotFound);
         }
 
-        return armedTimers.Remove((int)timerId)
-            ? D64HvCallResult.Success()
-            : D64HvCallResult.Fail(D64HvCallError.NotFound);
+        if (!armedTimers.Remove((int)timerId))
+        {
+            return D64HvCallResult.Fail(D64HvCallError.NotFound);
+        }
+
+        RefreshArmedTimerFlag();
+        return D64HvCallResult.Success();
     }
 
     private D64HvCallResult ReadEvent(CpuD64 cpuD64)
