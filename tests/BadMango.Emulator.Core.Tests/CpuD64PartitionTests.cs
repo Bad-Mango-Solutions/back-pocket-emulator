@@ -6,13 +6,13 @@ namespace BadMango.Emulator.Tests;
 
 using System.Buffers.Binary;
 
-using BadMango.Emulator.Bus;
-using BadMango.Emulator.Bus.Interfaces;
-using BadMango.Emulator.Core;
 using BadMango.Emulator.Core.Cpu;
-using BadMango.Emulator.Core.Signaling;
 using BadMango.Emulator.Emulation.Cpu;
 using BadMango.Emulator.Tests.TestHelpers;
+
+using static BadMango.Emulator.Tests.TestHelpers.CpuD64PartitionSupport;
+
+using GuestMachine = BadMango.Emulator.Tests.TestHelpers.CpuD64GuestMachine;
 
 /// <summary>
 /// Partition storage, guest entry and exit, <c>RETX</c> and <c>INVTC</c> tests for <see cref="CpuD64"/>.
@@ -20,8 +20,6 @@ using BadMango.Emulator.Tests.TestHelpers;
 [TestFixture]
 public sealed class CpuD64PartitionTests
 {
-    private const ushort GuestPc = 0x1000;
-
     /// <summary>
     /// <c>ENTERG R1</c> makes a 65C02 partition the active guest, and the next step runs the record <c>PC</c>.
     /// </summary>
@@ -682,47 +680,6 @@ public sealed class CpuD64PartitionTests
         host.Dispose();
     }
 
-    private static CpuD64TestContext CreateContext(byte[] code)
-    {
-        var context = new CpuD64TestContext(code);
-        InstallLoopStub(context, 0x3100, 1);
-        InstallLoopStub(context, 0x3200, 2);
-        InstallLoopStub(context, 0x3300, 3);
-        InstallLoopStub(context, 0x3400, 4);
-        InstallLoopStub(context, 0x3500, 5);
-        InstallLoopStub(context, 0x3600, 6);
-        InstallLoopStub(context, 0x3700, 7);
-        return context;
-    }
-
-    private static void InstallLoopStub(CpuD64TestContext context, ulong address, int vector)
-    {
-        byte[] stub = CpuD64TestContext.Concat(
-            CpuD64TestContext.Form1(2, 0, 0, (uint)vector),
-            CpuD64TestContext.Form2(3, 1, CpuD64TestContext.DataAddress + (ulong)(8 * vector)),
-            CpuD64TestContext.Form0(23, 0, 1),
-            CpuD64TestContext.Form1(24, 0, 0, unchecked((uint)-6)));
-        context.Poke(address, stub);
-    }
-
-    private static void InstallRetxHandler(CpuD64TestContext context) =>
-        context.Poke(0x3300, CpuD64TestContext.Form0(41));
-
-    private static byte[] EnterPartition(ulong index, byte mode) =>
-        CpuD64TestContext.Concat(
-            CpuD64TestContext.Form1(2, 0, 0, mode),
-            CpuD64TestContext.Form0(39, 8, 0),
-            CpuD64TestContext.Form1(2, 1, 0, (uint)index),
-            CpuD64TestContext.Form0(40, 0, 1));
-
-    private static void StepEnterG(CpuD64TestContext context)
-    {
-        context.Cpu.Step();
-        context.Cpu.Step();
-        context.Cpu.Step();
-        context.Cpu.Step();
-    }
-
     private static void StepUntilFaultOrEnter(CpuD64TestContext context)
     {
         for (int i = 0; i < 4; i++)
@@ -734,37 +691,6 @@ public sealed class CpuD64PartitionTests
             }
         }
     }
-
-    private static D64Cpu65C02 AttachCpu65C02(CpuD64TestContext context, GuestMachine guest, int index, ushort pc)
-    {
-        D64Cpu65C02 state = context.Cpu.CreateCpu65C02State(guest.Context);
-        state.Cpu.Reset();
-        context.Cpu.AttachCpu65C02Partition(index, state);
-        WriteGuestPc(context.Cpu, index, pc);
-        return state;
-    }
-
-    private static void WriteGuestPc(CpuD64 cpu, int index, ulong pc)
-    {
-        var record = new byte[D64Constants.GuestStateRecordSize];
-        cpu.CopyGuestStateRecord(index, record);
-        WriteGuestPc(record, pc);
-        cpu.WriteGuestStateRecord(index, record);
-    }
-
-    private static void WriteGuestPc(byte[] record, ulong pc) =>
-        BinaryPrimitives.WriteUInt64LittleEndian(record.AsSpan(D64Constants.GuestStatePcOffset, 8), pc);
-
-    private static void WriteGuestSp(CpuD64 cpu, int index, ulong sp)
-    {
-        var record = new byte[D64Constants.GuestStateRecordSize];
-        cpu.CopyGuestStateRecord(index, record);
-        BinaryPrimitives.WriteUInt64LittleEndian(record.AsSpan(D64Constants.GuestStateSpOffset, 8), sp);
-        cpu.WriteGuestStateRecord(index, record);
-    }
-
-    private static void WriteD64(byte[] memory, int address, byte[] instruction) =>
-        instruction.CopyTo(memory, address);
 
     private static void AssertExitEntered(CpuD64TestContext context, int partitionIndex, D64ExitReason reason)
     {
@@ -821,46 +747,5 @@ public sealed class CpuD64PartitionTests
         var exitFrame = new byte[D64Constants.ExitFrameRecordSize];
         cpu.CopyExitFrameRecord(index, exitFrame);
         return BinaryPrimitives.ReadUInt64LittleEndian(exitFrame.AsSpan(D64Constants.ExitFrameAttemptedOperationOffset, 8));
-    }
-
-    private sealed class GuestMachine : IDisposable
-    {
-        private GuestMachine(MainBus bus, PhysicalMemory memory, EventContext context)
-        {
-            Bus = bus;
-            Memory = memory;
-            Context = context;
-        }
-
-        public MainBus Bus { get; }
-
-        public PhysicalMemory Memory { get; }
-
-        public EventContext Context { get; }
-
-        public static GuestMachine Create()
-        {
-            CpuTestBase.SixteenBitRamBus ram = CpuTestBase.CreateSixteenBitRamBus("guest-ram");
-            return new GuestMachine(ram.Bus, ram.Memory, ram.Context);
-        }
-
-        public void Write(uint address, byte value)
-        {
-            var access = new BusAccess(
-                Address: address,
-                Value: value,
-                WidthBits: 8,
-                Mode: BusAccessMode.Decomposed,
-                EmulationFlag: true,
-                Intent: AccessIntent.DataWrite,
-                SourceId: 0,
-                Cycle: 0,
-                Flags: AccessFlags.None);
-            Bus.TryWrite8(access, value);
-        }
-
-        public void Dispose()
-        {
-        }
     }
 }

@@ -48,11 +48,26 @@ public static class D64Constants
     /// <summary>Reset vector index.</summary>
     public const int ResetVectorIndex = 0;
 
+    /// <summary>Firmware IRQ vector index.</summary>
+    public const int IrqVectorIndex = 1;
+
+    /// <summary>Firmware NMI vector index.</summary>
+    public const int NmiVectorIndex = 2;
+
     /// <summary>Firmware Exit vector index.</summary>
     public const int ExitVectorIndex = 3;
 
     /// <summary>Firmware Fault vector index.</summary>
     public const int FaultVectorIndex = 4;
+
+    /// <summary>Firmware Privilege vector index.</summary>
+    public const int PrivilegeVectorIndex = 5;
+
+    /// <summary>Firmware Timer vector index.</summary>
+    public const int TimerVectorIndex = 6;
+
+    /// <summary>Firmware HostService vector index.</summary>
+    public const int HostServiceVectorIndex = 7;
 
     /// <summary>Number of host vector-table entries.</summary>
     public const int VectorCount = 8;

@@ -352,6 +352,7 @@ public sealed partial class CpuD64
         }
 
         P = (ushort)(stackedP & D64Constants.DefinedStatusMask);
+        RestoreEventContext();
         partition.FirmwareContinuation = instruction.NextPc;
         currentExitPartition = null;
         currentExitStackPointer = 0;
