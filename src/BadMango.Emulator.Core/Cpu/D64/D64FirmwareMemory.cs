@@ -168,6 +168,50 @@ public sealed class D64FirmwareMemory
         return true;
     }
 
+    /// <summary>
+    /// Copies firmware bytes after validating that the whole source range lies inside the region.
+    /// </summary>
+    /// <param name="address">The starting address.</param>
+    /// <param name="destination">The destination buffer.</param>
+    /// <returns><see langword="true"/> when the whole range is readable.</returns>
+    internal bool TryCopyOut(ulong address, Span<byte> destination)
+    {
+        if (destination.Length == 0)
+        {
+            return true;
+        }
+
+        if (!TryCheckRange(address, destination.Length, write: false, out _))
+        {
+            return false;
+        }
+
+        bytes.AsSpan((int)address, destination.Length).CopyTo(destination);
+        return true;
+    }
+
+    /// <summary>
+    /// Copies bytes into firmware memory after validating that the whole destination range is writable.
+    /// </summary>
+    /// <param name="address">The starting address.</param>
+    /// <param name="source">The source bytes.</param>
+    /// <returns><see langword="true"/> when the whole range is writable.</returns>
+    internal bool TryCopyIn(ulong address, ReadOnlySpan<byte> source)
+    {
+        if (source.Length == 0)
+        {
+            return true;
+        }
+
+        if (!TryCheckRange(address, source.Length, write: true, out _))
+        {
+            return false;
+        }
+
+        source.CopyTo(bytes.AsSpan((int)address));
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool RangesOverlap(ulong start, ulong end, ulong otherStart, ulong otherEnd) =>
         start <= otherEnd && otherStart <= end;

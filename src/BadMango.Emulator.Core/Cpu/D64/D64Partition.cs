@@ -4,6 +4,8 @@
 
 namespace BadMango.Emulator.Emulation.Cpu;
 
+using BadMango.Emulator.Bus.Interfaces;
+
 /// <summary>
 /// One attached guest partition held by <see cref="CpuD64"/>.
 /// </summary>
@@ -27,8 +29,12 @@ internal sealed class D64Partition
         GuestState = new byte[D64Constants.GuestStateRecordSize];
         ExitFrame = new byte[D64Constants.ExitFrameRecordSize];
         TrapPolicy = new byte[D64Constants.TrapPolicyRecordSize];
+        FaultRecord = new byte[D64Constants.ExitFrameRecordSize];
         D64GuestStateRecord.Initialize(GuestState, guestMode);
         D64TrapPolicyRecord.Initialize(TrapPolicy);
+        Mapping = CreateMapping(cpu65C02State, memory);
+        PowerState = D64PartitionPowerState.Off;
+        RunState = D64PartitionRunState.Created;
     }
 
     /// <summary>Gets the partition index.</summary>
@@ -73,6 +79,55 @@ internal sealed class D64Partition
     /// <summary>Gets a value indicating whether this partition is a 65C02 guest.</summary>
     public bool IsCpu65C02 => GuestMode == D64Constants.Mode65C02;
 
+    /// <summary>Gets the guest mapping used by service 10.</summary>
+    public D64PartitionMapping Mapping { get; }
+
+    /// <summary>Gets or sets the opaque partition identity.</summary>
+    public string Identity { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the constructed machine, if any.</summary>
+    public IMachine? Machine { get; set; }
+
+    /// <summary>Gets or sets the created-partition owner, if any.</summary>
+    public ID64CreatedPartition? CreatedPartition { get; set; }
+
+    /// <summary>Gets or sets the power state.</summary>
+    public D64PartitionPowerState PowerState { get; set; }
+
+    /// <summary>Gets or sets the run state.</summary>
+    public D64PartitionRunState RunState { get; set; }
+
+    /// <summary>Gets or sets the grant mask.</summary>
+    public ulong Grants { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether power-on leaves the partition paused.</summary>
+    public bool StartPaused { get; set; }
+
+    /// <summary>Gets or sets the partition epoch.</summary>
+    public ulong Epoch { get; set; }
+
+    /// <summary>Gets the stored fault record.</summary>
+    public byte[] FaultRecord { get; }
+
+    /// <summary>Gets or sets a value indicating whether a fault record is stored.</summary>
+    public bool HasFaultRecord { get; set; }
+
+    /// <summary>
+    /// Releases the constructed machine, if any.
+    /// </summary>
+    public void ReleaseMachine()
+    {
+        try
+        {
+            CreatedPartition?.Dispose();
+        }
+        finally
+        {
+            CreatedPartition = null;
+            Machine = null;
+        }
+    }
+
     /// <summary>
     /// Records one pending requested exit.
     /// </summary>
@@ -92,4 +147,19 @@ internal sealed class D64Partition
     /// Clears any pending requested exit.
     /// </summary>
     public void ClearRequestedExit() => Interlocked.Exchange(ref pendingRequestedExit, null);
+
+    private static D64PartitionMapping CreateMapping(D64Cpu65C02? cpu65C02State, ID64GuestMemory? memory)
+    {
+        if (memory is D64IdentityGuestMemory identity)
+        {
+            return new D64PartitionMapping(identity.Bytes);
+        }
+
+        if (cpu65C02State is not null)
+        {
+            return new D64PartitionMapping(cpu65C02State.Cpu.EventContext.Bus);
+        }
+
+        return new D64PartitionMapping(new byte[D64Constants.MappingPageSize]);
+    }
 }

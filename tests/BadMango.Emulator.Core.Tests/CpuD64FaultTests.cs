@@ -31,9 +31,9 @@ public sealed class CpuD64FaultTests
     /// An unimplemented defined instruction raises Fault with <c>FSC</c> = 2 until its handler is installed.
     /// </summary>
     [Test]
-    public void UnimplementedHvcall_RaisesInvalidOpcode()
+    public void UnimplementedMove_RaisesInvalidOpcode()
     {
-        using var context = new CpuD64TestContext(CpuD64TestContext.Form0(46));
+        using var context = new CpuD64TestContext(CpuD64TestContext.Form0(51));
         ulong faultingPc = context.Cpu.PC;
         context.Cpu.Step();
         Assert.Multiple(() =>
