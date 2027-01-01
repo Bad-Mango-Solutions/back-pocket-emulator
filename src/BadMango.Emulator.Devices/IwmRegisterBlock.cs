@@ -397,7 +397,14 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
 
             mechanism.SetDriveEnable(false);
             mechanism.SetWriteRequest(false);
-            mechanism.ResetTransientState();
+            if (mechanism.IsTrackDirty)
+            {
+                mechanism.ResetTransientStatePreservingDirtyTrack();
+            }
+            else
+            {
+                mechanism.ResetTransientState();
+            }
         }
     }
 
@@ -573,8 +580,8 @@ public sealed class IwmRegisterBlock : IIwmHostBinding, IResetReceiver
     /// <exception cref="UnauthorizedAccessException">The host denied the write.</exception>
     /// <remarks>
     /// An index that was not supplied does nothing. Motor-off, drive deselect, and reset call
-    /// <see cref="Drive525.Flush"/>, which logs and drops a failed write. This method is the
-    /// explicit flush and matches <see cref="DiskIIController.Flush(int)"/>.
+    /// <see cref="Drive525.Flush"/>, which logs a failed write and retains the dirty track.
+    /// This method is the explicit flush and matches <see cref="DiskIIController.Flush(int)"/>.
     /// </remarks>
     public void Flush(int driveIndex)
         => mechanisms[ValidateDriveIndex(driveIndex)]?.FlushOrThrow();

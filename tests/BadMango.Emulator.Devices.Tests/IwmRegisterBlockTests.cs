@@ -1738,7 +1738,8 @@ public class IwmRegisterBlockTests
 
     /// <summary>
     /// A medium that refuses the write makes explicit flush throw and makes eject
-    /// return false with the disk still mounted. Motor-off uses the best-effort flush.
+    /// return false with the disk still mounted. Motor-off uses the best-effort flush
+    /// and retains the dirty track.
     /// </summary>
     [Test]
     public void FlushAndEject_ReportAFailedWriteBack()
@@ -1770,10 +1771,26 @@ public class IwmRegisterBlockTests
         Assert.Multiple(() =>
         {
             Assert.That(block.IsMotorOn, Is.False);
-            Assert.That(drive.IsTrackDirty, Is.False);
+            Assert.That(drive.IsTrackDirty, Is.True);
             Assert.That(drive.Media, Is.SameAs(media));
         });
     }
+
+    /// <summary>
+    /// Builds a decomposed data-read bus access for IWM soft-switch tests.
+    /// </summary>
+    /// <param name="flags">Optional access flags, such as a side-effect-free peek.</param>
+    /// <returns>The bus access passed to <see cref="IwmRegisterBlock"/> reads and writes.</returns>
+    internal static BusAccess Access(AccessFlags flags = AccessFlags.None) => new(
+        Address: 0,
+        Value: 0,
+        WidthBits: 8,
+        Mode: BusAccessMode.Decomposed,
+        EmulationFlag: true,
+        Intent: AccessIntent.DataRead,
+        SourceId: 0,
+        Cycle: 0,
+        Flags: flags);
 
     private static void Pulse(IwmRegisterBlock block, Drive525 drive, int direction, in BusAccess access)
     {
@@ -1805,17 +1822,6 @@ public class IwmRegisterBlockTests
 
     private static Drive525 BareDrive(ILogger logger, int index)
         => new(index, logger, static _ => { }, static (_, _, _) => { });
-
-    private static BusAccess Access(AccessFlags flags = AccessFlags.None) => new(
-        Address: 0,
-        Value: 0,
-        WidthBits: 8,
-        Mode: BusAccessMode.Decomposed,
-        EmulationFlag: true,
-        Intent: AccessIntent.DataRead,
-        SourceId: 0,
-        Cycle: 0,
-        Flags: flags);
 
     private static (Scheduler Scheduler, IEventContext Context) NewClock()
     {

@@ -406,6 +406,24 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     /// Work that must not run until the previous media has been dropped, or <see langword="null"/>.
     /// </param>
     public void Mount(int driveIndex, I525Media media, string? imagePath, Action? afterApplied)
+        => this.Mount(driveIndex, media, imagePath, afterApplied, afterRejected: null);
+
+    /// <summary>
+    /// Mounts media and runs <paramref name="afterApplied"/> after the deferred swap has
+    /// dropped any previous disk and installed <paramref name="media"/>. The callback runs
+    /// on the machine thread, including when the motor is on and the swap waits one cycle.
+    /// <paramref name="afterRejected"/> runs when a deferred apply cannot keep the current disk flushed.
+    /// </summary>
+    /// <param name="driveIndex">The zero-based drive index.</param>
+    /// <param name="media">The medium to mount.</param>
+    /// <param name="imagePath">Optional path surfaced by <see cref="GetDriveSnapshot"/>.</param>
+    /// <param name="afterApplied">
+    /// Work that must not run until the previous media has been dropped, or <see langword="null"/>.
+    /// </param>
+    /// <param name="afterRejected">
+    /// Work that runs once when the deferred mount is rejected, or <see langword="null"/>.
+    /// </param>
+    public void Mount(int driveIndex, I525Media media, string? imagePath, Action? afterApplied, Action? afterRejected)
     {
         ValidateDriveIndex(driveIndex);
         ArgumentNullException.ThrowIfNull(media);
@@ -456,7 +474,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         {
             if (evtContext is null || !registers.IsMotorOn)
             {
-                ApplyMount(driveIndex, media, imagePath, afterApplied);
+                ApplyMount(driveIndex, media, imagePath, afterApplied, afterRejected);
                 return;
             }
 
@@ -464,7 +482,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
                 Cycle.One,
                 ScheduledEventKind.DeferredWork,
                 priority: 0,
-                callback: _ => ApplyMount(driveIndex, media, imagePath, afterApplied),
+                callback: _ => ApplyMount(driveIndex, media, imagePath, afterApplied, afterRejected),
                 tag: this);
         });
     }
@@ -482,7 +500,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
     /// Work that must not run until the drive has released its media, or <see langword="null"/>.
     /// </param>
     /// <returns>
-    /// <see langword="false"/> when the drive is empty or the probe flush fails and the disk stays mounted.
+    /// <see langword="false"/> when the drive is empty, the probe flush fails, or an inline eject is cancelled and the disk stays mounted.
     /// </returns>
     public bool Eject(int driveIndex, Action? afterApplied)
     {
@@ -508,11 +526,12 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             return false;
         }
 
+        var ejected = true;
         OnMachineThread(() =>
         {
             if (evtContext is null || !registers.IsMotorOn)
             {
-                ApplyEject(driveIndex, afterApplied);
+                ejected = ApplyEject(driveIndex, afterApplied);
                 return;
             }
 
@@ -523,7 +542,7 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
                 callback: _ => ApplyEject(driveIndex, afterApplied),
                 tag: this);
         });
-        return true;
+        return ejected;
     }
 
     /// <inheritdoc />
@@ -890,12 +909,28 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
         }
     }
 
-    private void ApplyMount(int driveIndex, I525Media media, string? imagePath, Action? afterApplied = null)
+    private void ApplyMount(int driveIndex, I525Media media, string? imagePath, Action? afterApplied = null, Action? afterRejected = null)
     {
         var drive = drives[driveIndex];
 
         // FR-R3: hot-swap resets per-drive state so the next sector read starts cleanly.
-        drive.Flush();
+        // A storage error keeps the current disk, skips the volume-change notice, and
+        // reports the rejection so the host can dispose the unused replacement image.
+        try
+        {
+            drive.FlushOrThrow();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            logger.Warning(
+                ex,
+                "DiskII (slot {Slot}): mount of drive {Drive} rejected — flush of currently mounted disk failed.",
+                SlotNumber,
+                driveIndex + 1);
+            afterRejected?.Invoke();
+            return;
+        }
+
         drive.ResetTransientState();
         drive.Media = media;
         drive.ImagePath = imagePath;
@@ -946,24 +981,27 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
             sectorList);
     }
 
-    private void ApplyEject(int driveIndex, Action? afterApplied = null)
+    private bool ApplyEject(int driveIndex, Action? afterApplied = null)
     {
         var drive = drives[driveIndex];
 
         // Re-flush in case the CPU dirtied the cached track between Eject() and
         // this deferred callback (FR-R1/FR-R2 — no half-state mid-byte means we
-        // also can't drop a freshly written nibble at the swap point). We've
-        // already validated up-front that flush succeeds, so a failure here is
-        // unexpected; log it as a warning rather than crashing the scheduler.
-        // ObjectDisposedException derives from InvalidOperationException, so a
-        // backend that was already closed is logged and the drive is still cleared.
+        // also can't drop a freshly written nibble at the swap point). A storage
+        // error cancels the eject so the disk and its dirty track stay mounted.
+        // ObjectDisposedException derives from InvalidOperationException.
         try
         {
             drive.FlushOrThrow();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
         {
-            logger.Warning(ex, "DiskII (slot {Slot}): deferred-eject flush of drive {Drive} failed; data may be lost.", SlotNumber, driveIndex + 1);
+            logger.Warning(
+                ex,
+                "DiskII (slot {Slot}): eject of drive {Drive} cancelled; the disk remains mounted.",
+                SlotNumber,
+                driveIndex + 1);
+            return false;
         }
 
         drive.ResetTransientState();
@@ -978,5 +1016,6 @@ public sealed class DiskIIController : ISlotCard, IDiskController, IResetReceive
 
         NotifyVolumeChanged(driveIndex);
         afterApplied?.Invoke();
+        return true;
     }
 }

@@ -885,7 +885,7 @@ public sealed class Machine : IMachine
                 {
                     storage.Flush(driveIndex);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
                 {
                     logger.Warning(
                         ex,

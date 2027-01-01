@@ -129,7 +129,7 @@ public sealed class Drive525 : IDriveLines
     /// <summary>Gets the nibble index under the head.</summary>
     internal int SpinPosition { get; private set; }
 
-    /// <summary>Gets the cached nibble buffer for <see cref="QuarterTrack"/>, or <see langword="null"/> when none is loaded.</summary>
+    /// <summary>Gets the cached nibble buffer for the loaded or retained quarter-track, or <see langword="null"/> when none is loaded.</summary>
     internal byte[]? CachedTrack { get; private set; }
 
     /// <summary>Gets or sets the scheduler time of the last spin update.</summary>
@@ -219,6 +219,12 @@ public sealed class Drive525 : IDriveLines
     /// <summary>Gets or sets how many data fields did not end in <c>$DE $AA</c>. Not cleared by <see cref="ResetTransientState"/>.</summary>
     internal long ObservedDataFieldEpilogueMismatches { get; set; }
 
+    private byte[]? OtherTrackReadBuffer { get; set; }
+
+    private int OtherTrackReadQuarter { get; set; } = -1;
+
+    private bool OtherTrackWriteRejected { get; set; }
+
     /// <inheritdoc />
     public DriveStepResult SetPhaseLines(int phaseMask)
     {
@@ -290,6 +296,20 @@ public sealed class Drive525 : IDriveLines
             return default;
         }
 
+        if (this.HasDirtyRetainedTrackAwayFromHead())
+        {
+            if (this.OtherTrackWriteRejected)
+            {
+                return default;
+            }
+
+            this.OtherTrackWriteRejected = true;
+            if (!this.Flush())
+            {
+                return default;
+            }
+        }
+
         var loaded = EnsureTrackLoaded();
 
         // One strobe ships one nibble. DOS 3.3's aux loop is 31 cycles, its six-bit
@@ -352,6 +372,17 @@ public sealed class Drive525 : IDriveLines
             return new DriveReadSample(DriveReadKind.Settling, 0, TrackLoaded: false);
         }
 
+        if (this.HasDirtyRetainedTrackAwayFromHead())
+        {
+            var otherLoaded = this.EnsureOtherTrackReadBuffer();
+            if (now is Cycle otherClock)
+            {
+                this.AdvanceSpin(otherClock, this.OtherTrackReadBuffer!.Length);
+            }
+
+            return new DriveReadSample(DriveReadKind.Data, this.OtherTrackReadBuffer![SpinPosition], otherLoaded);
+        }
+
         var loaded = EnsureTrackLoaded();
         if (now is Cycle clock)
         {
@@ -370,32 +401,13 @@ public sealed class Drive525 : IDriveLines
     /// stay as they are. A hot-swap while the host still asserts enable must not drop
     /// that line, and a power-on reset relies on the host to release the lines itself.
     /// </remarks>
-    public void ResetTransientState()
-    {
-        QuarterTrack = 0;
-        SpinPosition = 0;
-        PhaseLines = 0;
-        CachedTrack = null;
-        cachedQuarterTrack = -1;
-        IsTrackDirty = false;
-        LastUpdateCycle = Cycle.Zero;
-        SettleUntil = Cycle.Zero;
-        syncCarryCycles = 0;
-        SlidingW0 = SlidingW1 = SlidingW2 = 0;
-        AddressParseStage = 0;
-        HasObservedAddressField = false;
-        BytesServedOnCurrentTrack = 0;
-        DataParseStage = 0;
-        DataPrologueGapActive = false;
-        DataPrologueGapBytes = 0;
-        HasMeasuredDataPrologueGap = false;
-    }
+    public void ResetTransientState() => this.ResetTransientCore(preserveDirtyTrack: false);
 
     /// <summary>
     /// Writes a dirty cached track back to the medium.
-    /// I/O and parse failures are logged and the dirty flag is cleared so a later flush does not retry forever.
+    /// Storage failures are logged and the dirty flag and cached bytes are retained for a later retry.
     /// </summary>
-    /// <returns><see langword="true"/> when a dirty track was written; <see langword="false"/> when there was nothing to write or the write was logged and dropped.</returns>
+    /// <returns><see langword="true"/> when a dirty track was written; <see langword="false"/> when there was nothing to write or the write failed and was retained.</returns>
     public bool Flush()
     {
         if (Media is null || !IsTrackDirty || CachedTrack is null || cachedQuarterTrack < 0)
@@ -408,10 +420,9 @@ public sealed class Drive525 : IDriveLines
             FlushOrThrow();
             return true;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
         {
             logger.Warning(ex, "DiskII: write-back of quarter-track {QuarterTrack} failed.", cachedQuarterTrack);
-            IsTrackDirty = false;
             return false;
         }
     }
@@ -422,6 +433,7 @@ public sealed class Drive525 : IDriveLines
     /// <exception cref="InvalidOperationException">The medium rejected the write.</exception>
     /// <exception cref="ArgumentException">The medium rejected the track address or the buffer.</exception>
     /// <exception cref="IOException">The backing store failed.</exception>
+    /// <exception cref="UnauthorizedAccessException">The host denied the write.</exception>
     public void FlushOrThrow()
     {
         if (Media is null || !IsTrackDirty || CachedTrack is null || cachedQuarterTrack < 0)
@@ -441,6 +453,7 @@ public sealed class Drive525 : IDriveLines
         Media.Flush();
         IsTrackDirty = false;
         this.onWritten(this.index);
+        this.ReleaseRetainedCacheIfHeadMoved();
     }
 
     /// <summary>
@@ -452,12 +465,14 @@ public sealed class Drive525 : IDriveLines
     /// <exception cref="InvalidOperationException">The medium rejected the write.</exception>
     /// <exception cref="ArgumentException">The medium rejected the track address or the buffer.</exception>
     /// <exception cref="IOException">The backing store failed.</exception>
+    /// <exception cref="UnauthorizedAccessException">The host denied the write.</exception>
     public void InvalidateTrackCache()
     {
         FlushOrThrow();
         CachedTrack = null;
         cachedQuarterTrack = -1;
         IsTrackDirty = false;
+        this.ClearOtherTrackReadState();
     }
 
     /// <summary>
@@ -489,6 +504,7 @@ public sealed class Drive525 : IDriveLines
 
         CachedTrack = null;
         cachedQuarterTrack = -1;
+        this.ClearOtherTrackReadState();
     }
 
     /// <summary>
@@ -500,6 +516,8 @@ public sealed class Drive525 : IDriveLines
     /// <see langword="true"/> when the nibbles were copied. A dirty cache for that quarter-track
     /// is copied as stored. Any other dirty cache is committed with <see cref="Flush"/> before
     /// the requested quarter-track is loaded through the same cache the IWM read path uses.
+    /// If that flush fails, the head still moves, the requested quarter-track is copied from
+    /// the medium, and the retained dirty track stays cached.
     /// </returns>
     internal bool TryCopyQuarterTrack(int quarterTrack, Span<byte> destination)
     {
@@ -515,19 +533,38 @@ public sealed class Drive525 : IDriveLines
             return false;
         }
 
-        if (CachedTrack is null || cachedQuarterTrack != quarterTrack)
+        if (CachedTrack is not null && cachedQuarterTrack == quarterTrack)
         {
-            if (cachedQuarterTrack != quarterTrack)
+            if (CachedTrack.Length != destination.Length)
             {
-                Flush();
-                CachedTrack = null;
-                cachedQuarterTrack = -1;
+                return false;
             }
 
-            QuarterTrack = quarterTrack;
-            EnsureTrackLoaded();
+            CachedTrack.AsSpan().CopyTo(destination);
+            return true;
         }
 
+        if (cachedQuarterTrack != quarterTrack)
+        {
+            this.Flush();
+            if (!this.IsTrackDirty)
+            {
+                CachedTrack = null;
+                cachedQuarterTrack = -1;
+                this.ClearOtherTrackReadState();
+            }
+        }
+
+        QuarterTrack = quarterTrack;
+        this.OtherTrackWriteRejected = false;
+        if (this.HasDirtyRetainedTrackAwayFromHead())
+        {
+            mounted.ReadTrack(quarterTrack, destination);
+            this.ClearOtherTrackReadState();
+            return true;
+        }
+
+        EnsureTrackLoaded();
         if (CachedTrack is null || CachedTrack.Length != destination.Length)
         {
             return false;
@@ -549,14 +586,16 @@ public sealed class Drive525 : IDriveLines
             return;
         }
 
-        var elapsed = (ulong)(now - LastUpdateCycle);
-        var byteAdvance = elapsed / CyclesPerByte;
-        if (byteAdvance > 0)
-        {
-            SpinPosition = (int)(((ulong)SpinPosition + byteAdvance) % (ulong)CachedTrack.Length);
-            LastUpdateCycle += new Cycle(byteAdvance * CyclesPerByte);
-        }
+        this.AdvanceSpin(now, CachedTrack.Length);
     }
+
+    /// <summary>
+    /// Resets the head, spin position, phase latch, and stream parser while keeping a dirty retained track.
+    /// </summary>
+    /// <remarks>
+    /// Used after a reset flush that could not commit. A clean drive still drops its cache.
+    /// </remarks>
+    internal void ResetTransientStatePreservingDirtyTrack() => this.ResetTransientCore(preserveDirtyTrack: true);
 
     /// <summary>
     /// Loads the cached nibble buffer for the current quarter-track when it is not already loaded.
@@ -572,6 +611,11 @@ public sealed class Drive525 : IDriveLines
         }
 
         if (CachedTrack is not null && cachedQuarterTrack == QuarterTrack)
+        {
+            return false;
+        }
+
+        if (this.HasDirtyRetainedTrackAwayFromHead())
         {
             return false;
         }
@@ -596,9 +640,98 @@ public sealed class Drive525 : IDriveLines
     private bool OnTrackChanging()
     {
         var flushed = Flush();
+        if (!this.IsTrackDirty)
+        {
+            CachedTrack = null;
+            cachedQuarterTrack = -1;
+        }
+
+        this.ClearOtherTrackReadState();
+        return flushed;
+    }
+
+    private bool HasDirtyRetainedTrackAwayFromHead()
+        => this.IsTrackDirty && CachedTrack is not null && cachedQuarterTrack >= 0 && cachedQuarterTrack != QuarterTrack;
+
+    private void ResetTransientCore(bool preserveDirtyTrack)
+    {
+        var keepDirtyTrack = preserveDirtyTrack && this.IsTrackDirty && CachedTrack is not null && cachedQuarterTrack >= 0;
+        QuarterTrack = 0;
+        SpinPosition = 0;
+        PhaseLines = 0;
+        if (!keepDirtyTrack)
+        {
+            CachedTrack = null;
+            cachedQuarterTrack = -1;
+            IsTrackDirty = false;
+        }
+
+        this.ClearOtherTrackReadState();
+        LastUpdateCycle = Cycle.Zero;
+        SettleUntil = Cycle.Zero;
+        syncCarryCycles = 0;
+        SlidingW0 = SlidingW1 = SlidingW2 = 0;
+        AddressParseStage = 0;
+        HasObservedAddressField = false;
+        BytesServedOnCurrentTrack = 0;
+        DataParseStage = 0;
+        DataPrologueGapActive = false;
+        DataPrologueGapBytes = 0;
+        HasMeasuredDataPrologueGap = false;
+    }
+
+    private bool EnsureOtherTrackReadBuffer()
+    {
+        if (Media is null)
+        {
+            return false;
+        }
+
+        if (this.OtherTrackReadBuffer is not null && this.OtherTrackReadQuarter == QuarterTrack)
+        {
+            return false;
+        }
+
+        var len = Media.OptimalTrackLength;
+        if (this.OtherTrackReadBuffer is null || this.OtherTrackReadBuffer.Length != len)
+        {
+            this.OtherTrackReadBuffer = new byte[len];
+        }
+
+        Media.ReadTrack(QuarterTrack, this.OtherTrackReadBuffer);
+        this.OtherTrackReadQuarter = QuarterTrack;
+        SpinPosition %= len;
+        return true;
+    }
+
+    private void AdvanceSpin(Cycle now, int trackLength)
+    {
+        var elapsed = (ulong)(now - LastUpdateCycle);
+        var byteAdvance = elapsed / CyclesPerByte;
+        if (byteAdvance > 0)
+        {
+            SpinPosition = (int)(((ulong)SpinPosition + byteAdvance) % (ulong)trackLength);
+            LastUpdateCycle += new Cycle(byteAdvance * CyclesPerByte);
+        }
+    }
+
+    private void ReleaseRetainedCacheIfHeadMoved()
+    {
+        this.OtherTrackWriteRejected = false;
+        if (cachedQuarterTrack == QuarterTrack)
+        {
+            return;
+        }
+
         CachedTrack = null;
         cachedQuarterTrack = -1;
-        IsTrackDirty = false;
-        return flushed;
+        this.ClearOtherTrackReadState();
+    }
+
+    private void ClearOtherTrackReadState()
+    {
+        this.OtherTrackReadBuffer = null;
+        this.OtherTrackReadQuarter = -1;
+        this.OtherTrackWriteRejected = false;
     }
 }

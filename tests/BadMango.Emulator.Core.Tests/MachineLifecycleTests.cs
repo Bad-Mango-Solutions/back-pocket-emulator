@@ -450,6 +450,41 @@ public class MachineLifecycleTests
     }
 
     /// <summary>
+    /// Machine disposal makes one flush attempt per drive and continues when a storage
+    /// component throws <see cref="InvalidOperationException"/> or <see cref="ArgumentException"/>.
+    /// </summary>
+    /// <param name="errorKind">The storage error thrown by the component flush.</param>
+    [TestCase("invalid")]
+    [TestCase("argument")]
+    public void Dispose_FlushStorage_ContinuesAfterInvalidOperationAndArgumentException(string errorKind)
+    {
+        var component = new RecordingStorage(driveCount: 2);
+        var cardFlushed = new List<int>();
+        var card = new Mock<ISlotCard>();
+        card.SetupProperty(mock => mock.SlotNumber);
+        card.Setup(mock => mock.IOHandlers).Returns((SlotIOHandlers?)null);
+        var flushable = card.As<IFlushableStorage>();
+        flushable.SetupGet(mock => mock.DriveCount).Returns(1);
+        flushable.Setup(mock => mock.Flush(It.IsAny<int>())).Callback<int>(cardFlushed.Add);
+        var slotManager = new SlotManager(new IOPageDispatcher());
+        slotManager.Install(6, card.Object);
+
+        var machine = new MachineBuilder()
+            .WithCpuFactory(_ => CreateCpu().Object)
+            .AddComponent(component)
+            .Build();
+        ((Machine)machine).AddComponent<ISlotManager>(slotManager);
+        machine.PowerOnAsync().GetAwaiter().GetResult();
+
+        component.Error = errorKind == "invalid"
+            ? new InvalidOperationException("flush failed")
+            : new ArgumentException("bad track");
+
+        Assert.That(() => machine.Dispose(), Throws.Nothing);
+        Assert.That(cardFlushed, Is.EqualTo(new[] { 0 }));
+    }
+
+    /// <summary>
     /// An omitted power-on seed is taken from the host clock and logged, on both power-on
     /// and power-off. A fixed seed is applied as given.
     /// </summary>
