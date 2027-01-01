@@ -1,0 +1,201 @@
+// <copyright file="D64HostBootTests.cs" company="Bad Mango Solutions">
+// Copyright (c) Bad Mango Solutions. All rights reserved.
+// </copyright>
+
+namespace BadMango.Emulator.Host.Contracts.Tests;
+
+using System.Text;
+
+using BadMango.Emulator.Assembler;
+using BadMango.Emulator.Emulation.Cpu;
+using BadMango.Emulator.Host;
+using BadMango.Unit.Components;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
+
+/// <summary>
+/// Boots the D64 hypervisor firmware and checks loader failure paths.
+/// </summary>
+[TestFixture]
+[CancelAfter(20000)]
+public class D64HostBootTests
+{
+    /// <summary>
+    /// Rebuilding the firmware source produces the committed image bytes.
+    /// </summary>
+    [Test]
+    public void RebuiltFirmwareImage_MatchesCommittedBytes()
+    {
+        string root = RepositoryRoot.Locate();
+        string sourcePath = Path.Join(root, "firmware", "d64", "hypervisor.asm");
+        string imagePath = Path.Join(root, "src", "BadMango.Emulator.Devices", "Resources", "d64-hypervisor.fw");
+        string sourceText = File.ReadAllText(sourcePath);
+        D64AssemblyResult assembled = D64Assembler.Assemble(sourceText, sourcePath, new D64FileSourceReader());
+        Assert.That(assembled.Succeeded, Is.True, string.Join('\n', assembled.Diagnostics));
+        byte[] rebuilt = D64FirmwareImagePacker.Pack(assembled.Payload);
+        byte[] committed = File.ReadAllBytes(imagePath);
+        Assert.That(rebuilt, Is.EqualTo(committed));
+    }
+
+    /// <summary>
+    /// The committed image boots in D64 mode and reaches <c>ReportReady</c>.
+    /// </summary>
+    [Test]
+    public void Boot_CommittedImage_ReportsReadyInD64Mode()
+    {
+        using D64Host host = CreateHost(new D64EmbeddedFirmwareImageSource());
+        host.Boot();
+        Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
+        Assert.That(host.Failure, Is.EqualTo(D64FirmwareLoadFailure.None));
+        Assert.That(host.IsReady, Is.True);
+    }
+
+    /// <summary>
+    /// A missing image reports failure and leaves the host usable.
+    /// </summary>
+    [Test]
+    public void Boot_MissingImage_ReportsFailureAndLeavesHostUsable()
+    {
+        using D64Host host = CreateHost(new ArrayImageSource(null));
+        host.Boot();
+        Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
+        Assert.That(host.IsReady, Is.False);
+        Assert.That(host.Failure, Is.EqualTo(D64FirmwareLoadFailure.MissingImage));
+        host.Boot();
+        Assert.That(host.BootCompleted, Is.True);
+    }
+
+    /// <summary>
+    /// A corrupt image reports failure and leaves the host usable.
+    /// </summary>
+    [Test]
+    public void Boot_CorruptImage_ReportsFailureAndLeavesHostUsable()
+    {
+        byte[] image = ReadCommittedImage();
+        image[^1] ^= 0xFF;
+        using D64Host host = CreateHost(new ArrayImageSource(image));
+        host.Boot();
+        Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
+        Assert.That(host.IsReady, Is.False);
+        Assert.That(host.Failure, Is.EqualTo(D64FirmwareLoadFailure.CrcMismatch));
+    }
+
+    /// <summary>
+    /// Firmware that halts without <c>ReportReady</c> is a reported boot failure.
+    /// </summary>
+    [Test]
+    public void Boot_NonBootingImage_ReportsFailureAndLeavesHostUsable()
+    {
+        byte[] payload = AssemblePayload(
+            """
+            .CPU "D64"
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            .QUAD ResetHandler
+            ResetHandler:
+                    HALT
+            """);
+        byte[] image = D64FirmwareImagePacker.Pack(payload);
+        using D64Host host = CreateHost(new ArrayImageSource(image));
+        host.Boot();
+        Assert.That(host.WaitForBoot(TimeSpan.FromSeconds(2)), Is.True);
+        Assert.That(host.IsReady, Is.False);
+        Assert.That(host.Failure, Is.EqualTo(D64FirmwareLoadFailure.NoReportReady));
+    }
+
+    /// <summary>
+    /// <see cref="D64HostServiceCollectionExtensions.AddD64Host"/> boots firmware in-process and logs ready.
+    /// </summary>
+    /// <returns>The test task.</returns>
+    [Test]
+    public async Task AddD64Host_BootsFirmwareAndLogsReady()
+    {
+        var sink = new CollectingSink();
+        using var logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        var services = new ServiceCollection();
+        services.AddSingleton<ILogger>(logger);
+        services.AddLogging();
+        services.AddD64Host();
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        IHostedService boot = provider.GetServices<IHostedService>().OfType<D64HostBootHostedService>().Single();
+        await boot.StartAsync(CancellationToken.None);
+        D64Host host = provider.GetRequiredService<D64Host>();
+        Assert.That(host.IsReady, Is.True);
+        Assert.That(sink.Messages, Does.Contain("hypervisor ready"));
+        await boot.StopAsync(CancellationToken.None);
+        Assert.That(host.IsReady, Is.True);
+    }
+
+    /// <summary>
+    /// CRC-32/ISO-HDLC matches the firmware-design check value.
+    /// </summary>
+    [Test]
+    public void Crc32_AsciiCheckValue_MatchesIsoHdlc()
+    {
+        uint crc = D64Crc32.Compute(Encoding.ASCII.GetBytes("123456789"));
+        Assert.That(crc, Is.EqualTo(0xCBF43926));
+    }
+
+    private static D64Host CreateHost(ID64FirmwareImageSource imageSource)
+    {
+        ILogger logger = new LoggerConfiguration().CreateLogger();
+        return new D64Host(logger, imageSource, new D64StopwatchRootTimebase());
+    }
+
+    private static byte[] ReadCommittedImage()
+    {
+        string path = Path.Join(
+            RepositoryRoot.Locate(),
+            "src",
+            "BadMango.Emulator.Devices",
+            "Resources",
+            "d64-hypervisor.fw");
+        return File.ReadAllBytes(path);
+    }
+
+    private static byte[] AssemblePayload(string source)
+    {
+        D64AssemblyResult assembled = D64Assembler.Assemble(source, "nonboot.asm", new D64FileSourceReader());
+        Assert.That(assembled.Succeeded, Is.True, string.Join('\n', assembled.Diagnostics));
+        return assembled.Payload;
+    }
+
+    private sealed class ArrayImageSource : ID64FirmwareImageSource
+    {
+        private readonly byte[]? storedImage;
+
+        public ArrayImageSource(byte[]? storedImage)
+        {
+            this.storedImage = storedImage;
+        }
+
+        public bool TryRead(out byte[] image)
+        {
+            if (storedImage is null)
+            {
+                image = [];
+                return false;
+            }
+
+            image = storedImage;
+            return true;
+        }
+    }
+
+    private sealed class CollectingSink : ILogEventSink
+    {
+        public List<string> Messages { get; } = [];
+
+        public void Emit(LogEvent logEvent) => Messages.Add(logEvent.RenderMessage());
+    }
+}

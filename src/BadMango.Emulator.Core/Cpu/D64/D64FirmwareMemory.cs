@@ -45,6 +45,29 @@ public sealed class D64FirmwareMemory
     }
 
     /// <summary>
+    /// Copies the 64-byte image header to the header-copy range at <c>0x00000040</c>.
+    /// </summary>
+    /// <param name="header">The image header. Length must be 64.</param>
+    /// <exception cref="ArgumentException">Thrown when the header length is not 64.</exception>
+    public void WriteHeaderCopy(ReadOnlySpan<byte> header)
+    {
+        if (header.Length != D64Constants.FirmwareImageHeaderSize)
+        {
+            throw new ArgumentException("Firmware image header must be 64 bytes.", nameof(header));
+        }
+
+        header.CopyTo(bytes.AsSpan((int)D64Constants.FirmwareHeaderCopyAddress));
+    }
+
+    /// <summary>
+    /// Reads firmware bytes for the host without raising a CPU fault.
+    /// </summary>
+    /// <param name="address">The starting address.</param>
+    /// <param name="destination">The destination buffer.</param>
+    /// <returns><see langword="true"/> when the whole range lies inside the firmware region.</returns>
+    public bool TryReadBytes(ulong address, Span<byte> destination) => TryCopyOut(address, destination);
+
+    /// <summary>
     /// Determines whether a D64 address is canonical.
     /// </summary>
     /// <param name="address">The address to test.</param>
