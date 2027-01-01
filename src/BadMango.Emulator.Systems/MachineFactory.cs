@@ -112,7 +112,10 @@ public static class MachineFactory
     /// <param name="pathResolver">Optional path resolver for loading ROM files. If null, a default resolver is used.</param>
     /// <returns>A fully assembled and initialized machine.</returns>
     /// <exception cref="NotSupportedException">Thrown when the CPU type is not supported.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when the memory configuration is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the memory configuration is invalid or the profile names an enabled
+    /// motherboard device or slot card whose type has no registered factory.
+    /// </exception>
     public static IMachine CreateMachine(
         MachineProfile profile,
         ProfilePathResolver? pathResolver = null)
@@ -129,7 +132,10 @@ public static class MachineFactory
     /// <returns>A fully assembled and initialized machine.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="profile"/> or <paramref name="registry"/> is null.</exception>
     /// <exception cref="NotSupportedException">Thrown when the CPU type is not supported.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when the memory configuration is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when the memory configuration is invalid or the profile names an enabled
+    /// motherboard device or slot card whose type has no registered factory.
+    /// </exception>
     public static IMachine CreateMachine(
         MachineProfile profile,
         ProfilePathResolver? pathResolver,

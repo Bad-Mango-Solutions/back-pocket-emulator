@@ -53,7 +53,9 @@ public sealed class InProcessHostDeviceRegistryTests
 
             using InProcessHostSession defaultSession = new InProcessHostTransport(libraryRoot).Connect(HostApi.Version);
             defaultSession.Control.UpsertProfile(new HostProfileDocument(BootProfile.Id, "Boot ROM Test", profileJson));
-            defaultSession.Control.CreateInstance(new HostInstanceSpec("Default", BootProfile.Id, CpuSummary: "65C02"));
+            InvalidOperationException defaultEx = Assert.Throws<InvalidOperationException>(() =>
+                defaultSession.Control.CreateInstance(new HostInstanceSpec("Default", BootProfile.Id, CpuSummary: "65C02")))!;
+            Assert.That(defaultEx.Message, Does.Contain("test-device"));
             Assert.That(invocations, Is.EqualTo(3));
         }
         finally

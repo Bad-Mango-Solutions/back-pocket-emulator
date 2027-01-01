@@ -150,10 +150,11 @@ unthrottled). When the profile omits a positive clock, keyboard timing uses
 
 `FromProfile` requires the regions array. It creates physical blocks, maps `ram`,
 `rom`, and `composite` regions, skips disabled motherboard devices, and installs
-slot cards when `devices.slots.enabled` is true. An unknown motherboard type is
-skipped. An unknown slot-card type is skipped, and the builder writes a warning
-when it has a logger. Region type `io` throws `NotSupportedException`. Region
-start, size, and source offset must be 4 KB aligned.
+slot cards when `devices.slots.enabled` is true. An enabled motherboard device
+or slot card whose type has no registered factory throws
+`InvalidOperationException`. A disabled motherboard entry (`enabled: false`) is
+skipped without a factory lookup. Region type `io` throws `NotSupportedException`.
+Region start, size, and source offset must be 4 KB aligned.
 
 `memory.swapGroups` and `memory.controllers` deserialize onto
 `MemoryProfileSection` and have no reader in `FromProfile`. Language-card

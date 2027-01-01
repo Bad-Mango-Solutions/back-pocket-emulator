@@ -89,7 +89,8 @@ public sealed class ProfileReloadDisposeTests
         var invocations = new DeviceFactoryRegistryTestSetup.InvocationCounter();
         DeviceFactoryRegistry registryA = DeviceFactoryRegistryTestSetup.CreateRegistryWithTestDevice(invocations);
         MachineProfile profile = DeviceFactoryRegistryTestSetup.CreateDefaultTestProfile();
-        using var fixture = CreateAttachedContext(profile);
+        MachineProfile attachedProfile = new MachineProfileLoader().LoadProfile("simple-65c02")!;
+        using var fixture = CreateAttachedContext(attachedProfile);
 
         var loader = new Mock<IMachineProfileLoader>();
         loader.Setup(l => l.LoadProfileFromFile(It.IsAny<string>())).Returns(profile);
@@ -113,7 +114,8 @@ public sealed class ProfileReloadDisposeTests
         var invocations = new DeviceFactoryRegistryTestSetup.InvocationCounter();
         DeviceFactoryRegistry registryA = DeviceFactoryRegistryTestSetup.CreateRegistryWithTestDevice(invocations);
         MachineProfile profile = DeviceFactoryRegistryTestSetup.CreateDefaultTestProfile();
-        using var fixture = CreateAttachedContext(profile);
+        MachineProfile attachedProfile = new MachineProfileLoader().LoadProfile("simple-65c02")!;
+        using var fixture = CreateAttachedContext(attachedProfile);
 
         var loader = new Mock<IMachineProfileLoader>();
         loader.Setup(l => l.LoadProfileFromFile(It.IsAny<string>())).Returns(profile);

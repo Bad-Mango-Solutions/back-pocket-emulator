@@ -480,9 +480,9 @@ public sealed partial class MachineBuilder
     /// that is matched against registered factories.
     /// </para>
     /// <para>
-    /// If no factory is registered for a device type declared in a profile, the device is
-    /// silently skipped. This allows profiles to declare devices that may not be supported
-    /// by all hosts.
+    /// If an enabled profile entry names a device type with no registered factory,
+    /// <see cref="FromProfile"/> throws <see cref="InvalidOperationException"/>.
+    /// A disabled entry (<c>enabled: false</c>) is skipped without a factory lookup.
     /// </para>
     /// <para>
     /// Example:
@@ -522,9 +522,8 @@ public sealed partial class MachineBuilder
     /// SmartPort can consume per-card configuration.
     /// </para>
     /// <para>
-    /// If no factory is registered for a card type declared in a profile, the card is
-    /// silently skipped. This allows profiles to declare cards that may not be supported
-    /// by all hosts.
+    /// If a profile entry names a card type with no registered factory,
+    /// <see cref="FromProfile"/> throws <see cref="InvalidOperationException"/>.
     /// </para>
     /// <para>
     /// Example:

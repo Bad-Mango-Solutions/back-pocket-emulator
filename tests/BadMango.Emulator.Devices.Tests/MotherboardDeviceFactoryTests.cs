@@ -94,20 +94,20 @@ public class MotherboardDeviceFactoryTests
     }
 
     /// <summary>
-    /// Verifies that FromProfile silently skips unknown device types.
+    /// Verifies that FromProfile rejects an enabled motherboard device whose type has no factory.
     /// </summary>
     [Test]
-    public void FromProfile_WithUnknownDeviceType_SkipsSilently()
+    public void FromProfile_WithUnknownDeviceType_ThrowsInvalidOperationException()
     {
-        // Arrange
         var profile = CreateProfileWithUnknownDevice();
         var builder = CreateBuilderWithFactoriesAndCpu(new DeviceFactoryRegistry());
 
-        // Act & Assert - Should not throw
-        Assert.DoesNotThrow(() =>
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => builder.FromProfile(profile))!;
+
+        Assert.Multiple(() =>
         {
-            builder.FromProfile(profile);
-            builder.Build();
+            Assert.That(ex.Message, Does.Contain("unknown-device-xyz"));
+            Assert.That(ex.Message, Does.Contain("devices.motherboard[0]"));
         });
     }
 

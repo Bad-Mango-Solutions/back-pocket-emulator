@@ -1906,10 +1906,10 @@ public class MachineBuilderTests
     }
 
     /// <summary>
-    /// Verifies that unknown card types continue to skip even when config has a malformed drives property.
+    /// Verifies that an unknown slot-card type fails the build even when config has a malformed drives property.
     /// </summary>
     [Test]
-    public void FromProfile_UnknownSlotTypeWithMalformedDrives_KeepsSkipBehavior()
+    public void FromProfile_UnknownSlotTypeWithMalformedDrives_ThrowsNamingTypeAndSlot()
     {
         var mockCpu = CreateMockCpu();
         var profile = CreateProfileWithSlotCard(
@@ -1921,12 +1921,15 @@ public class MachineBuilderTests
             }
             """);
 
-        Assert.DoesNotThrow(() =>
-        {
-            _ = new MachineBuilder()
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            new MachineBuilder()
                 .WithCpuFactory(_ => mockCpu.Object)
-                .FromProfile(profile)
-                .Build();
+                .FromProfile(profile));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain("mystery-storage"));
+            Assert.That(ex.Message, Does.Contain("slot 3"));
         });
     }
 
