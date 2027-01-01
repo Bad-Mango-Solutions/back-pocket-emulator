@@ -87,8 +87,35 @@ public static class D64Constants
     /// <summary><c>FSC</c> value for <c>ENTERG</c> or <c>INVTC</c> with a bad partition index.</summary>
     public const ulong BadPartition = 5;
 
+    /// <summary><c>FSC</c> value for IRQ, NMI or Privilege entry with no Milestone 1 source.</summary>
+    public const ulong UnexpectedVector = 6;
+
     /// <summary><c>FSC</c> value for a firmware stack overflow.</summary>
     public const ulong StackOverflow = 7;
+
+    /// <summary>Firmware image header size in bytes.</summary>
+    public const int FirmwareImageHeaderSize = 64;
+
+    /// <summary>Firmware image header-copy address.</summary>
+    public const ulong FirmwareHeaderCopyAddress = 0x40;
+
+    /// <summary>Firmware ready-flag address.</summary>
+    public const ulong FirmwareReadyFlagAddress = 0x80;
+
+    /// <summary>First firmware instruction address after the payload vector table.</summary>
+    public const ulong FirmwareResetEntryMinimum = 0x1040;
+
+    /// <summary>Last inclusive firmware instruction address in the code range.</summary>
+    public const ulong FirmwareResetEntryMaximum = 0x7FFFF;
+
+    /// <summary>Boot bound in root ticks. One root tick is one nanosecond.</summary>
+    public const ulong FirmwareBootBoundNanoseconds = 1_000_000_000;
+
+    /// <summary>Firmware image format version.</summary>
+    public const ushort FirmwareImageFormatVersion = 1;
+
+    /// <summary>Firmware image magic ASCII <c>PCD64FW1</c>.</summary>
+    public const string FirmwareImageMagic = "PCD64FW1";
 
     /// <summary>Lowest legal partition index.</summary>
     public const int MinimumPartitionIndex = 1;

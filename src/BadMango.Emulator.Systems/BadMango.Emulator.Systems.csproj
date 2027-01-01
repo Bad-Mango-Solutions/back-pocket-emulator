@@ -11,12 +11,18 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="BadMango.Emulator.Core.Tests" />
+    <InternalsVisibleTo Include="BadMango.Emulator.Host.Contracts.Tests" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\BadMango.Emulator.Core\BadMango.Emulator.Core.csproj" />
     <ProjectReference Include="..\BadMango.Emulator.Devices\BadMango.Emulator.Devices.csproj" />
     <ProjectReference Include="..\BadMango.Emulator.Rendering\BadMango.Emulator.Rendering.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Serilog" />
   </ItemGroup>
 
   <ItemGroup>

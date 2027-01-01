@@ -4,14 +4,16 @@
 
 namespace BadMango.Emulator.Host.Server;
 
+using BadMango.Emulator.Systems;
+
 using Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
 /// Composition root for emuhost services.
 /// </summary>
 /// <remarks>
-/// Later stories register the D64 host and related runtime services here.
 /// This method is the only service-registration entry point used by <see cref="EmuHostApplication"/>.
+/// It registers the D64 host and boots the hypervisor firmware at startup.
 /// </remarks>
 public static class EmuHostServices
 {
@@ -22,5 +24,7 @@ public static class EmuHostServices
     public static void Register(IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
+        services.AddD64Host();
+        services.AddHostedService<D64HostBootHostedService>();
     }
 }

@@ -89,6 +89,34 @@ public sealed partial class D64Hypervisor : IDisposable
     public D64HvCallError GuestLookup(ushort service, ushort operation) => Catalog.GuestLookup(service, operation);
 
     /// <summary>
+    /// Tries to read the earliest armed timer deadline.
+    /// </summary>
+    /// <param name="deadline">The earliest root-time deadline when a timer is armed.</param>
+    /// <returns><see langword="true"/> when at least one timer is armed.</returns>
+    public bool TryGetEarliestArmedDeadline(out ulong deadline)
+    {
+        lock (HypervisorLock)
+        {
+            if (armedTimers.Count == 0)
+            {
+                deadline = 0;
+                return false;
+            }
+
+            deadline = ulong.MaxValue;
+            foreach (ulong armedDeadline in armedTimers.Values)
+            {
+                if (armedDeadline < deadline)
+                {
+                    deadline = armedDeadline;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Checks armed timers against the current root time and queues firmware timer events.
     /// </summary>
     public void CheckTimers()
