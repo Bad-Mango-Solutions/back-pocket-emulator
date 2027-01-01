@@ -4,8 +4,6 @@
 
 namespace BadMango.Emulator.Devices.Tests;
 
-using BadMango.Emulator.Bus.Interfaces;
-using BadMango.Emulator.Storage.Media;
 using BadMango.Unit.Components;
 
 using Moq;
@@ -34,7 +32,7 @@ public sealed class Drive525FlushRetentionTests
     public void Flush_FailedWriteBack_RetainsDirtyTrack(bool writeTrackFails, string errorKind)
     {
         using var setup = DefaultSetup();
-        InjectFailure(setup.Media, writeTrackFails, CreateError(errorKind));
+        InjectFailure(setup.Media, writeTrackFails, SyntheticTrackMedia.CreateStorageError(errorKind));
 
         var flushed = setup.Drive.Flush();
 
@@ -325,7 +323,7 @@ public sealed class Drive525FlushRetentionTests
     public void MotorOff_FailedFlush_LeavesDriveDirty()
     {
         using var setup = DefaultSetup();
-        var access = Access();
+        var access = IwmRegisterBlockTests.Access();
         var block = new IwmRegisterBlock(setup.Logger.Object, motorSettleCycles: 0, motorOffDelayCycles: 0);
         block.SupplyDrives([setup.Drive]);
         block.Write(0x09, 0, in access);
@@ -370,39 +368,19 @@ public sealed class Drive525FlushRetentionTests
         media.FlushFailure = writeTrackFails ? null : error;
     }
 
-    private static Exception CreateError(string errorKind) => errorKind switch
-    {
-        "invalid" => new InvalidOperationException("write rejected"),
-        "argument" => new ArgumentException("bad track"),
-        "io" => new IOException("disk full"),
-        "unauthorized" => new UnauthorizedAccessException("denied"),
-        _ => throw new ArgumentOutOfRangeException(nameof(errorKind), errorKind, "Unknown storage error."),
-    };
-
     private static int WarningCount(Mock<ILogger> logger)
         => logger.Invocations.Count(invocation => invocation.Method.Name == "Warning");
-
-    private static BusAccess Access() => new(
-        Address: 0,
-        Value: 0,
-        WidthBits: 8,
-        Mode: BusAccessMode.Decomposed,
-        EmulationFlag: true,
-        Intent: AccessIntent.DataRead,
-        SourceId: 0,
-        Cycle: 0,
-        Flags: AccessFlags.None);
 
     private sealed class Setup : IDisposable
     {
         private readonly Func<int> writtenCount;
 
-        public Setup(Drive525 drive, SyntheticTrackMedia media, Mock<ILogger> logger, Func<int> writtenCount)
+        public Setup(Drive525 drive, SyntheticTrackMedia media, Mock<ILogger> logger, Func<int> readWrittenCount)
         {
             this.Drive = drive;
             this.Media = media;
             this.Logger = logger;
-            this.writtenCount = writtenCount;
+            this.writtenCount = readWrittenCount;
         }
 
         public Drive525 Drive { get; }

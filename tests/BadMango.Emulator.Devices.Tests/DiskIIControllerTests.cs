@@ -2045,7 +2045,7 @@ public class DiskIIControllerTests
         {
             appliedA++;
             DirtyCurrentTrack(dispatcher, ctx);
-            first.WriteTrackFailure = CreateStorageError(errorKind);
+            first.WriteTrackFailure = SyntheticTrackMedia.CreateStorageError(errorKind);
         });
         controller.Mount(
             0,
@@ -2087,7 +2087,7 @@ public class DiskIIControllerTests
         var released = 0;
         Assert.That(controller.Eject(0, () => released++), Is.True);
         DirtyCurrentTrack(dispatcher, ctx);
-        media.WriteTrackFailure = CreateStorageError(errorKind);
+        media.WriteTrackFailure = SyntheticTrackMedia.CreateStorageError(errorKind);
         scheduler.Advance(new Cycle(2));
 
         Assert.Multiple(() =>
@@ -2175,15 +2175,6 @@ public class DiskIIControllerTests
             b[offset + 1] = (byte)(v | 0xAA);
         }
     }
-
-    private static Exception CreateStorageError(string errorKind) => errorKind switch
-    {
-        "invalid" => new InvalidOperationException("write rejected"),
-        "argument" => new ArgumentException("bad track"),
-        "io" => new IOException("disk full"),
-        "unauthorized" => new UnauthorizedAccessException("denied"),
-        _ => throw new ArgumentOutOfRangeException(nameof(errorKind), errorKind, "Unknown storage error."),
-    };
 
     private static Mock<ILogger> NewLoggerMock() => Generator.Log();
 

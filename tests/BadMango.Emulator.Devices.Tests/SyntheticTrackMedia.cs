@@ -74,6 +74,20 @@ internal sealed class SyntheticTrackMedia : I525Media, IDisposable
     /// <summary>Gets the quarter-tracks successfully written to the wrapped medium.</summary>
     public List<int> WrittenQuarterTracks { get; } = [];
 
+    /// <summary>
+    /// Creates one of the four storage errors used by the flush-retention tests.
+    /// </summary>
+    /// <param name="errorKind">One of <c>invalid</c>, <c>argument</c>, <c>io</c>, or <c>unauthorized</c>.</param>
+    /// <returns>The matching storage exception.</returns>
+    public static Exception CreateStorageError(string errorKind) => errorKind switch
+    {
+        "invalid" => new InvalidOperationException("write rejected"),
+        "argument" => new ArgumentException("bad track"),
+        "io" => new IOException("disk full"),
+        "unauthorized" => new UnauthorizedAccessException("denied"),
+        _ => throw new ArgumentOutOfRangeException(nameof(errorKind), errorKind, "Unknown storage error."),
+    };
+
     /// <inheritdoc />
     public void ReadTrack(int quarterTrack, Span<byte> destination)
     {
