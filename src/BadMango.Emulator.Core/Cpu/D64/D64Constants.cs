@@ -48,6 +48,9 @@ public static class D64Constants
     /// <summary>Reset vector index.</summary>
     public const int ResetVectorIndex = 0;
 
+    /// <summary>Firmware Exit vector index.</summary>
+    public const int ExitVectorIndex = 3;
+
     /// <summary>Firmware Fault vector index.</summary>
     public const int FaultVectorIndex = 4;
 
@@ -63,8 +66,26 @@ public static class D64Constants
     /// <summary><c>FSC</c> value for an odd firmware <c>PC</c> at fetch.</summary>
     public const ulong UnalignedPc = 3;
 
+    /// <summary><c>FSC</c> value for <c>RETX</c> with no current Exit frame.</summary>
+    public const ulong NoExitFrame = 4;
+
+    /// <summary><c>FSC</c> value for <c>ENTERG</c> or <c>INVTC</c> with a bad partition index.</summary>
+    public const ulong BadPartition = 5;
+
     /// <summary><c>FSC</c> value for a firmware stack overflow.</summary>
     public const ulong StackOverflow = 7;
+
+    /// <summary>Lowest legal partition index.</summary>
+    public const int MinimumPartitionIndex = 1;
+
+    /// <summary>Highest legal partition index.</summary>
+    public const int MaximumPartitionIndex = 16;
+
+    /// <summary>Guest privilege value for <c>User</c>.</summary>
+    public const byte GuestPrivilegeUser = 0;
+
+    /// <summary>Guest privilege value for <c>Kernel</c>.</summary>
+    public const byte GuestPrivilegeKernel = 1;
 
     /// <summary>Stored <c>MODE</c> value for D64.</summary>
     public const byte ModeD64 = 0;
@@ -81,8 +102,50 @@ public static class D64Constants
     /// <summary>Firmware §4 guest-state record size in bytes.</summary>
     public const int GuestStateRecordSize = 728;
 
+    /// <summary>Firmware §4 exit-frame record size in bytes.</summary>
+    public const int ExitFrameRecordSize = 780;
+
+    /// <summary>Firmware §4 trap-policy record size in bytes.</summary>
+    public const int TrapPolicyRecordSize = 1032;
+
+    /// <summary>Guest-state record offset of Version.</summary>
+    public const int GuestStateVersionOffset = 0;
+
+    /// <summary>Guest-state record offset of guest <c>MODE</c>.</summary>
+    public const int GuestStateModeOffset = 2;
+
+    /// <summary>Guest-state record offset of guest privilege.</summary>
+    public const int GuestStatePrivilegeOffset = 3;
+
     /// <summary>Guest-state record offset of <c>PC</c>.</summary>
     public const int GuestStatePcOffset = 8;
+
+    /// <summary>Guest-state record offset of <c>SP</c>.</summary>
+    public const int GuestStateSpOffset = 16;
+
+    /// <summary>Guest-state record offset of D64 <c>P</c>.</summary>
+    public const int GuestStatePD64Offset = 24;
+
+    /// <summary>Guest-state record offset of <c>SR</c>.</summary>
+    public const int GuestStateSrOffset = 26;
+
+    /// <summary>Guest-state record offset of <c>R0</c>.</summary>
+    public const int GuestStateR0Offset = 32;
+
+    /// <summary>Guest-state record offset of <c>PTBR</c>.</summary>
+    public const int GuestStatePtbrOffset = 152;
+
+    /// <summary>Guest-state record offset of <c>ASID</c>.</summary>
+    public const int GuestStateAsidOffset = 160;
+
+    /// <summary>Guest-state record offset of partition <c>VBAR</c>.</summary>
+    public const int GuestStateVbarOffset = 164;
+
+    /// <summary>Guest-state record offset of <c>FAR</c>.</summary>
+    public const int GuestStateFarOffset = 172;
+
+    /// <summary>Guest-state record offset of <c>FSC</c>.</summary>
+    public const int GuestStateFscOffset = 180;
 
     /// <summary>Guest-state record offset of 65xx <c>A</c>.</summary>
     public const int GuestState65AOffset = 188;
@@ -98,6 +161,45 @@ public static class D64Constants
 
     /// <summary>Guest-state record offset of 65xx <c>P</c>.</summary>
     public const int GuestState65POffset = 204;
+
+    /// <summary>Exit-frame record offset of Version.</summary>
+    public const int ExitFrameVersionOffset = 0;
+
+    /// <summary>Exit-frame record offset of the exit reason.</summary>
+    public const int ExitFrameReasonOffset = 2;
+
+    /// <summary>Exit-frame record offset of the partition index.</summary>
+    public const int ExitFramePartitionIndexOffset = 4;
+
+    /// <summary>Exit-frame record offset of guest <c>MODE</c>.</summary>
+    public const int ExitFrameModeOffset = 6;
+
+    /// <summary>Exit-frame record offset of guest privilege.</summary>
+    public const int ExitFramePrivilegeOffset = 7;
+
+    /// <summary>Exit-frame record offset of the faulting address.</summary>
+    public const int ExitFrameFaultingAddressOffset = 8;
+
+    /// <summary>Exit-frame record offset of the faulting <c>PC</c>.</summary>
+    public const int ExitFrameFaultingPcOffset = 16;
+
+    /// <summary>Exit-frame record offset of the following instruction <c>PC</c>.</summary>
+    public const int ExitFrameFollowingPcOffset = 24;
+
+    /// <summary>Exit-frame record offset of the cycle stamp.</summary>
+    public const int ExitFrameCycleStampOffset = 32;
+
+    /// <summary>Exit-frame record offset of the attempted operation.</summary>
+    public const int ExitFrameAttemptedOperationOffset = 40;
+
+    /// <summary>Exit-frame record offset of the interrupt-mask state.</summary>
+    public const int ExitFrameInterruptMaskOffset = 48;
+
+    /// <summary>Exit-frame record offset of the saved guest-state record.</summary>
+    public const int ExitFrameGuestStateOffset = 52;
+
+    /// <summary>Trap-policy record offset of Version.</summary>
+    public const int TrapPolicyVersionOffset = 0;
 
     /// <summary>Defined <c>P</c> bits: C, Z, I, D, B, V and N.</summary>
     public const ushort DefinedStatusMask = 0b0000_0000_1101_1111;
