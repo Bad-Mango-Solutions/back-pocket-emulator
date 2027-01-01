@@ -6,6 +6,8 @@ namespace BadMango.Emulator.Debug.Infrastructure;
 
 using System.Globalization;
 
+using BadMango.Emulator.Core.CommandLine;
+
 /// <summary>
 /// Parsed startup options for emudbg.
 /// </summary>
@@ -89,7 +91,14 @@ public sealed record EmudbgOptions(
             string arg = args[i];
             if (EmudbgOptionTable.TryMatchValueOption(arg, out string name, out string? inline))
             {
-                if (!TryTakeValue(args, ref i, name, inline, out string? value, out error))
+                if (!CommandLineOptionTable.TryTakeValue(
+                    args,
+                    ref i,
+                    name,
+                    inline,
+                    EmudbgOptionTable.IsNumericValue(name),
+                    out string? value,
+                    out error))
                 {
                     return false;
                 }
@@ -194,35 +203,6 @@ public sealed record EmudbgOptions(
             .ToArray();
     }
 
-    private static bool TryTakeValue(string[] args, ref int index, string name, string? inline, out string? value, out string? error)
-    {
-        error = null;
-        if (inline is not null)
-        {
-            value = inline;
-            return true;
-        }
-
-        if (index + 1 >= args.Length)
-        {
-            value = null;
-            error = $"error: missing value for {name}.";
-            return false;
-        }
-
-        string next = args[index + 1];
-        if (!EmudbgOptionTable.IsNumericValue(name) && next.StartsWith('-'))
-        {
-            value = null;
-            error = $"error: missing value for {name}.";
-            return false;
-        }
-
-        index++;
-        value = next;
-        return true;
-    }
-
     private static bool IsName(string arg, string name) =>
-        arg.Equals(name, EmudbgOptionTable.Comparison);
+        CommandLineOptionTable.IsName(arg, name);
 }
